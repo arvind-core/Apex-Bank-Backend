@@ -15,6 +15,15 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  data:
+    redis:
+      connect-timeout: 2s
+      timeout: 2s
+      repositories:
+        enabled: false
+      lettuce:
+        pool:
+          enabled: false
 
 server:
   forward-headers-strategy: framework
@@ -29,6 +38,9 @@ management:
       probes:
         enabled: true
       show-details: never
+  health:
+    redis:
+      enabled: false
 
 logging:
   pattern:

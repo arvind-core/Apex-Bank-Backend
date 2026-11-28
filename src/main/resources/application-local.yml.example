@@ -5,3 +5,10 @@ spring:
     password: apexbank_local_password
   jpa:
     show-sql: false
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 6379
+      database: 0
+      ssl:
+        enabled: false

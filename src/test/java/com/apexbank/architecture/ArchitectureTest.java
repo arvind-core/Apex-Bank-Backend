@@ -25,6 +25,9 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import com.apexbank.modules.auth.domain.RedisDependentDomainFixture;
+import com.apexbank.shared.redis.RedisStringStore;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
@@ -77,12 +80,15 @@ class ArchitectureTest {
 							"com.apexbank.modules.*.api..",
 							"com.apexbank.modules.*.application..",
 							"com.apexbank.modules.*.infrastructure..",
+							"com.apexbank.shared.redis..",
+							"org.springframework.data.redis..",
+							"io.lettuce..",
 							"org.springframework.web..",
 							"org.springframework.security.web..",
 							"jakarta.servlet.."
 					)
 					.allowEmptyShould(true)
-					.because("domain code must remain independent of API, application, infrastructure, and Spring Web layers");
+					.because("domain code must remain independent of API, application, infrastructure, Redis, and Spring Web layers");
 
 	static final ArchRule API_AND_WEB_ENTRY_POINTS_MUST_NOT_ACCESS_PERSISTENCE_OR_INFRASTRUCTURE =
 			noClasses()
@@ -93,10 +99,13 @@ class ArchitectureTest {
 					.should().dependOnClassesThat()
 					.resideInAnyPackage(
 							"com.apexbank.modules.*.infrastructure..",
+							"com.apexbank.shared.redis..",
 							"jakarta.persistence..",
 							"org.springframework.data.jpa..",
 							"org.springframework.data.repository..",
-							"org.springframework.jdbc.."
+							"org.springframework.data.redis..",
+							"org.springframework.jdbc..",
+							"io.lettuce.."
 					)
 					.orShould().dependOnClassesThat()
 					.areAnnotatedWith(org.springframework.stereotype.Repository.class)
@@ -151,6 +160,7 @@ class ArchitectureTest {
 		assertThat(PRODUCTION_CLASSES.contain(GlobalExceptionHandler.class)).isTrue();
 		assertThat(PRODUCTION_CLASSES.contain(TraceIdFilter.class)).isTrue();
 		assertThat(PRODUCTION_CLASSES.contain(SecurityConfig.class)).isTrue();
+		assertThat(PRODUCTION_CLASSES.contain(RedisStringStore.class)).isTrue();
 
 		assertThat(PRODUCTION_CLASSES)
 				.extracting(JavaClass::getName)
@@ -226,6 +236,38 @@ class ArchitectureTest {
 				.check(controllerWithJdbcFixture))
 				.isInstanceOf(AssertionError.class)
 				.hasMessageContaining(ControllerDependingOnJdbcFixture.class.getName());
+	}
+
+	@Test
+	void controllerDependingOnRedisInfrastructureIsRejected() {
+		JavaClasses fixture = new ClassFileImporter()
+				.importClasses(
+						ControllerDependingOnRedisFixture.class
+				);
+
+		assertThatThrownBy(() ->
+				API_AND_WEB_ENTRY_POINTS_MUST_NOT_ACCESS_PERSISTENCE_OR_INFRASTRUCTURE
+						.check(fixture))
+				.isInstanceOf(AssertionError.class)
+				.hasMessageContaining(
+						RedisStringStore.class.getName())
+				.hasMessageContaining(
+						StringRedisTemplate.class.getName());
+	}
+
+	@Test
+	void domainDependingOnRedisInfrastructureIsRejected() {
+		JavaClasses fixture = new ClassFileImporter()
+				.importClasses(RedisDependentDomainFixture.class);
+
+		assertThatThrownBy(() ->
+				DOMAIN_MUST_NOT_DEPEND_ON_OUTER_LAYERS_OR_SPRING_WEB
+						.check(fixture))
+				.isInstanceOf(AssertionError.class)
+				.hasMessageContaining(
+						RedisStringStore.class.getName())
+				.hasMessageContaining(
+						StringRedisTemplate.class.getName());
 	}
 
 	private static ArchCondition<JavaClass> notDependOnOtherModulesInternalOrInfrastructurePackages() {
@@ -314,4 +356,11 @@ class ArchitectureTest {
 
 	}
 
+	@RestController
+	static class ControllerDependingOnRedisFixture {
+
+		private RedisStringStore redisStringStore;
+
+		private StringRedisTemplate redisTemplate;
+	}
 }

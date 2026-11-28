@@ -5,3 +5,12 @@ spring:
     password: ${DB_PASSWORD}
   jpa:
     show-sql: false
+  data:
+    redis:
+      host: ${REDIS_HOST}
+      port: ${REDIS_PORT:6379}
+      username: ${REDIS_USERNAME:default}
+      password: ${REDIS_PASSWORD}
+      database: 0
+      ssl:
+        enabled: true

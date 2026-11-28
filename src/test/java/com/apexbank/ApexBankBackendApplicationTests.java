@@ -8,6 +8,9 @@ import org.springframework.context.annotation.Import;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.time.Clock;
 import java.time.ZoneOffset;
@@ -55,5 +58,38 @@ public class ApexBankBackendApplicationTests {
                 .query(Integer.class)
                 .single();
         assertThat(appliedMigrations).isGreaterThanOrEqualTo(1);
+    }
+
+    @Test
+    void contextProvidesStringRedisTemplateBean() {
+        StringRedisTemplate redisTemplate =
+                applicationContext.getBean(StringRedisTemplate.class);
+
+        RedisConnectionFactory connectionFactory =
+                applicationContext.getBean(RedisConnectionFactory.class);
+
+        assertThat(redisTemplate.getConnectionFactory())
+                .isSameAs(connectionFactory);
+
+        assertThat(connectionFactory)
+                .isInstanceOf(LettuceConnectionFactory.class);
+    }
+
+    @Test
+    void redisInfrastructurePropertiesAreConfigured() {
+        assertThat(environment.getProperty("spring.data.redis.connect-timeout"))
+                .isEqualTo("2s");
+
+        assertThat(environment.getProperty("spring.data.redis.timeout"))
+                .isEqualTo("2s");
+
+        assertThat(environment.getProperty("spring.data.redis.repositories.enabled"))
+                .isEqualTo("false");
+
+        assertThat(environment.getProperty("spring.data.redis.lettuce.pool.enabled"))
+                .isEqualTo("false");
+
+        assertThat(environment.getProperty("management.health.redis.enabled"))
+                .isEqualTo("false");
     }
 }

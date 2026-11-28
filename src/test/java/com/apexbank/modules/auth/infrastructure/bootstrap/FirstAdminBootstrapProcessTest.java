@@ -21,6 +21,8 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
+import java.net.InetSocketAddress;
+import java.nio.channels.SocketChannel;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -45,8 +47,24 @@ class FirstAdminBootstrapProcessTest {
     @TempDir
     Path logDirectory;
 
+    private int unavailableRedisPort;
+
     @Test
     void verifiesActualApplicationBootstrapLifecycle() throws Exception {
+        try (SocketChannel unavailableRedis = SocketChannel.open()) {
+            unavailableRedis.bind(
+                    new InetSocketAddress("127.0.0.1", 0)
+            );
+
+            unavailableRedisPort =
+                    ((InetSocketAddress) unavailableRedis
+                            .getLocalAddress()).getPort();
+
+            verifyBootstrapLifecycle();
+        }
+    }
+
+    private void verifyBootstrapLifecycle() throws Exception {
         JdbcClient jdbcClient = createJdbcClient();
 
         verifyNormalStartup(jdbcClient);
@@ -131,6 +149,8 @@ class FirstAdminBootstrapProcessTest {
             );
 
             assertThat(healthResponse.statusCode()).isEqualTo(200);
+            assertThat(healthResponse.body())
+                    .contains("\"status\":\"UP\"");
 
             HttpResponse<String> metricsResponse = client.send(
                     HttpRequest.newBuilder(
@@ -308,6 +328,14 @@ class FirstAdminBootstrapProcessTest {
                 Map.entry(
                         "APEXBANK_BOOTSTRAP_EMAIL",
                         "admin@apexbank.com"
+                ),
+                Map.entry(
+                        "SPRING_DATA_REDIS_HOST",
+                        "127.0.0.1"
+                ),
+                Map.entry(
+                        "SPRING_DATA_REDIS_PORT",
+                        Integer.toString(unavailableRedisPort)
                 )
         ));
 
