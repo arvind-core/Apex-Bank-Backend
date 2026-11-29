@@ -24,6 +24,16 @@ spring:
       lettuce:
         pool:
           enabled: false
+  mail:
+    protocol: smtp
+    default-encoding: UTF-8
+    test-connection: false
+    properties:
+      "[mail.smtp.connectiontimeout]": 3000
+      "[mail.smtp.timeout]": 3000
+      "[mail.smtp.writetimeout]": 3000
+      "[mail.debug]": false
+      "[mail.debug.auth]": false
 
 server:
   forward-headers-strategy: framework
@@ -41,10 +51,15 @@ management:
   health:
     redis:
       enabled: false
+    mail:
+      enabled: false
 
 logging:
   pattern:
     level: "%5p [${spring.application.name:},%X{traceId:-}]"
+  level:
+    org.eclipse.angus.mail: "OFF"
+    jakarta.mail: "OFF"
 
 apexbank:
   business-time-zone: Asia/Kolkata

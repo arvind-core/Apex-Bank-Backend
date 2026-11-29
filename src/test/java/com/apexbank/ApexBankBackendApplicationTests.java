@@ -11,6 +11,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.mail.javamail.JavaMailSender;
 
 import java.time.Clock;
 import java.time.ZoneOffset;
@@ -91,5 +92,12 @@ public class ApexBankBackendApplicationTests {
 
         assertThat(environment.getProperty("management.health.redis.enabled"))
                 .isEqualTo("false");
+    }
+
+    @Test
+    void contextProvidesJavaMailSenderBean() {
+        assertThat(applicationContext.getBeansOfType(
+                JavaMailSender.class
+        )).hasSize(1);
     }
 }

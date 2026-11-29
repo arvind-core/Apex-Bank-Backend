@@ -14,12 +14,13 @@ Backend application for **Apex Bank**, a simulated banking platform modeling cus
 - **Schema Migrations:** Flyway
 - **Mapping & Boilerplate:** MapStruct + Lombok
 - **Supporting Services:** Upstash Redis (cache, rate limiting, active OTP/token accelerator), Cloudflare R2 (profile photos and temporary statement files)
+- **Email Infrastructure:** Spring Boot Mail, Jakarta Mail, Mailpit (local development and integration testing), authenticated SMTP with mandatory STARTTLS (production)
 - **Target Cloud Runtime:** AWS Lambda (via AWS Lambda Web Adapter), Amazon API Gateway HTTP API, Amazon EventBridge Scheduler, Amazon SNS, Amazon SQS, AWS CloudWatch
 
 ## Local Development Prerequisites
 
 - **JDK:** Java 25 (`25.0.4` or compatible)
-- **Containers:** Docker (required for local PostgreSQL and Testcontainers integration tests)
+- **Containers:** Docker and Docker Compose (required for local PostgreSQL, Redis, Mailpit and Testcontainers integration tests)
 - **Build Tool:** Use the committed Maven Wrapper (`./mvnw`)
 
 ## Repository Structure
@@ -28,16 +29,270 @@ This repository is the root of the Spring Boot Maven project:
 
 ```text
 Apex-Bank-Backend/
+├── .github/
 ├── .mvn/
+├── docs/
 ├── src/
 │   ├── main/
 │   └── test/
 ├── .gitignore
+├── compose.yaml
 ├── mvnw
 ├── mvnw.cmd
 ├── pom.xml
 └── README.md
 ```
+
+## Email Infrastructure
+
+The backend provides a reusable, provider-independent `EmailSender`
+contract under `com.apexbank.shared.email`.
+
+The SMTP implementation uses Spring Boot's managed `JavaMailSender`
+and supports synchronous plain-text email submission.
+
+### Local development
+
+Start the local supporting services:
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+Mailpit is available at:
+
+| Service | Address |
+|---|---|
+| SMTP | `127.0.0.1:1025` |
+| Web interface | `http://localhost:8025` |
+
+Both ports are bound to the local loopback interface.
+
+Verify Mailpit readiness:
+
+```bash
+curl -fsS http://127.0.0.1:8025/readyz
+```
+
+If a local configuration file does not already exist, create it
+from the committed example:
+
+```bash
+cp -n src/main/resources/application-local.yml.example \
+    src/main/resources/application-local.yml
+```
+
+Activate the `local` Spring profile when running the application:
+
+```bash
+SPRING_PROFILES_ACTIVE=local ./mvnw spring-boot:run
+```
+
+The local sender address is `no-reply@apexbank.example`.
+
+SMTP authentication and TLS are disabled in the local and test
+configurations.
+
+Mailpit captures simulated emails without delivering them to
+real recipients. Captured messages are temporary and are not
+stored in a persistent Docker volume.
+
+### Production configuration
+
+The `prod` profile requires the following runtime configuration:
+
+| Environment variable | Purpose | Required |
+|---|---|---|
+| `SMTP_HOST` | SMTP provider hostname | Yes |
+| `SMTP_PORT` | SMTP provider port | No, defaults to 587 |
+| `SMTP_USERNAME` | SMTP authentication username | Yes |
+| `SMTP_PASSWORD` | SMTP authentication password | Yes |
+| `SMTP_FROM` | Authorized sender email address | Yes |
+
+Production SMTP requires:
+
+- Authenticated SMTP submission.
+- Mandatory STARTTLS.
+- Certificate hostname verification.
+- The JVM's standard certificate trust mechanism.
+- Positive SMTP socket timeouts.
+- Disabled SMTP debug and authentication debug logging.
+
+Custom SMTP socket factories and certificate trust overrides
+are prohibited.
+
+Missing required configuration or detected unsafe production
+settings prevent application startup.
+
+SMTP credentials must be supplied through the runtime environment
+or deployment secret-management mechanism.
+
+Never commit production SMTP credentials to source control.
+
+The production SMTP provider is not yet selected. No real-world
+production email delivery has been verified.
+
+### Timeouts and failure isolation
+
+The following socket timeouts are configured:
+
+| Timeout | Duration |
+|---|---|
+| Connection timeout | 3000 milliseconds |
+| Read timeout | 3000 milliseconds |
+| Write timeout | 3000 milliseconds |
+
+These are individual socket timeouts, not a guaranteed
+end-to-end email submission deadline.
+
+SMTP connectivity is not tested during application startup.
+
+Email connectivity is excluded from aggregate application health.
+
+An unavailable SMTP provider must not prevent application startup,
+PostgreSQL operations or First Admin provisioning.
+
+Valid SMTP configuration is still required, even when the
+provider is temporarily unavailable.
+
+### Delivery contract
+
+The `EmailSender` interface exposes the following operation:
+
+```java
+void send(String recipient, String subject, String body);
+```
+
+The adapter accepts exactly one recipient email address, a subject
+and a plain-text message body.
+
+Recipient and sender addresses are validated for syntax.
+Address validation does not establish mailbox existence or
+ownership.
+
+Recipient lists, display names and email address groups are
+not supported.
+
+Control characters in recipient and subject inputs are rejected
+to prevent header injection.
+
+Multiline plain-text message bodies are supported.
+
+The delivery contract provides the following outcomes:
+
+| Outcome | Behavior |
+|---|---|
+| Valid submission accepted by SMTP provider | Returns normally |
+| Invalid message inputs | Throws `IllegalArgumentException` |
+| SMTP submission failure | Throws `EmailDeliveryException` |
+
+Successful submission indicates SMTP provider acceptance,
+not guaranteed delivery to the recipient's inbox.
+
+A submission failure does not necessarily establish that the
+provider never accepted the message.
+
+The adapter does not automatically retry failed submissions.
+
+### Security and architecture
+
+The email infrastructure is registered through explicit Spring
+bean configuration.
+
+Feature application services consume the provider-independent
+`EmailSender` interface rather than depending directly on the
+SMTP implementation.
+
+The concrete SMTP adapter remains package-private.
+
+Domain classes and HTTP controllers must not access the email
+infrastructure directly.
+
+Feature modules must not bypass the shared email adapter by
+directly depending on Spring Mail, Jakarta Mail or Angus Mail.
+
+The adapter does not log:
+
+- Recipient addresses.
+- Email subjects.
+- Message bodies.
+- OTPs or verification codes.
+- SMTP credentials.
+- Raw SMTP provider exception details.
+
+Provider failures are translated into a sanitized
+`EmailDeliveryException` without retaining the original
+provider exception as its cause.
+
+SMTP debug and authentication debug logging must remain disabled.
+
+Email submission must not occur inside an open database
+transaction.
+
+### Testing
+
+Run the email infrastructure tests:
+
+```bash
+./mvnw '-Dtest=com.apexbank.shared.email.*Test' test
+```
+
+Integration tests use isolated Mailpit Testcontainers with
+dynamically assigned ports.
+
+They do not depend on the local Docker Compose Mailpit instance.
+Emails submitted by integration tests do not appear in the
+local Mailpit inbox.
+
+The tests cover:
+
+- Spring-managed mail sender and adapter registration.
+- Configured sender validation.
+- Plain-text message construction.
+- Recipient, subject and body validation.
+- Header injection prevention.
+- SMTP submission and authentication failure handling.
+- Sensitive-data protection.
+- Production configuration and TLS requirements.
+- Rejection of unsafe production configuration overrides.
+- Mailpit Docker Compose configuration.
+- Actual SMTP submission and received message verification.
+- Unavailable SMTP provider handling.
+- SMTP read timeout behavior.
+- Rejection of SMTP servers without STARTTLS support.
+- Rejection of untrusted TLS certificates.
+
+Architecture tests enforce email infrastructure dependency
+boundaries.
+
+Application process tests verify that normal startup, application
+health and First Admin provisioning remain functional when
+Redis and SMTP providers are unavailable.
+
+Connection and write timeout settings are verified through
+configuration tests. SMTP read timeout behavior is verified
+through an actual unresponsive TCP server.
+
+Certificate hostname verification is configuration-tested.
+A separate runtime hostname-mismatch scenario has not been
+tested.
+
+### Scope
+
+This infrastructure does not implement:
+
+- OTP generation or verification.
+- Account recovery.
+- Notification workflows.
+- HTML email templates.
+- Email attachments.
+- Automatic retries.
+- Asynchronous email processing.
+- Message queues.
+- Email delivery persistence.
+
+These responsibilities belong to future application increments.
 
 ## Secure First Admin Bootstrap
 
@@ -51,6 +306,7 @@ automatically provisions an administrator.
 
 - Java 25 and a successfully built executable JAR.
 - Access to the intended PostgreSQL database.
+- Valid production Redis and SMTP configuration. Provider connectivity is not required for First Admin provisioning.
 - An authorized operator in a trusted execution environment.
 - No existing ADMIN account, regardless of its status.
 - A strong, unique administrator password.
@@ -65,14 +321,32 @@ automatically provisions an administrator.
 
 | Environment variable | Purpose |
 |---|---|
-| APEXBANK_BOOTSTRAP_LOGIN_ID | Administrator login ID |
-| APEXBANK_BOOTSTRAP_PASSWORD | Administrator password |
-| APEXBANK_BOOTSTRAP_FULL_NAME | Administrator full name |
-| APEXBANK_BOOTSTRAP_EMPLOYEE_NUMBER | Unique employee number |
-| APEXBANK_BOOTSTRAP_EMAIL | Unique employee email address |
+| `APEXBANK_BOOTSTRAP_LOGIN_ID` | Administrator login ID |
+| `APEXBANK_BOOTSTRAP_PASSWORD` | Administrator password |
+| `APEXBANK_BOOTSTRAP_FULL_NAME` | Administrator full name |
+| `APEXBANK_BOOTSTRAP_EMPLOYEE_NUMBER` | Unique employee number |
+| `APEXBANK_BOOTSTRAP_EMAIL` | Unique employee email address |
 
 The ADMIN role is assigned internally and cannot be supplied by
 the operator.
+
+The `prod` profile also requires the following supporting-service
+configuration:
+
+| Environment variable | Purpose | Required |
+|---|---|---|
+| `DB_URL` | PostgreSQL JDBC URL | Yes |
+| `DB_USERNAME` | PostgreSQL username | Yes |
+| `DB_PASSWORD` | PostgreSQL password | Yes |
+| `REDIS_HOST` | Redis hostname | Yes |
+| `REDIS_PORT` | Redis port | No, defaults to 6379 |
+| `REDIS_USERNAME` | Redis username | No, defaults to `default` |
+| `REDIS_PASSWORD` | Redis password | Yes |
+| `SMTP_HOST` | SMTP provider hostname | Yes |
+| `SMTP_PORT` | SMTP provider port | No, defaults to 587 |
+| `SMTP_USERNAME` | SMTP authentication username | Yes |
+| `SMTP_PASSWORD` | SMTP authentication password | Yes |
+| `SMTP_FROM` | Authorized sender email address | Yes |
 
 ### Secure invocation on Linux
 
@@ -91,6 +365,20 @@ Bash session.
 
     export DB_URL DB_USERNAME DB_PASSWORD
 
+    IFS= read -r -p "Redis host: " REDIS_HOST || exit 2
+    IFS= read -rs -p "Redis password: " REDIS_PASSWORD || exit 2
+    printf '\n'
+
+    export REDIS_HOST REDIS_PASSWORD
+
+    IFS= read -r -p "SMTP host: " SMTP_HOST || exit 2
+    IFS= read -r -p "SMTP username: " SMTP_USERNAME || exit 2
+    IFS= read -rs -p "SMTP password: " SMTP_PASSWORD || exit 2
+    printf '\n'
+    IFS= read -r -p "SMTP sender address: " SMTP_FROM || exit 2
+
+    export SMTP_HOST SMTP_USERNAME SMTP_PASSWORD SMTP_FROM
+
     IFS= read -r -p "Admin login ID: " APEXBANK_BOOTSTRAP_LOGIN_ID || exit 2
     IFS= read -r -p "Admin full name: " APEXBANK_BOOTSTRAP_FULL_NAME || exit 2
     IFS= read -r -p "Employee number: " APEXBANK_BOOTSTRAP_EMPLOYEE_NUMBER || exit 2
@@ -108,6 +396,9 @@ Bash session.
         --bootstrap-first-admin
 )
 ```
+
+Non-default Redis usernames, Redis ports and SMTP ports can be
+supplied through their corresponding environment variables.
 
 Inspect the exit code immediately afterward:
 
@@ -172,6 +463,7 @@ transaction and release the advisory lock.
 - Never configure bootstrap as an automatic startup operation.
 - Never enable shell tracing during bootstrap.
 - Do not enable verbose configuration or JDBC parameter logging.
+- Do not enable SMTP debug or authentication debug logging.
 - Use verified TLS connections for remote databases.
 - Do not override `logServerErrorDetail` to `true` in the JDBC URL.
 

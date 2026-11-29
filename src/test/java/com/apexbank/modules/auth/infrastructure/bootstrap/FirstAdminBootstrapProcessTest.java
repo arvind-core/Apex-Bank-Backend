@@ -332,9 +332,16 @@ class FirstAdminBootstrapProcessTest {
                 Map.entry(
                         "SPRING_DATA_REDIS_HOST",
                         "127.0.0.1"
+                ),Map.entry(
+                        "SPRING_DATA_REDIS_PORT",
+                        Integer.toString(unavailableRedisPort)
                 ),
                 Map.entry(
-                        "SPRING_DATA_REDIS_PORT",
+                        "SPRING_MAIL_HOST",
+                        "127.0.0.1"
+                ),
+                Map.entry(
+                        "SPRING_MAIL_PORT",
                         Integer.toString(unavailableRedisPort)
                 )
         ));

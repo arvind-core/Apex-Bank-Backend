@@ -28,6 +28,11 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import com.apexbank.modules.auth.domain.RedisDependentDomainFixture;
 import com.apexbank.shared.redis.RedisStringStore;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import com.apexbank.shared.email.EmailSender;
+import com.apexbank.modules.auth.domain.EmailDependentDomainFixture;
+import com.apexbank.modules.auth.application.SmtpDependentApplicationFixture;
+import org.springframework.mail.javamail.JavaMailSender;
+import jakarta.mail.Session;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
@@ -85,10 +90,15 @@ class ArchitectureTest {
 							"io.lettuce..",
 							"org.springframework.web..",
 							"org.springframework.security.web..",
-							"jakarta.servlet.."
+							"jakarta.servlet..",
+							"com.apexbank.shared.email..",
+							"org.springframework.mail..",
+							"org.springframework.boot.mail..",
+							"jakarta.mail..",
+							"org.eclipse.angus.mail.."
 					)
 					.allowEmptyShould(true)
-					.because("domain code must remain independent of API, application, infrastructure, Redis, and Spring Web layers");
+					.because("domain code must remain independent of API, application, infrastructure, Redis, email, and Spring Web layers");
 
 	static final ArchRule API_AND_WEB_ENTRY_POINTS_MUST_NOT_ACCESS_PERSISTENCE_OR_INFRASTRUCTURE =
 			noClasses()
@@ -105,13 +115,18 @@ class ArchitectureTest {
 							"org.springframework.data.repository..",
 							"org.springframework.data.redis..",
 							"org.springframework.jdbc..",
-							"io.lettuce.."
+							"io.lettuce..",
+							"com.apexbank.shared.email..",
+							"org.springframework.mail..",
+							"org.springframework.boot.mail..",
+							"jakarta.mail..",
+							"org.eclipse.angus.mail.."
 					)
 					.orShould().dependOnClassesThat()
 					.areAnnotatedWith(org.springframework.stereotype.Repository.class)
 					.orShould().dependOnClassesThat()
 					.areAssignableTo(Repository.class)
-					.because("controllers and API DTOs must delegate to application use cases rather than repositories or persistence infrastructure");
+					.because("controllers and API DTOs must delegate to application use cases rather than directly accessing persistence or external infrastructure");
 
 	static final ArchRule CONTROLLERS_AND_API_MUST_NOT_EXPOSE_JPA_ENTITIES =
 			noClasses()
@@ -152,6 +167,21 @@ class ArchitectureTest {
 					.allowEmptyShould(true)
 					.because("feature modules must not form cyclic dependencies");
 
+	static final ArchRule MODULES_MUST_NOT_ACCESS_MAIL_PROVIDER_LIBRARIES =
+			noClasses()
+					.that().resideInAPackage("com.apexbank.modules..")
+					.should().dependOnClassesThat()
+					.resideInAnyPackage(
+							"org.springframework.mail..",
+							"org.springframework.boot.mail..",
+							"jakarta.mail..",
+							"org.eclipse.angus.mail.."
+					)
+					.allowEmptyShould(true)
+					.because(
+							"feature modules must use the shared email contract "
+									+ "rather than SMTP provider libraries"
+					);
 	@Test
 	void productionImportContainsFoundationClassesAndExcludesTests() {
 		assertThat(PRODUCTION_CLASSES.contain(ApexBankBackendApplication.class)).isTrue();
@@ -161,6 +191,7 @@ class ArchitectureTest {
 		assertThat(PRODUCTION_CLASSES.contain(TraceIdFilter.class)).isTrue();
 		assertThat(PRODUCTION_CLASSES.contain(SecurityConfig.class)).isTrue();
 		assertThat(PRODUCTION_CLASSES.contain(RedisStringStore.class)).isTrue();
+		assertThat(PRODUCTION_CLASSES.contain(EmailSender.class)).isTrue();
 
 		assertThat(PRODUCTION_CLASSES)
 				.extracting(JavaClass::getName)
@@ -270,6 +301,52 @@ class ArchitectureTest {
 						StringRedisTemplate.class.getName());
 	}
 
+	@Test
+	void domainDependingOnEmailInfrastructureIsRejected() {
+		JavaClasses fixture = new ClassFileImporter()
+				.importClasses(EmailDependentDomainFixture.class);
+
+		assertThatThrownBy(() ->
+				DOMAIN_MUST_NOT_DEPEND_ON_OUTER_LAYERS_OR_SPRING_WEB
+						.check(fixture))
+				.isInstanceOf(AssertionError.class)
+				.hasMessageContaining(EmailSender.class.getName())
+				.hasMessageContaining(JavaMailSender.class.getName());
+	}
+
+	@Test
+	void controllerDependingOnEmailInfrastructureIsRejected() {
+		JavaClasses fixture = new ClassFileImporter()
+				.importClasses(ControllerDependingOnEmailFixture.class);
+
+		assertThatThrownBy(() ->
+				API_AND_WEB_ENTRY_POINTS_MUST_NOT_ACCESS_PERSISTENCE_OR_INFRASTRUCTURE
+						.check(fixture))
+				.isInstanceOf(AssertionError.class)
+				.hasMessageContaining(EmailSender.class.getName())
+				.hasMessageContaining(JavaMailSender.class.getName());
+	}
+
+	@Test
+	void modulesDoNotAccessMailProviderLibrariesDirectly() {
+		MODULES_MUST_NOT_ACCESS_MAIL_PROVIDER_LIBRARIES
+				.check(PRODUCTION_CLASSES);
+	}
+
+	@Test
+	void applicationDependingOnMailProviderLibrariesIsRejected() {
+		JavaClasses fixture = new ClassFileImporter()
+				.importClasses(SmtpDependentApplicationFixture.class);
+
+		assertThatThrownBy(() ->
+				MODULES_MUST_NOT_ACCESS_MAIL_PROVIDER_LIBRARIES
+						.check(fixture))
+				.isInstanceOf(AssertionError.class)
+				.hasMessageContaining(JavaMailSender.class.getName())
+				.hasMessageContaining(Session.class.getName())
+				.hasMessageNotContaining(EmailSender.class.getName());
+	}
+
 	private static ArchCondition<JavaClass> notDependOnOtherModulesInternalOrInfrastructurePackages() {
 		return new ArchCondition<>("not depend on another module's api, infrastructure, or non-public internal classes") {
 			@Override
@@ -362,5 +439,13 @@ class ArchitectureTest {
 		private RedisStringStore redisStringStore;
 
 		private StringRedisTemplate redisTemplate;
+	}
+
+	@RestController
+	static class ControllerDependingOnEmailFixture {
+
+		private EmailSender emailSender;
+
+		private JavaMailSender javaMailSender;
 	}
 }
