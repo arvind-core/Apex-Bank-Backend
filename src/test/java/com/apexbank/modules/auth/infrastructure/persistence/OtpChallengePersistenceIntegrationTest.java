@@ -1,0 +1,445 @@
+package com.apexbank.modules.auth.infrastructure.persistence;
+
+import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.auth.domain.OtpChallenge;
+import com.apexbank.modules.auth.domain.OtpChallengeStatus;
+import com.apexbank.modules.auth.domain.OtpPurpose;
+import com.apexbank.modules.auth.domain.UserAccount;
+import com.apexbank.modules.auth.domain.UserRole;
+import jakarta.persistence.EntityManager;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.annotation.Transactional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+@Import(TestcontainersConfiguration.class)
+@ActiveProfiles("test")
+@SpringBootTest
+@Transactional
+class OtpChallengePersistenceIntegrationTest {
+
+    private static final Instant NOW =
+            Instant.parse("2026-11-30T10:00:00Z");
+
+    private static final Instant EXPIRES_AT =
+            NOW.plusSeconds(600);
+
+    private static final String EMAIL =
+            "customer@example.com";
+
+    private static final String CODE_HASH =
+            "test-otp-hash";
+
+    @Autowired
+    private EntityManager entityManager;
+
+    @Autowired
+    private UserAccountRepository userAccountRepository;
+
+    @Autowired
+    private JdbcClient jdbcClient;
+
+    @Test
+    void persistsAndReloadsPendingChallenge() {
+        UserAccount user = createPersistedUser();
+
+        OtpChallenge challenge = OtpChallenge.create(
+                user,
+                OtpPurpose.LOGIN,
+                EMAIL,
+                null,
+                CODE_HASH,
+                null,
+                null,
+                EXPIRES_AT,
+                NOW
+        );
+
+        UUID reference = challenge.getChallengeReference();
+        UUID userId = user.getId();
+
+        OtpChallenge loaded = persistAndReload(challenge);
+
+        assertThat(loaded).isNotSameAs(challenge);
+        assertThat(loaded.getId()).isNotNull();
+        assertThat(loaded.getId()).isNotEqualTo(reference);
+
+        assertThat(loaded.getChallengeReference())
+                .isEqualTo(reference);
+
+        assertThat(loaded.getUserAccount().getId())
+                .isEqualTo(userId);
+
+        assertThat(loaded.getPurpose())
+                .isEqualTo(OtpPurpose.LOGIN);
+
+        assertThat(loaded.getStatus())
+                .isEqualTo(OtpChallengeStatus.PENDING);
+
+        assertThat(loaded.getTargetEmail()).isEqualTo(EMAIL);
+        assertThat(loaded.getCodeHash()).isEqualTo(CODE_HASH);
+        assertThat(loaded.getAttemptCount()).isZero();
+
+        assertThat(loaded.getCreatedAt()).isEqualTo(NOW);
+        assertThat(loaded.getUpdatedAt()).isEqualTo(NOW);
+        assertThat(loaded.getExpiresAt()).isEqualTo(EXPIRES_AT);
+
+        assertThat(loaded.getVerifiedAt()).isNull();
+        assertThat(loaded.getConsumedAt()).isNull();
+        assertThat(loaded.getContextPayload()).isNull();
+        assertThat(loaded.getRequestFingerprint()).isNull();
+        assertThat(loaded.getIdempotencyKey()).isNull();
+        assertThat(loaded.isSynthetic()).isFalse();
+
+        Boolean correctDatabaseValues = jdbcClient.sql("""
+                        SELECT purpose = 'LOGIN'
+                            AND status = 'PENDING'
+                            AND code_hash = :codeHash
+                            AND user_account_id = :userId
+                        FROM otp_challenge
+                        WHERE id = :id
+                        """)
+                .param("id", loaded.getId())
+                .param("codeHash", CODE_HASH)
+                .param("userId", userId)
+                .query(Boolean.class)
+                .single();
+
+        assertThat(correctDatabaseValues).isTrue();
+    }
+
+    @Test
+    void persistsLifecycleTransitionsAcrossReloads() {
+        OtpChallenge challenge = persistAndReload(
+                createLoginChallenge()
+        );
+
+        Instant attemptedAt = NOW.plusSeconds(10);
+        Instant verifiedAt = NOW.plusSeconds(20);
+        Instant consumptionDeadline = NOW.plusSeconds(120);
+        Instant consumedAt = NOW.plusSeconds(30);
+
+        challenge.recordFailedAttempt(attemptedAt);
+
+        challenge = flushAndReload(challenge.getId());
+
+        assertThat(challenge.getAttemptCount()).isEqualTo(1);
+        assertThat(challenge.getUpdatedAt()).isEqualTo(attemptedAt);
+
+        challenge.markVerified(
+                verifiedAt,
+                consumptionDeadline
+        );
+
+        challenge = flushAndReload(challenge.getId());
+
+        assertThat(challenge.getStatus())
+                .isEqualTo(OtpChallengeStatus.VERIFIED);
+
+        assertThat(challenge.getVerifiedAt())
+                .isEqualTo(verifiedAt);
+
+        assertThat(challenge.getExpiresAt())
+                .isEqualTo(consumptionDeadline);
+
+        assertThat(challenge.getConsumedAt()).isNull();
+
+        challenge.markConsumed(consumedAt);
+
+        OtpChallenge consumed = flushAndReload(
+                challenge.getId()
+        );
+
+        assertThat(consumed.getStatus())
+                .isEqualTo(OtpChallengeStatus.CONSUMED);
+
+        assertThat(consumed.getVerifiedAt())
+                .isEqualTo(verifiedAt);
+
+        assertThat(consumed.getConsumedAt())
+                .isEqualTo(consumedAt);
+
+        assertThat(consumed.getUpdatedAt())
+                .isEqualTo(consumedAt);
+
+        assertThat(consumed.getAttemptCount()).isEqualTo(1);
+
+        assertThatThrownBy(() ->
+                consumed.markConsumed(NOW.plusSeconds(40))
+        ).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void persistsRegistrationAndClearsContextOnConsumption() {
+        Map<String, Object> registrationContext = Map.of(
+                "loginId", "pending-customer",
+                "passwordHash", "test-password-hash"
+        );
+
+        OtpChallenge challenge = OtpChallenge.create(
+                null,
+                OtpPurpose.REGISTER_CUSTOMER,
+                EMAIL,
+                registrationContext,
+                CODE_HASH,
+                null,
+                null,
+                EXPIRES_AT,
+                NOW
+        );
+
+        challenge = persistAndReload(challenge);
+
+        assertThat(challenge.getUserAccount()).isNull();
+        assertThat(challenge.isSynthetic()).isFalse();
+
+        assertThat(challenge.getContextPayload())
+                .isEqualTo(registrationContext);
+
+        challenge.markVerified(
+                NOW.plusSeconds(10),
+                NOW.plusSeconds(120)
+        );
+
+        challenge = flushAndReload(challenge.getId());
+
+        assertThat(challenge.getContextPayload())
+                .isEqualTo(registrationContext);
+
+        challenge.markConsumed(NOW.plusSeconds(20));
+
+        OtpChallenge consumed = flushAndReload(
+                challenge.getId()
+        );
+
+        assertThat(consumed.getStatus())
+                .isEqualTo(OtpChallengeStatus.CONSUMED);
+
+        assertThat(consumed.getContextPayload()).isNull();
+        assertThat(consumed.getUserAccount()).isNull();
+
+        Boolean contextRemoved = jdbcClient.sql("""
+                        SELECT context_payload IS NULL
+                            AND user_account_id IS NULL
+                            AND status = 'CONSUMED'
+                        FROM otp_challenge
+                        WHERE id = :id
+                        """)
+                .param("id", consumed.getId())
+                .query(Boolean.class)
+                .single();
+
+        assertThat(contextRemoved).isTrue();
+    }
+
+    @Test
+    void persistsOwnerlessSyntheticChallenge() {
+        OtpChallenge challenge = OtpChallenge.create(
+                null,
+                OtpPurpose.FORGOT_PASSWORD,
+                null,
+                null,
+                "test-synthetic-hash",
+                null,
+                null,
+                EXPIRES_AT,
+                NOW
+        );
+
+        OtpChallenge loaded = persistAndReload(challenge);
+
+        assertThat(loaded.isSynthetic()).isTrue();
+        assertThat(loaded.getUserAccount()).isNull();
+        assertThat(loaded.getTargetEmail()).isNull();
+
+        loaded.recordFailedAttempt(NOW.plusSeconds(10));
+
+        OtpChallenge reloaded = flushAndReload(loaded.getId());
+
+        assertThat(reloaded.getAttemptCount()).isEqualTo(1);
+
+        assertThat(reloaded.getStatus())
+                .isEqualTo(OtpChallengeStatus.PENDING);
+
+        assertThatThrownBy(() -> reloaded.markVerified(
+                NOW.plusSeconds(20),
+                NOW.plusSeconds(120)
+        )).isInstanceOf(IllegalStateException.class);
+
+        assertThat(reloaded.getVerifiedAt()).isNull();
+        assertThat(reloaded.getConsumedAt()).isNull();
+    }
+
+    @Test
+    void preservesProtectedJsonContextAndBindingAfterReload() {
+        Map<String, Object> context = Map.of(
+                "amount", 25000,
+                "recipient", Map.of(
+                        "accountId", "test-account"
+                ),
+                "tags", List.of("transfer"),
+                "requiresConfirmation", true
+        );
+
+        OtpChallenge challenge = OtpChallenge.create(
+                createPersistedUser(),
+                OtpPurpose.UPI_TRANSFER,
+                EMAIL,
+                context,
+                CODE_HASH,
+                "test-request-fingerprint",
+                "test-idempotency-key",
+                EXPIRES_AT,
+                NOW
+        );
+
+        OtpChallenge loaded = persistAndReload(challenge);
+
+        assertThat(loaded.getContextPayload())
+                .isEqualTo(context);
+
+        assertThat(loaded.getRequestFingerprint())
+                .isEqualTo("test-request-fingerprint");
+
+        assertThat(loaded.getIdempotencyKey())
+                .isEqualTo("test-idempotency-key");
+
+        assertThatThrownBy(() ->
+                loaded.getContextPayload().clear()
+        ).isInstanceOf(UnsupportedOperationException.class);
+
+        assertThatThrownBy(() ->
+                ((Map<?, ?>) loaded.getContextPayload()
+                        .get("recipient")).clear()
+        ).isInstanceOf(UnsupportedOperationException.class);
+
+        assertThatThrownBy(() ->
+                ((List<?>) loaded.getContextPayload()
+                        .get("tags")).clear()
+        ).isInstanceOf(UnsupportedOperationException.class);
+
+        OtpChallenge reloaded = flushAndReload(loaded.getId());
+
+        assertThat(reloaded.getContextPayload())
+                .isEqualTo(context);
+
+        assertThat(reloaded.toString())
+                .doesNotContain(
+                        EMAIL,
+                        CODE_HASH,
+                        "test-account",
+                        "test-request-fingerprint",
+                        "test-idempotency-key"
+                );
+
+        Boolean jsonPreserved = jdbcClient.sql("""
+                        SELECT context_payload @>
+                            '{
+                                "amount": 25000,
+                                "recipient": {
+                                    "accountId": "test-account"
+                                },
+                                "tags": ["transfer"],
+                                "requiresConfirmation": true
+                            }'::JSONB
+                        FROM otp_challenge
+                        WHERE id = :id
+                        """)
+                .param("id", reloaded.getId())
+                .query(Boolean.class)
+                .single();
+
+        assertThat(jsonPreserved).isTrue();
+    }
+
+    @Test
+    void usesPersistentIdentityForEquality() {
+        OtpChallenge original = createLoginChallenge();
+        OtpChallenge other = createLoginChallenge();
+
+        assertThat(original).isNotEqualTo(other);
+
+        int hashBeforePersistence = original.hashCode();
+
+        OtpChallenge loaded = persistAndReload(original);
+
+        assertThat(original).isEqualTo(loaded);
+        assertThat(loaded).isEqualTo(original);
+
+        assertThat(original.hashCode())
+                .isEqualTo(hashBeforePersistence);
+
+        assertThat(loaded.hashCode())
+                .isEqualTo(original.hashCode());
+    }
+
+    // Test helpers
+
+    private UserAccount createPersistedUser() {
+        return userAccountRepository.saveAndFlush(
+                UserAccount.create(
+                        "otp-test-" + UUID.randomUUID(),
+                        "test-password-hash",
+                        UserRole.CUSTOMER,
+                        NOW
+                )
+        );
+    }
+
+    private OtpChallenge createLoginChallenge() {
+        return OtpChallenge.create(
+                createPersistedUser(),
+                OtpPurpose.LOGIN,
+                EMAIL,
+                null,
+                CODE_HASH,
+                null,
+                null,
+                EXPIRES_AT,
+                NOW
+        );
+    }
+
+    private OtpChallenge persistAndReload(
+            OtpChallenge challenge
+    ) {
+        assertThatCode(() ->
+                entityManager.getMetamodel()
+                        .entity(OtpChallenge.class)
+        )
+                .as("OtpChallenge must be a managed JPA entity")
+                .doesNotThrowAnyException();
+
+        entityManager.persist(challenge);
+        entityManager.flush();
+
+        assertThat(challenge.getId()).isNotNull();
+
+        return flushAndReload(challenge.getId());
+    }
+
+    private OtpChallenge flushAndReload(UUID id) {
+        entityManager.flush();
+        entityManager.clear();
+
+        OtpChallenge reloaded = entityManager.find(
+                OtpChallenge.class,
+                id
+        );
+
+        assertThat(reloaded).isNotNull();
+
+        return reloaded;
+    }
+}
