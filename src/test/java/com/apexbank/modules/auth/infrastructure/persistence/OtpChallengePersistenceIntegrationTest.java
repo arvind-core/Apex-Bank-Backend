@@ -6,8 +6,11 @@ import com.apexbank.modules.auth.domain.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.OtpPurpose;
 import com.apexbank.modules.auth.domain.UserAccount;
 import com.apexbank.modules.auth.domain.UserRole;
+import com.apexbank.modules.auth.infrastructure.security.HmacOtpCodeHasher;
 import jakarta.persistence.EntityManager;
+import java.security.SecureRandom;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -41,6 +44,10 @@ class OtpChallengePersistenceIntegrationTest {
     private static final String CODE_HASH =
             "test-otp-hash";
 
+    private static final String TEST_HMAC_KEY =
+            "000102030405060708090a0b0c0d0e0f"
+                    + "101112131415161718191a1b1c1d1e1f";
+
     @Autowired
     private EntityManager entityManager;
 
@@ -55,6 +62,7 @@ class OtpChallengePersistenceIntegrationTest {
         UserAccount user = createPersistedUser();
 
         OtpChallenge challenge = OtpChallenge.create(
+                UUID.randomUUID(),
                 user,
                 OtpPurpose.LOGIN,
                 EMAIL,
@@ -188,6 +196,7 @@ class OtpChallengePersistenceIntegrationTest {
         );
 
         OtpChallenge challenge = OtpChallenge.create(
+                UUID.randomUUID(),
                 null,
                 OtpPurpose.REGISTER_CUSTOMER,
                 EMAIL,
@@ -246,6 +255,7 @@ class OtpChallengePersistenceIntegrationTest {
     @Test
     void persistsOwnerlessSyntheticChallenge() {
         OtpChallenge challenge = OtpChallenge.create(
+                UUID.randomUUID(),
                 null,
                 OtpPurpose.FORGOT_PASSWORD,
                 null,
@@ -293,6 +303,7 @@ class OtpChallengePersistenceIntegrationTest {
         );
 
         OtpChallenge challenge = OtpChallenge.create(
+                UUID.randomUUID(),
                 createPersistedUser(),
                 OtpPurpose.UPI_TRANSFER,
                 EMAIL,
@@ -384,6 +395,141 @@ class OtpChallengePersistenceIntegrationTest {
                 .isEqualTo(original.hashCode());
     }
 
+    @Test
+    void persistsBoundVerifierAndMatchesCodeAfterReload() {
+        UUID reference = UUID.fromString(
+                "123e4567-e89b-12d3-a456-426614174000"
+        );
+
+        String code = "004729";
+
+        HmacOtpCodeHasher hasher = createTestHasher();
+
+        String verifier = hasher.hash(
+                reference,
+                OtpPurpose.LOGIN,
+                code
+        );
+
+        OtpChallenge challenge = OtpChallenge.create(
+                reference,
+                createPersistedUser(),
+                OtpPurpose.LOGIN,
+                EMAIL,
+                null,
+                verifier,
+                null,
+                null,
+                EXPIRES_AT,
+                NOW
+        );
+
+        OtpChallenge loaded = persistAndReload(challenge);
+
+        assertThat(loaded.getChallengeReference())
+                .isEqualTo(reference);
+
+        assertThat(loaded.getCodeHash())
+                .isEqualTo(verifier)
+                .isNotEqualTo(code)
+                .matches("[0-9a-f]{64}");
+
+        assertThat(hasher.matches(
+                loaded.getChallengeReference(),
+                loaded.getPurpose(),
+                code,
+                loaded.getCodeHash()
+        )).isTrue();
+
+        assertThat(hasher.matches(
+                loaded.getChallengeReference(),
+                loaded.getPurpose(),
+                "004728",
+                loaded.getCodeHash()
+        )).isFalse();
+
+        assertThat(hasher.matches(
+                loaded.getId(),
+                loaded.getPurpose(),
+                code,
+                loaded.getCodeHash()
+        )).isFalse();
+
+        String storedVerifier = jdbcClient.sql("""
+                    SELECT code_hash
+                    FROM otp_challenge
+                    WHERE id = :id
+                    """)
+                .param("id", loaded.getId())
+                .query(String.class)
+                .single();
+
+        assertThat(storedVerifier)
+                .isEqualTo(verifier)
+                .isNotEqualTo(code);
+
+        assertThat(loaded.toString())
+                .doesNotContain(code, verifier);
+
+        assertThat(loaded.getStatus())
+                .isEqualTo(OtpChallengeStatus.PENDING);
+
+        assertThat(loaded.getVerifiedAt()).isNull();
+        assertThat(loaded.getAttemptCount()).isZero();
+    }
+
+    @Test
+    void rejectsSyntheticVerificationEvenWhenCodeMatches() {
+        UUID reference = UUID.fromString(
+                "123e4567-e89b-12d3-a456-426614174001"
+        );
+
+        String code = "004729";
+
+        HmacOtpCodeHasher hasher = createTestHasher();
+
+        String matchingVerifier = hasher.hash(
+                reference,
+                OtpPurpose.FORGOT_PASSWORD,
+                code
+        );
+
+        OtpChallenge challenge = OtpChallenge.create(
+                reference,
+                null,
+                OtpPurpose.FORGOT_PASSWORD,
+                null,
+                null,
+                matchingVerifier,
+                null,
+                null,
+                EXPIRES_AT,
+                NOW
+        );
+
+        OtpChallenge loaded = persistAndReload(challenge);
+
+        assertThat(loaded.isSynthetic()).isTrue();
+
+        assertThat(hasher.matches(
+                loaded.getChallengeReference(),
+                loaded.getPurpose(),
+                code,
+                loaded.getCodeHash()
+        )).isTrue();
+
+        assertThatThrownBy(() -> loaded.markVerified(
+                NOW.plusSeconds(10),
+                NOW.plusSeconds(120)
+        )).isInstanceOf(IllegalStateException.class);
+
+        assertThat(loaded.getStatus())
+                .isEqualTo(OtpChallengeStatus.PENDING);
+
+        assertThat(loaded.getVerifiedAt()).isNull();
+        assertThat(loaded.getConsumedAt()).isNull();
+    }
+
     // Test helpers
 
     private UserAccount createPersistedUser() {
@@ -399,6 +545,7 @@ class OtpChallengePersistenceIntegrationTest {
 
     private OtpChallenge createLoginChallenge() {
         return OtpChallenge.create(
+                UUID.randomUUID(),
                 createPersistedUser(),
                 OtpPurpose.LOGIN,
                 EMAIL,
@@ -441,5 +588,12 @@ class OtpChallengePersistenceIntegrationTest {
         assertThat(reloaded).isNotNull();
 
         return reloaded;
+    }
+
+    private HmacOtpCodeHasher createTestHasher() {
+        return new HmacOtpCodeHasher(
+                HexFormat.of().parseHex(TEST_HMAC_KEY),
+                new SecureRandom()
+        );
     }
 }

@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -36,6 +37,7 @@ class OtpChallengeDomainTest {
         UserAccount userAccount = createUserAccount();
 
         OtpChallenge challenge = OtpChallenge.create(
+                UUID.randomUUID(),
                 userAccount,
                 OtpPurpose.LOGIN,
                 "  CUSTOMER@EXAMPLE.COM  ",
@@ -66,13 +68,47 @@ class OtpChallengeDomainTest {
     }
 
     @Test
-    void generatesIndependentChallengeReferences() {
-        OtpChallenge first = createLoginChallenge();
-        OtpChallenge second = createLoginChallenge();
+    void preservesIndependentChallengeReferences() {
+        UUID firstReference = UUID.fromString(
+                "123e4567-e89b-12d3-a456-426614174000"
+        );
+
+        UUID secondReference = UUID.fromString(
+                "123e4567-e89b-12d3-a456-426614174001"
+        );
+
+        OtpChallenge first = OtpChallenge.create(
+                firstReference,
+                createUserAccount(),
+                OtpPurpose.LOGIN,
+                EMAIL,
+                null,
+                CODE_HASH,
+                null,
+                null,
+                EXPIRES_AT,
+                NOW
+        );
+
+        OtpChallenge second = OtpChallenge.create(
+                secondReference,
+                createUserAccount(),
+                OtpPurpose.LOGIN,
+                EMAIL,
+                null,
+                CODE_HASH,
+                null,
+                null,
+                EXPIRES_AT,
+                NOW
+        );
 
         assertThat(first.getChallengeReference())
-                .isNotNull()
+                .isEqualTo(firstReference)
                 .isNotEqualTo(second.getChallengeReference());
+
+        assertThat(second.getChallengeReference())
+                .isEqualTo(secondReference);
     }
 
     @ParameterizedTest
@@ -98,6 +134,7 @@ class OtpChallengeDomainTest {
         UserAccount user = createUserAccount();
 
         OtpChallenge challenge = OtpChallenge.create(
+                UUID.randomUUID(),
                 user,
                 purpose,
                 EMAIL,
@@ -128,6 +165,7 @@ class OtpChallengeDomainTest {
     @Test
     void rejectsAuthenticatedChallengeWithoutUserAccount() {
         assertThatThrownBy(() -> OtpChallenge.create(
+                UUID.randomUUID(),
                 null,
                 OtpPurpose.LOGIN,
                 EMAIL,
@@ -143,6 +181,7 @@ class OtpChallengeDomainTest {
     @Test
     void rejectsRegistrationWithExistingUserAccount() {
         assertThatThrownBy(() -> OtpChallenge.create(
+                UUID.randomUUID(),
                 createUserAccount(),
                 OtpPurpose.REGISTER_CUSTOMER,
                 EMAIL,
@@ -158,6 +197,7 @@ class OtpChallengeDomainTest {
     @Test
     void rejectsMissingPurpose() {
         assertThatThrownBy(() -> OtpChallenge.create(
+                UUID.randomUUID(),
                 createUserAccount(),
                 null,
                 EMAIL,
@@ -175,6 +215,7 @@ class OtpChallengeDomainTest {
     @ValueSource(strings = {" \t\n "})
     void rejectsMissingOrBlankCodeHash(String codeHash) {
         assertThatThrownBy(() -> OtpChallenge.create(
+                UUID.randomUUID(),
                 createUserAccount(),
                 OtpPurpose.LOGIN,
                 EMAIL,
@@ -192,6 +233,7 @@ class OtpChallengeDomainTest {
     @ValueSource(strings = {"   "})
     void rejectsMissingOrBlankEmailForRealChallenge(String email) {
         assertThatThrownBy(() -> OtpChallenge.create(
+                UUID.randomUUID(),
                 createUserAccount(),
                 OtpPurpose.LOGIN,
                 email,
@@ -207,6 +249,7 @@ class OtpChallengeDomainTest {
     @Test
     void rejectsRegistrationWithoutContext() {
         assertThatThrownBy(() -> OtpChallenge.create(
+                UUID.randomUUID(),
                 null,
                 OtpPurpose.REGISTER_CUSTOMER,
                 EMAIL,
@@ -222,6 +265,7 @@ class OtpChallengeDomainTest {
     @Test
     void rejectsNonFutureInitialExpiry() {
         assertThatThrownBy(() -> OtpChallenge.create(
+                UUID.randomUUID(),
                 createUserAccount(),
                 OtpPurpose.LOGIN,
                 EMAIL,
@@ -237,6 +281,7 @@ class OtpChallengeDomainTest {
     @Test
     void rejectsBlankRequestFingerprint() {
         assertThatThrownBy(() -> OtpChallenge.create(
+                UUID.randomUUID(),
                 createUserAccount(),
                 OtpPurpose.UPI_TRANSFER,
                 EMAIL,
@@ -252,6 +297,7 @@ class OtpChallengeDomainTest {
     @Test
     void rejectsBlankIdempotencyKey() {
         assertThatThrownBy(() -> OtpChallenge.create(
+                UUID.randomUUID(),
                 createUserAccount(),
                 OtpPurpose.UPI_TRANSFER,
                 EMAIL,
@@ -486,6 +532,7 @@ class OtpChallengeDomainTest {
         context.put("tags", tags);
 
         OtpChallenge challenge = OtpChallenge.create(
+                UUID.randomUUID(),
                 createUserAccount(),
                 OtpPurpose.UPI_TRANSFER,
                 EMAIL,
@@ -535,6 +582,7 @@ class OtpChallengeDomainTest {
     @Test
     void stringRepresentationDoesNotExposeSensitiveValues() {
         OtpChallenge challenge = OtpChallenge.create(
+                UUID.randomUUID(),
                 createUserAccount(),
                 OtpPurpose.UPI_TRANSFER,
                 EMAIL,
@@ -556,6 +604,53 @@ class OtpChallengeDomainTest {
                 );
     }
 
+    @Test
+    void preservesProvidedChallengeReference() {
+        UUID reference = UUID.fromString(
+                "123e4567-e89b-12d3-a456-426614174000"
+        );
+
+        OtpChallenge challenge = OtpChallenge.create(
+                reference,
+                createUserAccount(),
+                OtpPurpose.LOGIN,
+                EMAIL,
+                null,
+                CODE_HASH,
+                null,
+                null,
+                EXPIRES_AT,
+                NOW
+        );
+
+        assertThat(challenge.getChallengeReference())
+                .isEqualTo(reference);
+
+        assertThat(challenge.getId()).isNull();
+
+        assertThat(challenge.getCodeHash())
+                .isEqualTo(CODE_HASH);
+
+        assertThat(challenge.getStatus())
+                .isEqualTo(OtpChallengeStatus.PENDING);
+    }
+
+    @Test
+    void rejectsMissingChallengeReference() {
+        assertThatThrownBy(() -> OtpChallenge.create(
+                null,
+                createUserAccount(),
+                OtpPurpose.LOGIN,
+                EMAIL,
+                null,
+                CODE_HASH,
+                null,
+                null,
+                EXPIRES_AT,
+                NOW
+        )).isInstanceOf(IllegalArgumentException.class);
+    }
+
     // Test helpers
 
     private UserAccount createUserAccount() {
@@ -569,6 +664,7 @@ class OtpChallengeDomainTest {
 
     private OtpChallenge createLoginChallenge() {
         return OtpChallenge.create(
+                UUID.randomUUID(),
                 createUserAccount(),
                 OtpPurpose.LOGIN,
                 EMAIL,
@@ -583,6 +679,7 @@ class OtpChallengeDomainTest {
 
     private OtpChallenge createSyntheticChallenge(OtpPurpose purpose) {
         return OtpChallenge.create(
+                UUID.randomUUID(),
                 null,
                 purpose,
                 purpose == OtpPurpose.FORGOT_PASSWORD
@@ -599,6 +696,7 @@ class OtpChallengeDomainTest {
 
     private OtpChallenge createRegistrationChallenge() {
         return OtpChallenge.create(
+                UUID.randomUUID(),
                 null,
                 OtpPurpose.REGISTER_CUSTOMER,
                 EMAIL,

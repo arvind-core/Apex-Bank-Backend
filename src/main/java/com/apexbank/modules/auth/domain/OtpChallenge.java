@@ -108,6 +108,7 @@ public class OtpChallenge {
     private Instant updatedAt;
 
     public static OtpChallenge create(
+            UUID challengeReference,
             UserAccount userAccount,
             OtpPurpose purpose,
             String targetEmail,
@@ -118,6 +119,12 @@ public class OtpChallenge {
             Instant expiresAt,
             Instant now
     ) {
+        if (challengeReference == null) {
+            throw new IllegalArgumentException(
+                    "OTP challenge reference is required"
+            );
+        }
+
         if (purpose == null) {
             throw new IllegalArgumentException(
                     "OTP purpose is required"
@@ -164,7 +171,7 @@ public class OtpChallenge {
 
         OtpChallenge challenge = new OtpChallenge();
 
-        challenge.challengeReference = UUID.randomUUID();
+        challenge.challengeReference = challengeReference;
         challenge.userAccount = userAccount;
         challenge.purpose = purpose;
         challenge.targetEmail = normalizedEmail;

@@ -61,6 +61,11 @@ logging:
     org.eclipse.angus.mail: "OFF"
     jakarta.mail: "OFF"
 
+
 apexbank:
   business-time-zone: Asia/Kolkata
   default-currency: INR
+  auth:
+    otp:
+      enabled: ${OTP_CRYPTO_ENABLED:false}
+      hmac-key: ${OTP_HMAC_KEY:}

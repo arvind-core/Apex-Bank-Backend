@@ -112,6 +112,7 @@ class OtpChallengeRepositoryIntegrationTest {
                 );
 
         return OtpChallenge.create(
+                UUID.randomUUID(),
                 userAccount,
                 OtpPurpose.LOGIN,
                 "customer@example.com",
