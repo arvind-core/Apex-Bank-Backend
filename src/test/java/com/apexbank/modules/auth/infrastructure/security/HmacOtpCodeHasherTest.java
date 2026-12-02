@@ -230,6 +230,61 @@ class HmacOtpCodeHasherTest {
         )).isFalse();
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "13, d81e5d8a9cb4191a0b1f2c359611d7d353cb05b694ab60ad7a016503c4976a68",
+            "64, f54300df950e9ff999cfce24c15ef4e4df90f9de733e71d991e7eb6df69f3235",
+            "1024, e4974c60800b26302298c234955776224c5d51899651731d4c523eee03579ebd"
+    })
+    void rejectsExcessivelyLongCodeWhenMatching(
+            int length,
+            String matchingVerifier
+    ) {
+        String code = "7".repeat(length);
+
+        assertThat(hasher.matches(
+                REFERENCE,
+                OtpPurpose.LOGIN,
+                code,
+                matchingVerifier
+        )).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {13, 64, 1024})
+    void rejectsExcessivelyLongCodeWhenHashing(int length) {
+        String code = "7".repeat(length);
+
+        assertThatThrownBy(() -> hasher.hash(
+                REFERENCE,
+                OtpPurpose.LOGIN,
+                code
+        ))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageNotContaining(code);
+    }
+
+    @Test
+    void supportsMaximumPermittedCodeLength() {
+        String code = "012345678901";
+
+        String verifier = hasher.hash(
+                REFERENCE,
+                OtpPurpose.LOGIN,
+                code
+        );
+
+        assertThat(verifier)
+                .matches("[0-9a-f]{64}");
+
+        assertThat(hasher.matches(
+                REFERENCE,
+                OtpPurpose.LOGIN,
+                code,
+                verifier
+        )).isTrue();
+    }
+
     // Stored verifier validation
 
     @ParameterizedTest

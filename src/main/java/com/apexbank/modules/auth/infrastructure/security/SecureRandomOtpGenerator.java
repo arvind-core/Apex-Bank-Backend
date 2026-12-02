@@ -1,6 +1,7 @@
 package com.apexbank.modules.auth.infrastructure.security;
 
 import java.security.SecureRandom;
+import com.apexbank.modules.auth.domain.OtpCodeLength;
 
 public final class SecureRandomOtpGenerator {
 
@@ -17,9 +18,9 @@ public final class SecureRandomOtpGenerator {
     }
 
     public String generate(int length) {
-        if (length <= 0) {
+        if (!OtpCodeLength.isSupported(length)) {
             throw new IllegalArgumentException(
-                    "OTP length must be positive"
+                    "Unsupported OTP code length"
             );
         }
 

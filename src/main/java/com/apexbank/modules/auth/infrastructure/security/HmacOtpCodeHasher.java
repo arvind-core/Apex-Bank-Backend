@@ -11,6 +11,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import com.apexbank.modules.auth.domain.OtpCodeLength;
 
 public final class HmacOtpCodeHasher {
 
@@ -158,6 +159,7 @@ public final class HmacOtpCodeHasher {
         return challengeReference != null
                 && purpose != null
                 && code != null
+                && OtpCodeLength.isSupported(code.length())
                 && NUMERIC_CODE.matcher(code).matches();
     }
 

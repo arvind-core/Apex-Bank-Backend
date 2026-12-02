@@ -9,6 +9,8 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 
 public interface UserAccountRepository extends JpaRepository<UserAccount, UUID> {
 
@@ -27,4 +29,15 @@ public interface UserAccountRepository extends JpaRepository<UserAccount, UUID> 
             nativeQuery = true
     )
     int acquireFirstAdminBootstrapLock(@Param("lockKey") long lockKey);
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+        SELECT u
+        FROM UserAccount u
+        WHERE u.id = :ownerId
+        """)
+    Optional<UserAccount> findByIdForUpdate(
+            @Param("ownerId") UUID ownerId
+    );
 }

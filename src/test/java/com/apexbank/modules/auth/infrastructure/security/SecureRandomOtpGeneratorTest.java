@@ -75,6 +75,20 @@ class SecureRandomOtpGeneratorTest {
         verifyNoInteractions(secureRandom);
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {13, 64, 1024})
+    void rejectsExcessiveLengthBeforeUsingSecureRandom(int length) {
+        SecureRandom secureRandom = mock(SecureRandom.class);
+
+        SecureRandomOtpGenerator generator =
+                new SecureRandomOtpGenerator(secureRandom);
+
+        assertThatThrownBy(() -> generator.generate(length))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        verifyNoInteractions(secureRandom);
+    }
+
     @Test
     void rejectsMissingSecureRandom() {
         assertThatThrownBy(() ->
