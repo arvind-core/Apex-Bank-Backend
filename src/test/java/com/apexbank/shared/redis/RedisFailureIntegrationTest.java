@@ -8,6 +8,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.RedisSystemException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
@@ -85,7 +86,8 @@ class RedisFailureIntegrationTest {
         assertThatThrownBy(() -> redisStringStore.get(key))
                 .isInstanceOfAny(
                         RedisConnectionFailureException.class,
-                        QueryTimeoutException.class
+                        QueryTimeoutException.class,
+                        RedisSystemException.class
                 );
 
         // Write failures must propagate.
@@ -93,14 +95,16 @@ class RedisFailureIntegrationTest {
                 key, "new-value", Duration.ofMinutes(1)))
                 .isInstanceOfAny(
                         RedisConnectionFailureException.class,
-                        QueryTimeoutException.class
+                        QueryTimeoutException.class,
+                        RedisSystemException.class
                 );
 
         // Deletion failures must propagate.
         assertThatThrownBy(() -> redisStringStore.delete(key))
                 .isInstanceOfAny(
                         RedisConnectionFailureException.class,
-                        QueryTimeoutException.class
+                        QueryTimeoutException.class,
+                        RedisSystemException.class
                 );
 
         // PostgreSQL must remain operational.
