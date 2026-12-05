@@ -148,7 +148,9 @@ When a new OTP is requested for the same authenticated user and purpose:
 
 Normal verification uses Redis when Redis is available, but PostgreSQL remains authoritative for challenge status, expiry, attempt count, purpose, consumption and the verified-consumption window. A successful Redis code match is not enough to report verification success if the durable PostgreSQL status update fails.
 
-If Redis is unavailable, verification falls back to PostgreSQL and uses the current valid challenge for the user and purpose. Expiry and the configured maximum-attempt policy are still enforced.
+If the Redis active-OTP cache is missing or unavailable, verification falls back to PostgreSQL, provided that mandatory OTP rate-limiting enforcement remains operational. Expiry and the configured maximum-attempt policy are still enforced.
+
+OTP generation, verification, resend and applicable public recovery requests fail closed when Redis-backed rate-limiting enforcement is unavailable. The backend returns HTTP 503 without performing the requested OTP operation. Rate-limit protection must never be bypassed because of a Redis failure.
 
 OTP generation and verification are rate-limited. The system also limits repeated resend attempts so that a customer cannot generate large numbers of OTPs in a short period.
 
@@ -1847,6 +1849,8 @@ Redis may be used for rate-limiting counters where appropriate, but Redis is not
 Redis failure should be treated as a cache miss or temporary loss of the optional accelerator behaviour, not as a reason to crash the whole application. Financial correctness must continue to depend on PostgreSQL.
 
 If Cloudflare R2 is unavailable while loading an optional object such as a profile picture, the affected UI element may show an error or fallback avatar, but unrelated APIs and other parts of the application must continue working.
+
+Redis-backed OTP rate limiting is a mandatory security control, not an optional cache. Its unavailability prevents the affected OTP operations from proceeding but must not disrupt unrelated application functionality.
 
 ## 33.6 Database indexing
 

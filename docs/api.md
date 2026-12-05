@@ -546,6 +546,10 @@ They must enforce:
 - Rate limiting
 - Strong authentication rules where required
 
+OTP rate-limit violations return HTTP 429 with the stable error code `RATE_LIMIT_EXCEEDED`.
+
+If mandatory Redis-backed rate-limiting enforcement is unavailable, the affected request returns HTTP 503 without performing the OTP operation. PostgreSQL fallback for OTP verification does not bypass rate-limiting enforcement.
+
 The durable OTP challenge is stored in PostgreSQL, with Redis used as the active fast path.
 
 The API must not expose the generated OTP value in normal production responses.

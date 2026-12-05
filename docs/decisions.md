@@ -555,6 +555,20 @@ Use **AWS Lambda Web Adapter** to run the standard Spring Boot HTTP application.
 
 EventBridge Scheduler invokes dedicated scheduled-job Lambda handler(s) directly, rather than calling internal/public HTTP endpoints. Handlers reuse application use cases and remain idempotent. Final wiring and deployment packaging are deferred to Phase 16.
 
+## 16A. Authentication abuse protection (Decision 10.36)
+
+### 10.36 — OTP rate limiting
+
+Use Redis-backed fixed-window counters for distributed OTP abuse protection. Enforce counter updates and expiration atomically using Redis Lua scripts and Redis TTL.
+
+Apply independent rate limits for OTP generation, verification, resend and applicable public recovery requests, using challenge, stable identity and trusted client IP scopes where appropriate.
+
+Rate-limit violations return HTTP 429 with `RATE_LIMIT_EXCEEDED`. If authoritative rate-limiting enforcement is unavailable, affected OTP operations fail closed with HTTP 503.
+
+PostgreSQL remains authoritative for OTP challenge state, expiry, verification attempts and consumption. PostgreSQL verification fallback is permitted only when mandatory rate-limiting enforcement succeeds.
+
+Do not introduce independent in-memory or PostgreSQL fallback rate-limit counters.
+
 ---
 
 # Part IV — Phase 11: Implementation and development workflow decisions

@@ -267,7 +267,8 @@ If Redis is unavailable:
 - JWT refresh-token verification catches the Redis error, logs a warning, and gracefully falls back to verifying the self-contained JWT signature so active users are not logged out.
 - Cache-dependent reads and statement lookups should fall back to PostgreSQL where practical.
 - Rate-limiting behaviour should fail according to the operation's safety requirements.
-- OTP verification should continue according to the durable OTP design where possible.
+- OTP verification falls back to PostgreSQL when the active-OTP cache is unavailable or missing, provided mandatory Redis-backed rate-limiting enforcement succeeds.
+- OTP generation, verification, resend and applicable public recovery requests fail closed when rate-limiting enforcement is unavailable, returning HTTP 503 without bypassing abuse protection.
 - Telegram link challenges and matched Telegram chat IDs are recovered from PostgreSQL when their Redis cache entries are missing.
 - A missing/stale Telegram update-offset cache is recovered from the durable PostgreSQL checkpoint; Redis loss must not cause the poller to jump to the newest Telegram update or discard pending messages.
 
