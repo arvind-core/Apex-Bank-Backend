@@ -582,9 +582,21 @@ Use `com.apexbank`.
 
 Maintain separate `local`, `test`, and `prod` configuration, with database URLs and secrets supplied externally. Use local development infrastructure where practical and test compatibility against the selected managed services.
 
-### 11.6 — Strict test-driven development (TDD)
+### 11.6 — Implementation-first development and mandatory verification
 
-Follow strict TDD for each new behavior: write a meaningful test first, run it and confirm that it fails for the expected reason, implement the minimum production code needed to pass it, rerun the relevant tests, refactor, and rerun the tests. Do not write the production implementation for a behavior before its test. Apply this loop at an appropriate unit or integration-test level; test infrastructure/bootstrap work may be verified with focused build and configuration tests where a failing behavior test is not applicable. Phase 13 will define and execute the broader integration, end-to-end, concurrency, regression, and release-verification strategy.
+Follow an implementation-first development workflow instead of mandatory strict test-driven development (TDD).
+
+Before writing production code, analyze the approved requirements, existing implementation, architectural constraints, database integrity requirements, and security implications.
+
+Implement production code in logical, independently verifiable batches, followed by comprehensive unit, integration, regression, security, and concurrency tests wherever applicable.
+
+Test-first development may be used selectively when it provides clear technical value, particularly for complex business rules, security-sensitive behavior, concurrency guarantees, and defect reproduction.
+
+Testing remains mandatory. Existing tests must not be weakened, removed, or bypassed merely to make an implementation pass. Unexpected test failures must be investigated and resolved before further implementation proceeds.
+
+No development increment is complete until all applicable tests pass locally and the corresponding CI workflow succeeds.
+
+Phase 13 will define and execute the broader integration, end-to-end, concurrency, regression, and release-verification strategy.
 
 ### 11.7 — Migration workflow
 
