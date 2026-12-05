@@ -171,35 +171,37 @@ class OtpChallengeIdentityConstraintsIntegrationTest {
                         : null;
 
         return jdbcClient.sql("""
-                        INSERT INTO otp_challenge (
-                            id,
-                            challenge_reference,
-                            user_account_id,
-                            purpose,
-                            target_email,
-                            context_payload,
-                            code_hash,
-                            status,
-                            expires_at,
-                            attempt_count,
-                            created_at,
-                            updated_at
-                        )
-                        VALUES (
-                            :id,
-                            :challengeReference,
-                            :userAccountId,
-                            :purpose,
-                            :targetEmail,
-                            CAST(:contextPayload AS JSONB),
-                            'test-otp-hash',
-                            'PENDING',
-                            TIMESTAMPTZ '2026-11-30 10:10:00+00',
-                            0,
-                            TIMESTAMPTZ '2026-11-30 10:00:00+00',
-                            TIMESTAMPTZ '2026-11-30 10:00:00+00'
-                        )
-                        """)
+                INSERT INTO otp_challenge (
+                    id,
+                    challenge_reference,
+                    user_account_id,
+                    purpose,
+                    target_email,
+                    context_payload,
+                    code_hash,
+                    status,
+                    expires_at,
+                    attempt_count,
+                    created_at,
+                    updated_at,
+                    last_code_issued_at
+                )
+                VALUES (
+                    :id,
+                    :challengeReference,
+                    :userAccountId,
+                    :purpose,
+                    :targetEmail,
+                    CAST(:contextPayload AS JSONB),
+                    'test-otp-hash',
+                    'PENDING',
+                    TIMESTAMPTZ '2026-11-30 10:10:00+00',
+                    0,
+                    TIMESTAMPTZ '2026-11-30 10:00:00+00',
+                    TIMESTAMPTZ '2026-11-30 10:00:00+00',
+                    TIMESTAMPTZ '2026-11-30 10:00:00+00'
+                )
+                """)
                 .param("id", UUID.randomUUID())
                 .param("challengeReference", challengeReference)
                 .param("userAccountId", userAccountId, Types.OTHER)

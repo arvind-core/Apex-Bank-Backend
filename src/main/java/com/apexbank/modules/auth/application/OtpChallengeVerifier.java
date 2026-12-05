@@ -9,6 +9,7 @@ import com.apexbank.modules.auth.infrastructure.security.HmacOtpCodeHasher;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
@@ -37,18 +38,21 @@ class OtpChallengeVerifier {
     private final Clock clock;
     private final TransactionTemplate transaction;
     private final AuditRecorder auditRecorder;
+    private final OtpActiveCache activeCache;
 
     OtpChallengeVerifier(
             OtpChallengeRepository repository,
             HmacOtpCodeHasher hasher,
             Clock clock,
             PlatformTransactionManager transactionManager,
-            AuditRecorder auditRecorder
+            AuditRecorder auditRecorder,
+            OtpActiveCache activeCache
     ) {
         this.repository = repository;
         this.hasher = hasher;
         this.clock = clock;
         this.auditRecorder = auditRecorder;
+        this.activeCache = activeCache;
 
         this.transaction =
                 new TransactionTemplate(transactionManager);
@@ -148,23 +152,33 @@ class OtpChallengeVerifier {
             return OtpVerificationOutcome.INVALID_CHALLENGE;
         }
 
-        return transaction.execute(status -> {
+        // Redis access and cached cryptographic evaluation
+        // occur before acquiring the PostgreSQL row lock.
+        Optional<OtpActiveCache.CachedMatch> cachedMatch =
+                activeCache.evaluate(reference, expectedPurpose, code);
+
+        VerificationResult result = transaction.execute(status -> {
             OtpChallenge challenge = repository
                     .findByChallengeReferenceForUpdate(reference)
                     .orElse(null);
 
             if (challenge == null) {
-                return OtpVerificationOutcome.INVALID_CHALLENGE;
+                return VerificationResult.keep(
+                        OtpVerificationOutcome.INVALID_CHALLENGE
+                );
             }
 
             if (challenge.getPurpose() != expectedPurpose
                     || !isAuthorized(challenge, ownerId, flow)) {
-                return OtpVerificationOutcome.INVALID_CHALLENGE;
+                return VerificationResult.keep(
+                        OtpVerificationOutcome.INVALID_CHALLENGE
+                );
             }
 
-            if (challenge.getStatus()
-                    != OtpChallengeStatus.PENDING) {
-                return OtpVerificationOutcome.INVALID_CHALLENGE;
+            if (challenge.getStatus() != OtpChallengeStatus.PENDING) {
+                return VerificationResult.remove(
+                        OtpVerificationOutcome.INVALID_CHALLENGE
+                );
             }
 
             // Read the clock only after acquiring the row lock.
@@ -172,20 +186,28 @@ class OtpChallengeVerifier {
                     .truncatedTo(ChronoUnit.MICROS);
 
             if (challenge.isExpiredAt(now)) {
-                return OtpVerificationOutcome.CHALLENGE_EXPIRED;
+                return VerificationResult.remove(
+                        OtpVerificationOutcome.CHALLENGE_EXPIRED
+                );
             }
 
-            if (challenge.getAttemptCount()
-                    >= policy.maxAttempts()) {
-                return OtpVerificationOutcome.OTP_ATTEMPTS_EXCEEDED;
+            if (challenge.getAttemptCount() >= policy.maxAttempts()) {
+                return VerificationResult.remove(
+                        OtpVerificationOutcome.OTP_ATTEMPTS_EXCEEDED
+                );
             }
 
-            boolean matches = hasher.matches(
-                    challenge.getChallengeReference(),
-                    challenge.getPurpose(),
-                    code,
-                    challenge.getCodeHash()
-            );
+            // Cached results are advisory until both generation
+            // and verifier agree with the locked database row.
+            boolean matches = cachedMatch
+                    .filter(candidate -> candidate.appliesTo(challenge))
+                    .map(OtpActiveCache.CachedMatch::matches)
+                    .orElseGet(() -> hasher.matches(
+                            challenge.getChallengeReference(),
+                            challenge.getPurpose(),
+                            code,
+                            challenge.getCodeHash()
+                    ));
 
             // Synthetic challenges can never verify successfully.
             if (!matches || challenge.isSynthetic()) {
@@ -199,17 +221,20 @@ class OtpChallengeVerifier {
                         challenge.getId().toString()
                 );
 
-                return OtpVerificationOutcome.INVALID_OTP;
+                boolean exhausted = challenge.getAttemptCount()
+                        >= policy.maxAttempts();
+
+                return new VerificationResult(
+                        OtpVerificationOutcome.INVALID_OTP,
+                        exhausted
+                );
             }
 
             Instant consumptionDeadline = now
                     .plus(policy.consumptionDuration())
                     .truncatedTo(ChronoUnit.MICROS);
 
-            challenge.markVerified(
-                    now,
-                    consumptionDeadline
-            );
+            challenge.markVerified(now, consumptionDeadline);
 
             repository.saveAndFlush(challenge);
 
@@ -219,8 +244,17 @@ class OtpChallengeVerifier {
                     challenge.getId().toString()
             );
 
-            return OtpVerificationOutcome.VERIFIED;
+            return VerificationResult.remove(
+                    OtpVerificationOutcome.VERIFIED
+            );
         });
+
+        // No invalidation is performed if the transaction fails.
+        if (result.invalidateCache()) {
+            activeCache.invalidate(reference);
+        }
+
+        return result.outcome();
     }
 
     // Ownership and flow validation
@@ -282,6 +316,19 @@ class OtpChallengeVerifier {
             throw new IllegalArgumentException(
                     "Effective OTP policy is required"
             );
+        }
+    }
+
+    private record VerificationResult(
+            OtpVerificationOutcome outcome,
+            boolean invalidateCache
+    ) {
+        static VerificationResult keep(OtpVerificationOutcome outcome) {
+            return new VerificationResult(outcome, false);
+        }
+
+        static VerificationResult remove(OtpVerificationOutcome outcome) {
+            return new VerificationResult(outcome, true);
         }
     }
 

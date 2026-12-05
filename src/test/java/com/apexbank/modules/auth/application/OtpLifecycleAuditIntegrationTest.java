@@ -10,6 +10,8 @@ import com.apexbank.modules.auth.domain.UserRole;
 import com.apexbank.modules.auth.infrastructure.persistence.OtpChallengeRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.UserAccountRepository;
 import com.apexbank.modules.auth.infrastructure.security.HmacOtpCodeHasher;
+import com.apexbank.shared.email.EmailSender;
+import com.apexbank.shared.redis.RedisStringStore;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -30,6 +32,7 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -66,7 +69,8 @@ class OtpLifecycleAuditIntegrationTest {
                     6,
                     Duration.ofMinutes(5),
                     2,
-                    Duration.ofMinutes(2)
+                    Duration.ofMinutes(2),
+                    Duration.ofSeconds(60)
             );
 
     @Autowired
@@ -92,6 +96,12 @@ class OtpLifecycleAuditIntegrationTest {
 
     @Autowired
     private PlatformTransactionManager transactionManager;
+
+    @MockitoBean
+    private EmailSender emailSender;
+
+    @MockitoBean
+    private RedisStringStore redisStringStore;
 
     // Issuance audit
 

@@ -9,6 +9,7 @@ import com.apexbank.modules.auth.infrastructure.persistence.OtpChallengeReposito
 import com.apexbank.modules.auth.infrastructure.persistence.UserAccountRepository;
 import com.apexbank.modules.auth.infrastructure.security.HmacOtpCodeHasher;
 import com.apexbank.modules.auth.infrastructure.security.SecureRandomOtpGenerator;
+import com.apexbank.shared.email.EmailSender;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.Email;
 import java.time.Clock;
@@ -45,6 +46,8 @@ class OtpChallengeIssuer {
                     OtpChallengeStatus.VERIFIED
             );
 
+    private static final int MAX_REPLACEMENT_GENERATION_ATTEMPTS = 5;
+
     private final OtpChallengeRepository repository;
     private final UserAccountRepository userAccountRepository;
     private final SecureRandomOtpGenerator generator;
@@ -53,6 +56,8 @@ class OtpChallengeIssuer {
     private final Validator validator;
     private final TransactionTemplate transaction;
     private final AuditRecorder auditRecorder;
+    private final EmailSender emailSender;
+    private final OtpActiveCache activeCache;
 
     OtpChallengeIssuer(
             OtpChallengeRepository repository,
@@ -62,7 +67,9 @@ class OtpChallengeIssuer {
             Clock clock,
             Validator validator,
             PlatformTransactionManager transactionManager,
-            AuditRecorder auditRecorder
+            AuditRecorder auditRecorder,
+            EmailSender emailSender,
+            OtpActiveCache activeCache
     ) {
         this.repository = repository;
         this.userAccountRepository = userAccountRepository;
@@ -82,6 +89,8 @@ class OtpChallengeIssuer {
         this.transaction.setIsolationLevel(
                 TransactionDefinition.ISOLATION_READ_COMMITTED
         );
+        this.emailSender = emailSender;
+        this.activeCache = activeCache;
     }
 
     // Purpose-specific issuance operations
@@ -95,6 +104,19 @@ class OtpChallengeIssuer {
                 ownerId,
                 OtpPurpose.LOGIN,
                 targetEmail,
+                policy
+        );
+    }
+
+    public IssuedChallenge resendLogin(
+            UUID ownerId,
+            UUID reference,
+            OtpPolicy policy
+    ) {
+        return resendRealChallenge(
+                ownerId,
+                reference,
+                OtpPurpose.LOGIN,
                 policy
         );
     }
@@ -115,6 +137,22 @@ class OtpChallengeIssuer {
         );
     }
 
+    public IssuedChallenge resendRecovery(
+            UUID ownerId,
+            UUID reference,
+            OtpPurpose purpose,
+            OtpPolicy policy
+    ) {
+        requireRecoveryPurpose(purpose);
+
+        return resendRealChallenge(
+                ownerId,
+                reference,
+                purpose,
+                policy
+        );
+    }
+
     public IssuedChallenge issueSyntheticRecovery(
             OtpPurpose purpose,
             OtpPolicy policy
@@ -123,7 +161,7 @@ class OtpChallengeIssuer {
         requireRecoveryPurpose(purpose);
         requirePolicy(policy);
 
-        return transaction.execute(status -> {
+        IssuanceResult result = transaction.execute(status -> {
             Instant now = currentTime();
             Instant expiresAt = expiry(now, policy);
 
@@ -150,12 +188,70 @@ class OtpChallengeIssuer {
                     challenge.getId().toString()
             );
 
-            return new IssuedChallenge(
-                    reference,
-                    expiresAt,
-                    null
-            );
+            return IssuanceResult.changed(challenge, null);
         });
+        return completeIssuance(result);
+    }
+
+    public IssuedChallenge resendSyntheticRecovery(
+            UUID reference,
+            OtpPurpose purpose,
+            OtpPolicy policy
+    ) {
+        requireStandaloneTransaction();
+        requireRecoveryPurpose(purpose);
+        requirePolicy(policy);
+
+        if (reference == null) {
+            throw new IllegalArgumentException(
+                    "OTP challenge reference is required"
+            );
+        }
+
+        IssuanceResult result = transaction.execute(status -> {
+            OtpChallenge challenge = repository
+                    .findByChallengeReferenceForUpdate(reference)
+                    .orElseThrow(() ->
+                            new IllegalStateException(
+                                    "Invalid OTP challenge"
+                            )
+                    );
+
+            Instant now = currentTime();
+
+            if (!challenge.isSynthetic()
+                    || challenge.getPurpose() != purpose
+                    || challenge.getStatus()
+                    != OtpChallengeStatus.PENDING
+                    || challenge.isExpiredAt(now)
+                    || challenge.getAttemptCount()
+                    >= policy.maxAttempts()) {
+
+                throw new IllegalStateException(
+                        "Invalid OTP challenge"
+                );
+            }
+
+            if (now.isBefore(
+                    challenge.getLastCodeIssuedAt()
+                            .plus(policy.resendCooldown())
+            )) {
+                return IssuanceResult.reused(challenge);
+            }
+
+            rotateSyntheticVerifier(challenge, now);
+
+            repository.saveAndFlush(challenge);
+
+            auditRecorder.recordSystemEvent(
+                    "OTP_CHALLENGE_RESENT",
+                    "OTP_CHALLENGE",
+                    challenge.getId().toString()
+            );
+
+            return IssuanceResult.changed(challenge, null);
+        });
+        return completeIssuance(result);
     }
 
     // Real challenge issuance
@@ -178,7 +274,7 @@ class OtpChallengeIssuer {
         String normalizedEmail =
                 normalizeEmail(targetEmail);
 
-        return transaction.execute(status -> {
+        IssuanceResult result = transaction.execute(status -> {
             UserAccount owner = userAccountRepository
                     .findByIdForUpdate(ownerId)
                     .orElseThrow(() ->
@@ -196,15 +292,25 @@ class OtpChallengeIssuer {
 
             Instant now = currentTime();
 
-            boolean activeChallengeExists =
+            List<OtpChallenge> activeChallenges =
                     existingChallenges.stream()
-                            .anyMatch(challenge ->
+                            .filter(challenge ->
                                     !challenge.isExpiredAt(now)
-                            );
+                            )
+                            .toList();
 
-            if (activeChallengeExists) {
+            if (activeChallenges.size() > 1) {
                 throw new IllegalStateException(
-                        "An active OTP challenge already exists"
+                        "Multiple active OTP challenges exist"
+                );
+            }
+
+            if (!activeChallenges.isEmpty()) {
+                return reuseOrRotateRealChallenge(
+                        activeChallenges.getFirst(),
+                        normalizedEmail,
+                        policy,
+                        now
                 );
             }
 
@@ -241,12 +347,210 @@ class OtpChallengeIssuer {
                     challenge.getId().toString()
             );
 
-            return new IssuedChallenge(
-                    reference,
-                    expiresAt,
+            return IssuanceResult.changed(
+                    challenge,
                     new Delivery(normalizedEmail, code)
             );
         });
+        return completeIssuance(result);
+    }
+
+    private IssuedChallenge resendRealChallenge(
+            UUID ownerId,
+            UUID reference,
+            OtpPurpose purpose,
+            OtpPolicy policy
+    ) {
+        requireStandaloneTransaction();
+        requirePolicy(policy);
+
+        if (ownerId == null || reference == null) {
+            throw new IllegalArgumentException(
+                    "OTP owner and challenge reference are required"
+            );
+        }
+
+        IssuanceResult result = transaction.execute(status -> {
+
+            userAccountRepository.findByIdForUpdate(ownerId)
+                    .orElseThrow(() ->
+                            new IllegalStateException(
+                                    "Invalid OTP challenge"
+                            )
+                    );
+
+            List<OtpChallenge> existingChallenges =
+                    repository.findByOwnerAndPurposeForUpdate(
+                            ownerId,
+                            purpose,
+                            ACTIVE_STATES
+                    );
+
+            Instant now = currentTime();
+
+            List<OtpChallenge> activeChallenges =
+                    existingChallenges.stream()
+                            .filter(challenge ->
+                                    !challenge.isExpiredAt(now)
+                            )
+                            .toList();
+
+            if (activeChallenges.size() > 1) {
+                throw new IllegalStateException(
+                        "Multiple active OTP challenges exist"
+                );
+            }
+
+            OtpChallenge challenge = activeChallenges.stream()
+                    .filter(existing ->
+                            reference.equals(
+                                    existing.getChallengeReference()
+                            )
+                    )
+                    .findFirst()
+                    .orElseThrow(() ->
+                            new IllegalStateException(
+                                    "Invalid OTP challenge"
+                            )
+                    );
+
+            return reuseOrRotateRealChallenge(
+                    challenge,
+                    challenge.getTargetEmail(),
+                    policy,
+                    now
+            );
+        });
+        return completeIssuance(result);
+    }
+
+    private IssuanceResult reuseOrRotateRealChallenge(
+            OtpChallenge challenge,
+            String normalizedEmail,
+            OtpPolicy policy,
+            Instant now
+    ) {
+        if (challenge.getStatus() != OtpChallengeStatus.PENDING
+                || !normalizedEmail.equals(challenge.getTargetEmail())
+                || challenge.getAttemptCount() >= policy.maxAttempts()) {
+
+            throw new IllegalStateException(
+                    "An active OTP challenge already exists"
+            );
+        }
+
+        if (now.isBefore(
+                challenge.getLastCodeIssuedAt()
+                        .plus(policy.resendCooldown())
+        )) {
+            return IssuanceResult.reused(challenge);
+        }
+
+        String replacementCode =
+                generateAndRotateCode(challenge, policy, now);
+
+        repository.saveAndFlush(challenge);
+
+        auditRecorder.recordSystemEvent(
+                "OTP_CHALLENGE_RESENT",
+                "OTP_CHALLENGE",
+                challenge.getId().toString()
+        );
+
+        return IssuanceResult.changed(
+                challenge,
+                new Delivery(
+                        challenge.getTargetEmail(),
+                        replacementCode
+                )
+        );
+    }
+
+    private String generateAndRotateCode(
+            OtpChallenge challenge,
+            OtpPolicy policy,
+            Instant now
+    ) {
+        for (int attempt = 0;
+             attempt < MAX_REPLACEMENT_GENERATION_ATTEMPTS;
+             attempt++) {
+
+            String candidateCode =
+                    generator.generate(policy.length());
+
+            String candidateHash = hasher.hash(
+                    challenge.getChallengeReference(),
+                    challenge.getPurpose(),
+                    candidateCode
+            );
+
+            if (!challenge.getCodeHash().equals(candidateHash)) {
+                challenge.rotateCode(candidateHash, now);
+
+                return candidateCode;
+            }
+        }
+
+        throw new IllegalStateException(
+                "Unable to generate a distinct OTP replacement"
+        );
+    }
+
+    private void rotateSyntheticVerifier(
+            OtpChallenge challenge,
+            Instant now
+    ) {
+        for (int attempt = 0;
+             attempt < MAX_REPLACEMENT_GENERATION_ATTEMPTS;
+             attempt++) {
+
+            String candidateHash =
+                    hasher.generateSyntheticVerifier();
+
+            if (!challenge.getCodeHash().equals(candidateHash)) {
+                challenge.rotateCode(candidateHash, now);
+
+                return;
+            }
+        }
+
+        throw new IllegalStateException(
+                "Unable to generate a distinct OTP replacement"
+        );
+    }
+
+    private IssuedChallenge completeIssuance(
+            IssuanceResult result
+    ) {
+        requireStandaloneTransaction();
+
+        if (result.snapshot() != null) {
+            activeCache.publish(result.snapshot());
+        }
+
+        return submitDelivery(result.issued());
+    }
+
+    private IssuedChallenge submitDelivery(
+            IssuedChallenge issued
+    ) {
+        Delivery delivery = issued.delivery();
+
+        if (delivery == null) {
+            return issued;
+        }
+
+        requireStandaloneTransaction();
+
+        emailSender.send(
+                delivery.targetEmail(),
+                "Apex Bank verification code",
+                "Your Apex Bank verification code is: "
+                        + delivery.code()
+                        + "\n\nDo not share this code with anyone."
+        );
+
+        return issued;
     }
 
     // Transaction validation
@@ -325,6 +629,43 @@ class OtpChallengeIssuer {
     }
 
     private record EmailAddress(@Email String value) {
+    }
+
+    private record IssuanceResult(
+            IssuedChallenge issued,
+            OtpActiveCache.Snapshot snapshot
+    ) {
+        static IssuanceResult changed(
+                OtpChallenge challenge,
+                Delivery delivery
+        ) {
+            return new IssuanceResult(
+                    new IssuedChallenge(
+                            challenge.getChallengeReference(),
+                            challenge.getExpiresAt(),
+                            delivery
+                    ),
+                    OtpActiveCache.Snapshot.from(challenge)
+            );
+        }
+
+        static IssuanceResult reused(
+                OtpChallenge challenge
+        ) {
+            return new IssuanceResult(
+                    new IssuedChallenge(
+                            challenge.getChallengeReference(),
+                            challenge.getExpiresAt(),
+                            null
+                    ),
+                    null
+            );
+        }
+
+        @Override
+        public String toString() {
+            return "IssuanceResult[REDACTED]";
+        }
     }
 
     // Internal issuance result

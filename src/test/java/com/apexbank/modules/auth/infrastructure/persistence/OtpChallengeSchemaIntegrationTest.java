@@ -42,11 +42,11 @@ class OtpChallengeSchemaIntegrationTest {
     @Test
     void otpChallengeTableContainsExpectedColumnTypes() {
         Map<String, String> columnTypes = jdbcClient.sql("""
-                        SELECT column_name, udt_name
-                        FROM information_schema.columns
-                        WHERE table_schema = 'public'
-                          AND table_name = 'otp_challenge'
-                        """)
+                    SELECT column_name, udt_name
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'otp_challenge'
+                    """)
                 .query((rs, rowNum) -> Map.entry(
                         rs.getString("column_name"),
                         rs.getString("udt_name")
@@ -75,8 +75,9 @@ class OtpChallengeSchemaIntegrationTest {
                 .containsEntry("idempotency_key", "text")
                 .containsEntry("created_at", "timestamptz")
                 .containsEntry("updated_at", "timestamptz")
+                .containsEntry("last_code_issued_at", "timestamptz")
                 .doesNotContainKey("max_attempts")
-                .hasSize(16);
+                .hasSize(17);
     }
 
     @Test

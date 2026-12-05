@@ -142,6 +142,36 @@ class OtpChallengeIntegrityConstraintsIntegrationTest {
         );
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "last_code_issued_at = created_at - INTERVAL '1 second'",
+
+            "last_code_issued_at = updated_at + INTERVAL '1 second'",
+
+            """
+            last_code_issued_at = expires_at,
+            updated_at = expires_at
+            """,
+
+            """
+            status = 'VERIFIED',
+            verified_at = created_at + INTERVAL '1 minute',
+            last_code_issued_at = created_at + INTERVAL '2 minutes',
+            updated_at = created_at + INTERVAL '2 minutes'
+            """
+    })
+    void rejectsInvalidCodeIssuanceTimestamps(String assignments) {
+        UUID challengeId = insertChallenge("LOGIN");
+
+        assertConstraintViolation(
+                () -> updateChallenge(
+                        challengeId,
+                        assignments
+                ),
+                "23514"
+        );
+    }
+
     // Synthetic recovery constraints
 
     @ParameterizedTest
@@ -343,7 +373,8 @@ class OtpChallengeIntegrityConstraintsIntegrationTest {
                             expires_at,
                             attempt_count,
                             created_at,
-                            updated_at
+                            updated_at,
+                            last_code_issued_at
                         )
                         VALUES (
                             :id,
@@ -356,6 +387,7 @@ class OtpChallengeIntegrityConstraintsIntegrationTest {
                             'PENDING',
                             TIMESTAMPTZ '2026-11-30 10:10:00+00',
                             0,
+                            TIMESTAMPTZ '2026-11-30 10:00:00+00',
                             TIMESTAMPTZ '2026-11-30 10:00:00+00',
                             TIMESTAMPTZ '2026-11-30 10:00:00+00'
                         )

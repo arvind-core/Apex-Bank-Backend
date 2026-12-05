@@ -4,6 +4,8 @@ import com.apexbank.modules.auth.infrastructure.persistence.OtpChallengeReposito
 import com.apexbank.modules.auth.infrastructure.persistence.UserAccountRepository;
 import com.apexbank.modules.auth.infrastructure.security.HmacOtpCodeHasher;
 import com.apexbank.modules.auth.infrastructure.security.SecureRandomOtpGenerator;
+import com.apexbank.shared.email.EmailSender;
+import com.apexbank.shared.redis.RedisStringStore;
 import jakarta.persistence.EntityManager;
 import jakarta.validation.Validator;
 import java.time.Clock;
@@ -41,6 +43,7 @@ class OtpLifecycleActivationTest {
             new WebApplicationContextRunner()
                     .withUserConfiguration(
                             CryptoConfigurationImport.class,
+                            OtpActiveCache.class,
                             OtpChallengeIssuer.class,
                             OtpChallengeVerifier.class,
                             OtpChallengeConsumer.class
@@ -50,6 +53,7 @@ class OtpLifecycleActivationTest {
             new ApplicationContextRunner()
                     .withUserConfiguration(
                             CryptoConfigurationImport.class,
+                            OtpActiveCache.class,
                             OtpChallengeIssuer.class,
                             OtpChallengeVerifier.class,
                             OtpChallengeConsumer.class
@@ -61,6 +65,7 @@ class OtpLifecycleActivationTest {
             assertThat(context).hasNotFailed();
 
             assertThat(context)
+                    .doesNotHaveBean(OtpActiveCache.class)
                     .doesNotHaveBean(OtpChallengeIssuer.class)
                     .doesNotHaveBean(OtpChallengeVerifier.class)
                     .doesNotHaveBean(OtpChallengeConsumer.class)
@@ -77,6 +82,7 @@ class OtpLifecycleActivationTest {
                     assertThat(context).hasNotFailed();
 
                     assertThat(context)
+                            .doesNotHaveBean(OtpActiveCache.class)
                             .doesNotHaveBean(OtpChallengeIssuer.class)
                             .doesNotHaveBean(OtpChallengeVerifier.class)
                             .doesNotHaveBean(OtpChallengeConsumer.class)
@@ -93,6 +99,7 @@ class OtpLifecycleActivationTest {
                     assertThat(context).hasNotFailed();
 
                     assertThat(context)
+                            .doesNotHaveBean(OtpActiveCache.class)
                             .doesNotHaveBean(OtpChallengeIssuer.class)
                             .doesNotHaveBean(OtpChallengeVerifier.class)
                             .doesNotHaveBean(OtpChallengeConsumer.class)
@@ -109,6 +116,7 @@ class OtpLifecycleActivationTest {
                     assertThat(context).hasNotFailed();
 
                     assertThat(context)
+                            .hasSingleBean(OtpActiveCache.class)
                             .hasSingleBean(OtpChallengeIssuer.class)
                             .hasSingleBean(OtpChallengeVerifier.class)
                             .hasSingleBean(OtpChallengeConsumer.class)
@@ -209,6 +217,14 @@ class OtpLifecycleActivationTest {
                 .withBean(
                         AuditRecorder.class,
                         () -> mock(AuditRecorder.class)
+                )
+                .withBean(
+                        EmailSender.class,
+                        () -> mock(EmailSender.class)
+                )
+                .withBean(
+                        RedisStringStore.class,
+                        () -> mock(RedisStringStore.class)
                 );
     }
 

@@ -17,6 +17,9 @@ class OtpPolicyTest {
     private static final Duration CONSUMPTION =
             Duration.ofMinutes(2);
 
+    private static final Duration COOLDOWN =
+            Duration.ofSeconds(10);
+
     // Valid policy values and boundaries
 
     @ParameterizedTest
@@ -41,7 +44,8 @@ class OtpPolicyTest {
                 length,
                 validity,
                 maxAttempts,
-                consumption
+                consumption,
+                COOLDOWN
         );
 
         assertThat(policy.length()).isEqualTo(length);
@@ -54,6 +58,9 @@ class OtpPolicyTest {
 
         assertThat(policy.consumptionDuration())
                 .isEqualTo(consumption);
+
+        assertThat(policy.resendCooldown())
+                .isEqualTo(COOLDOWN);
     }
 
     // OTP length validation
@@ -67,7 +74,8 @@ class OtpPolicyTest {
                 length,
                 VALIDITY,
                 3,
-                CONSUMPTION
+                CONSUMPTION,
+                COOLDOWN
         )).isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -82,7 +90,8 @@ class OtpPolicyTest {
                 6,
                 VALIDITY,
                 maxAttempts,
-                CONSUMPTION
+                CONSUMPTION,
+                COOLDOWN
         )).isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -103,7 +112,8 @@ class OtpPolicyTest {
                 6,
                 duration,
                 3,
-                CONSUMPTION
+                CONSUMPTION,
+                COOLDOWN
         )).isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -124,7 +134,52 @@ class OtpPolicyTest {
                 6,
                 VALIDITY,
                 3,
-                duration
+                duration,
+                COOLDOWN
+        )).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // Resend cooldown validation
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "PT1S",
+            "PT30S",
+            "PT1M",
+            "PT4M59S"
+    })
+    void acceptsValidResendCooldown(String value) {
+        Duration cooldown = Duration.parse(value);
+
+        OtpPolicy policy = new OtpPolicy(
+                6,
+                VALIDITY,
+                3,
+                CONSUMPTION,
+                cooldown
+        );
+
+        assertThat(policy.resendCooldown())
+                .isEqualTo(cooldown);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {
+            "PT0S",
+            "PT-1S",
+            "PT5M",
+            "PT5M1S"
+    })
+    void rejectsInvalidResendCooldown(String value) {
+        Duration cooldown = parseDuration(value);
+
+        assertThatThrownBy(() -> new OtpPolicy(
+                6,
+                VALIDITY,
+                3,
+                CONSUMPTION,
+                cooldown
         )).isInstanceOf(IllegalArgumentException.class);
     }
 

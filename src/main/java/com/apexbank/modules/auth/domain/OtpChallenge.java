@@ -107,6 +107,9 @@ public class OtpChallenge {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    @Column(name = "last_code_issued_at", nullable = false)
+    private Instant lastCodeIssuedAt;
+
     public static OtpChallenge create(
             UUID challengeReference,
             UserAccount userAccount,
@@ -184,6 +187,7 @@ public class OtpChallenge {
         challenge.idempotencyKey = idempotencyKey;
         challenge.createdAt = now;
         challenge.updatedAt = now;
+        challenge.lastCodeIssuedAt = now;
 
         return challenge;
     }
@@ -215,6 +219,27 @@ public class OtpChallenge {
         }
 
         attemptCount++;
+        updatedAt = now;
+    }
+
+    public void rotateCode(
+            String replacementCodeHash,
+            Instant now
+    ) {
+        requireStatus(OtpChallengeStatus.PENDING);
+        validateTransitionTime(now);
+        requireNotExpired(now);
+
+        requireNonBlank(replacementCodeHash, "OTP replacement code hash");
+
+        if (codeHash.equals(replacementCodeHash)) {
+            throw new IllegalArgumentException(
+                    "OTP replacement code hash must differ from the current hash"
+            );
+        }
+
+        codeHash = replacementCodeHash;
+        lastCodeIssuedAt = now;
         updatedAt = now;
     }
 

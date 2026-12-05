@@ -360,6 +360,242 @@ class OtpChallengeDomainTest {
         ).isInstanceOf(IllegalStateException.class);
     }
 
+    // Code rotation
+
+    @Test
+    void rotatesPendingCodeWithoutResettingChallengeState() {
+        OtpChallenge challenge = createLoginChallenge();
+
+        UUID reference = challenge.getChallengeReference();
+        UserAccount owner = challenge.getUserAccount();
+
+        challenge.recordFailedAttempt(NOW.plusSeconds(10));
+
+        Instant rotatedAt = NOW.plusSeconds(60);
+        String replacementHash = "replacement-otp-hash";
+
+        challenge.rotateCode(replacementHash, rotatedAt);
+
+        assertThat(challenge.getCodeHash())
+                .isEqualTo(replacementHash);
+
+        assertThat(challenge.getLastCodeIssuedAt())
+                .isEqualTo(rotatedAt);
+
+        assertThat(challenge.getUpdatedAt())
+                .isEqualTo(rotatedAt);
+
+        assertThat(challenge.getChallengeReference())
+                .isEqualTo(reference);
+
+        assertThat(challenge.getUserAccount())
+                .isSameAs(owner);
+
+        assertThat(challenge.getPurpose())
+                .isEqualTo(OtpPurpose.LOGIN);
+
+        assertThat(challenge.getTargetEmail())
+                .isEqualTo(EMAIL);
+
+        assertThat(challenge.getStatus())
+                .isEqualTo(OtpChallengeStatus.PENDING);
+
+        assertThat(challenge.getAttemptCount()).isEqualTo(1);
+        assertThat(challenge.getCreatedAt()).isEqualTo(NOW);
+        assertThat(challenge.getExpiresAt()).isEqualTo(EXPIRES_AT);
+        assertThat(challenge.getVerifiedAt()).isNull();
+        assertThat(challenge.getConsumedAt()).isNull();
+    }
+
+    @Test
+    void rejectsCodeRotationAtExpiryBoundary() {
+        OtpChallenge challenge = createLoginChallenge();
+
+        assertThatThrownBy(() -> challenge.rotateCode(
+                "replacement-otp-hash",
+                EXPIRES_AT
+        )).isInstanceOf(IllegalStateException.class);
+
+        assertThat(challenge.getCodeHash()).isEqualTo(CODE_HASH);
+
+        assertThat(challenge.getLastCodeIssuedAt())
+                .isEqualTo(NOW);
+    }
+
+    @Test
+    void rejectsCodeRotationAfterVerification() {
+        OtpChallenge challenge = createVerifiedChallenge();
+
+        assertThatThrownBy(() -> challenge.rotateCode(
+                "replacement-otp-hash",
+                NOW.plusSeconds(60)
+        )).isInstanceOf(IllegalStateException.class);
+
+        assertThat(challenge.getCodeHash()).isEqualTo(CODE_HASH);
+
+        assertThat(challenge.getStatus())
+                .isEqualTo(OtpChallengeStatus.VERIFIED);
+    }
+
+    @Test
+    void rejectsCodeRotationAfterConsumption() {
+        OtpChallenge challenge = createVerifiedChallenge();
+
+        challenge.markConsumed(NOW.plusSeconds(20));
+
+        assertThatThrownBy(() -> challenge.rotateCode(
+                "replacement-otp-hash",
+                NOW.plusSeconds(60)
+        )).isInstanceOf(IllegalStateException.class);
+
+        assertThat(challenge.getCodeHash()).isEqualTo(CODE_HASH);
+
+        assertThat(challenge.getStatus())
+                .isEqualTo(OtpChallengeStatus.CONSUMED);
+    }
+
+    @Test
+    void rejectsRotationWithIdenticalCodeHash() {
+        OtpChallenge challenge = createLoginChallenge();
+
+        challenge.recordFailedAttempt(NOW.plusSeconds(10));
+
+        assertThatThrownBy(() -> challenge.rotateCode(
+                CODE_HASH,
+                NOW.plusSeconds(60)
+        )).isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(challenge.getCodeHash()).isEqualTo(CODE_HASH);
+
+        assertThat(challenge.getLastCodeIssuedAt())
+                .isEqualTo(NOW);
+
+        assertThat(challenge.getUpdatedAt())
+                .isEqualTo(NOW.plusSeconds(10));
+
+        assertThat(challenge.getAttemptCount()).isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"   "})
+    void rejectsMissingOrBlankReplacementCodeHash(String hash) {
+        OtpChallenge challenge = createLoginChallenge();
+
+        assertThatThrownBy(() -> challenge.rotateCode(
+                hash,
+                NOW.plusSeconds(60)
+        )).isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(challenge.getCodeHash()).isEqualTo(CODE_HASH);
+
+        assertThat(challenge.getLastCodeIssuedAt())
+                .isEqualTo(NOW);
+
+        assertThat(challenge.getUpdatedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    void rejectsBackwardsCodeRotationTimestamp() {
+        OtpChallenge challenge = createLoginChallenge();
+
+        challenge.recordFailedAttempt(NOW.plusSeconds(30));
+
+        assertThatThrownBy(() -> challenge.rotateCode(
+                "replacement-otp-hash",
+                NOW.plusSeconds(20)
+        )).isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(challenge.getCodeHash()).isEqualTo(CODE_HASH);
+
+        assertThat(challenge.getLastCodeIssuedAt())
+                .isEqualTo(NOW);
+
+        assertThat(challenge.getUpdatedAt())
+                .isEqualTo(NOW.plusSeconds(30));
+    }
+
+    @Test
+    void rotatesSyntheticChallengeWithoutMakingItVerifiable() {
+        OtpChallenge challenge =
+                createSyntheticChallenge(OtpPurpose.FORGOT_PASSWORD);
+
+        challenge.recordFailedAttempt(NOW.plusSeconds(10));
+
+        Instant rotatedAt = NOW.plusSeconds(60);
+
+        challenge.rotateCode(
+                "replacement-synthetic-hash",
+                rotatedAt
+        );
+
+        assertThat(challenge.isSynthetic()).isTrue();
+        assertThat(challenge.getUserAccount()).isNull();
+        assertThat(challenge.getTargetEmail()).isNull();
+
+        assertThat(challenge.getCodeHash())
+                .isEqualTo("replacement-synthetic-hash");
+
+        assertThat(challenge.getLastCodeIssuedAt())
+                .isEqualTo(rotatedAt);
+
+        assertThat(challenge.getAttemptCount()).isEqualTo(1);
+        assertThat(challenge.getExpiresAt()).isEqualTo(EXPIRES_AT);
+
+        assertThatThrownBy(() -> challenge.markVerified(
+                NOW.plusSeconds(70),
+                NOW.plusSeconds(190)
+        )).isInstanceOf(IllegalStateException.class);
+
+        assertThat(challenge.getStatus())
+                .isEqualTo(OtpChallengeStatus.PENDING);
+
+        assertThat(challenge.getVerifiedAt()).isNull();
+    }
+
+    @Test
+    void preservesOperationBindingsDuringCodeRotation() {
+        Map<String, Object> context = Map.of(
+                "amount", 25000,
+                "recipient", "test-recipient"
+        );
+
+        OtpChallenge challenge = OtpChallenge.create(
+                UUID.randomUUID(),
+                createUserAccount(),
+                OtpPurpose.UPI_TRANSFER,
+                EMAIL,
+                context,
+                CODE_HASH,
+                "test-request-fingerprint",
+                "test-idempotency-key",
+                EXPIRES_AT,
+                NOW
+        );
+
+        UUID reference = challenge.getChallengeReference();
+
+        challenge.rotateCode(
+                "replacement-otp-hash",
+                NOW.plusSeconds(60)
+        );
+
+        assertThat(challenge.getChallengeReference())
+                .isEqualTo(reference);
+
+        assertThat(challenge.getPurpose())
+                .isEqualTo(OtpPurpose.UPI_TRANSFER);
+
+        assertThat(challenge.getContextPayload())
+                .isEqualTo(context);
+
+        assertThat(challenge.getRequestFingerprint())
+                .isEqualTo("test-request-fingerprint");
+
+        assertThat(challenge.getIdempotencyKey())
+                .isEqualTo("test-idempotency-key");
+    }
+
     // Verification
 
     @Test

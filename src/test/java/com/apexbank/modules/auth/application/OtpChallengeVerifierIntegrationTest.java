@@ -10,6 +10,8 @@ import com.apexbank.modules.auth.domain.UserRole;
 import com.apexbank.modules.auth.infrastructure.persistence.OtpChallengeRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.UserAccountRepository;
 import com.apexbank.modules.auth.infrastructure.security.HmacOtpCodeHasher;
+import com.apexbank.shared.email.EmailSender;
+import com.apexbank.shared.redis.RedisStringStore;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -44,6 +46,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -57,7 +60,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
         "apexbank.auth.otp.enabled=true",
         "apexbank.auth.otp.hmac-key="
                 + "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-        "spring.datasource.hikari.maximum-pool-size=4"
+        "spring.datasource.hikari.maximum-pool-size=4",
+        "spring.datasource.hikari.minimum-idle=4"
 })
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OtpChallengeVerifierIntegrationTest {
@@ -95,6 +99,12 @@ class OtpChallengeVerifierIntegrationTest {
 
     @Autowired
     private AdjustableClock testClock;
+
+    @MockitoBean
+    private EmailSender emailSender;
+
+    @MockitoBean
+    private RedisStringStore redisStringStore;
 
     // Successful verification
 
@@ -871,7 +881,8 @@ class OtpChallengeVerifierIntegrationTest {
                 length,
                 Duration.ofMinutes(5),
                 maxAttempts,
-                Duration.ofMinutes(2)
+                Duration.ofMinutes(2),
+                Duration.ofSeconds(60)
         );
     }
 

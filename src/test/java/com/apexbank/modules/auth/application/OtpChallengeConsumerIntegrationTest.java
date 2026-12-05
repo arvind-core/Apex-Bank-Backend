@@ -8,6 +8,7 @@ import com.apexbank.modules.auth.domain.UserAccount;
 import com.apexbank.modules.auth.domain.UserRole;
 import com.apexbank.modules.auth.infrastructure.persistence.OtpChallengeRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.UserAccountRepository;
+import com.apexbank.shared.redis.RedisStringStore;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -42,6 +43,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.UnexpectedRollbackException;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -89,6 +91,9 @@ class OtpChallengeConsumerIntegrationTest {
 
     @Autowired
     private AdjustableClock testClock;
+
+    @MockitoBean
+    private RedisStringStore redisStringStore;
 
     // Successful consumption
 

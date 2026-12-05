@@ -530,6 +530,94 @@ class OtpChallengePersistenceIntegrationTest {
         assertThat(loaded.getConsumedAt()).isNull();
     }
 
+    @Test
+    void persistsRotatedVerifierAndInvalidatesPreviousCodeAfterReload() {
+        UUID reference = UUID.randomUUID();
+
+        String originalCode = "004729";
+        String replacementCode = "835162";
+
+        HmacOtpCodeHasher hasher = createTestHasher();
+
+        String originalHash = hasher.hash(
+                reference,
+                OtpPurpose.LOGIN,
+                originalCode
+        );
+
+        String replacementHash = hasher.hash(
+                reference,
+                OtpPurpose.LOGIN,
+                replacementCode
+        );
+
+        OtpChallenge challenge = OtpChallenge.create(
+                reference,
+                createPersistedUser(),
+                OtpPurpose.LOGIN,
+                EMAIL,
+                null,
+                originalHash,
+                null,
+                null,
+                EXPIRES_AT,
+                NOW
+        );
+
+        challenge = persistAndReload(challenge);
+
+        UUID challengeId = challenge.getId();
+        UUID ownerId = challenge.getUserAccount().getId();
+
+        challenge.recordFailedAttempt(NOW.plusSeconds(10));
+
+        Instant rotatedAt = NOW.plusSeconds(60);
+
+        challenge.rotateCode(replacementHash, rotatedAt);
+
+        OtpChallenge rotated = flushAndReload(challengeId);
+
+        assertThat(rotated.getId()).isEqualTo(challengeId);
+
+        assertThat(rotated.getChallengeReference())
+                .isEqualTo(reference);
+
+        assertThat(rotated.getUserAccount().getId())
+                .isEqualTo(ownerId);
+
+        assertThat(rotated.getCodeHash())
+                .isEqualTo(replacementHash)
+                .isNotEqualTo(originalHash)
+                .isNotEqualTo(replacementCode);
+
+        assertThat(rotated.getLastCodeIssuedAt())
+                .isEqualTo(rotatedAt);
+
+        assertThat(rotated.getUpdatedAt())
+                .isEqualTo(rotatedAt);
+
+        assertThat(rotated.getCreatedAt()).isEqualTo(NOW);
+        assertThat(rotated.getExpiresAt()).isEqualTo(EXPIRES_AT);
+        assertThat(rotated.getAttemptCount()).isEqualTo(1);
+
+        assertThat(rotated.getStatus())
+                .isEqualTo(OtpChallengeStatus.PENDING);
+
+        assertThat(hasher.matches(
+                rotated.getChallengeReference(),
+                rotated.getPurpose(),
+                originalCode,
+                rotated.getCodeHash()
+        )).isFalse();
+
+        assertThat(hasher.matches(
+                rotated.getChallengeReference(),
+                rotated.getPurpose(),
+                replacementCode,
+                rotated.getCodeHash()
+        )).isTrue();
+    }
+
     // Test helpers
 
     private UserAccount createPersistedUser() {

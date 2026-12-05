@@ -6,7 +6,8 @@ public record OtpPolicy(
         int length,
         Duration validityDuration,
         int maxAttempts,
-        Duration consumptionDuration
+        Duration consumptionDuration,
+        Duration resendCooldown
 ) {
 
     public static final int MIN_LENGTH = 4;
@@ -56,6 +57,15 @@ public record OtpPolicy(
                 MAX_CONSUMPTION_DURATION,
                 "OTP consumption duration"
         );
+
+        if (resendCooldown == null
+                || resendCooldown.isNegative()
+                || resendCooldown.isZero()
+                || resendCooldown.compareTo(validityDuration) >= 0) {
+            throw new IllegalArgumentException(
+                    "OTP resend cooldown must be positive and shorter than OTP validity duration"
+            );
+        }
     }
 
     private static void validateDuration(
