@@ -1,6 +1,6 @@
 package com.apexbank.modules.auth.infrastructure.bootstrap;
 
-import com.apexbank.modules.auth.application.FirstAdminProvisioningService;
+import com.apexbank.modules.auth.application.bootstrap.FirstAdminProvisioningService;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;

@@ -1,0 +1,245 @@
+package com.apexbank.modules.auth.application.otp;
+
+import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepository;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
+import com.apexbank.modules.auth.infrastructure.security.otp.HmacOtpCodeHasher;
+import com.apexbank.modules.auth.infrastructure.security.otp.SecureRandomOtpGenerator;
+import com.apexbank.shared.email.EmailSender;
+import com.apexbank.shared.redis.RedisStringStore;
+import jakarta.persistence.EntityManager;
+import jakarta.validation.Validator;
+import java.time.Clock;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.NoSuchBeanDefinitionException;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
+import org.springframework.context.annotation.ComponentScan;
+import org.springframework.context.annotation.FilterType;
+import org.springframework.transaction.PlatformTransactionManager;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import com.apexbank.modules.audit.application.AuditRecorder;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+
+class OtpLifecycleActivationTest {
+
+    private static final String ENABLED =
+            "apexbank.auth.otp.enabled=true";
+
+    private static final String DISABLED =
+            "apexbank.auth.otp.enabled=false";
+
+    private static final String VALID_KEY =
+            "apexbank.auth.otp.hmac-key="
+                    + "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+
+    private static final String INVALID_KEY =
+            "apexbank.auth.otp.hmac-key=invalid-secret";
+
+    private final WebApplicationContextRunner webRunner =
+            new WebApplicationContextRunner()
+                    .withUserConfiguration(
+                            CryptoConfigurationImport.class,
+                            OtpActiveCache.class,
+                            OtpChallengeIssuer.class,
+                            OtpChallengeVerifier.class,
+                            OtpChallengeConsumer.class
+                    );
+
+    private final ApplicationContextRunner nonWebRunner =
+            new ApplicationContextRunner()
+                    .withUserConfiguration(
+                            CryptoConfigurationImport.class,
+                            OtpActiveCache.class,
+                            OtpChallengeIssuer.class,
+                            OtpChallengeVerifier.class,
+                            OtpChallengeConsumer.class
+                    );
+
+    @Test
+    void lifecycleServicesAreDisabledByDefault() {
+        webRunner.run(context -> {
+            assertThat(context).hasNotFailed();
+
+            assertThat(context)
+                    .doesNotHaveBean(OtpActiveCache.class)
+                    .doesNotHaveBean(OtpChallengeIssuer.class)
+                    .doesNotHaveBean(OtpChallengeVerifier.class)
+                    .doesNotHaveBean(OtpChallengeConsumer.class)
+                    .doesNotHaveBean(HmacOtpCodeHasher.class)
+                    .doesNotHaveBean(SecureRandomOtpGenerator.class);
+        });
+    }
+
+    @Test
+    void disabledLifecycleDoesNotRequireDependenciesOrValidKey() {
+        webRunner
+                .withPropertyValues(DISABLED, INVALID_KEY)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+
+                    assertThat(context)
+                            .doesNotHaveBean(OtpActiveCache.class)
+                            .doesNotHaveBean(OtpChallengeIssuer.class)
+                            .doesNotHaveBean(OtpChallengeVerifier.class)
+                            .doesNotHaveBean(OtpChallengeConsumer.class)
+                            .doesNotHaveBean(HmacOtpCodeHasher.class)
+                            .doesNotHaveBean(SecureRandomOtpGenerator.class);
+                });
+    }
+
+    @Test
+    void nonWebContextDoesNotActivateLifecycle() {
+        nonWebRunner
+                .withPropertyValues(ENABLED, INVALID_KEY)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+
+                    assertThat(context)
+                            .doesNotHaveBean(OtpActiveCache.class)
+                            .doesNotHaveBean(OtpChallengeIssuer.class)
+                            .doesNotHaveBean(OtpChallengeVerifier.class)
+                            .doesNotHaveBean(OtpChallengeConsumer.class)
+                            .doesNotHaveBean(HmacOtpCodeHasher.class)
+                            .doesNotHaveBean(SecureRandomOtpGenerator.class);
+                });
+    }
+
+    @Test
+    void enabledLifecycleRegistersAllRequiredServices() {
+        withDependencies(webRunner)
+                .withPropertyValues(ENABLED, VALID_KEY)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+
+                    assertThat(context)
+                            .hasSingleBean(OtpActiveCache.class)
+                            .hasSingleBean(OtpChallengeIssuer.class)
+                            .hasSingleBean(OtpChallengeVerifier.class)
+                            .hasSingleBean(OtpChallengeConsumer.class)
+                            .hasSingleBean(HmacOtpCodeHasher.class)
+                            .hasSingleBean(SecureRandomOtpGenerator.class);
+                });
+    }
+
+    @Test
+    void enabledLifecycleRejectsMissingHmacKey() {
+        withDependencies(webRunner)
+                .withPropertyValues(ENABLED)
+                .run(context -> {
+                    assertThat(context).hasFailed();
+
+                    assertThat(context.getStartupFailure())
+                            .hasRootCauseInstanceOf(
+                                    IllegalArgumentException.class
+                            )
+                            .hasStackTraceContaining(
+                                    "Invalid OTP HMAC secret key"
+                            );
+                });
+    }
+
+    @Test
+    void enabledLifecycleRejectsInvalidHmacKey() {
+        withDependencies(webRunner)
+                .withPropertyValues(ENABLED, INVALID_KEY)
+                .run(context -> {
+                    assertThat(context).hasFailed();
+
+                    Throwable failure =
+                            context.getStartupFailure();
+
+                    assertThat(failure)
+                            .hasRootCauseInstanceOf(
+                                    IllegalArgumentException.class
+                            )
+                            .hasStackTraceContaining(
+                                    "Invalid OTP HMAC secret key"
+                            );
+
+                    StringWriter stackTrace =
+                            new StringWriter();
+
+                    failure.printStackTrace(
+                            new PrintWriter(stackTrace)
+                    );
+
+                    assertThat(stackTrace.toString())
+                            .doesNotContain("invalid-secret");
+                });
+    }
+
+    @Test
+    void enabledLifecycleRejectsMissingRequiredDependencies() {
+        webRunner
+                .withPropertyValues(ENABLED, VALID_KEY)
+                .run(context -> {
+                    assertThat(context).hasFailed();
+
+                    assertThat(context.getStartupFailure())
+                            .hasRootCauseInstanceOf(
+                                    NoSuchBeanDefinitionException.class
+                            );
+                });
+    }
+
+    private WebApplicationContextRunner withDependencies(
+            WebApplicationContextRunner runner
+    ) {
+        return runner
+                .withBean(
+                        OtpChallengeRepository.class,
+                        () -> mock(OtpChallengeRepository.class)
+                )
+                .withBean(
+                        UserAccountRepository.class,
+                        () -> mock(UserAccountRepository.class)
+                )
+                .withBean(
+                        EntityManager.class,
+                        () -> mock(EntityManager.class)
+                )
+                .withBean(
+                        Validator.class,
+                        () -> mock(Validator.class)
+                )
+                .withBean(
+                        PlatformTransactionManager.class,
+                        () -> mock(PlatformTransactionManager.class)
+                )
+                .withBean(
+                        Clock.class,
+                        Clock::systemUTC
+                )
+                .withBean(
+                        AuditRecorder.class,
+                        () -> mock(AuditRecorder.class)
+                )
+                .withBean(
+                        EmailSender.class,
+                        () -> mock(EmailSender.class)
+                )
+                .withBean(
+                        RedisStringStore.class,
+                        () -> mock(RedisStringStore.class)
+                );
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    @ComponentScan(
+            basePackages =
+                    "com.apexbank.modules.auth.infrastructure.security.otp",
+            useDefaultFilters = false,
+            includeFilters = @ComponentScan.Filter(
+                    type = FilterType.REGEX,
+                    pattern = "com\\.apexbank\\.modules\\.auth"
+                            + "\\.infrastructure\\.security\\.otp"
+                            + "\\.OtpCryptoConfig"
+            )
+    )
+    static class CryptoConfigurationImport {
+    }
+}

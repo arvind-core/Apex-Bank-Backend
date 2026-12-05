@@ -1,0 +1,326 @@
+package com.apexbank.modules.auth.application.otp;
+
+import com.apexbank.modules.auth.domain.otp.OtpChallenge;
+import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
+import com.apexbank.modules.auth.domain.otp.OtpPurpose;
+import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.UUID;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import com.apexbank.modules.audit.application.AuditRecorder;
+
+@Service
+@Transactional(propagation = Propagation.MANDATORY)
+@ConditionalOnWebApplication(
+        type = ConditionalOnWebApplication.Type.SERVLET
+)
+@ConditionalOnProperty(
+        prefix = "apexbank.auth.otp",
+        name = "enabled",
+        havingValue = "true",
+        matchIfMissing = false
+)
+class OtpChallengeConsumer {
+
+    private final OtpChallengeRepository repository;
+    private final EntityManager entityManager;
+    private final Clock clock;
+    private final AuditRecorder auditRecorder;
+
+    OtpChallengeConsumer(
+            OtpChallengeRepository repository,
+            EntityManager entityManager,
+            Clock clock,
+            AuditRecorder auditRecorder
+    ) {
+        this.repository = repository;
+        this.entityManager = entityManager;
+        this.clock = clock;
+        this.auditRecorder = auditRecorder;
+    }
+
+    // Login consumption
+
+    public void consumeLogin(
+            UUID ownerId,
+            UUID reference
+    ) {
+        consume(
+                ownerId,
+                reference,
+                OtpPurpose.LOGIN,
+                null,
+                null,
+                ConsumptionMode.OWNED_UNBOUND
+        );
+    }
+
+    // Password recovery consumption
+
+    public void consumePasswordReset(
+            UUID ownerId,
+            UUID reference
+    ) {
+        consume(
+                ownerId,
+                reference,
+                OtpPurpose.FORGOT_PASSWORD,
+                null,
+                null,
+                ConsumptionMode.OWNED_UNBOUND
+        );
+    }
+
+    // Protected operation consumption
+
+    public void consumeBoundOperation(
+            UUID ownerId,
+            UUID reference,
+            OtpPurpose expectedPurpose,
+            String requestFingerprint,
+            String idempotencyKey
+    ) {
+        requireWritableTransaction();
+
+        if (!isBoundOperationPurpose(expectedPurpose)) {
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
+
+        consume(
+                ownerId,
+                reference,
+                expectedPurpose,
+                requestFingerprint,
+                idempotencyKey,
+                ConsumptionMode.OWNED_BOUND
+        );
+    }
+
+    // Registration consumption
+
+    public void consumeBoundRegistration(
+            UUID reference,
+            String requestFingerprint,
+            String idempotencyKey
+    ) {
+        consume(
+                null,
+                reference,
+                OtpPurpose.REGISTER_CUSTOMER,
+                requestFingerprint,
+                idempotencyKey,
+                ConsumptionMode.REGISTRATION_BOUND
+        );
+    }
+
+    // Transactional consumption
+
+    private void consume(
+            UUID ownerId,
+            UUID reference,
+            OtpPurpose expectedPurpose,
+            String requestFingerprint,
+            String idempotencyKey,
+            ConsumptionMode mode
+    ) {
+        requireWritableTransaction();
+
+        if (reference == null
+                || (mode != ConsumptionMode.REGISTRATION_BOUND
+                && ownerId == null)) {
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
+
+        OtpChallenge challenge = repository
+                .findByChallengeReferenceForUpdate(reference)
+                .orElseThrow(() ->
+                        rejected(Rejection.INVALID_CHALLENGE)
+                );
+
+        // A caller-owned persistence context may already
+        // contain an older representation of this challenge.
+        // Reload its authoritative state under the row lock.
+        entityManager.refresh(
+                challenge,
+                LockModeType.PESSIMISTIC_WRITE
+        );
+
+        if (challenge.getPurpose() != expectedPurpose
+                || challenge.isSynthetic()
+                || !isAuthorized(challenge, ownerId, mode)) {
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
+
+        if (challenge.getStatus()
+                == OtpChallengeStatus.CONSUMED) {
+            throw rejected(Rejection.ALREADY_CONSUMED);
+        }
+
+        if (challenge.getStatus()
+                != OtpChallengeStatus.VERIFIED) {
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
+
+        if (mode == ConsumptionMode.REGISTRATION_BOUND
+                && challenge.getContextPayload() == null) {
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
+
+        // Evaluate expiry only after acquiring the lock
+        // and refreshing the persistent state.
+        Instant now = clock.instant()
+                .truncatedTo(ChronoUnit.MICROS);
+
+        if (challenge.isExpiredAt(now)) {
+            throw rejected(Rejection.CHALLENGE_EXPIRED);
+        }
+
+        validateBinding(
+                challenge,
+                requestFingerprint,
+                idempotencyKey,
+                mode
+        );
+
+        challenge.markConsumed(now);
+
+        repository.saveAndFlush(challenge);
+
+        auditRecorder.recordSystemEvent(
+                "OTP_CHALLENGE_CONSUMED",
+                "OTP_CHALLENGE",
+                challenge.getId().toString()
+        );
+    }
+
+    // Ownership validation
+
+    private static boolean isAuthorized(
+            OtpChallenge challenge,
+            UUID ownerId,
+            ConsumptionMode mode
+    ) {
+        if (mode == ConsumptionMode.REGISTRATION_BOUND) {
+            return challenge.getUserAccount() == null;
+        }
+
+        return ownerId != null
+                && challenge.getUserAccount() != null
+                && ownerId.equals(
+                challenge.getUserAccount().getId()
+        );
+    }
+
+    // Request binding validation
+
+    private static void validateBinding(
+            OtpChallenge challenge,
+            String requestFingerprint,
+            String idempotencyKey,
+            ConsumptionMode mode
+    ) {
+        String storedFingerprint =
+                challenge.getRequestFingerprint();
+
+        String storedKey =
+                challenge.getIdempotencyKey();
+
+        if (mode == ConsumptionMode.OWNED_UNBOUND) {
+            if (storedFingerprint != null
+                    || storedKey != null) {
+                throw rejected(Rejection.BINDING_MISMATCH);
+            }
+
+            return;
+        }
+
+        if (!isNonBlank(storedFingerprint)
+                || !isNonBlank(storedKey)
+                || !isNonBlank(requestFingerprint)
+                || !isNonBlank(idempotencyKey)
+                || !storedFingerprint.equals(requestFingerprint)
+                || !storedKey.equals(idempotencyKey)) {
+            throw rejected(Rejection.BINDING_MISMATCH);
+        }
+    }
+
+    private static boolean isNonBlank(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    // Purpose validation
+
+    private static boolean isBoundOperationPurpose(
+            OtpPurpose purpose
+    ) {
+        if (purpose == null) {
+            return false;
+        }
+
+        return switch (purpose) {
+            case UPI_TRANSFER,
+                 CHANGE_PASSWORD,
+                 CUSTOMER_PHONE_NUMBER_CHANGE,
+                 TELEGRAM_UNLINK -> true;
+
+            default -> false;
+        };
+    }
+
+    // Transaction validation
+
+    private static void requireWritableTransaction() {
+        if (!TransactionSynchronizationManager
+                .isActualTransactionActive()
+                || TransactionSynchronizationManager
+                .isCurrentTransactionReadOnly()) {
+            throw new IllegalTransactionStateException(
+                    "OTP consumption requires an existing writable transaction"
+            );
+        }
+    }
+
+    private static ConsumptionRejectedException rejected(
+            Rejection reason
+    ) {
+        return new ConsumptionRejectedException(reason);
+    }
+
+    private enum ConsumptionMode {
+        OWNED_UNBOUND,
+        OWNED_BOUND,
+        REGISTRATION_BOUND
+    }
+
+    enum Rejection {
+        INVALID_CHALLENGE,
+        CHALLENGE_EXPIRED,
+        ALREADY_CONSUMED,
+        BINDING_MISMATCH
+    }
+
+    static final class ConsumptionRejectedException
+            extends RuntimeException {
+
+        private final Rejection reason;
+
+        ConsumptionRejectedException(Rejection reason) {
+            super(reason.name());
+            this.reason = reason;
+        }
+
+        Rejection reason() {
+            return reason;
+        }
+    }
+}

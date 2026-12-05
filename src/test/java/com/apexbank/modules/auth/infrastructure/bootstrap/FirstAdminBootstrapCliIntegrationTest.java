@@ -1,7 +1,7 @@
 package com.apexbank.modules.auth.infrastructure.bootstrap;
 
 import com.apexbank.ApexBankBackendApplication;
-import com.apexbank.modules.auth.application.FirstAdminProvisioningService;
+import com.apexbank.modules.auth.application.bootstrap.FirstAdminProvisioningService;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
