@@ -1,0 +1,192 @@
+package com.apexbank.modules.customer.domain.identity;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Embedded;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.Objects;
+import java.util.UUID;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import org.hibernate.annotations.UuidGenerator;
+
+@Entity
+@Table(name = "customer")
+@Getter
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
+public class Customer {
+
+    @Id
+    @GeneratedValue
+    @UuidGenerator(style = UuidGenerator.Style.TIME)
+    @Column(name = "id", nullable = false, updatable = false)
+    private UUID id;
+
+    @Column(
+            name = "user_account_id",
+            nullable = false,
+            unique = true,
+            updatable = false
+    )
+    private UUID userAccountId;
+
+    @Column(name = "full_name", nullable = false, length = 150)
+    private String fullName;
+
+    @Column(name = "date_of_birth", nullable = false)
+    private LocalDate dateOfBirth;
+
+    @Column(name = "email", nullable = false, length = 254)
+    private String email;
+
+    @Column(
+            name = "phone_number",
+            nullable = false,
+            unique = true,
+            columnDefinition = "TEXT"
+    )
+    private String phoneNumber;
+
+    @Embedded
+    private CustomerAddress address;
+
+    @Column(name = "telegram_chat_id", unique = true)
+    private Long telegramChatId;
+
+    @Column(
+            name = "profile_photo_object_key",
+            columnDefinition = "TEXT"
+    )
+    private String profilePhotoObjectKey;
+
+    @Column(name = "nickname", length = 150)
+    private String nickname;
+
+    @Column(
+            name = "created_at",
+            nullable = false,
+            updatable = false
+    )
+    private Instant createdAt;
+
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
+    private Customer(
+            UUID userAccountId,
+            String fullName,
+            LocalDate dateOfBirth,
+            String email,
+            String phoneNumber,
+            CustomerAddress address,
+            String nickname,
+            Instant now
+    ) {
+        this.userAccountId = Objects.requireNonNull(
+                userAccountId,
+                "userAccountId must not be null"
+        );
+
+        Instant timestamp = Objects.requireNonNull(
+                now, "now must not be null"
+        );
+
+        this.fullName = CustomerProfileValues.requiredText(
+                fullName, 150, "fullName"
+        );
+
+        this.dateOfBirth = validateDateOfBirth(
+                dateOfBirth, timestamp
+        );
+
+        this.email = normalizeEmail(email);
+        this.phoneNumber = validatePhoneNumber(phoneNumber);
+
+        this.address = Objects.requireNonNull(
+                address, "address must not be null"
+        );
+
+        this.nickname = CustomerProfileValues.optionalText(
+                nickname, 150, "nickname"
+        );
+
+        this.createdAt = timestamp;
+        this.updatedAt = timestamp;
+    }
+
+    public static Customer create(
+            UUID userAccountId,
+            String fullName,
+            LocalDate dateOfBirth,
+            String email,
+            String phoneNumber,
+            CustomerAddress address,
+            String nickname,
+            Instant now
+    ) {
+        return new Customer(
+                userAccountId,
+                fullName,
+                dateOfBirth,
+                email,
+                phoneNumber,
+                address,
+                nickname,
+                now
+        );
+    }
+
+    public static String normalizeEmail(String email) {
+        return CustomerProfileValues.normalizeEmail(email);
+    }
+
+    public static String validatePhoneNumber(String phoneNumber) {
+        return CustomerProfileValues.validatePhoneNumber(phoneNumber);
+    }
+
+    private static LocalDate validateDateOfBirth(
+            LocalDate dateOfBirth,
+            Instant now
+    ) {
+        Objects.requireNonNull(
+                dateOfBirth,
+                "dateOfBirth must not be null"
+        );
+
+        LocalDate currentDate = now
+                .atOffset(ZoneOffset.UTC)
+                .toLocalDate();
+
+        if (dateOfBirth.isAfter(currentDate)) {
+            throw new IllegalArgumentException(
+                    "dateOfBirth must not be in the future"
+            );
+        }
+
+        return dateOfBirth;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+
+        if (!(other instanceof Customer customer)) {
+            return false;
+        }
+
+        return id != null && id.equals(customer.getId());
+    }
+
+    @Override
+    public int hashCode() {
+        return getClass().hashCode();
+    }
+}

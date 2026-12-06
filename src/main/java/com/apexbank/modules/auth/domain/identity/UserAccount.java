@@ -81,6 +81,22 @@ public class UserAccount {
         );
     }
 
+    public UUID requireCustomerAccountId() {
+        if (role != UserRole.CUSTOMER) {
+            throw new IllegalArgumentException(
+                    "User account must have role CUSTOMER"
+            );
+        }
+
+        if (id == null) {
+            throw new IllegalStateException(
+                    "Customer user account must be persisted"
+            );
+        }
+
+        return id;
+    }
+
     public void recordLogin(Instant loginAt) {
         Instant timestamp = Objects.requireNonNull(loginAt, "loginAt must not be null");
         this.lastLoginAt = timestamp;
