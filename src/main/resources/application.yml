@@ -66,6 +66,8 @@ logging:
 apexbank:
   business-time-zone: Asia/Kolkata
   default-currency: INR
+  upi:
+    bank-suffix: ${UPI_BANK_SUFFIX:}
   auth:
     otp:
       enabled: ${OTP_CRYPTO_ENABLED:false}

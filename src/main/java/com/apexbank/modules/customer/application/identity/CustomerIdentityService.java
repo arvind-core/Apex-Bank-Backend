@@ -18,6 +18,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 @RequiredArgsConstructor
@@ -123,6 +125,34 @@ public class CustomerIdentityService {
         );
 
         return customerRepository.existsById(customerId);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public String requirePhoneNumberForUpdate(UUID customerId) {
+
+        if (TransactionSynchronizationManager
+                .isCurrentTransactionReadOnly()) {
+
+            throw new IllegalTransactionStateException(
+                    "Customer identity lookup requires "
+                            + "a writable transaction"
+            );
+        }
+
+        Objects.requireNonNull(
+                customerId,
+                "customerId must not be null"
+        );
+
+        Customer customer = customerRepository
+                .findByIdForUpdate(customerId)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Customer does not exist"
+                ));
+
+        return Customer.validatePhoneNumber(
+                customer.getPhoneNumber()
+        );
     }
 
     @Transactional(readOnly = true)

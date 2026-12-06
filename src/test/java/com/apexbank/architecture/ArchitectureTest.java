@@ -347,6 +347,28 @@ class ArchitectureTest {
 				.hasMessageNotContaining(EmailSender.class.getName());
 	}
 
+	@Test
+	void upiUsesOnlyCustomerApplicationBoundary() {
+
+		noClasses()
+				.that()
+				.resideInAPackage(
+						"com.apexbank.modules.upi.."
+				)
+				.should()
+				.dependOnClassesThat()
+				.resideInAnyPackage(
+						"com.apexbank.modules.customer.domain..",
+						"com.apexbank.modules.customer.infrastructure..",
+						"com.apexbank.modules.customer.api.."
+				)
+				.because(
+						"UPI must access customer identity through "
+								+ "the customer application boundary"
+				)
+				.check(PRODUCTION_CLASSES);
+	}
+
 	private static ArchCondition<JavaClass> notDependOnOtherModulesInternalOrInfrastructurePackages() {
 		return new ArchCondition<>("not depend on another module's api, infrastructure, or non-public internal classes") {
 			@Override
