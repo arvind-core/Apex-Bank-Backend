@@ -6,6 +6,7 @@ import com.apexbank.modules.auth.infrastructure.security.otp.HmacOtpCodeHasher;
 import com.apexbank.modules.auth.infrastructure.security.otp.SecureRandomOtpGenerator;
 import com.apexbank.shared.email.EmailSender;
 import com.apexbank.shared.redis.RedisStringStore;
+import com.apexbank.modules.auth.api.otp.OtpChallengeController;
 import jakarta.persistence.EntityManager;
 import jakarta.validation.Validator;
 import java.time.Clock;
@@ -48,7 +49,9 @@ class OtpLifecycleActivationTest {
                             OtpChallengeVerifier.class,
                             OtpPolicyResolver.class,
                             OtpAbuseProtection.class,
-                            OtpChallengeConsumer.class
+                            OtpChallengeConsumer.class,
+                            OtpChallengeApplicationService.class,
+                            ChallengeApiConfigurationImport.class
                     );
 
     private final ApplicationContextRunner nonWebRunner =
@@ -60,7 +63,9 @@ class OtpLifecycleActivationTest {
                             OtpChallengeVerifier.class,
                             OtpPolicyResolver.class,
                             OtpAbuseProtection.class,
-                            OtpChallengeConsumer.class
+                            OtpChallengeConsumer.class,
+                            OtpChallengeApplicationService.class,
+                            ChallengeApiConfigurationImport.class
                     );
 
     @Test
@@ -74,7 +79,10 @@ class OtpLifecycleActivationTest {
                     .doesNotHaveBean(OtpChallengeVerifier.class)
                     .doesNotHaveBean(OtpChallengeConsumer.class)
                     .doesNotHaveBean(HmacOtpCodeHasher.class)
-                    .doesNotHaveBean(SecureRandomOtpGenerator.class);
+                    .doesNotHaveBean(SecureRandomOtpGenerator.class)
+                    .doesNotHaveBean(OtpChallengeApplicationService.class)
+                    .doesNotHaveBean(OtpChallengeController.class)
+                    .doesNotHaveBean("otpClientIpResolver");
         });
     }
 
@@ -91,7 +99,10 @@ class OtpLifecycleActivationTest {
                             .doesNotHaveBean(OtpChallengeVerifier.class)
                             .doesNotHaveBean(OtpChallengeConsumer.class)
                             .doesNotHaveBean(HmacOtpCodeHasher.class)
-                            .doesNotHaveBean(SecureRandomOtpGenerator.class);
+                            .doesNotHaveBean(SecureRandomOtpGenerator.class)
+                            .doesNotHaveBean(OtpChallengeApplicationService.class)
+                            .doesNotHaveBean(OtpChallengeController.class)
+                            .doesNotHaveBean("otpClientIpResolver");
                 });
     }
 
@@ -108,7 +119,10 @@ class OtpLifecycleActivationTest {
                             .doesNotHaveBean(OtpChallengeVerifier.class)
                             .doesNotHaveBean(OtpChallengeConsumer.class)
                             .doesNotHaveBean(HmacOtpCodeHasher.class)
-                            .doesNotHaveBean(SecureRandomOtpGenerator.class);
+                            .doesNotHaveBean(SecureRandomOtpGenerator.class)
+                            .doesNotHaveBean(OtpChallengeApplicationService.class)
+                            .doesNotHaveBean(OtpChallengeController.class)
+                            .doesNotHaveBean("otpClientIpResolver");
                 });
     }
 
@@ -125,7 +139,10 @@ class OtpLifecycleActivationTest {
                             .hasSingleBean(OtpChallengeVerifier.class)
                             .hasSingleBean(OtpChallengeConsumer.class)
                             .hasSingleBean(HmacOtpCodeHasher.class)
-                            .hasSingleBean(SecureRandomOtpGenerator.class);
+                            .hasSingleBean(SecureRandomOtpGenerator.class)
+                            .hasSingleBean(OtpChallengeApplicationService.class)
+                            .hasSingleBean(OtpChallengeController.class)
+                            .hasBean("otpClientIpResolver");
                 });
     }
 
@@ -253,5 +270,12 @@ class OtpLifecycleActivationTest {
             )
     )
     static class CryptoConfigurationImport {
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    @ComponentScan(
+            basePackageClasses = OtpChallengeController.class
+    )
+    static class ChallengeApiConfigurationImport {
     }
 }

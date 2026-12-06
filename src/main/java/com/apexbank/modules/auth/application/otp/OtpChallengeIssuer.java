@@ -347,7 +347,7 @@ class OtpChallengeIssuer {
         OtpPolicy policy = policyResolver.resolve();
 
         if (reference == null) {
-            abuseProtection.throttleInvalidRecoveryResend(
+            abuseProtection.throttleInvalidResend(
                     null, context);
 
             throw new IllegalArgumentException(
@@ -363,7 +363,7 @@ class OtpChallengeIssuer {
                 .orElse(null);
 
         if (identity == null) {
-            abuseProtection.throttleInvalidRecoveryResend(
+            abuseProtection.throttleInvalidResend(
                     reference, context);
 
             throw new IllegalStateException(
@@ -833,7 +833,8 @@ class OtpChallengeIssuer {
                     new IssuedChallenge(
                             challenge.getChallengeReference(),
                             challenge.getExpiresAt(),
-                            delivery
+                            delivery,
+                            true
                     ),
                     OtpActiveCache.Snapshot.from(challenge)
             );
@@ -846,7 +847,8 @@ class OtpChallengeIssuer {
                     new IssuedChallenge(
                             challenge.getChallengeReference(),
                             challenge.getExpiresAt(),
-                            null
+                            null,
+                            false
                     ),
                     null
             );
@@ -863,8 +865,10 @@ class OtpChallengeIssuer {
     record IssuedChallenge(
             UUID challengeReference,
             Instant expiresAt,
-            Delivery delivery
+            Delivery delivery,
+            boolean codeChanged
     ) {
+
         @Override
         public String toString() {
             return "IssuedChallenge[REDACTED]";

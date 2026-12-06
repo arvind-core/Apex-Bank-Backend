@@ -223,6 +223,7 @@ class OtpChallengeIssuerIntegrationTest {
 
         assertThat(issued.expiresAt())
                 .isEqualTo(stored.getExpiresAt());
+        assertThat(issued.codeChanged()).isTrue();
     }
 
     // Active challenge protection
@@ -498,6 +499,9 @@ class OtpChallengeIssuerIntegrationTest {
                 .query(String.class)
                 .list())
                 .containsExactly("OTP_CHALLENGE_ISSUED");
+
+        assertThat(original.codeChanged()).isTrue();
+        assertThat(reused.codeChanged()).isFalse();
     }
 
     @Test
@@ -1008,6 +1012,7 @@ class OtpChallengeIssuerIntegrationTest {
                 .isEqualTo(before.getUpdatedAt());
 
         assertThat(countChallenges(ownerId)).isEqualTo(1);
+        assertThat(resent.codeChanged()).isFalse();
     }
 
     @Test
@@ -1096,6 +1101,8 @@ class OtpChallengeIssuerIntegrationTest {
 
         assertThat(countChallenges(owner.getId()))
                 .isEqualTo(1);
+
+        assertThat(resent.codeChanged()).isTrue();
     }
 
     @Test
@@ -1286,6 +1293,7 @@ class OtpChallengeIssuerIntegrationTest {
         }
 
         assertResendAudit(stored, shouldRotate);
+        assertThat(result.codeChanged()).isEqualTo(shouldRotate);
     }
 
     @ParameterizedTest
@@ -1390,6 +1398,7 @@ class OtpChallengeIssuerIntegrationTest {
         }
 
         assertResendAudit(stored, shouldRotate);
+        assertThat(result.codeChanged()).isEqualTo(shouldRotate);
     }
 
     @ParameterizedTest
@@ -2302,7 +2311,8 @@ class OtpChallengeIssuerIntegrationTest {
         var issued = new OtpChallengeIssuer.IssuedChallenge(
                 UUID.randomUUID(),
                 NOW.plusSeconds(300),
-                delivery
+                delivery,
+                true
         );
 
         assertThat(delivery.toString())

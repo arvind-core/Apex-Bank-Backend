@@ -103,7 +103,7 @@ class OtpChallengeVerifier {
                 ownerId, reference, expectedPurpose,
                 code, policy, VerificationFlow.OWNED,
                 null, null
-        );
+        ).outcome();
     }
 
     // Public recovery verification
@@ -148,7 +148,7 @@ class OtpChallengeVerifier {
                 null, reference, expectedPurpose,
                 code, policy, VerificationFlow.PUBLIC_RECOVERY,
                 identity, null
-        );
+        ).outcome();
     }
 
     // Registration verification
@@ -158,7 +158,18 @@ class OtpChallengeVerifier {
             String code,
             OtpRequestContext context
     ) {
+        return verifyRegistrationWithMetadata(
+                reference, code, context
+        ).outcome();
+    }
+
+    VerificationResult verifyRegistrationWithMetadata(
+            UUID reference,
+            String code,
+            OtpRequestContext context
+    ) {
         requireStandaloneTransaction();
+
         abuseProtection.admitVerification(context);
 
         OtpPolicy policy = policyResolver.resolve();
@@ -166,33 +177,45 @@ class OtpChallengeVerifier {
         String email = reference == null
                 ? null
                 : repository.findByChallengeReference(reference)
-                        .filter(challenge ->
-                                challenge.getPurpose()
-                                        == OtpPurpose.REGISTER_CUSTOMER)
-                        .filter(challenge ->
-                                challenge.getContextPayload() != null)
-                        .map(OtpChallenge::getTargetEmail)
-                        .orElse(null);
+                .filter(challenge ->
+                        challenge.getPurpose()
+                                == OtpPurpose.REGISTER_CUSTOMER)
+                .filter(challenge ->
+                        challenge.getUserAccount() == null)
+                .filter(challenge ->
+                        challenge.getContextPayload() != null)
+                .map(OtpChallenge::getTargetEmail)
+                .orElse(null);
 
         if (email == null) {
             abuseProtection.throttleInvalidVerification(
-                    reference, context);
-            return OtpVerificationOutcome.INVALID_CHALLENGE;
+                    reference, context
+            );
+
+            return VerificationResult.keep(
+                    OtpVerificationOutcome.INVALID_CHALLENGE
+            );
         }
 
         abuseProtection.verifyRegistration(
-                email, reference, context);
+                email, reference, context
+        );
 
         return verify(
-                null, reference, OtpPurpose.REGISTER_CUSTOMER,
-                code, policy, VerificationFlow.REGISTRATION,
-                null, email
+                null,
+                reference,
+                OtpPurpose.REGISTER_CUSTOMER,
+                code,
+                policy,
+                VerificationFlow.REGISTRATION,
+                null,
+                email
         );
     }
 
     // Transactional verification
 
-    private OtpVerificationOutcome verify(
+    private VerificationResult verify(
             UUID ownerId,
             UUID reference,
             OtpPurpose expectedPurpose,
@@ -203,7 +226,9 @@ class OtpChallengeVerifier {
             String expectedRegistrationEmail
     ) {
         if (reference == null) {
-            return OtpVerificationOutcome.INVALID_CHALLENGE;
+            return VerificationResult.keep(
+                    OtpVerificationOutcome.INVALID_CHALLENGE
+            );
         }
 
         // Redis access and cached cryptographic evaluation
@@ -302,7 +327,8 @@ class OtpChallengeVerifier {
 
                 return new VerificationResult(
                         OtpVerificationOutcome.INVALID_OTP,
-                        exhausted
+                        exhausted,
+                        null
                 );
             }
 
@@ -320,9 +346,7 @@ class OtpChallengeVerifier {
                     challenge.getId().toString()
             );
 
-            return VerificationResult.remove(
-                    OtpVerificationOutcome.VERIFIED
-            );
+            return VerificationResult.success(challenge);
         });
 
         // No invalidation is performed if the transaction fails.
@@ -330,7 +354,7 @@ class OtpChallengeVerifier {
             activeCache.invalidate(reference);
         }
 
-        return result.outcome();
+        return result;
     }
 
     // Ownership and flow validation
@@ -387,17 +411,52 @@ class OtpChallengeVerifier {
         }
     }
 
-    private record VerificationResult(
+    record VerificationResult(
             OtpVerificationOutcome outcome,
-            boolean invalidateCache
+            boolean invalidateCache,
+            VerifiedChallenge verifiedChallenge
     ) {
-        static VerificationResult keep(OtpVerificationOutcome outcome) {
-            return new VerificationResult(outcome, false);
+
+        static VerificationResult keep(
+                OtpVerificationOutcome outcome
+        ) {
+            return new VerificationResult(
+                    outcome,
+                    false,
+                    null
+            );
         }
 
-        static VerificationResult remove(OtpVerificationOutcome outcome) {
-            return new VerificationResult(outcome, true);
+        static VerificationResult remove(
+                OtpVerificationOutcome outcome
+        ) {
+            return new VerificationResult(
+                    outcome,
+                    true,
+                    null
+            );
         }
+
+        static VerificationResult success(
+                OtpChallenge challenge
+        ) {
+            return new VerificationResult(
+                    OtpVerificationOutcome.VERIFIED,
+                    true,
+                    new VerifiedChallenge(
+                            challenge.getChallengeReference(),
+                            challenge.getPurpose(),
+                            challenge.getExpiresAt()
+                    )
+            );
+        }
+    }
+
+    record VerifiedChallenge(
+            UUID challengeReference,
+            OtpPurpose purpose,
+            Instant expiresAt
+    ) {
     }
 
     private enum VerificationFlow {

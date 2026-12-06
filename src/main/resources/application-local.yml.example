@@ -19,7 +19,8 @@ spring:
       "[mail.smtp.auth]": false
       "[mail.smtp.starttls.enable]": false
       "[mail.smtp.starttls.required]": false
-
+server:
+  forward-headers-strategy: none
 apexbank:
   email:
     from: no-reply@apexbank.example

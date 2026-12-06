@@ -251,7 +251,7 @@ class OtpAbuseProtection {
         }
     }
 
-    void throttleInvalidRecoveryResend(
+    void throttleInvalidResend(
             UUID reference,
             OtpRequestContext context
     ) {

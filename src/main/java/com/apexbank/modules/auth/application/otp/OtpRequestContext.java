@@ -15,8 +15,14 @@ record OtpRequestContext(String clientIp) {
         }
 
         try {
-            clientIp = InetAddress.ofLiteral(clientIp)
-                    .getHostAddress();
+            InetAddress address = InetAddress.ofLiteral(clientIp);
+
+            if (address.isAnyLocalAddress()
+                    || address.isMulticastAddress()) {
+                throw invalidAddress();
+            }
+
+            clientIp = address.getHostAddress();
 
         } catch (IllegalArgumentException exception) {
             throw invalidAddress();

@@ -282,7 +282,7 @@ class OtpAbuseProtectionTest {
     void invalidRecoveryResendStillConsumesApplicableQuota() {
         protection.admitResend(true, CONTEXT);
 
-        protection.throttleInvalidRecoveryResend(
+        protection.throttleInvalidResend(
                 REFERENCE, CONTEXT);
 
         var order = org.mockito.Mockito.inOrder(limiter);

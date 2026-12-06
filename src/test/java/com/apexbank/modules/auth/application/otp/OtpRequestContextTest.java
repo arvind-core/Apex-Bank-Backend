@@ -51,7 +51,11 @@ class OtpRequestContextTest {
                 "999.0.0.1",
                 "192.0.2.10, 192.0.2.20",
                 "192.0.2.10:8080",
-                "fe80::1%eth0"
+                "fe80::1%eth0",
+                "0.0.0.0",
+                "::",
+                "224.0.0.1",
+                "ff02::1"
         };
 
         for (String address : invalidAddresses) {
