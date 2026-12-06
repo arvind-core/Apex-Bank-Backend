@@ -115,6 +115,17 @@ public class CustomerIdentityService {
     }
 
     @Transactional(readOnly = true)
+    public boolean existsByCustomerId(UUID customerId) {
+
+        Objects.requireNonNull(
+                customerId,
+                "customerId must not be null"
+        );
+
+        return customerRepository.existsById(customerId);
+    }
+
+    @Transactional(readOnly = true)
     public boolean existsByEmail(String email) {
         return customerRepository.existsByEmailIgnoreCase(
                 Customer.normalizeEmail(email)

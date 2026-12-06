@@ -47,6 +47,39 @@ public class BankConfigurationService {
         );
     }
 
+    public int getInitialTrustScore() {
+
+        BankConfiguration configuration;
+
+        try {
+            configuration = repository
+                    .findById(BankConfiguration.SINGLETON_ID)
+                    .orElseThrow(
+                            BankConfigurationService::trustScorePolicyUnavailable
+                    );
+        } catch (DataAccessException | TransactionException exception) {
+            throw trustScorePolicyUnavailable();
+        }
+
+        Integer initialScore = configuration.getInitialTrustScore();
+
+        if (initialScore == null
+                || initialScore < 1
+                || initialScore > 100) {
+            throw trustScorePolicyUnavailable();
+        }
+
+        return initialScore;
+    }
+
+    private static ApexBankException trustScorePolicyUnavailable() {
+        return new ApexBankException(
+                "TRUST_SCORE_POLICY_UNAVAILABLE",
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "Trust Score initialization is temporarily unavailable."
+        );
+    }
+
     private static ApexBankException policyUnavailable() {
         return new ApexBankException(
                 "OTP_POLICY_UNAVAILABLE",

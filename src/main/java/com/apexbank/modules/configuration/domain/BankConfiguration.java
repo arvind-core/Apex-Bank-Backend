@@ -37,6 +37,9 @@ public class BankConfiguration {
     @Column(name = "otp_resend_cooldown_seconds", nullable = false)
     private int otpResendCooldownSeconds;
 
+    @Column(name = "initial_trust_score")
+    private Integer initialTrustScore;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
