@@ -1,0 +1,45 @@
+package com.apexbank.modules.configuration.domain;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+
+import java.time.Instant;
+
+@Entity
+@Table(name = "bank_configuration")
+@Getter
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
+public class BankConfiguration {
+
+    public static final short SINGLETON_ID = 1;
+
+    @Id
+    @Column(name = "id", nullable = false, updatable = false)
+    private Short id;
+
+    @Column(name = "otp_length", nullable = false)
+    private int otpLength;
+
+    @Column(name = "otp_validity_seconds", nullable = false)
+    private int otpValiditySeconds;
+
+    @Column(name = "otp_max_attempts", nullable = false)
+    private int otpMaxAttempts;
+
+    @Column(name = "otp_consumption_seconds", nullable = false)
+    private int otpConsumptionSeconds;
+
+    @Column(name = "otp_resend_cooldown_seconds", nullable = false)
+    private int otpResendCooldownSeconds;
+
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private Instant createdAt;
+
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+}

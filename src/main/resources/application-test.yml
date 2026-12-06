@@ -9,6 +9,41 @@ spring:
       "[mail.smtp.starttls.enable]": false
       "[mail.smtp.starttls.required]": false
 
+
 apexbank:
   email:
     from: no-reply@apexbank.example
+  auth:
+    otp:
+      rate-limit:
+        hmac-key: AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=
+        issue-identity:
+          max-requests: 5
+          window: 15m
+        issue-ip:
+          max-requests: 30
+          window: 15m
+        verify-challenge:
+          max-requests: 10
+          window: 15m
+        verify-identity:
+          max-requests: 20
+          window: 15m
+        verify-ip:
+          max-requests: 120
+          window: 15m
+        resend-challenge:
+          max-requests: 3
+          window: 15m
+        resend-identity:
+          max-requests: 5
+          window: 15m
+        resend-ip:
+          max-requests: 30
+          window: 15m
+        public-recovery-identity:
+          max-requests: 5
+          window: 15m
+        public-recovery-ip:
+          max-requests: 20
+          window: 15m

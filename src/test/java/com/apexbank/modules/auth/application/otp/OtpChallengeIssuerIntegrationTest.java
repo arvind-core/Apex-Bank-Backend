@@ -76,6 +76,34 @@ import static org.mockito.Mockito.doThrow;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OtpChallengeIssuerIntegrationTest {
 
+    @org.junit.jupiter.api.BeforeEach
+    void configureRecoveryBinding() {
+        org.mockito.Mockito.doAnswer(invocation ->
+                OtpIssuanceTestSupport.digest(
+                        invocation.getArgument(0, String.class))
+        ).when(verificationRateLimiter)
+                .recoveryIdentityDigest(
+                        org.mockito.ArgumentMatchers.anyString());
+    }
+
+
+    private static final OtpRequestContext REQUEST_CONTEXT =
+            new OtpRequestContext("192.0.2.10");
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private OtpPolicyResolver verificationPolicyResolver;
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter
+            verificationRateLimiter;
+
+    @org.junit.jupiter.api.BeforeEach
+    void configureEffectivePolicy() {
+        org.mockito.Mockito.doReturn(POLICY)
+                .when(verificationPolicyResolver).resolve();
+    }
+
+
     private static final Instant NOW =
             Instant.parse("2026-12-01T10:00:00Z");
 
@@ -126,7 +154,7 @@ class OtpChallengeIssuerIntegrationTest {
         var issued = issuer.issueLogin(
                 ownerId,
                 " Customer@Example.com ",
-                POLICY
+                REQUEST_CONTEXT
         );
 
         assertRealChallenge(
@@ -148,7 +176,8 @@ class OtpChallengeIssuerIntegrationTest {
                 ownerId,
                 purpose,
                 EMAIL,
-                POLICY
+                OtpIssuanceTestSupport.identifier(ownerId, purpose),
+                REQUEST_CONTEXT
         );
 
         assertRealChallenge(issued, ownerId, purpose);
@@ -164,7 +193,8 @@ class OtpChallengeIssuerIntegrationTest {
     void issuesSyntheticRecoveryWithoutDelivery(OtpPurpose purpose) {
         var issued = issuer.issueSyntheticRecovery(
                 purpose,
-                POLICY
+                OtpIssuanceTestSupport.identifier(null, purpose),
+                REQUEST_CONTEXT
         );
 
         assertThat(issued).isNotNull();
@@ -234,7 +264,7 @@ class OtpChallengeIssuerIntegrationTest {
                 owner,
                 purpose,
                 EMAIL,
-                null,
+                OtpIssuanceTestSupport.context(owner, purpose),
                 originalHash,
                 null,
                 null,
@@ -250,13 +280,14 @@ class OtpChallengeIssuerIntegrationTest {
                 ? issuer.issueLogin(
                 owner.getId(),
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         )
                 : issuer.issueRecovery(
                 owner.getId(),
                 purpose,
                 EMAIL,
-                POLICY
+                OtpIssuanceTestSupport.identifier(owner.getId(), purpose),
+                REQUEST_CONTEXT
         );
 
         assertThat(reused).isNotNull();
@@ -306,7 +337,7 @@ class OtpChallengeIssuerIntegrationTest {
         assertThatThrownBy(() -> issuer.issueLogin(
                 owner.getId(),
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class)
                 .hasMessage(
                         "An active OTP challenge already exists"
@@ -356,7 +387,7 @@ class OtpChallengeIssuerIntegrationTest {
         var issued = issuer.issueLogin(
                 owner.getId(),
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         assertRealChallenge(
@@ -384,7 +415,7 @@ class OtpChallengeIssuerIntegrationTest {
         var issued = issuer.issueLogin(
                 owner.getId(),
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         assertRealChallenge(
@@ -410,7 +441,8 @@ class OtpChallengeIssuerIntegrationTest {
                 owner.getId(),
                 OtpPurpose.FORGOT_PASSWORD,
                 EMAIL,
-                POLICY
+                OtpIssuanceTestSupport.identifier(owner.getId(), OtpPurpose.FORGOT_PASSWORD),
+                REQUEST_CONTEXT
         );
 
         assertRealChallenge(
@@ -429,7 +461,7 @@ class OtpChallengeIssuerIntegrationTest {
         var original = issuer.issueLogin(
                 ownerId,
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         OtpChallenge existing = reload(
@@ -441,7 +473,7 @@ class OtpChallengeIssuerIntegrationTest {
         var reused = issuer.issueLogin(
                 ownerId,
                 " Customer@Example.com ",
-                POLICY
+                REQUEST_CONTEXT
         );
 
         verifyNoInteractions(generator);
@@ -475,7 +507,7 @@ class OtpChallengeIssuerIntegrationTest {
         var original = issuer.issueLogin(
                 ownerId,
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         OtpChallenge before = reload(
@@ -487,7 +519,7 @@ class OtpChallengeIssuerIntegrationTest {
         assertThatThrownBy(() -> issuer.issueLogin(
                 ownerId,
                 "different@example.com",
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
         verifyNoInteractions(generator);
@@ -536,7 +568,7 @@ class OtpChallengeIssuerIntegrationTest {
         assertThatThrownBy(() -> issuer.issueLogin(
                 owner.getId(),
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
         verifyNoInteractions(generator);
@@ -565,7 +597,7 @@ class OtpChallengeIssuerIntegrationTest {
         var first = issuer.issueLogin(
                 owner.getId(),
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         OtpChallenge second = seedChallenge(
@@ -583,7 +615,7 @@ class OtpChallengeIssuerIntegrationTest {
         assertThatThrownBy(() -> issuer.issueLogin(
                 owner.getId(),
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class)
                 .hasMessage("Multiple active OTP challenges exist");
 
@@ -642,7 +674,7 @@ class OtpChallengeIssuerIntegrationTest {
                 owner,
                 purpose,
                 EMAIL,
-                null,
+                OtpIssuanceTestSupport.context(owner, purpose),
                 hasher.hash(reference, purpose, "123456"),
                 null,
                 null,
@@ -666,13 +698,14 @@ class OtpChallengeIssuerIntegrationTest {
                 ? issuer.issueLogin(
                 owner.getId(),
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         )
                 : issuer.issueRecovery(
                 owner.getId(),
                 purpose,
                 EMAIL,
-                POLICY
+                OtpIssuanceTestSupport.identifier(owner.getId(), purpose),
+                REQUEST_CONTEXT
         );
 
         verify(generator).generate(POLICY.length());
@@ -796,7 +829,7 @@ class OtpChallengeIssuerIntegrationTest {
         var rotated = issuer.issueLogin(
                 owner.getId(),
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         verify(generator, times(2))
@@ -885,7 +918,7 @@ class OtpChallengeIssuerIntegrationTest {
         assertThatThrownBy(() -> issuer.issueLogin(
                 owner.getId(),
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class)
                 .hasMessage(
                         "Unable to generate a distinct OTP replacement"
@@ -936,7 +969,7 @@ class OtpChallengeIssuerIntegrationTest {
         var original = issuer.issueLogin(
                 ownerId,
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         OtpChallenge before = reload(
@@ -948,7 +981,7 @@ class OtpChallengeIssuerIntegrationTest {
         var resent = issuer.resendLogin(
                 ownerId,
                 original.challengeReference(),
-                POLICY
+                REQUEST_CONTEXT
         );
 
         verifyNoInteractions(generator);
@@ -1026,7 +1059,7 @@ class OtpChallengeIssuerIntegrationTest {
         var resent = issuer.resendLogin(
                 owner.getId(),
                 reference,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         verify(generator).generate(POLICY.length());
@@ -1074,7 +1107,7 @@ class OtpChallengeIssuerIntegrationTest {
         assertThatThrownBy(() -> issuer.resendLogin(
                 ownerId,
                 UUID.randomUUID(),
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
         verifyNoInteractions(generator);
@@ -1090,7 +1123,7 @@ class OtpChallengeIssuerIntegrationTest {
         var original = issuer.issueLogin(
                 ownerId,
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         OtpChallenge before = reload(
@@ -1102,7 +1135,7 @@ class OtpChallengeIssuerIntegrationTest {
         assertThatThrownBy(() -> issuer.resendLogin(
                 differentOwnerId,
                 original.challengeReference(),
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
         verifyNoInteractions(generator);
@@ -1163,7 +1196,7 @@ class OtpChallengeIssuerIntegrationTest {
                 owner,
                 purpose,
                 EMAIL,
-                null,
+                OtpIssuanceTestSupport.context(owner, purpose),
                 previousHash,
                 null,
                 null,
@@ -1187,7 +1220,7 @@ class OtpChallengeIssuerIntegrationTest {
                 owner.getId(),
                 reference,
                 purpose,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         assertThat(result.challengeReference())
@@ -1284,7 +1317,7 @@ class OtpChallengeIssuerIntegrationTest {
                 null,
                 purpose,
                 null,
-                null,
+                OtpIssuanceTestSupport.context(null, purpose),
                 previousHash,
                 null,
                 null,
@@ -1303,7 +1336,7 @@ class OtpChallengeIssuerIntegrationTest {
         var result = issuer.resendSyntheticRecovery(
                 reference,
                 purpose,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         verifyNoInteractions(generator);
@@ -1383,7 +1416,7 @@ class OtpChallengeIssuerIntegrationTest {
         assertThatThrownBy(() -> issuer.resendLogin(
                 owner.getId(),
                 challenge.getChallengeReference(),
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
         verifyNoInteractions(generator);
@@ -1412,7 +1445,7 @@ class OtpChallengeIssuerIntegrationTest {
                 owner,
                 OtpPurpose.FORGOT_PASSWORD,
                 synthetic ? null : EMAIL,
-                null,
+                OtpIssuanceTestSupport.context(owner, OtpPurpose.FORGOT_PASSWORD),
                 hasher.generateSyntheticVerifier(),
                 null,
                 null,
@@ -1433,14 +1466,14 @@ class OtpChallengeIssuerIntegrationTest {
                 issuer.resendSyntheticRecovery(
                         reference,
                         OtpPurpose.FORGOT_PASSWORD,
-                        POLICY
+                        REQUEST_CONTEXT
                 );
             } else {
                 issuer.resendRecovery(
                         owner.getId(),
                         reference,
                         OtpPurpose.FORGOT_PASSWORD,
-                        POLICY
+                        REQUEST_CONTEXT
                 );
             }
         }).isInstanceOf(IllegalStateException.class);
@@ -1459,12 +1492,14 @@ class OtpChallengeIssuerIntegrationTest {
                 owner.getId(),
                 OtpPurpose.FORGOT_PASSWORD,
                 EMAIL,
-                POLICY
+                OtpIssuanceTestSupport.identifier(owner.getId(), OtpPurpose.FORGOT_PASSWORD),
+                REQUEST_CONTEXT
         );
 
         var synthetic = issuer.issueSyntheticRecovery(
                 OtpPurpose.FORGOT_PASSWORD,
-                POLICY
+                OtpIssuanceTestSupport.identifier(null, OtpPurpose.FORGOT_PASSWORD),
+                REQUEST_CONTEXT
         );
 
         OtpChallenge realBefore =
@@ -1479,32 +1514,32 @@ class OtpChallengeIssuerIntegrationTest {
                 owner.getId(),
                 real.challengeReference(),
                 OtpPurpose.FORGOT_USER_ID,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
         assertThatThrownBy(() -> issuer.resendRecovery(
                 owner.getId(),
                 synthetic.challengeReference(),
                 OtpPurpose.FORGOT_PASSWORD,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
         assertThatThrownBy(() -> issuer.resendSyntheticRecovery(
                 real.challengeReference(),
                 OtpPurpose.FORGOT_PASSWORD,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
         assertThatThrownBy(() -> issuer.resendSyntheticRecovery(
                 synthetic.challengeReference(),
                 OtpPurpose.FORGOT_USER_ID,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
         assertThatThrownBy(() -> issuer.resendLogin(
                 owner.getId(),
                 real.challengeReference(),
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
         verifyNoInteractions(generator);
@@ -1525,7 +1560,7 @@ class OtpChallengeIssuerIntegrationTest {
                 null,
                 OtpPurpose.FORGOT_PASSWORD,
                 null,
-                null,
+                OtpIssuanceTestSupport.context(null, OtpPurpose.FORGOT_PASSWORD),
                 hasher.generateSyntheticVerifier(),
                 null,
                 null,
@@ -1540,13 +1575,13 @@ class OtpChallengeIssuerIntegrationTest {
         assertThatThrownBy(() -> issuer.resendSyntheticRecovery(
                 reference,
                 OtpPurpose.FORGOT_PASSWORD,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
         assertThatThrownBy(() -> issuer.resendSyntheticRecovery(
                 UUID.randomUUID(),
                 OtpPurpose.FORGOT_PASSWORD,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
         verifyNoInteractions(generator);
@@ -1577,13 +1612,13 @@ class OtpChallengeIssuerIntegrationTest {
                 ownerId,
                 reference,
                 purpose,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalArgumentException.class);
 
         assertThatThrownBy(() -> issuer.resendSyntheticRecovery(
                 reference,
                 purpose,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalArgumentException.class);
 
         verifyNoInteractions(generator);
@@ -1607,7 +1642,7 @@ class OtpChallengeIssuerIntegrationTest {
                         issuer.resendLogin(
                                 ownerId,
                                 reference,
-                                POLICY
+                                REQUEST_CONTEXT
                         )
                 )
         ).isInstanceOf(IllegalTransactionStateException.class);
@@ -1618,7 +1653,7 @@ class OtpChallengeIssuerIntegrationTest {
                                 ownerId,
                                 reference,
                                 OtpPurpose.FORGOT_PASSWORD,
-                                POLICY
+                                REQUEST_CONTEXT
                         )
                 )
         ).isInstanceOf(IllegalTransactionStateException.class);
@@ -1628,7 +1663,7 @@ class OtpChallengeIssuerIntegrationTest {
                         issuer.resendSyntheticRecovery(
                                 reference,
                                 OtpPurpose.FORGOT_PASSWORD,
-                                POLICY
+                                REQUEST_CONTEXT
                         )
                 )
         ).isInstanceOf(IllegalTransactionStateException.class);
@@ -1833,13 +1868,14 @@ class OtpChallengeIssuerIntegrationTest {
     ) {
         var issued = issuer.issueSyntheticRecovery(
                 purpose,
-                POLICY
+                OtpIssuanceTestSupport.identifier(null, purpose),
+                REQUEST_CONTEXT
         );
 
         issuer.resendSyntheticRecovery(
                 issued.challengeReference(),
                 purpose,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         UUID reference = UUID.randomUUID();
@@ -1850,7 +1886,7 @@ class OtpChallengeIssuerIntegrationTest {
                         null,
                         purpose,
                         null,
-                        null,
+                        OtpIssuanceTestSupport.context(null, purpose),
                         hasher.generateSyntheticVerifier(),
                         null,
                         null,
@@ -1863,7 +1899,7 @@ class OtpChallengeIssuerIntegrationTest {
         var rotated = issuer.resendSyntheticRecovery(
                 reference,
                 purpose,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         assertThat(rotated.delivery()).isNull();
@@ -1907,13 +1943,13 @@ class OtpChallengeIssuerIntegrationTest {
                 issuer.resendLogin(
                         owner.getId(),
                         previous.getChallengeReference(),
-                        POLICY
+                        REQUEST_CONTEXT
                 );
             } else {
                 issuer.issueLogin(
                         owner.getId(),
                         EMAIL,
-                        POLICY
+                        REQUEST_CONTEXT
                 );
             }
         })
@@ -1965,7 +2001,7 @@ class OtpChallengeIssuerIntegrationTest {
         var immediateRetry = issuer.resendLogin(
                 owner.getId(),
                 reference,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         assertThat(immediateRetry.delivery()).isNull();
@@ -2018,13 +2054,13 @@ class OtpChallengeIssuerIntegrationTest {
                     issuer.resendLogin(
                             owner.getId(),
                             previous.getChallengeReference(),
-                            POLICY
+                            REQUEST_CONTEXT
                     );
                 } else {
                     issuer.issueLogin(
                             owner.getId(),
                             EMAIL,
-                            POLICY
+                            REQUEST_CONTEXT
                     );
                 }
             })
@@ -2069,13 +2105,13 @@ class OtpChallengeIssuerIntegrationTest {
         assertThatThrownBy(() -> issuer.issueLogin(
                 null,
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalArgumentException.class);
 
         assertThatThrownBy(() -> issuer.issueLogin(
                 UUID.randomUUID(),
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -2092,7 +2128,7 @@ class OtpChallengeIssuerIntegrationTest {
         assertThatThrownBy(() -> issuer.issueLogin(
                 ownerId,
                 email,
-                POLICY
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalArgumentException.class);
 
         assertThat(countChallenges(ownerId)).isZero();
@@ -2102,13 +2138,33 @@ class OtpChallengeIssuerIntegrationTest {
     void rejectsMissingEffectivePolicy() {
         UUID ownerId = createOwner().getId();
 
-        assertThatThrownBy(() -> issuer.issueLogin(
-                ownerId,
-                EMAIL,
-                null
-        )).isInstanceOf(IllegalArgumentException.class);
+        org.mockito.Mockito.doThrow(
+                new com.apexbank.shared.exception.ApexBankException(
+                        "OTP_POLICY_UNAVAILABLE",
+                        org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                        "OTP functionality is temporarily unavailable."
+                )
+        ).when(verificationPolicyResolver).resolve();
+
+        assertThatThrownBy(() ->
+                issuer.issueLogin(ownerId, EMAIL, REQUEST_CONTEXT)
+        ).isInstanceOfSatisfying(
+                com.apexbank.shared.exception.ApexBankException.class,
+                exception -> {
+                    assertThat(exception.getErrorCode())
+                            .isEqualTo("OTP_POLICY_UNAVAILABLE");
+                    assertThat(exception.getStatus())
+                            .isEqualTo(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
+                }
+        );
 
         assertThat(countChallenges(ownerId)).isZero();
+
+        org.mockito.Mockito.verify(verificationRateLimiter).enforce(java.util.List.of(
+                new com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.Counter(
+                        com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.Scope.ISSUE_IP,
+                        REQUEST_CONTEXT.clientIp())));
+        org.mockito.Mockito.verifyNoMoreInteractions(verificationRateLimiter);
     }
 
     @ParameterizedTest
@@ -2128,12 +2184,14 @@ class OtpChallengeIssuerIntegrationTest {
                 ownerId,
                 purpose,
                 EMAIL,
-                POLICY
+                OtpIssuanceTestSupport.identifier(ownerId, purpose),
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalArgumentException.class);
 
         assertThatThrownBy(() -> issuer.issueSyntheticRecovery(
                 purpose,
-                POLICY
+                OtpIssuanceTestSupport.identifier(null, purpose),
+                REQUEST_CONTEXT
         )).isInstanceOf(IllegalArgumentException.class);
 
         assertThat(countChallenges(ownerId)).isZero();
@@ -2153,7 +2211,7 @@ class OtpChallengeIssuerIntegrationTest {
                         issuer.issueLogin(
                                 ownerId,
                                 EMAIL,
-                                POLICY
+                                REQUEST_CONTEXT
                         )
                 )
         ).isInstanceOf(IllegalTransactionStateException.class);
@@ -2254,6 +2312,189 @@ class OtpChallengeIssuerIntegrationTest {
                 .doesNotContain(EMAIL, code);
     }
 
+    @Test
+    void concurrentSyntheticIssuanceSharesOneChallenge()
+            throws Exception {
+
+        String submitted = "unknown-" + UUID.randomUUID();
+
+        var start =
+                new java.util.concurrent.CountDownLatch(1);
+
+        try (var executor =
+                     java.util.concurrent.Executors
+                             .newFixedThreadPool(2)) {
+
+            java.util.concurrent.Callable<
+                    OtpChallengeIssuer.IssuedChallenge> operation =
+                    () -> {
+                        start.await();
+
+                        return issuer.issueSyntheticRecovery(
+                                OtpPurpose.FORGOT_PASSWORD,
+                                submitted,
+                                REQUEST_CONTEXT
+                        );
+                    };
+
+            var first = executor.submit(operation);
+            var second = executor.submit(operation);
+
+            start.countDown();
+
+            var a = first.get(
+                    15, java.util.concurrent.TimeUnit.SECONDS);
+
+            var b = second.get(
+                    15, java.util.concurrent.TimeUnit.SECONDS);
+
+            assertThat(a.challengeReference())
+                    .isEqualTo(b.challengeReference());
+
+            assertThat(a.expiresAt())
+                    .isEqualTo(b.expiresAt());
+
+            assertThat(a.delivery()).isNull();
+            assertThat(b.delivery()).isNull();
+
+            OtpChallenge stored =
+                    reload(a.challengeReference());
+
+            assertThat(stored.isSynthetic()).isTrue();
+
+            long count = jdbcClient.sql("""
+                    SELECT COUNT(*)
+                    FROM otp_challenge
+                    WHERE purpose = 'FORGOT_PASSWORD'
+                      AND context_payload ->> 'recoveryIdentityDigest'
+                          = :digest
+                    """)
+                    .param(
+                            "digest",
+                            OtpRecoveryIdentity
+                                    .fromContextPayload(
+                                            stored.getContextPayload())
+                                    .orElseThrow()
+                                    .digest()
+                    )
+                    .query(Long.class)
+                    .single();
+
+            assertThat(count).isEqualTo(1L);
+
+            verifyNoInteractions(generator, emailSender);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void implicitRecoveryRotationUsesResendQuota(
+            boolean synthetic
+    ) {
+
+        UserAccount owner =
+                synthetic ? null : createOwner();
+
+        UUID ownerId =
+                owner == null ? null : owner.getId();
+
+        String submitted =
+                OtpIssuanceTestSupport.identifier(
+                        ownerId, OtpPurpose.FORGOT_PASSWORD);
+
+        String digest = OtpIssuanceTestSupport.digest(
+                OtpRecoveryIdentity.canonicalIdentifier(
+                        OtpPurpose.FORGOT_PASSWORD,
+                        submitted
+                )
+        );
+
+        UUID reference = UUID.randomUUID();
+
+        Instant created = NOW.minusSeconds(120);
+
+        String previousHash = synthetic
+                ? hasher.generateSyntheticVerifier()
+                : hasher.hash(
+                reference,
+                OtpPurpose.FORGOT_PASSWORD,
+                "123456"
+        );
+
+        OtpChallenge challenge = OtpChallenge.create(
+                reference,
+                owner,
+                OtpPurpose.FORGOT_PASSWORD,
+                synthetic ? null : EMAIL,
+                new OtpRecoveryIdentity(digest, OtpIssuanceTestSupport.digest(
+                        "rate:" + OtpRecoveryIdentity.canonicalIdentifier(
+                                OtpPurpose.FORGOT_PASSWORD, submitted)))
+                        .toContextPayload(),
+                previousHash,
+                null,
+                null,
+                created.plus(POLICY.validityDuration()),
+                created
+        );
+
+        challenge.recordFailedAttempt(
+                NOW.minusSeconds(10));
+
+        repository.saveAndFlush(challenge);
+
+        clearInvocations(
+                verificationRateLimiter,
+                emailSender
+        );
+
+        var issued = synthetic
+                ? issuer.issueSyntheticRecovery(
+                OtpPurpose.FORGOT_PASSWORD,
+                submitted,
+                REQUEST_CONTEXT)
+                : issuer.issueRecovery(
+                ownerId,
+                OtpPurpose.FORGOT_PASSWORD,
+                EMAIL,
+                submitted,
+                REQUEST_CONTEXT);
+
+        assertThat(issued.challengeReference())
+                .isEqualTo(reference);
+
+        OtpChallenge stored = reload(reference);
+
+        assertThat(stored.getAttemptCount()).isEqualTo(1);
+        assertThat(stored.getExpiresAt())
+                .isEqualTo(challenge.getExpiresAt());
+
+        assertThat(stored.getCodeHash())
+                .isNotEqualTo(previousHash);
+
+        assertThat(stored.getLastCodeIssuedAt())
+                .isEqualTo(NOW);
+
+        org.mockito.Mockito.verify(
+                verificationRateLimiter
+        ).enforce(org.mockito.ArgumentMatchers.argThat(
+                counters -> counters.size() == 4
+                        && counters.stream().anyMatch(counter ->
+                        counter.scope()
+                                == com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.Scope.RESEND_CHALLENGE
+                                && counter.canonicalIdentifier()
+                                .equals(reference.toString()))
+        ));
+
+        assertResendAudit(stored, true);
+
+        if (synthetic) {
+            assertThat(issued.delivery()).isNull();
+            verifyNoInteractions(emailSender);
+        } else {
+            assertThat(issued.delivery()).isNotNull();
+        }
+    }
+
     // Test helpers
 
     private void assertRealChallenge(
@@ -2290,7 +2531,9 @@ class OtpChallengeIssuerIntegrationTest {
         assertThat(stored.getAttemptCount()).isZero();
         assertThat(stored.getVerifiedAt()).isNull();
         assertThat(stored.getConsumedAt()).isNull();
-        assertThat(stored.getContextPayload()).isNull();
+        assertThat(stored.getContextPayload())
+                .isEqualTo(OtpIssuanceTestSupport.context(
+                        stored.getUserAccount(), purpose));
         assertThat(stored.getRequestFingerprint()).isNull();
         assertThat(stored.getIdempotencyKey()).isNull();
 
@@ -2404,7 +2647,7 @@ class OtpChallengeIssuerIntegrationTest {
         return issuer.issueLogin(
                 ownerId,
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         );
     }
 
@@ -2490,7 +2733,7 @@ class OtpChallengeIssuerIntegrationTest {
             return issuer.issueLogin(
                     ownerId,
                     EMAIL,
-                    POLICY
+                    REQUEST_CONTEXT
             );
         }
 
@@ -2498,7 +2741,8 @@ class OtpChallengeIssuerIntegrationTest {
                 ownerId,
                 purpose,
                 EMAIL,
-                POLICY
+                OtpIssuanceTestSupport.identifier(ownerId, purpose),
+                REQUEST_CONTEXT
         );
     }
 
@@ -2511,7 +2755,7 @@ class OtpChallengeIssuerIntegrationTest {
             return issuer.resendLogin(
                     ownerId,
                     reference,
-                    POLICY
+                    REQUEST_CONTEXT
             );
         }
 
@@ -2519,7 +2763,7 @@ class OtpChallengeIssuerIntegrationTest {
                 ownerId,
                 reference,
                 purpose,
-                POLICY
+                REQUEST_CONTEXT
         );
     }
 
@@ -2536,7 +2780,7 @@ class OtpChallengeIssuerIntegrationTest {
                 owner,
                 purpose,
                 EMAIL,
-                null,
+                OtpIssuanceTestSupport.context(owner, purpose),
                 hasher.hash(
                         reference,
                         purpose,

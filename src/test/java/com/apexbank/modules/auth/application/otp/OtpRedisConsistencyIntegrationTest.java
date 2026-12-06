@@ -80,6 +80,38 @@ import static org.mockito.Mockito.verifyNoInteractions;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OtpRedisConsistencyIntegrationTest {
 
+    @org.junit.jupiter.api.BeforeEach
+    void configureRecoveryBinding() {
+        org.mockito.Mockito.doAnswer(invocation ->
+                OtpIssuanceTestSupport.digest(
+                        invocation.getArgument(0, String.class))
+        ).when(verificationRateLimiter)
+                .recoveryIdentityDigest(
+                        org.mockito.ArgumentMatchers.anyString());
+    }
+
+
+    private static final OtpRequestContext REQUEST_CONTEXT =
+            new OtpRequestContext("192.0.2.10");
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private OtpPolicyResolver verificationPolicyResolver;
+
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    private com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter
+            verificationRateLimiter;
+
+    @org.junit.jupiter.api.BeforeEach
+    void configureVerificationDependencies() {
+        org.mockito.Mockito.doReturn(POLICY)
+                .when(verificationPolicyResolver).resolve();
+
+        org.mockito.Mockito.doNothing()
+                .when(verificationRateLimiter)
+                .enforce(org.mockito.ArgumentMatchers.anyList());
+    }
+
+
     private static final Instant NOW =
             Instant.parse("2026-12-01T10:00:00Z");
 
@@ -177,7 +209,7 @@ class OtpRedisConsistencyIntegrationTest {
         assertThat(verifyLogin(otherOwner, challenge, CODE))
                 .isEqualTo(OtpVerificationOutcome.INVALID_CHALLENGE);
         assertThat(verifier.verifyPublicRecovery(
-                reference, OtpPurpose.FORGOT_PASSWORD, CODE, POLICY
+                reference, OtpPurpose.FORGOT_PASSWORD, CODE, REQUEST_CONTEXT
         )).isEqualTo(OtpVerificationOutcome.INVALID_CHALLENGE);
 
         OtpChallenge stored = reload(reference);
@@ -194,13 +226,15 @@ class OtpRedisConsistencyIntegrationTest {
         UUID reference = UUID.randomUUID();
         OtpPurpose purpose = OtpPurpose.FORGOT_PASSWORD;
         OtpChallenge challenge = repository.saveAndFlush(OtpChallenge.create(
-                reference, null, purpose, null, null,
+                reference, null, purpose, null,
+                java.util.Map.of("recoveryIdentityDigest", "a".repeat(64),
+                        "recoveryRateLimitDigest", "b".repeat(64)),
                 hasher.hash(reference, purpose, CODE), null, null,
                 NOW.plusSeconds(180), NOW.minusSeconds(120)
         ));
         cacheFixture(challenge);
 
-        assertThat(verifier.verifyPublicRecovery(reference, purpose, CODE, POLICY))
+        assertThat(verifier.verifyPublicRecovery(reference, purpose, CODE, REQUEST_CONTEXT))
                 .isEqualTo(OtpVerificationOutcome.INVALID_OTP);
         OtpChallenge stored = reload(reference);
         assertThat(stored.isSynthetic()).isTrue();
@@ -258,9 +292,9 @@ class OtpRedisConsistencyIntegrationTest {
         try {
             assertThatThrownBy(() -> {
                 if (rotation) {
-                    issuer.resendLogin(owner.getId(), original.getChallengeReference(), POLICY);
+                    issuer.resendLogin(owner.getId(), original.getChallengeReference(), REQUEST_CONTEXT);
                 } else {
-                    issuer.issueLogin(owner.getId(), EMAIL, POLICY);
+                    issuer.issueLogin(owner.getId(), EMAIL, REQUEST_CONTEXT);
                 }
             }).isInstanceOf(DataIntegrityViolationException.class)
                     .hasStackTraceContaining("chk_test_otp_consistency_audit");
@@ -288,7 +322,7 @@ class OtpRedisConsistencyIntegrationTest {
         doReturn(CODE).when(generator).generate(POLICY.length());
         doThrow(new EmailDeliveryException()).when(emailSender)
                 .send(anyString(), anyString(), anyString());
-        assertThatThrownBy(() -> issuer.issueLogin(owner.getId(), EMAIL, POLICY))
+        assertThatThrownBy(() -> issuer.issueLogin(owner.getId(), EMAIL, REQUEST_CONTEXT))
                 .isExactlyInstanceOf(EmailDeliveryException.class)
                 .hasMessage("Email submission failed.");
         UUID reference = jdbcClient.sql("""
@@ -299,7 +333,7 @@ class OtpRedisConsistencyIntegrationTest {
         assertAuditCount(challenge, "OTP_CHALLENGE_ISSUED", 1L);
         assertThat(redisStringStore.get(key(reference))).contains(cacheValue(challenge));
         clearInvocations(redisStringStore, generator, emailSender);
-        assertThat(issuer.resendLogin(owner.getId(), reference, POLICY).delivery()).isNull();
+        assertThat(issuer.resendLogin(owner.getId(), reference, REQUEST_CONTEXT).delivery()).isNull();
         verifyNoInteractions(redisStringStore, generator, emailSender);
         assertThat(verifyLogin(owner, challenge, CODE)).isEqualTo(OtpVerificationOutcome.VERIFIED);
     }
@@ -307,11 +341,11 @@ class OtpRedisConsistencyIntegrationTest {
     @Test
     void syntheticCooldownReuseDoesNotRepublishVerifier() {
         OtpPurpose purpose = OtpPurpose.FORGOT_USER_ID;
-        var issued = issuer.issueSyntheticRecovery(purpose, POLICY);
+        var issued = issuer.issueSyntheticRecovery(purpose, OtpIssuanceTestSupport.identifier(null, purpose), REQUEST_CONTEXT);
         UUID reference = issued.challengeReference();
         OtpChallenge challenge = reload(reference);
         clearInvocations(redisStringStore, generator, emailSender);
-        var reused = issuer.resendSyntheticRecovery(reference, purpose, POLICY);
+        var reused = issuer.resendSyntheticRecovery(reference, purpose, REQUEST_CONTEXT);
         assertThat(reused.challengeReference()).isEqualTo(reference);
         assertThat(reused.expiresAt()).isEqualTo(issued.expiresAt());
         assertThat(reused.delivery()).isNull();
@@ -342,8 +376,8 @@ class OtpRedisConsistencyIntegrationTest {
                 ready.countDown();
                 await(start);
                 return synthetic
-                        ? issuer.resendSyntheticRecovery(reference, purpose, POLICY)
-                        : issuer.resendLogin(owner.getId(), reference, POLICY);
+                        ? issuer.resendSyntheticRecovery(reference, purpose, REQUEST_CONTEXT)
+                        : issuer.resendLogin(owner.getId(), reference, REQUEST_CONTEXT);
             };
             Future<OtpChallengeIssuer.IssuedChallenge> first = executor.submit(operation);
             Future<OtpChallengeIssuer.IssuedChallenge> second = executor.submit(operation);
@@ -406,7 +440,7 @@ class OtpRedisConsistencyIntegrationTest {
                     owner, original, submitCurrentCode ? REPLACEMENT : CODE
             ));
             await(read);
-            issuer.resendLogin(owner.getId(), reference, POLICY);
+            issuer.resendLogin(owner.getId(), reference, REQUEST_CONTEXT);
             resume.countDown();
             assertThat(result.get(15, TimeUnit.SECONDS)).isEqualTo(submitCurrentCode
                     ? OtpVerificationOutcome.VERIFIED : OtpVerificationOutcome.INVALID_OTP);
@@ -439,7 +473,7 @@ class OtpRedisConsistencyIntegrationTest {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             Future<OtpChallengeIssuer.IssuedChallenge> issued = executor.submit(() ->
-                    issuer.issueLogin(owner.getId(), EMAIL, POLICY));
+                    issuer.issueLogin(owner.getId(), EMAIL, REQUEST_CONTEXT));
             await(publishing);
             UUID reference = jdbcClient.sql("""
                     SELECT challenge_reference FROM otp_challenge WHERE user_account_id = :ownerId
@@ -461,7 +495,7 @@ class OtpRedisConsistencyIntegrationTest {
     // Test real Redis client timeouts, not just Mockito exceptions.
 
     @Test
-    void realRedisTimeoutPreservesDurableVerificationAndAttemptLimit() throws Exception {
+    void cacheTimeoutPreservesDurableVerificationWhenLimiterPermits() throws Exception {
         UserAccount owner = createOwner();
         OtpChallenge challenge = seed(owner, OtpPurpose.LOGIN);
         cacheFixture(challenge);
@@ -574,6 +608,371 @@ class OtpRedisConsistencyIntegrationTest {
                 .param("action", action).query(Long.class).single()).isEqualTo(expected);
     }
 
+    @Test
+    void mandatoryVerificationLimiterRejectsExcessiveRequests() {
+
+        org.mockito.Mockito.doCallRealMethod()
+                .when(verificationRateLimiter)
+                .enforce(org.mockito.ArgumentMatchers.anyList());
+
+        UserAccount owner = createOwner();
+
+        OtpChallenge challenge =
+                seed(owner, OtpPurpose.LOGIN);
+
+        UUID reference = challenge.getChallengeReference();
+
+        for (int i = 0; i < 10; i++) {
+
+            OtpVerificationOutcome expected =
+                    i < POLICY.maxAttempts()
+                            ? OtpVerificationOutcome.INVALID_OTP
+                            : OtpVerificationOutcome.OTP_ATTEMPTS_EXCEEDED;
+
+            assertThat(verifyLogin(
+                    owner, challenge, WRONG_CODE
+            )).isEqualTo(expected);
+        }
+
+        clearInvocations(redisStringStore);
+
+        assertThatThrownBy(() ->
+                verifyLogin(owner, challenge, CODE))
+                .isInstanceOfSatisfying(
+                        com.apexbank.shared.exception.ApexBankException.class,
+                        exception -> {
+                            assertThat(exception.getErrorCode())
+                                    .isEqualTo("RATE_LIMIT_EXCEEDED");
+
+                            assertThat(exception.getStatus())
+                                    .isEqualTo(
+                                            org.springframework.http.HttpStatus.TOO_MANY_REQUESTS
+                                    );
+                        }
+                );
+
+        verifyNoInteractions(redisStringStore);
+
+        assertThat(reload(reference).getStatus())
+                .isEqualTo(OtpChallengeStatus.PENDING);
+
+        assertThat(reload(reference).getAttemptCount())
+                .isEqualTo(POLICY.maxAttempts());
+
+        assertAuditCount(
+                challenge,
+                "OTP_VERIFICATION_FAILED",
+                (long) POLICY.maxAttempts()
+        );
+    }
+
+    @Test
+    void mandatoryLimiterTimeoutPreventsVerification()
+            throws Exception {
+
+        org.mockito.Mockito.doCallRealMethod()
+                .when(verificationRateLimiter)
+                .enforce(org.mockito.ArgumentMatchers.anyList());
+
+        UserAccount owner = createOwner();
+
+        OtpChallenge challenge =
+                seed(owner, OtpPurpose.LOGIN);
+
+        UUID reference = challenge.getChallengeReference();
+
+        cacheFixture(challenge);
+
+        clearInvocations(redisStringStore);
+
+        try {
+            var pause = redisContainer.execInContainer(
+                    "redis-cli",
+                    "CLIENT", "PAUSE", "15000", "ALL"
+            );
+
+            assertThat(pause.getExitCode()).isZero();
+            assertThat(pause.getStdout().trim())
+                    .isEqualTo("OK");
+
+            assertThatThrownBy(() ->
+                    verifyLogin(owner, challenge, CODE))
+                    .isInstanceOfSatisfying(
+                            com.apexbank.shared.exception.ApexBankException.class,
+                            exception -> {
+                                assertThat(exception.getErrorCode())
+                                        .isEqualTo(
+                                                "OTP_RATE_LIMIT_UNAVAILABLE"
+                                        );
+
+                                assertThat(exception.getStatus())
+                                        .isEqualTo(
+                                                org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE
+                                        );
+                            }
+                    );
+
+            verifyNoInteractions(redisStringStore);
+
+            OtpChallenge stored = reload(reference);
+
+            assertThat(stored.getStatus())
+                    .isEqualTo(OtpChallengeStatus.PENDING);
+
+            assertThat(stored.getAttemptCount())
+                    .isZero();
+
+            assertThat(stored.getVerifiedAt())
+                    .isNull();
+
+            assertAuditCount(
+                    challenge,
+                    "OTP_CHALLENGE_VERIFIED",
+                    0L
+            );
+
+        } finally {
+            var unpause = redisContainer.execInContainer(
+                    "redis-cli", "CLIENT", "UNPAUSE"
+            );
+
+            assertThat(unpause.getExitCode()).isZero();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void realAndSyntheticRecoveryHaveEquivalentRateLimits(
+            boolean synthetic
+    ) {
+        org.mockito.Mockito.doCallRealMethod()
+                .when(verificationRateLimiter)
+                .recoveryIdentityDigest(org.mockito.ArgumentMatchers.anyString());
+
+
+        org.mockito.Mockito.doCallRealMethod()
+                .when(verificationRateLimiter)
+                .enforce(org.mockito.ArgumentMatchers.anyList());
+
+        UserAccount owner =
+                synthetic ? null : createOwner();
+
+        String submitted =
+                OtpIssuanceTestSupport.identifier(
+                        owner == null ? null : owner.getId(),
+                        OtpPurpose.FORGOT_PASSWORD
+                );
+
+        OtpRequestContext context = new OtpRequestContext(
+                synthetic ? "192.0.2.44" : "192.0.2.45"
+        );
+
+        java.util.function.Supplier<
+                OtpChallengeIssuer.IssuedChallenge> issue =
+                () -> synthetic
+                        ? issuer.issueSyntheticRecovery(
+                        OtpPurpose.FORGOT_PASSWORD,
+                        submitted,
+                        context)
+                        : issuer.issueRecovery(
+                        owner.getId(),
+                        OtpPurpose.FORGOT_PASSWORD,
+                        EMAIL,
+                        submitted,
+                        context);
+
+        var initial = issue.get();
+
+        OtpChallenge original =
+                reload(initial.challengeReference());
+
+        for (int i = 0; i < 4; i++) {
+
+            var reused = issue.get();
+
+            assertThat(reused.challengeReference())
+                    .isEqualTo(initial.challengeReference());
+
+            assertThat(reused.expiresAt())
+                    .isEqualTo(initial.expiresAt());
+
+            assertThat(reused.delivery()).isNull();
+        }
+
+        clearInvocations(
+                generator,
+                redisStringStore,
+                emailSender
+        );
+
+        assertThatThrownBy(issue::get)
+                .isInstanceOfSatisfying(
+                        com.apexbank.shared.exception.ApexBankException.class,
+                        exception -> {
+                            assertThat(exception.getErrorCode())
+                                    .isEqualTo("RATE_LIMIT_EXCEEDED");
+
+                            assertThat(exception.getStatus())
+                                    .isEqualTo(
+                                            org.springframework.http.HttpStatus.TOO_MANY_REQUESTS
+                                    );
+                        }
+                );
+
+        verifyNoInteractions(
+                generator,
+                redisStringStore,
+                emailSender
+        );
+
+        OtpChallenge stored =
+                reload(initial.challengeReference());
+
+        assertUnchanged(original, stored);
+
+        assertAuditCount(
+                stored, "OTP_CHALLENGE_ISSUED", 1L);
+
+        assertAuditCount(
+                stored, "OTP_CHALLENGE_RESENT", 0L);
+    }
+
+    @Test
+    void mandatoryResendLimiterRejectsFourthRequest() {
+
+        org.mockito.Mockito.doCallRealMethod()
+                .when(verificationRateLimiter)
+                .enforce(org.mockito.ArgumentMatchers.anyList());
+
+        UserAccount owner = createOwner();
+
+        OtpRequestContext context =
+                new OtpRequestContext("192.0.2.46");
+
+        var initial = issuer.issueLogin(
+                owner.getId(), EMAIL, context);
+
+        UUID reference = initial.challengeReference();
+
+        OtpChallenge original = reload(reference);
+
+        for (int i = 0; i < 3; i++) {
+
+            var reused = issuer.resendLogin(
+                    owner.getId(), reference, context);
+
+            assertThat(reused.challengeReference())
+                    .isEqualTo(reference);
+
+            assertThat(reused.delivery()).isNull();
+        }
+
+        clearInvocations(
+                generator,
+                redisStringStore,
+                emailSender
+        );
+
+        assertThatThrownBy(() ->
+                issuer.resendLogin(
+                        owner.getId(), reference, context))
+                .isInstanceOfSatisfying(
+                        com.apexbank.shared.exception.ApexBankException.class,
+                        exception -> {
+                            assertThat(exception.getErrorCode())
+                                    .isEqualTo("RATE_LIMIT_EXCEEDED");
+
+                            assertThat(exception.getStatus())
+                                    .isEqualTo(
+                                            org.springframework.http.HttpStatus.TOO_MANY_REQUESTS
+                                    );
+                        }
+                );
+
+        verifyNoInteractions(
+                generator,
+                redisStringStore,
+                emailSender
+        );
+
+        assertUnchanged(original, reload(reference));
+
+        assertAuditCount(
+                original, "OTP_CHALLENGE_RESENT", 0L);
+    }
+
+    @Test
+    void mandatoryLimiterTimeoutPreventsIssuance()
+            throws Exception {
+
+        org.mockito.Mockito.doCallRealMethod()
+                .when(verificationRateLimiter)
+                .enforce(org.mockito.ArgumentMatchers.anyList());
+
+        UserAccount owner = createOwner();
+
+        OtpRequestContext context =
+                new OtpRequestContext("192.0.2.47");
+
+        clearInvocations(
+                generator,
+                redisStringStore,
+                emailSender
+        );
+
+        try {
+            var pause = redisContainer.execInContainer(
+                    "redis-cli", "CLIENT",
+                    "PAUSE", "15000", "ALL"
+            );
+
+            assertThat(pause.getExitCode()).isZero();
+            assertThat(pause.getStdout().trim()).isEqualTo("OK");
+
+            assertThatThrownBy(() ->
+                    issuer.issueLogin(
+                            owner.getId(), EMAIL, context))
+                    .isInstanceOfSatisfying(
+                            com.apexbank.shared.exception.ApexBankException.class,
+                            exception -> {
+                                assertThat(exception.getErrorCode())
+                                        .isEqualTo(
+                                                "OTP_RATE_LIMIT_UNAVAILABLE");
+
+                                assertThat(exception.getStatus())
+                                        .isEqualTo(
+                                                org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE
+                                        );
+                            }
+                    );
+
+            long count = jdbcClient.sql("""
+                    SELECT COUNT(*)
+                    FROM otp_challenge
+                    WHERE user_account_id = :ownerId
+                    """)
+                    .param("ownerId", owner.getId())
+                    .query(Long.class)
+                    .single();
+
+            assertThat(count).isZero();
+
+            verifyNoInteractions(
+                    generator,
+                    redisStringStore,
+                    emailSender
+            );
+
+        } finally {
+
+            var unpause = redisContainer.execInContainer(
+                    "redis-cli", "CLIENT", "UNPAUSE"
+            );
+
+            assertThat(unpause.getExitCode()).isZero();
+        }
+    }
+
     // Test helpers
 
     private UserAccount createOwner() {
@@ -605,7 +1004,13 @@ class OtpRedisConsistencyIntegrationTest {
                         owner,
                         purpose,
                         owner == null ? null : EMAIL,
-                        null,
+                        (purpose == OtpPurpose.FORGOT_USER_ID
+                                || purpose == OtpPurpose.FORGOT_PASSWORD)
+                                ? java.util.Map.of(
+                                        "recoveryIdentityDigest",
+                                        "a".repeat(64),
+                                        "recoveryRateLimitDigest", "b".repeat(64))
+                                : null,
                         hash,
                         null,
                         null,
@@ -632,7 +1037,7 @@ class OtpRedisConsistencyIntegrationTest {
                 challenge.getChallengeReference(),
                 OtpPurpose.LOGIN,
                 code,
-                POLICY
+                REQUEST_CONTEXT
         );
     }
 

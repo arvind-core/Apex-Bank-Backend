@@ -46,6 +46,8 @@ class OtpLifecycleActivationTest {
                             OtpActiveCache.class,
                             OtpChallengeIssuer.class,
                             OtpChallengeVerifier.class,
+                            OtpPolicyResolver.class,
+                            OtpAbuseProtection.class,
                             OtpChallengeConsumer.class
                     );
 
@@ -56,6 +58,8 @@ class OtpLifecycleActivationTest {
                             OtpActiveCache.class,
                             OtpChallengeIssuer.class,
                             OtpChallengeVerifier.class,
+                            OtpPolicyResolver.class,
+                            OtpAbuseProtection.class,
                             OtpChallengeConsumer.class
                     );
 
@@ -190,6 +194,14 @@ class OtpLifecycleActivationTest {
             WebApplicationContextRunner runner
     ) {
         return runner
+                .withBean(
+                        com.apexbank.modules.configuration.application.BankConfigurationService.class,
+                        () -> mock(com.apexbank.modules.configuration.application.BankConfigurationService.class)
+                )
+                .withBean(
+                        com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.class,
+                        () -> mock(com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.class)
+                )
                 .withBean(
                         OtpChallengeRepository.class,
                         () -> mock(OtpChallengeRepository.class)

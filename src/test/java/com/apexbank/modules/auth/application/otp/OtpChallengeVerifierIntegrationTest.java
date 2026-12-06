@@ -66,6 +66,34 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OtpChallengeVerifierIntegrationTest {
 
+    @org.junit.jupiter.api.BeforeEach
+    void configureRecoveryBinding() {
+        org.mockito.Mockito.doAnswer(invocation ->
+                OtpIssuanceTestSupport.digest(
+                        invocation.getArgument(0, String.class))
+        ).when(verificationRateLimiter)
+                .recoveryIdentityDigest(
+                        org.mockito.ArgumentMatchers.anyString());
+    }
+
+
+    private static final OtpRequestContext REQUEST_CONTEXT =
+            new OtpRequestContext("192.0.2.10");
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private OtpPolicyResolver verificationPolicyResolver;
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter
+            verificationRateLimiter;
+
+    @org.junit.jupiter.api.BeforeEach
+    void configureVerificationDependencies() {
+        org.mockito.Mockito.doReturn(POLICY)
+                .when(verificationPolicyResolver).resolve();
+    }
+
+
     private static final Instant NOW =
             Instant.parse("2026-12-01T10:00:00Z");
 
@@ -120,13 +148,16 @@ class OtpChallengeVerifierIntegrationTest {
 
         // Active length has changed since issuance.
         OtpPolicy changedPolicy = policy(4, 3);
+        org.mockito.Mockito.doReturn(changedPolicy)
+                .when(verificationPolicyResolver).resolve();
+
 
         assertThat(verifier.verifyOwned(
                 owner.getId(),
                 challenge.getChallengeReference(),
                 OtpPurpose.LOGIN,
                 CODE,
-                changedPolicy
+                REQUEST_CONTEXT
         )).isEqualTo(OtpVerificationOutcome.VERIFIED);
 
         assertVerified(challenge);
@@ -311,7 +342,7 @@ class OtpChallengeVerifierIntegrationTest {
                 challenge.getChallengeReference(),
                 OtpPurpose.CHANGE_PASSWORD,
                 CODE,
-                POLICY
+                REQUEST_CONTEXT
         )).isEqualTo(
                 OtpVerificationOutcome.INVALID_CHALLENGE
         );
@@ -328,7 +359,7 @@ class OtpChallengeVerifierIntegrationTest {
                 UUID.randomUUID(),
                 OtpPurpose.LOGIN,
                 CODE,
-                POLICY
+                REQUEST_CONTEXT
         )).isEqualTo(
                 OtpVerificationOutcome.INVALID_CHALLENGE
         );
@@ -383,7 +414,7 @@ class OtpChallengeVerifierIntegrationTest {
                 challenge.getChallengeReference(),
                 purpose,
                 CODE,
-                POLICY
+                REQUEST_CONTEXT
         )).isEqualTo(OtpVerificationOutcome.VERIFIED);
 
         assertVerified(challenge);
@@ -416,7 +447,7 @@ class OtpChallengeVerifierIntegrationTest {
                 challenge.getChallengeReference(),
                 purpose,
                 CODE,
-                POLICY
+                REQUEST_CONTEXT
         )).isEqualTo(
                 OtpVerificationOutcome.INVALID_OTP
         );
@@ -437,7 +468,7 @@ class OtpChallengeVerifierIntegrationTest {
                 challenge.getChallengeReference(),
                 OtpPurpose.LOGIN,
                 CODE,
-                POLICY
+                REQUEST_CONTEXT
         )).isEqualTo(
                 OtpVerificationOutcome.INVALID_CHALLENGE
         );
@@ -458,7 +489,7 @@ class OtpChallengeVerifierIntegrationTest {
         assertThat(verifier.verifyRegistration(
                 challenge.getChallengeReference(),
                 CODE,
-                POLICY
+                REQUEST_CONTEXT
         )).isEqualTo(OtpVerificationOutcome.VERIFIED);
 
         assertVerified(challenge);
@@ -488,7 +519,7 @@ class OtpChallengeVerifierIntegrationTest {
                 recovery.getChallengeReference(),
                 OtpPurpose.FORGOT_PASSWORD,
                 CODE,
-                POLICY
+                REQUEST_CONTEXT
         )).isEqualTo(
                 OtpVerificationOutcome.INVALID_CHALLENGE
         );
@@ -498,7 +529,7 @@ class OtpChallengeVerifierIntegrationTest {
                 registration.getChallengeReference(),
                 OtpPurpose.REGISTER_CUSTOMER,
                 CODE,
-                POLICY
+                REQUEST_CONTEXT
         )).isEqualTo(
                 OtpVerificationOutcome.INVALID_CHALLENGE
         );
@@ -537,17 +568,34 @@ class OtpChallengeVerifierIntegrationTest {
     @Test
     void rejectsMissingEffectivePolicy() {
         UserAccount owner = createOwner();
-
         OtpChallenge challenge = seedLogin(owner);
 
-        assertThatThrownBy(() -> verifyLogin(
-                owner,
-                challenge,
-                CODE,
-                null
-        )).isInstanceOf(IllegalArgumentException.class);
+        org.mockito.Mockito.doThrow(
+                new com.apexbank.shared.exception.ApexBankException(
+                        "OTP_POLICY_UNAVAILABLE",
+                        org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                        "OTP functionality is temporarily unavailable."
+                )
+        ).when(verificationPolicyResolver).resolve();
+
+        assertThatThrownBy(() ->
+                verifyLogin(owner, challenge, CODE, POLICY)
+        ).isInstanceOfSatisfying(
+                com.apexbank.shared.exception.ApexBankException.class,
+                exception -> {
+                    assertThat(exception.getErrorCode())
+                            .isEqualTo("OTP_POLICY_UNAVAILABLE");
+                    assertThat(exception.getStatus())
+                            .isEqualTo(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
+                }
+        );
 
         assertPending(challenge, 0);
+        org.mockito.Mockito.verify(verificationRateLimiter).enforce(java.util.List.of(
+                new com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.Counter(
+                        com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.Scope.VERIFY_IP,
+                        REQUEST_CONTEXT.clientIp())));
+        org.mockito.Mockito.verifyNoMoreInteractions(verificationRateLimiter);
     }
 
     // Concurrent verification
@@ -704,7 +752,7 @@ class OtpChallengeVerifierIntegrationTest {
                     assertThatThrownBy(() -> issuer.issueLogin(
                             owner.getId(),
                             EMAIL,
-                            POLICY
+                            REQUEST_CONTEXT
                     ))
                             .isInstanceOf(IllegalStateException.class)
                             .hasMessage(
@@ -747,6 +795,40 @@ class OtpChallengeVerifierIntegrationTest {
         }
     }
 
+    @Test
+    void rejectsRecoveryChallengeWithoutIdentityBinding() {
+
+        UserAccount owner = createOwner();
+
+        OtpChallenge challenge = seed(
+                owner,
+                OtpPurpose.FORGOT_PASSWORD,
+                NOW.plusSeconds(300)
+        );
+
+        jdbcClient.sql("""
+                UPDATE otp_challenge
+                SET context_payload = NULL
+                WHERE challenge_reference = :reference
+                """)
+                .param(
+                        "reference",
+                        challenge.getChallengeReference()
+                )
+                .update();
+
+        assertThat(verifier.verifyPublicRecovery(
+                challenge.getChallengeReference(),
+                OtpPurpose.FORGOT_PASSWORD,
+                CODE,
+                REQUEST_CONTEXT
+        )).isEqualTo(
+                OtpVerificationOutcome.INVALID_CHALLENGE
+        );
+
+        assertPending(challenge, 0);
+    }
+
     // Test helpers
 
     private OtpVerificationOutcome verifyLogin(
@@ -755,12 +837,17 @@ class OtpChallengeVerifierIntegrationTest {
             String code,
             OtpPolicy policy
     ) {
+        if (policy != POLICY) {
+            org.mockito.Mockito.doReturn(policy)
+                    .when(verificationPolicyResolver).resolve();
+        }
+
         return verifier.verifyOwned(
                 owner.getId(),
                 challenge.getChallengeReference(),
                 OtpPurpose.LOGIN,
                 code,
-                policy
+                REQUEST_CONTEXT
         );
     }
 
@@ -850,6 +937,10 @@ class OtpChallengeVerifierIntegrationTest {
 
         Map<String, Object> context = registration
                 ? Map.of("loginId", "pending-customer")
+                : (purpose == OtpPurpose.FORGOT_USER_ID
+                || purpose == OtpPurpose.FORGOT_PASSWORD)
+                ? java.util.Map.of("recoveryIdentityDigest", "a".repeat(64),
+                        "recoveryRateLimitDigest", "b".repeat(64))
                 : null;
 
         String targetEmail =

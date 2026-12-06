@@ -62,6 +62,7 @@ logging:
     jakarta.mail: "OFF"
 
 
+
 apexbank:
   business-time-zone: Asia/Kolkata
   default-currency: INR
@@ -69,3 +70,35 @@ apexbank:
     otp:
       enabled: ${OTP_CRYPTO_ENABLED:false}
       hmac-key: ${OTP_HMAC_KEY:}
+      rate-limit:
+        hmac-key: ${OTP_RATE_LIMIT_HMAC_KEY:}
+        issue-identity:
+          max-requests: ${OTP_RL_ISSUE_IDENTITY_MAX:}
+          window: ${OTP_RL_ISSUE_IDENTITY_WINDOW:}
+        issue-ip:
+          max-requests: ${OTP_RL_ISSUE_IP_MAX:}
+          window: ${OTP_RL_ISSUE_IP_WINDOW:}
+        verify-challenge:
+          max-requests: ${OTP_RL_VERIFY_CHALLENGE_MAX:}
+          window: ${OTP_RL_VERIFY_CHALLENGE_WINDOW:}
+        verify-identity:
+          max-requests: ${OTP_RL_VERIFY_IDENTITY_MAX:}
+          window: ${OTP_RL_VERIFY_IDENTITY_WINDOW:}
+        verify-ip:
+          max-requests: ${OTP_RL_VERIFY_IP_MAX:}
+          window: ${OTP_RL_VERIFY_IP_WINDOW:}
+        resend-challenge:
+          max-requests: ${OTP_RL_RESEND_CHALLENGE_MAX:}
+          window: ${OTP_RL_RESEND_CHALLENGE_WINDOW:}
+        resend-identity:
+          max-requests: ${OTP_RL_RESEND_IDENTITY_MAX:}
+          window: ${OTP_RL_RESEND_IDENTITY_WINDOW:}
+        resend-ip:
+          max-requests: ${OTP_RL_RESEND_IP_MAX:}
+          window: ${OTP_RL_RESEND_IP_WINDOW:}
+        public-recovery-identity:
+          max-requests: ${OTP_RL_RECOVERY_IDENTITY_MAX:}
+          window: ${OTP_RL_RECOVERY_IDENTITY_WINDOW:}
+        public-recovery-ip:
+          max-requests: ${OTP_RL_RECOVERY_IP_MAX:}
+          window: ${OTP_RL_RECOVERY_IP_WINDOW:}

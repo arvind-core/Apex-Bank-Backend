@@ -68,6 +68,34 @@ import static org.mockito.Mockito.doReturn;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OtpMailpitIntegrationTest {
 
+    @org.junit.jupiter.api.BeforeEach
+    void configureRecoveryBinding() {
+        org.mockito.Mockito.doAnswer(invocation ->
+                OtpIssuanceTestSupport.digest(
+                        invocation.getArgument(0, String.class))
+        ).when(verificationRateLimiter)
+                .recoveryIdentityDigest(
+                        org.mockito.ArgumentMatchers.anyString());
+    }
+
+
+    private static final OtpRequestContext REQUEST_CONTEXT =
+            new OtpRequestContext("192.0.2.10");
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private OtpPolicyResolver verificationPolicyResolver;
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter
+            verificationRateLimiter;
+
+    @org.junit.jupiter.api.BeforeEach
+    void configureVerificationDependencies() {
+        org.mockito.Mockito.doReturn(POLICY)
+                .when(verificationPolicyResolver).resolve();
+    }
+
+
     private static final Instant NOW = Instant.parse("2026-12-01T10:00:00Z");
     private static final String EMAIL = "customer@example.com";
     private static final String CODE = "004729";
@@ -108,7 +136,7 @@ class OtpMailpitIntegrationTest {
         ));
         doReturn(CODE, REPLACEMENT).when(generator).generate(POLICY.length());
 
-        var initial = issuer.issueLogin(owner.getId(), EMAIL, POLICY);
+        var initial = issuer.issueLogin(owner.getId(), EMAIL, REQUEST_CONTEXT);
         UUID reference = initial.challengeReference();
         OtpChallenge first = reload(reference);
         assertThat(first.getCodeHash()).isEqualTo(hasher.hash(reference, OtpPurpose.LOGIN, CODE));
@@ -117,7 +145,7 @@ class OtpMailpitIntegrationTest {
         assertMailpitMessage(CODE, REPLACEMENT);
 
         clock.advance(POLICY.resendCooldown());
-        var replacement = issuer.resendLogin(owner.getId(), reference, POLICY);
+        var replacement = issuer.resendLogin(owner.getId(), reference, REQUEST_CONTEXT);
         assertThat(replacement.challengeReference()).isEqualTo(reference);
         assertThat(replacement.expiresAt()).isEqualTo(initial.expiresAt());
         OtpChallenge rotated = reload(reference);
@@ -126,9 +154,9 @@ class OtpMailpitIntegrationTest {
         assertCached(rotated);
         assertMailpitMessage(REPLACEMENT, CODE);
 
-        assertThat(verifier.verifyOwned(owner.getId(), reference, OtpPurpose.LOGIN, CODE, POLICY))
+        assertThat(verifier.verifyOwned(owner.getId(), reference, OtpPurpose.LOGIN, CODE, REQUEST_CONTEXT))
                 .isEqualTo(OtpVerificationOutcome.INVALID_OTP);
-        assertThat(verifier.verifyOwned(owner.getId(), reference, OtpPurpose.LOGIN, REPLACEMENT, POLICY))
+        assertThat(verifier.verifyOwned(owner.getId(), reference, OtpPurpose.LOGIN, REPLACEMENT, REQUEST_CONTEXT))
                 .isEqualTo(OtpVerificationOutcome.VERIFIED);
         assertThat(redisStringStore.get(key(reference))).isEmpty();
         assertThat(reload(reference).getAttemptCount()).isEqualTo(1);
@@ -136,7 +164,7 @@ class OtpMailpitIntegrationTest {
         new TransactionTemplate(transactionManager).executeWithoutResult(status ->
                 consumer.consumeLogin(owner.getId(), reference));
         assertThat(reload(reference).getStatus()).isEqualTo(OtpChallengeStatus.CONSUMED);
-        assertThat(verifier.verifyOwned(owner.getId(), reference, OtpPurpose.LOGIN, REPLACEMENT, POLICY))
+        assertThat(verifier.verifyOwned(owner.getId(), reference, OtpPurpose.LOGIN, REPLACEMENT, REQUEST_CONTEXT))
                 .isEqualTo(OtpVerificationOutcome.INVALID_CHALLENGE);
     }
 

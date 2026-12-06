@@ -50,6 +50,34 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OtpLifecycleAuditIntegrationTest {
 
+    @org.junit.jupiter.api.BeforeEach
+    void configureRecoveryBinding() {
+        org.mockito.Mockito.doAnswer(invocation ->
+                OtpIssuanceTestSupport.digest(
+                        invocation.getArgument(0, String.class))
+        ).when(verificationRateLimiter)
+                .recoveryIdentityDigest(
+                        org.mockito.ArgumentMatchers.anyString());
+    }
+
+
+    private static final OtpRequestContext REQUEST_CONTEXT =
+            new OtpRequestContext("192.0.2.10");
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private OtpPolicyResolver verificationPolicyResolver;
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter
+            verificationRateLimiter;
+
+    @org.junit.jupiter.api.BeforeEach
+    void configureVerificationDependencies() {
+        org.mockito.Mockito.doReturn(POLICY)
+                .when(verificationPolicyResolver).resolve();
+    }
+
+
     private static final Instant NOW =
             Instant.parse("2026-12-02T10:00:00Z");
 
@@ -113,7 +141,7 @@ class OtpLifecycleAuditIntegrationTest {
                 issuer.issueLogin(
                         owner.getId(),
                         EMAIL,
-                        POLICY
+                        REQUEST_CONTEXT
                 );
 
         assertAudit(
@@ -137,7 +165,8 @@ class OtpLifecycleAuditIntegrationTest {
                         owner.getId(),
                         purpose,
                         EMAIL,
-                        POLICY
+                        OtpIssuanceTestSupport.identifier(owner.getId(), purpose),
+                        REQUEST_CONTEXT
                 );
 
         assertAudit(
@@ -157,7 +186,8 @@ class OtpLifecycleAuditIntegrationTest {
         OtpChallengeIssuer.IssuedChallenge issued =
                 issuer.issueSyntheticRecovery(
                         purpose,
-                        POLICY
+                        OtpIssuanceTestSupport.identifier(null, purpose),
+                        REQUEST_CONTEXT
                 );
 
         OtpChallenge challenge =
@@ -188,7 +218,7 @@ class OtpLifecycleAuditIntegrationTest {
                 challenge.getChallengeReference(),
                 OtpPurpose.LOGIN,
                 CODE,
-                POLICY
+                REQUEST_CONTEXT
         )).isEqualTo(
                 OtpVerificationOutcome.VERIFIED
         );
@@ -218,7 +248,7 @@ class OtpLifecycleAuditIntegrationTest {
                 challenge.getChallengeReference(),
                 OtpPurpose.LOGIN,
                 "123456",
-                POLICY
+                REQUEST_CONTEXT
         )).isEqualTo(
                 OtpVerificationOutcome.INVALID_OTP
         );
@@ -228,7 +258,7 @@ class OtpLifecycleAuditIntegrationTest {
                 challenge.getChallengeReference(),
                 OtpPurpose.LOGIN,
                 null,
-                POLICY
+                REQUEST_CONTEXT
         )).isEqualTo(
                 OtpVerificationOutcome.INVALID_OTP
         );
@@ -240,7 +270,7 @@ class OtpLifecycleAuditIntegrationTest {
                 challenge.getChallengeReference(),
                 OtpPurpose.LOGIN,
                 CODE,
-                POLICY
+                REQUEST_CONTEXT
         )).isEqualTo(
                 OtpVerificationOutcome.OTP_ATTEMPTS_EXCEEDED
         );
@@ -270,7 +300,7 @@ class OtpLifecycleAuditIntegrationTest {
                 challenge.getChallengeReference(),
                 OtpPurpose.FORGOT_PASSWORD,
                 CODE,
-                POLICY
+                REQUEST_CONTEXT
         )).isEqualTo(
                 OtpVerificationOutcome.INVALID_OTP
         );
@@ -300,7 +330,7 @@ class OtpLifecycleAuditIntegrationTest {
                 challenge.getChallengeReference(),
                 OtpPurpose.LOGIN,
                 CODE,
-                POLICY
+                REQUEST_CONTEXT
         )).isEqualTo(
                 OtpVerificationOutcome.INVALID_CHALLENGE
         );
@@ -545,6 +575,10 @@ class OtpLifecycleAuditIntegrationTest {
                 "loginId", "pending-customer",
                 "passwordHash", "test-password-hash"
         )
+                : (purpose == OtpPurpose.FORGOT_USER_ID
+                || purpose == OtpPurpose.FORGOT_PASSWORD)
+                ? java.util.Map.of("recoveryIdentityDigest", "a".repeat(64),
+                        "recoveryRateLimitDigest", "b".repeat(64))
                 : null;
 
         String targetEmail =

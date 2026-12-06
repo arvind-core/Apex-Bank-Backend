@@ -47,4 +47,69 @@ public interface OtpChallengeRepository
     Optional<OtpChallenge> findByChallengeReferenceForUpdate(
             @Param("reference") UUID reference
     );
+
+
+    @Transactional(readOnly = true)
+    @Query("""
+            SELECT c
+            FROM OtpChallenge c
+            WHERE c.userAccount.id = :ownerId
+              AND c.purpose = :purpose
+              AND c.status IN :statuses
+            ORDER BY c.id
+            """)
+    List<OtpChallenge> findByOwnerAndPurpose(
+            @Param("ownerId") UUID ownerId,
+            @Param("purpose") OtpPurpose purpose,
+            @Param("statuses") List<OtpChallengeStatus> statuses
+    );
+
+    @Transactional(readOnly = true)
+    @Query(
+            value = """
+                    SELECT *
+                    FROM otp_challenge
+                    WHERE purpose = :purpose
+                      AND context_payload ->> 'recoveryIdentityDigest'
+                          = :digest
+                      AND status IN ('PENDING', 'VERIFIED')
+                    ORDER BY id
+                    """,
+            nativeQuery = true
+    )
+    List<OtpChallenge> findByRecoveryIdentity(
+            @Param("purpose") String purpose,
+            @Param("digest") String digest
+    );
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    @Query(
+            value = """
+                    SELECT *
+                    FROM otp_challenge
+                    WHERE purpose = :purpose
+                      AND context_payload ->> 'recoveryIdentityDigest'
+                          = :digest
+                      AND status IN ('PENDING', 'VERIFIED')
+                    ORDER BY id
+                    FOR UPDATE
+                    """,
+            nativeQuery = true
+    )
+    List<OtpChallenge> findByRecoveryIdentityForUpdate(
+            @Param("purpose") String purpose,
+            @Param("digest") String digest
+    );
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    @Query(
+            value = """
+                    SELECT 1
+                    FROM pg_advisory_xact_lock(CAST(:lockKey AS bigint))
+                    """,
+            nativeQuery = true
+    )
+    int acquireRecoveryIdentityLock(
+            @Param("lockKey") long lockKey
+    );
 }

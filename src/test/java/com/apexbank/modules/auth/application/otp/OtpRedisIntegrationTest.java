@@ -71,6 +71,34 @@ import static org.mockito.Mockito.verifyNoInteractions;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OtpRedisIntegrationTest {
 
+    @org.junit.jupiter.api.BeforeEach
+    void configureRecoveryBinding() {
+        org.mockito.Mockito.doAnswer(invocation ->
+                OtpIssuanceTestSupport.digest(
+                        invocation.getArgument(0, String.class))
+        ).when(verificationRateLimiter)
+                .recoveryIdentityDigest(
+                        org.mockito.ArgumentMatchers.anyString());
+    }
+
+
+    private static final OtpRequestContext REQUEST_CONTEXT =
+            new OtpRequestContext("192.0.2.10");
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private OtpPolicyResolver verificationPolicyResolver;
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter
+            verificationRateLimiter;
+
+    @org.junit.jupiter.api.BeforeEach
+    void configureVerificationDependencies() {
+        org.mockito.Mockito.doReturn(POLICY)
+                .when(verificationPolicyResolver).resolve();
+    }
+
+
     private static final Instant NOW =
             Instant.parse("2026-12-01T10:00:00Z");
 
@@ -248,7 +276,8 @@ class OtpRedisIntegrationTest {
     ) {
         var issued = issuer.issueSyntheticRecovery(
                 purpose,
-                POLICY
+                OtpIssuanceTestSupport.identifier(null, purpose),
+                REQUEST_CONTEXT
         );
 
         OtpChallenge initial = reload(
@@ -269,7 +298,7 @@ class OtpRedisIntegrationTest {
         issuer.resendSyntheticRecovery(
                 older.getChallengeReference(),
                 purpose,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         OtpChallenge rotated = reload(
@@ -310,7 +339,7 @@ class OtpRedisIntegrationTest {
         var result = issuer.resendLogin(
                 owner.getId(),
                 original.getChallengeReference(),
-                POLICY
+                REQUEST_CONTEXT
         );
 
         OtpChallenge rotated = reload(
@@ -525,7 +554,7 @@ class OtpRedisIntegrationTest {
         var issued = issuer.issueLogin(
                 owner.getId(),
                 EMAIL,
-                POLICY
+                REQUEST_CONTEXT
         );
 
         OtpChallenge stored = reload(
@@ -673,7 +702,7 @@ class OtpRedisIntegrationTest {
                         owner,
                         purpose,
                         owner == null ? null : EMAIL,
-                        null,
+                        OtpIssuanceTestSupport.context(owner, purpose),
                         hash,
                         null,
                         null,
@@ -698,7 +727,7 @@ class OtpRedisIntegrationTest {
             return issuer.issueLogin(
                     ownerId,
                     EMAIL,
-                    POLICY
+                    REQUEST_CONTEXT
             );
         }
 
@@ -706,7 +735,8 @@ class OtpRedisIntegrationTest {
                 ownerId,
                 purpose,
                 EMAIL,
-                POLICY
+                OtpIssuanceTestSupport.identifier(ownerId, purpose),
+                REQUEST_CONTEXT
         );
     }
 
@@ -720,7 +750,7 @@ class OtpRedisIntegrationTest {
                 challenge.getChallengeReference(),
                 OtpPurpose.LOGIN,
                 code,
-                POLICY
+                REQUEST_CONTEXT
         );
     }
 

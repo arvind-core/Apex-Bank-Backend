@@ -39,6 +39,8 @@ class OtpChallengeVerifier {
     private final TransactionTemplate transaction;
     private final AuditRecorder auditRecorder;
     private final OtpActiveCache activeCache;
+    private final OtpPolicyResolver policyResolver;
+    private final OtpAbuseProtection abuseProtection;
 
     OtpChallengeVerifier(
             OtpChallengeRepository repository,
@@ -46,13 +48,17 @@ class OtpChallengeVerifier {
             Clock clock,
             PlatformTransactionManager transactionManager,
             AuditRecorder auditRecorder,
-            OtpActiveCache activeCache
+            OtpActiveCache activeCache,
+            OtpPolicyResolver policyResolver,
+            OtpAbuseProtection abuseProtection
     ) {
         this.repository = repository;
         this.hasher = hasher;
         this.clock = clock;
         this.auditRecorder = auditRecorder;
         this.activeCache = activeCache;
+        this.policyResolver = policyResolver;
+        this.abuseProtection = abuseProtection;
 
         this.transaction =
                 new TransactionTemplate(transactionManager);
@@ -73,23 +79,30 @@ class OtpChallengeVerifier {
             UUID reference,
             OtpPurpose expectedPurpose,
             String code,
-            OtpPolicy policy
+            OtpRequestContext context
     ) {
         requireStandaloneTransaction();
-        requirePolicy(policy);
+        abuseProtection.admitVerification(context);
 
-        if (ownerId == null
-                || !isOwnedPurpose(expectedPurpose)) {
+        OtpPolicy policy = policyResolver.resolve();
+
+        if (ownerId == null || reference == null) {
+            abuseProtection.throttleInvalidVerification(
+                    reference, context);
+            return OtpVerificationOutcome.INVALID_CHALLENGE;
+        }
+
+        abuseProtection.verifyOwned(
+                ownerId, reference, context);
+
+        if (!isOwnedPurpose(expectedPurpose)) {
             return OtpVerificationOutcome.INVALID_CHALLENGE;
         }
 
         return verify(
-                ownerId,
-                reference,
-                expectedPurpose,
-                code,
-                policy,
-                VerificationFlow.OWNED
+                ownerId, reference, expectedPurpose,
+                code, policy, VerificationFlow.OWNED,
+                null, null
         );
     }
 
@@ -99,22 +112,42 @@ class OtpChallengeVerifier {
             UUID reference,
             OtpPurpose expectedPurpose,
             String code,
-            OtpPolicy policy
+            OtpRequestContext context
     ) {
         requireStandaloneTransaction();
-        requirePolicy(policy);
+        abuseProtection.admitVerification(context);
 
-        if (!isRecoveryPurpose(expectedPurpose)) {
+        OtpPolicy policy = policyResolver.resolve();
+
+        if (reference == null
+                || !isRecoveryPurpose(expectedPurpose)) {
+            abuseProtection.throttleInvalidVerification(
+                    reference, context);
             return OtpVerificationOutcome.INVALID_CHALLENGE;
         }
 
+        OtpRecoveryIdentity identity = repository
+                .findByChallengeReference(reference)
+                .filter(challenge ->
+                        challenge.getPurpose() == expectedPurpose)
+                .flatMap(challenge ->
+                        OtpRecoveryIdentity.fromContextPayload(
+                                challenge.getContextPayload()))
+                .orElse(null);
+
+        if (identity == null) {
+            abuseProtection.throttleInvalidVerification(
+                    reference, context);
+            return OtpVerificationOutcome.INVALID_CHALLENGE;
+        }
+
+        abuseProtection.verifyRecovery(
+                identity, reference, context);
+
         return verify(
-                null,
-                reference,
-                expectedPurpose,
-                code,
-                policy,
-                VerificationFlow.PUBLIC_RECOVERY
+                null, reference, expectedPurpose,
+                code, policy, VerificationFlow.PUBLIC_RECOVERY,
+                identity, null
         );
     }
 
@@ -123,18 +156,37 @@ class OtpChallengeVerifier {
     public OtpVerificationOutcome verifyRegistration(
             UUID reference,
             String code,
-            OtpPolicy policy
+            OtpRequestContext context
     ) {
         requireStandaloneTransaction();
-        requirePolicy(policy);
+        abuseProtection.admitVerification(context);
+
+        OtpPolicy policy = policyResolver.resolve();
+
+        String email = reference == null
+                ? null
+                : repository.findByChallengeReference(reference)
+                        .filter(challenge ->
+                                challenge.getPurpose()
+                                        == OtpPurpose.REGISTER_CUSTOMER)
+                        .filter(challenge ->
+                                challenge.getContextPayload() != null)
+                        .map(OtpChallenge::getTargetEmail)
+                        .orElse(null);
+
+        if (email == null) {
+            abuseProtection.throttleInvalidVerification(
+                    reference, context);
+            return OtpVerificationOutcome.INVALID_CHALLENGE;
+        }
+
+        abuseProtection.verifyRegistration(
+                email, reference, context);
 
         return verify(
-                null,
-                reference,
-                OtpPurpose.REGISTER_CUSTOMER,
-                code,
-                policy,
-                VerificationFlow.REGISTRATION
+                null, reference, OtpPurpose.REGISTER_CUSTOMER,
+                code, policy, VerificationFlow.REGISTRATION,
+                null, email
         );
     }
 
@@ -146,7 +198,9 @@ class OtpChallengeVerifier {
             OtpPurpose expectedPurpose,
             String code,
             OtpPolicy policy,
-            VerificationFlow flow
+            VerificationFlow flow,
+            OtpRecoveryIdentity expectedRecoveryIdentity,
+            String expectedRegistrationEmail
     ) {
         if (reference == null) {
             return OtpVerificationOutcome.INVALID_CHALLENGE;
@@ -170,6 +224,28 @@ class OtpChallengeVerifier {
 
             if (challenge.getPurpose() != expectedPurpose
                     || !isAuthorized(challenge, ownerId, flow)) {
+                return VerificationResult.keep(
+                        OtpVerificationOutcome.INVALID_CHALLENGE
+                );
+            }
+
+            // The identity charged by the limiter must agree
+            // with the authoritative locked challenge.
+            if (flow == VerificationFlow.PUBLIC_RECOVERY
+                    && !OtpRecoveryIdentity.fromContextPayload(
+                            challenge.getContextPayload())
+                            .filter(expectedRecoveryIdentity::equals)
+                            .isPresent()) {
+
+                return VerificationResult.keep(
+                        OtpVerificationOutcome.INVALID_CHALLENGE
+                );
+            }
+
+            if (flow == VerificationFlow.REGISTRATION
+                    && !expectedRegistrationEmail.equals(
+                            challenge.getTargetEmail())) {
+
                 return VerificationResult.keep(
                         OtpVerificationOutcome.INVALID_CHALLENGE
                 );
@@ -307,14 +383,6 @@ class OtpChallengeVerifier {
                 .isSynchronizationActive()) {
             throw new IllegalTransactionStateException(
                     "OTP verification requires a standalone transaction"
-            );
-        }
-    }
-
-    private static void requirePolicy(OtpPolicy policy) {
-        if (policy == null) {
-            throw new IllegalArgumentException(
-                    "Effective OTP policy is required"
             );
         }
     }
