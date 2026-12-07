@@ -1,18 +1,21 @@
 package com.apexbank.modules.auth.api.otp;
 
+import com.apexbank.modules.auth.api.security.ChallengeReferenceParser;
+import com.apexbank.modules.auth.api.security.OtpClientIpResolver;
 import com.apexbank.modules.auth.application.otp.OtpChallengeApplicationService;
 import com.apexbank.modules.auth.application.otp.OtpChallengeApplicationService.ResendResponse;
 import com.apexbank.modules.auth.application.otp.OtpChallengeApplicationService.VerificationResponse;
 import com.apexbank.shared.exception.ApexBankException;
-import com.apexbank.modules.auth.api.security.OtpClientIpResolver;
+import java.io.IOException;
+import org.springframework.http.HttpStatus;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+
 import java.util.UUID;
-import java.util.regex.Pattern;
+
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.http.CacheControl;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -37,22 +40,16 @@ import org.springframework.web.bind.annotation.RestController;
 )
 public class OtpChallengeController {
 
-    private static final Pattern UUID_FORMAT =
-            Pattern.compile(
-                    "[0-9a-fA-F]{8}-"
-                            + "[0-9a-fA-F]{4}-"
-                            + "[0-9a-fA-F]{4}-"
-                            + "[0-9a-fA-F]{4}-"
-                            + "[0-9a-fA-F]{12}"
-            );
+    private final OtpChallengeApplicationService
+            applicationService;
 
-    private final OtpChallengeApplicationService applicationService;
     private final OtpClientIpResolver clientIpResolver;
 
     OtpChallengeController(
             OtpChallengeApplicationService applicationService,
             OtpClientIpResolver clientIpResolver
     ) {
+
         this.applicationService = applicationService;
         this.clientIpResolver = clientIpResolver;
     }
@@ -67,11 +64,13 @@ public class OtpChallengeController {
             HttpServletRequest request
     ) {
 
-        UUID reference = parseReference(challengeId);
+        UUID reference =
+                ChallengeReferenceParser.parse(challengeId);
 
         String code = body.validatedCode();
 
-        String clientIp = clientIpResolver.resolve(request);
+        String clientIp =
+                clientIpResolver.resolve(request);
 
         VerificationResponse response =
                 applicationService.verify(
@@ -91,9 +90,13 @@ public class OtpChallengeController {
             HttpServletRequest request
     ) {
 
-        UUID reference = parseReference(challengeId);
+        UUID reference =
+                ChallengeReferenceParser.parse(challengeId);
 
-        String clientIp = clientIpResolver.resolve(request);
+        requireEmptyBody(request);
+
+        String clientIp =
+                clientIpResolver.resolve(request);
 
         ResendResponse response =
                 applicationService.resend(
@@ -106,18 +109,38 @@ public class OtpChallengeController {
                 .body(response);
     }
 
-    private static UUID parseReference(String value) {
+    private static void requireEmptyBody(
+            HttpServletRequest request
+    ) {
 
-        if (value == null
-                || !UUID_FORMAT.matcher(value).matches()) {
-
-            throw new ApexBankException(
-                    "VALIDATION_FAILED",
-                    HttpStatus.BAD_REQUEST,
-                    "A valid challenge identifier is required."
-            );
+        if (request.getContentLengthLong() > 0) {
+            throw unexpectedRequestBody();
         }
 
-        return UUID.fromString(value);
+        try {
+
+            // Also detect bodies without a known Content-Length.
+            // Do not buffer or deserialize unexpected content.
+            if (request.getInputStream().read() != -1) {
+                throw unexpectedRequestBody();
+            }
+
+        } catch (IOException exception) {
+
+            throw new ApexBankException(
+                    "MALFORMED_REQUEST_BODY",
+                    HttpStatus.BAD_REQUEST,
+                    "Request body could not be read."
+            );
+        }
+    }
+
+    private static ApexBankException unexpectedRequestBody() {
+
+        return new ApexBankException(
+                "VALIDATION_FAILED",
+                HttpStatus.BAD_REQUEST,
+                "The resend endpoint does not accept a request body."
+        );
     }
 }

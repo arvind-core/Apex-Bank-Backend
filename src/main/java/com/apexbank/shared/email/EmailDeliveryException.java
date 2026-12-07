@@ -1,8 +1,15 @@
 package com.apexbank.shared.email;
 
-public class EmailDeliveryException extends RuntimeException {
+import com.apexbank.shared.exception.ApexBankException;
+import org.springframework.http.HttpStatus;
+
+public class EmailDeliveryException extends ApexBankException {
 
     public EmailDeliveryException() {
-        super("Email submission failed.");
+        super(
+                "EMAIL_DELIVERY_UNAVAILABLE",
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "Email submission failed."
+        );
     }
 }

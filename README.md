@@ -545,3 +545,259 @@ Run the complete regression and observability tests with:
 The isolated logging tests use temporary directories and subprocesses and do not
 write into the developer's normal `logs/` directory. No cloud deployment or
 CloudWatch provisioning is performed by this application change.
+
+## Customer Registration
+
+The backend implements customer registration through four HTTP operations:
+
+| Method | Endpoint | Success |
+|---|---|---|
+| POST | `/api/v1/auth/register` | 202 Accepted |
+| POST | `/api/v1/auth/challenges/{challengeId}/verify` | 200 OK |
+| POST | `/api/v1/auth/challenges/{challengeId}/resend` | 200 OK |
+| POST | `/api/v1/auth/verify-registration` | 201 Created |
+
+Request and response contracts are documented in [docs/api.md](docs/api.md), Sections 28.10–28.12.
+
+### Local registration activation
+
+Registration HTTP access is disabled by default.
+
+Both `OTP_CRYPTO_ENABLED` and `OTP_HTTP_ENABLED` must be set to `true`. The `local` or `test` profile must be active without the `prod` profile, and the forwarding strategy must be `none`.
+
+Start the local supporting services:
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+Create the ignored local configuration file if it does not already exist:
+
+```bash
+cp -n src/main/resources/application-local.yml.example \
+    src/main/resources/application-local.yml
+```
+
+Generate two independent local HMAC secrets:
+
+```bash
+openssl rand -base64 32
+openssl rand -base64 32
+```
+
+Use one secret for OTP hashing and the other for rate-limit identity hashing. Preserve these secrets across local restarts while existing challenges remain active.
+
+Never commit these secrets or reuse local secrets in production.
+
+Merge the following configuration into the existing `apexbank` section of `application-local.yml`. Do not create a duplicate top-level `apexbank` YAML key.
+
+```yaml
+apexbank:
+  email:
+    from: no-reply@apexbank.example
+
+  upi:
+    bank-suffix: apexbank-local
+
+  auth:
+    otp:
+      hmac-key: REPLACE_WITH_LOCAL_OTP_HMAC_KEY
+
+      rate-limit:
+        hmac-key: REPLACE_WITH_INDEPENDENT_RATE_LIMIT_HMAC_KEY
+
+        issue-identity:
+          max-requests: 5
+          window: 15m
+
+        issue-ip:
+          max-requests: 30
+          window: 15m
+
+        verify-challenge:
+          max-requests: 10
+          window: 15m
+
+        verify-identity:
+          max-requests: 20
+          window: 15m
+
+        verify-ip:
+          max-requests: 120
+          window: 15m
+
+        resend-challenge:
+          max-requests: 3
+          window: 15m
+
+        resend-identity:
+          max-requests: 5
+          window: 15m
+
+        resend-ip:
+          max-requests: 30
+          window: 15m
+
+        public-recovery-identity:
+          max-requests: 5
+          window: 15m
+
+        public-recovery-ip:
+          max-requests: 20
+          window: 15m
+
+    registration:
+      initial-marketing-email-enabled: false
+      initial-non-critical-telegram-enabled: true
+      idempotency-retention: 10m
+```
+
+These values are local development examples, not finalized production policy. All rate-limit rules must be configured, including the currently unused public-recovery rules.
+
+Retain the direct-connection forwarding configuration:
+
+```yaml
+server:
+  forward-headers-strategy: none
+```
+
+### Local bank policy initialization
+
+Registration requires an existing `bank_configuration` singleton with valid OTP policy values and an initial Trust Score.
+
+For a fresh local database, start the application once to apply the Flyway migrations:
+
+```bash
+SPRING_PROFILES_ACTIVE=local \
+SERVER_ADDRESS=127.0.0.1 \
+OTP_CRYPTO_ENABLED=false \
+OTP_HTTP_ENABLED=false \
+./mvnw spring-boot:run
+```
+
+Stop the application after successful startup.
+
+For the disposable local development database only, insert an example bank policy:
+
+```bash
+docker compose exec -T postgres \
+    psql -U apexbank -d apexbank -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO bank_configuration (
+    id,
+    otp_length,
+    otp_validity_seconds,
+    otp_max_attempts,
+    otp_consumption_seconds,
+    otp_resend_cooldown_seconds,
+    initial_trust_score,
+    created_at,
+    updated_at
+)
+VALUES (
+    1, 6, 300, 3, 120, 60, 47,
+    CURRENT_TIMESTAMP,
+    CURRENT_TIMESTAMP
+)
+ON CONFLICT (id) DO NOTHING;
+
+SELECT
+    id,
+    otp_length,
+    otp_validity_seconds,
+    otp_max_attempts,
+    otp_consumption_seconds,
+    otp_resend_cooldown_seconds,
+    initial_trust_score
+FROM bank_configuration
+WHERE id = 1;
+SQL
+```
+
+This command does not overwrite an existing bank configuration. Inspect the returned policy and ensure the initial Trust Score is configured.
+
+The example values are not production defaults. Do not run this initialization against a production database.
+
+### Run with registration enabled
+
+```bash
+SPRING_PROFILES_ACTIVE=local \
+SERVER_ADDRESS=127.0.0.1 \
+OTP_CRYPTO_ENABLED=true \
+OTP_HTTP_ENABLED=true \
+./mvnw spring-boot:run
+```
+
+Use the registration endpoints through the local backend and retrieve simulated OTP emails from Mailpit:
+
+http://localhost:8025
+
+Use synthetic customer information only.
+
+Do not supply a real password, real customer personal information or production secrets in test requests.
+
+### Registration lifecycle
+
+1. Submit the registration details to `/api/v1/auth/register`.
+2. Retain the returned challenge identifier and expiry.
+3. Retrieve the simulated OTP from Mailpit.
+4. Verify the OTP through the challenge-verification endpoint.
+5. Complete registration using the verified challenge identifier and a stable `Idempotency-Key`.
+6. Reuse the same key when retrying the same logical completion.
+
+Registration completion does not authenticate the customer or create a bank account.
+
+### Security and failure behavior
+
+- Direct local/test requests use the servlet connection's remote IP address.
+- Client-supplied forwarding headers are not trusted for OTP rate limiting.
+- Redis-backed abuse protection is mandatory and fails closed.
+- SMTP failures are sanitized and mapped to HTTP 503.
+- Challenge persistence occurs before email submission.
+- Registration completion and OTP consumption are atomic.
+- PostgreSQL constraints protect against concurrent duplicate identities.
+- Idempotent completion replay remains subject to rate limiting.
+- Passwords, OTP values, password hashes, registration context, raw idempotency keys and sensitive customer identifiers are excluded from application logs.
+- Sensitive registration responses prohibit caching.
+
+### Registration testing
+
+Run the targeted registration suites:
+
+```bash
+./mvnw -Dtest=RegistrationHttpActivationTest,RegistrationHttpBoundaryIntegrationTest,RegistrationHttpLifecycleIntegrationTest test
+```
+
+The lifecycle tests use isolated PostgreSQL, Redis and Mailpit Testcontainers. Local Docker Compose service instances are not used for these tests.
+
+The suites cover request validation, password preservation, OTP expiry and resend behavior, challenge-purpose isolation, atomic identity creation, idempotent replay, concurrency, uniqueness constraints, abuse protection, infrastructure failures, security activation and sensitive-data protection.
+
+SMTP timeout coverage uses a real local TCP socket that intentionally does not provide an SMTP greeting. Mailpit remains available for normal delivery and recovery assertions.
+
+Run the complete project verification:
+
+```bash
+./mvnw clean verify
+```
+
+### Production activation restrictions
+
+Registration must remain inaccessible in the `prod` profile.
+
+The trusted production ingress path through the frontend hosting environment, API Gateway and backend runtime has not yet been implemented and verified.
+
+Before production activation, verify:
+
+- Trusted client-IP extraction and forwarding-header sanitization.
+- Prevention of direct backend access that bypasses the trusted ingress path.
+- Network-level HTTP framing and ambiguous-header handling.
+- Request-size limits and protection against resource exhaustion.
+- Production Redis, SMTP and HMAC secret configuration.
+- Operational registration policy and idempotency retention.
+- Database-provider logging and sensitive-data protections.
+
+MockMvc tests establish application-level HTTP boundary behavior, not network-level request-smuggling resistance.
+
+The production SMTP provider, AWS deployment and scheduled cleanup of expired OTP and idempotency records remain outside Increment 7E.
+
+Login, JWT issuance, authenticated sessions, account recovery and bank-account creation are not implemented by this registration increment.

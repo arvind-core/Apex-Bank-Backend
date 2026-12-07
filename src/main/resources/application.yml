@@ -78,6 +78,7 @@ apexbank:
   auth:
     otp:
       enabled: ${OTP_CRYPTO_ENABLED:false}
+      http-enabled: ${OTP_HTTP_ENABLED:false}
       hmac-key: ${OTP_HMAC_KEY:}
       rate-limit:
         hmac-key: ${OTP_RATE_LIMIT_HMAC_KEY:}

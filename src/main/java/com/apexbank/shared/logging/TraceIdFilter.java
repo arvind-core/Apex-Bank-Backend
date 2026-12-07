@@ -6,6 +6,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
+import java.util.Enumeration;
 
 import jakarta.servlet.AsyncEvent;
 import jakarta.servlet.AsyncListener;
@@ -57,7 +58,9 @@ public class TraceIdFilter extends OncePerRequestFilter {
         if (existing instanceof RequestState current) {
             state = current;
         } else {
-            state = new RequestState(resolveOrGenerateTraceId(request.getHeader(TRACE_ID_HEADER)));
+            state = new RequestState(
+                    resolveOrGenerateTraceId(request)
+            );
             request.setAttribute(REQUEST_STATE, state);
         }
 
@@ -187,10 +190,29 @@ public class TraceIdFilter extends OncePerRequestFilter {
         return method != null && METHODS.contains(method) ? method : "OTHER";
     }
 
-    private String resolveOrGenerateTraceId(String candidate) {
-        if (candidate != null && SAFE_TRACE_ID_PATTERN.matcher(candidate).matches()) {
+    private String resolveOrGenerateTraceId(
+            HttpServletRequest request
+    ) {
+
+        Enumeration<String> values =
+                request.getHeaders(TRACE_ID_HEADER);
+
+        if (values == null || !values.hasMoreElements()) {
+            return UUID.randomUUID().toString();
+        }
+
+        String candidate = values.nextElement();
+
+        if (values.hasMoreElements()) {
+            return UUID.randomUUID().toString();
+        }
+
+        if (candidate != null
+                && SAFE_TRACE_ID_PATTERN.matcher(candidate).matches()) {
+
             return candidate;
         }
+
         return UUID.randomUUID().toString();
     }
 
