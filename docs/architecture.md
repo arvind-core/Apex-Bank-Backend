@@ -884,6 +884,52 @@ Used for:
 - Error diagnosis.
 - Performance investigation.
 
+Application logging uses SLF4J 2, Lombok `@Slf4j`, and the Spring Boot-managed
+Logback configuration in `src/main/resources/logback-spring.xml`. Shared logging
+infrastructure resides in `shared/logging`; feature services own their operational
+business events. No additional logging dependency or direct CloudWatch client is
+required.
+
+- `local`: UTC text console output and append-only active `logs/apex-bank.log`,
+  with size-triggered gzip rollover (default 10 MB, five archives). No calendar
+  rollover. Directory and threshold are configurable through
+  `APEXBANK_LOG_DIRECTORY` and `APEXBANK_LOG_MAX_FILE_SIZE`. The threshold is not
+  an absolute byte cap. Logback's deprecated fixed-window policy is used for
+  pure size-based rotation; revisit when a supported equivalent is available.
+- `prod`: Spring Boot Logstash JSON to stdout; no file appender. Lambda/CloudWatch
+  collection and 30-day recommended retention are deployment responsibilities.
+  Configure and verify a UTC JVM timezone at deployment. The administrative
+  bootstrap command retains its existing human-readable CLI output/exit codes.
+- `test` and default: console only; test wins over prod, prod wins over local.
+  Logging tests isolate file output in temporary directories.
+
+Use stable event, operation and outcome fields, plus duration, error code and
+exception class where useful. HTTP request completion records a safe method,
+framework route template (or `UNRESOLVED`), known status, elapsed monotonic time,
+and existing trace correlation. One completion event is emitted per request;
+handlers attach safe error metadata instead of repeating request logs. If an
+exception escapes the chain before the container sets a status, the status may
+be omitted. Async completion/dispatch correlation is supported; arbitrary async
+worker tasks are not automatically given MDC context.
+
+Commit-dependent success events are emitted in transaction after-commit
+callbacks. SMTP submission means the mail sender accepted the submission, not
+that a recipient received it. Existing audit writes and business transactions
+remain authoritative and unchanged. Cache fallback remains advisory; rate-limit
+unavailability still fails closed.
+
+Never log request bodies, raw URLs/query strings, credentials, authorization
+headers, cookies, passwords or hashes, OTPs/verifiers, idempotency keys/digests,
+registration context, personal identifiers, raw exception messages or SQL/bind
+values. CR/LF in text messages/key-value fields are neutralized. Production JSON
+omits stack traces. Known JDBC diagnostics are fail-closed filtered to SQLState
+and named, allowlisted schema constraints; JDBC URL and Redis reconnect categories
+are suppressed. Revisit the allowlist when migrations add constraints. Do not
+assume this targeted filter sanitizes every message from arbitrary third-party
+libraries: review new integrations and test confidentiality at their boundaries.
+The existing API accepts syntactically valid client trace IDs for compatibility;
+callers must not use sensitive values as trace IDs. Server-generated-only trace
+IDs would require a separate API decision.
 ### Audit logs
 
 Used for:

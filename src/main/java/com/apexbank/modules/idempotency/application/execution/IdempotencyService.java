@@ -1,5 +1,7 @@
 package com.apexbank.modules.idempotency.application.execution;
 
+import org.springframework.transaction.support.TransactionSynchronization;
+import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerprint;
 import com.apexbank.modules.idempotency.domain.record.IdempotencyRecord;
 import com.apexbank.modules.idempotency.infrastructure.persistence.IdempotencyRecordRepository;
@@ -29,6 +31,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class IdempotencyService {
 
     private static final String REGISTRATION_OPERATION =
@@ -128,6 +131,20 @@ public class IdempotencyService {
         );
 
         repository.saveAndFlush(record);
+
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    log.atInfo()
+                            .addKeyValue("event", "IDEMPOTENCY_COMPLETED")
+                            .addKeyValue("operation", "IDEMPOTENCY_EXECUTION")
+                            .addKeyValue("outcome", "SUCCEEDED")
+                            .log("Idempotency result committed");
+                }
+            });
+        }
 
         return new Result(resultReference, false);
     }
@@ -247,6 +264,20 @@ public class IdempotencyService {
                 "Completed idempotency result is missing"
         );
 
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    log.atInfo()
+                            .addKeyValue("event", "IDEMPOTENCY_REPLAYED")
+                            .addKeyValue("operation", "IDEMPOTENCY_EXECUTION")
+                            .addKeyValue("outcome", "REPLAYED")
+                            .log("Committed idempotency result replayed");
+                }
+            });
+        }
+
         return new Result(resultReference, true);
     }
 
@@ -309,6 +340,12 @@ public class IdempotencyService {
     }
 
     private static ApexBankException conflict(String message) {
+        log.atWarn()
+                .addKeyValue("event", "IDEMPOTENCY_CONFLICT")
+                .addKeyValue("operation", "IDEMPOTENCY_EXECUTION")
+                .addKeyValue("outcome", "REJECTED")
+                .addKeyValue("errorCode", "IDEMPOTENCY_CONFLICT")
+                .log("Idempotency request rejected");
 
         return new ApexBankException(
                 "IDEMPOTENCY_CONFLICT",

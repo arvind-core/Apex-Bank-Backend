@@ -1,4 +1,6 @@
 spring:
+  main:
+    banner-mode: "off"
   datasource:
     url: ${DB_URL}
     username: ${DB_USERNAME}
@@ -24,6 +26,14 @@ spring:
       "[mail.smtp.starttls.enable]": true
       "[mail.smtp.starttls.required]": true
       "[mail.smtp.ssl.checkserveridentity]": true
+
+logging:
+  structured:
+    json:
+      exclude:
+        - stack_trace
+      add:
+        application: ${spring.application.name}
 
 apexbank:
   email:

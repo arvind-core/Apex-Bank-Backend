@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import org.springframework.transaction.support.TransactionSynchronization;
+import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.otp.OtpChallengeIssuer.Delivery;
 import com.apexbank.modules.auth.application.otp.OtpChallengeIssuer.IssuanceResult;
@@ -40,6 +42,7 @@ import org.springframework.transaction.support.TransactionTemplate;
         havingValue = "true",
         matchIfMissing = false
 )
+@Slf4j
 class RegistrationOtpIssuer {
 
     private final OtpChallengeRepository repository;
@@ -278,6 +281,20 @@ class RegistrationOtpIssuer {
                 "OTP_CHALLENGE",
                 challenge.getId().toString()
         );
+
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    log.atInfo()
+                            .addKeyValue("event", "OTP_CHALLENGE_ISSUED")
+                            .addKeyValue("operation", "OTP_ISSUANCE")
+                            .addKeyValue("outcome", "SUCCEEDED")
+                            .log("OTP state transition committed");
+                }
+            });
+        }
 
         return IssuanceResult.changed(
                 challenge,

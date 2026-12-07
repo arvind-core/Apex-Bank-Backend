@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import org.springframework.transaction.support.TransactionSynchronization;
+import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
@@ -30,6 +32,7 @@ import com.apexbank.modules.audit.application.AuditRecorder;
         havingValue = "true",
         matchIfMissing = false
 )
+@Slf4j
 class OtpChallengeConsumer {
 
     private final OtpChallengeRepository repository;
@@ -234,6 +237,20 @@ class OtpChallengeConsumer {
                 "OTP_CHALLENGE",
                 challenge.getId().toString()
         );
+
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    log.atInfo()
+                            .addKeyValue("event", "OTP_CHALLENGE_CONSUMED")
+                            .addKeyValue("operation", "OTP_CONSUMPTION")
+                            .addKeyValue("outcome", "SUCCEEDED")
+                            .log("OTP state transition committed");
+                }
+            });
+        }
     }
 
     private OtpChallenge lockAndRefresh(

@@ -1,5 +1,8 @@
 package com.apexbank.modules.auth.application.bootstrap;
 
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.auth.domain.identity.Employee;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
@@ -17,6 +20,7 @@ import org.springframework.transaction.annotation.Isolation;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
 
+@Slf4j
 public class FirstAdminProvisioningService {
 
     // PostgreSQL advisory lock key reserved for First Admin bootstrap.
@@ -117,6 +121,20 @@ public class FirstAdminProvisioningService {
                 AuditState.status("ACTIVE"),
                 null
         );
+
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    log.atInfo()
+                            .addKeyValue("event", "FIRST_ADMIN_BOOTSTRAPPED")
+                            .addKeyValue("operation", "FIRST_ADMIN_BOOTSTRAP")
+                            .addKeyValue("outcome", "SUCCEEDED")
+                            .log("First Admin provisioning committed");
+                }
+            });
+        }
 
         return savedAccount.getId();
     }

@@ -1,11 +1,11 @@
 package com.apexbank.shared.exception;
 
+import com.apexbank.shared.logging.RequestLogContext;
 import java.util.List;
 import java.util.UUID;
 
 import com.apexbank.shared.logging.TraceIdFilter;
 import jakarta.servlet.http.HttpServletRequest;
-import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -17,7 +17,6 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
-@Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
@@ -27,8 +26,7 @@ public class GlobalExceptionHandler {
             HttpServletRequest request
     ) {
         String traceId = resolveTraceId(request);
-        log.warn("Business exception [code={}, status={}, path={}, traceId={}]: {}",
-                ex.getErrorCode(), ex.getStatus().value(), request.getRequestURI(), traceId, ex.getMessage());
+        RequestLogContext.markError(request, ex.getErrorCode());
 
         ApiErrorResponse body = new ApiErrorResponse(
                 ex.getErrorCode(),
@@ -52,8 +50,7 @@ public class GlobalExceptionHandler {
                 .map(this::toFieldErrorDetail)
                 .toList();
 
-        log.warn("Request validation failed [path={}, fieldErrorCount={}, traceId={}]",
-                request.getRequestURI(), fieldErrors.size(), traceId);
+        RequestLogContext.markError(request, "VALIDATION_FAILED");
 
         ApiErrorResponse body = new ApiErrorResponse(
                 "VALIDATION_FAILED",
@@ -71,7 +68,7 @@ public class GlobalExceptionHandler {
             HttpServletRequest request
     ) {
         String traceId = resolveTraceId(request);
-        log.warn("Malformed request body [path={}, traceId={}]", request.getRequestURI(), traceId);
+        RequestLogContext.markError(request, "MALFORMED_REQUEST_BODY");
 
         ApiErrorResponse body = new ApiErrorResponse(
                 "MALFORMED_REQUEST_BODY",
@@ -89,7 +86,7 @@ public class GlobalExceptionHandler {
             HttpServletRequest request
     ) {
         String traceId = resolveTraceId(request);
-        log.warn("Authentication failed [path={}, traceId={}]", request.getRequestURI(), traceId);
+        RequestLogContext.markError(request, "AUTHENTICATION_REQUIRED");
 
         ApiErrorResponse body = new ApiErrorResponse(
                 "AUTHENTICATION_REQUIRED",
@@ -107,7 +104,7 @@ public class GlobalExceptionHandler {
             HttpServletRequest request
     ) {
         String traceId = resolveTraceId(request);
-        log.warn("Access denied [path={}, traceId={}]", request.getRequestURI(), traceId);
+        RequestLogContext.markError(request, "ACCESS_DENIED");
 
         ApiErrorResponse body = new ApiErrorResponse(
                 "ACCESS_DENIED",
@@ -125,8 +122,7 @@ public class GlobalExceptionHandler {
             HttpServletRequest request
     ) {
         String traceId = resolveTraceId(request);
-        log.error("Unhandled server exception [path={}, exceptionType={}, traceId={}]",
-                request.getRequestURI(), ex.getClass().getName(), traceId);
+        RequestLogContext.markUnexpectedError(request, ex);
 
         ApiErrorResponse body = new ApiErrorResponse(
                 "INTERNAL_SERVER_ERROR",

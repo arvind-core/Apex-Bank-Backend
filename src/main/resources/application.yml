@@ -12,6 +12,7 @@ spring:
         "[logServerErrorDetail]": "false"
   jpa:
     open-in-view: false
+    show-sql: false
     hibernate:
       ddl-auto: validate
   flyway:
@@ -57,17 +58,21 @@ management:
       enabled: false
 
 logging:
-  pattern:
-    level: "%5p [${spring.application.name:},%X{traceId:-}]"
   level:
+    root: INFO
     org.eclipse.angus.mail: "OFF"
     jakarta.mail: "OFF"
-
+    org.hibernate.SQL: "OFF"
+    org.hibernate.orm.jdbc.bind: "OFF"
+    org.hibernate.orm.jdbc.extract: "OFF"
 
 
 apexbank:
   business-time-zone: Asia/Kolkata
   default-currency: INR
+  logging:
+    directory: ${APEXBANK_LOG_DIRECTORY:logs}
+    max-file-size: ${APEXBANK_LOG_MAX_FILE_SIZE:10MB}
   upi:
     bank-suffix: ${UPI_BANK_SUFFIX:}
   auth:

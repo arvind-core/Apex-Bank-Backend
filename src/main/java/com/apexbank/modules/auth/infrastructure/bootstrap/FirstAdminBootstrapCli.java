@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.infrastructure.bootstrap;
 
+import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.auth.application.bootstrap.FirstAdminProvisioningService;
 import java.util.Arrays;
 import java.util.Map;
@@ -8,6 +9,7 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.context.ConfigurableApplicationContext;
 
+@Slf4j
 public final class FirstAdminBootstrapCli {
 
     private static final String BOOTSTRAP_FLAG =
@@ -108,6 +110,13 @@ public final class FirstAdminBootstrapCli {
             return SUCCESS;
 
         } catch (RuntimeException exception) {
+            log.atError()
+                    .addKeyValue("event", "FIRST_ADMIN_BOOTSTRAP_FAILED")
+                    .addKeyValue("operation", "FIRST_ADMIN_BOOTSTRAP")
+                    .addKeyValue("outcome", "FAILED")
+                    .addKeyValue("errorCode", "FIRST_ADMIN_BOOTSTRAP_FAILED")
+                    .addKeyValue("exceptionType", exception.getClass().getName())
+                    .log("First Admin bootstrap did not complete");
             System.err.println(
                     "First Admin bootstrap failed or was rejected."
             );

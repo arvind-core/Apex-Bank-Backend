@@ -1060,9 +1060,10 @@ class RegistrationCompletionIntegrationTest {
     // Idempotent completion and retained replay
 
     @Test
-    void sameKeyReplaysWithoutAdditionalWrites() {
+    void sameKeyReplaysWithoutAdditionalWrites(CapturedOutput output) {
 
         UUID reference = verified(input());
+        int logStart = output.getAll().length();
 
         var first = completion.complete(
                 reference,
@@ -1081,6 +1082,13 @@ class RegistrationCompletionIntegrationTest {
         );
 
         assertThat(replay).isEqualTo(first);
+
+        String eventLogs = output.getAll().substring(logStart);
+        assertThat(eventLogs).contains("IDEMPOTENCY_REPLAYED", "OTP_CHALLENGE_CONSUMED");
+        assertThat(eventLogs.split("event=\"CUSTOMER_REGISTRATION_COMPLETED\"", -1)).hasSize(2);
+        assertThat(eventLogs.split("event=\"IDEMPOTENCY_COMPLETED\"", -1)).hasSize(2);
+        assertThat(eventLogs.split("event=\"IDEMPOTENCY_REPLAYED\"", -1)).hasSize(2);
+        assertThat(eventLogs).doesNotContain(KEY, PASSWORD);
 
         assertThat(snapshot()).isEqualTo(before);
 
@@ -1840,7 +1848,10 @@ class RegistrationCompletionIntegrationTest {
                     output.getAll().substring(outputStart);
 
             assertThat(logs)
-                    .contains("chk_test_registration_completion");
+                    .contains("chk_test_registration_completion")
+                    .doesNotContain("event=\"CUSTOMER_REGISTRATION_COMPLETED\"",
+                            "event=\"OTP_CHALLENGE_CONSUMED\"",
+                            "event=\"IDEMPOTENCY_COMPLETED\"");
 
             assertThat(logs)
                     .doesNotContain(

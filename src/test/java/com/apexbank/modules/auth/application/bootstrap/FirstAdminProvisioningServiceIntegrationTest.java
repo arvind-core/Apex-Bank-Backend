@@ -1,5 +1,8 @@
 package com.apexbank.modules.auth.application.bootstrap;
 
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.test.system.CapturedOutput;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.auth.domain.identity.Employee;
 import com.apexbank.modules.auth.domain.identity.EmployeeStatus;
@@ -377,8 +380,12 @@ class FirstAdminProvisioningServiceIntegrationTest {
     }
 
     @Test
-    void recordsExactlyOneSystemAuditEventForSuccessfulBootstrap() {
+    @ExtendWith(OutputCaptureExtension.class)
+    void recordsExactlyOneSystemAuditEventForSuccessfulBootstrap(CapturedOutput output) {
+        int logStart = output.getAll().length();
         UUID adminId = provisionTestAdmin();
+        assertThat(output.getAll().substring(logStart))
+                .contains("event=\"FIRST_ADMIN_BOOTSTRAPPED\"");
 
         Long matchingRecords = jdbcClient.sql("""
                     SELECT COUNT(*)
@@ -416,7 +423,8 @@ class FirstAdminProvisioningServiceIntegrationTest {
     }
 
     @Test
-    void rollsBackEntireBootstrapWhenAuditPersistenceFails() {
+    @ExtendWith(OutputCaptureExtension.class)
+    void rollsBackEntireBootstrapWhenAuditPersistenceFails(CapturedOutput output) {
         jdbcClient.sql("""
                     ALTER TABLE audit_log
                     ADD CONSTRAINT test_reject_bootstrap_audit
@@ -425,11 +433,14 @@ class FirstAdminProvisioningServiceIntegrationTest {
                 .update();
 
         try {
+            int logStart = output.getAll().length();
             assertThatThrownBy(this::provisionTestAdmin)
                     .isInstanceOf(DataIntegrityViolationException.class)
                     .hasMessageContaining("test_reject_bootstrap_audit");
 
             assertBootstrapRolledBack();
+            assertThat(output.getAll().substring(logStart))
+                    .doesNotContain("event=\"FIRST_ADMIN_BOOTSTRAPPED\"");
 
         } finally {
             jdbcClient.sql("""
@@ -481,7 +492,9 @@ class FirstAdminProvisioningServiceIntegrationTest {
     }
 
     @Test
-    void rollsBackAuditTogetherWithIdentityRecords() {
+    @ExtendWith(OutputCaptureExtension.class)
+    void rollsBackAuditTogetherWithIdentityRecords(CapturedOutput output) {
+        int logStart = output.getAll().length();
         TransactionTemplate transactionTemplate =
                 new TransactionTemplate(transactionManager);
 
@@ -508,6 +521,8 @@ class FirstAdminProvisioningServiceIntegrationTest {
         });
 
         assertBootstrapRolledBack();
+        assertThat(output.getAll().substring(logStart))
+                .doesNotContain("event=\"FIRST_ADMIN_BOOTSTRAPPED\"");
 
         assertThat(stagedAuditCount)
                 .as("Audit must exist inside the provisioning transaction")

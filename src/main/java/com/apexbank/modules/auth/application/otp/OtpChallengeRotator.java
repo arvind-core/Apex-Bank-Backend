@@ -1,5 +1,8 @@
 package com.apexbank.modules.auth.application.otp;
 
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.otp.OtpChallengeIssuer.Delivery;
 import com.apexbank.modules.auth.application.otp.OtpChallengeIssuer.IssuanceResult;
@@ -27,6 +30,7 @@ import org.springframework.stereotype.Service;
         havingValue = "true",
         matchIfMissing = false
 )
+@Slf4j
 class OtpChallengeRotator {
 
     private static final int MAX_REPLACEMENT_GENERATION_ATTEMPTS = 5;
@@ -85,6 +89,20 @@ class OtpChallengeRotator {
                 challenge.getId().toString()
         );
 
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    log.atInfo()
+                            .addKeyValue("event", "OTP_CHALLENGE_RESENT")
+                            .addKeyValue("operation", "OTP_ISSUANCE")
+                            .addKeyValue("outcome", "SUCCEEDED")
+                            .log("OTP state transition committed");
+                }
+            });
+        }
+
         return IssuanceResult.changed(challenge, null);
     }
 
@@ -124,6 +142,20 @@ class OtpChallengeRotator {
                 "OTP_CHALLENGE",
                 challenge.getId().toString()
         );
+
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    log.atInfo()
+                            .addKeyValue("event", "OTP_CHALLENGE_RESENT")
+                            .addKeyValue("operation", "OTP_ISSUANCE")
+                            .addKeyValue("outcome", "SUCCEEDED")
+                            .log("OTP state transition committed");
+                }
+            });
+        }
 
         return IssuanceResult.changed(
                 challenge,

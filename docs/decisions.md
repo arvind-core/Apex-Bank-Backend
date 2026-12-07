@@ -579,6 +579,15 @@ Use a dedicated audit service and separate audit records for required security-s
 
 Use structured logs with trace/correlation IDs and useful failure context. Redact passwords, OTPs, tokens, card secrets, and other sensitive information. Keep operational application logging separate from permanent audit records.
 
+Implementation details for Decision 10.28: use Spring Boot-managed Logback and
+SLF4J structured key-value events without a custom logger facade or a direct
+CloudWatch client. Local size-only rolling files default to 10 MB and five gzip
+archives; production emits JSON stdout for platform collection; test/default are
+console-only. See Architecture §18 for profile precedence, retention guidance,
+fixed-window policy trade-off, request metadata, safe diagnostic allowlisting,
+and confidentiality limitations. Preserve audit semantics and emit state-change
+success only after transaction commit. No business/API/schema change is implied.
+
 ### 10.29 — Typed configuration
 
 Use typed Spring `@ConfigurationProperties` classes with validation for required settings. Fail startup when mandatory configuration is missing/invalid rather than silently operating with unsafe defaults.

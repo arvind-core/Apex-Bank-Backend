@@ -1,5 +1,8 @@
 package com.apexbank.shared.exception;
 
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.test.system.CapturedOutput;
 import java.math.BigDecimal;
 import java.util.Map;
 
@@ -70,7 +73,8 @@ class TraceAndExceptionHandlingTest {
     }
 
     @Test
-    void mapsApexBankExceptionToUnifiedErrorContract() throws Exception {
+    @ExtendWith(OutputCaptureExtension.class)
+    void mapsApexBankExceptionToUnifiedErrorContract(CapturedOutput output) throws Exception {
         MvcResult result = mockMvc.perform(get("/api/v1/test-diagnostics/business-error"))
                 .andExpect(status().isConflict())
                 .andExpect(header().exists("X-Trace-Id"))
@@ -85,6 +89,8 @@ class TraceAndExceptionHandlingTest {
 
         String headerTraceId = result.getResponse().getHeader("X-Trace-Id");
         assertThat(result.getResponse().getContentAsString()).contains(headerTraceId);
+        assertThat(output.getAll()).contains("HTTP_REQUEST_COMPLETED", "ACCOUNT_SUSPENSION_NOT_ALLOWED")
+                .doesNotContain("The account cannot be suspended while an incompatible scheduled payment exists.");
     }
 
     @Test
@@ -110,7 +116,8 @@ class TraceAndExceptionHandlingTest {
     }
 
     @Test
-    void redactsUnexpectedServerExceptionsFromClientResponse() throws Exception {
+    @ExtendWith(OutputCaptureExtension.class)
+    void redactsUnexpectedServerExceptionsFromClientResponse(CapturedOutput output) throws Exception {
         MvcResult result = mockMvc.perform(get("/api/v1/test-diagnostics/unexpected-error"))
                 .andExpect(status().isInternalServerError())
                 .andExpect(header().exists("X-Trace-Id"))
@@ -119,6 +126,10 @@ class TraceAndExceptionHandlingTest {
                 .andExpect(jsonPath("$.fieldErrors").isEmpty())
                 .andExpect(jsonPath("$.traceId").isNotEmpty())
                 .andReturn();
+
+        assertThat(output.getAll())
+                .contains("HTTP_REQUEST_COMPLETED", "INTERNAL_SERVER_ERROR", "java.lang.IllegalStateException")
+                .doesNotContain("select * from secret_table", "postgres_secret_password");
 
         String responseBody = result.getResponse().getContentAsString();
         assertThat(responseBody)

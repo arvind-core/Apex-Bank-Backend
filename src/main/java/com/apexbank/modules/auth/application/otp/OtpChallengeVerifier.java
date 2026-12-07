@@ -1,5 +1,8 @@
 package com.apexbank.modules.auth.application.otp;
 
+import java.util.concurrent.TimeUnit;
+import org.springframework.transaction.support.TransactionSynchronization;
+import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPolicy;
@@ -31,6 +34,7 @@ import com.apexbank.modules.audit.application.AuditRecorder;
         havingValue = "true",
         matchIfMissing = false
 )
+@Slf4j
 class OtpChallengeVerifier {
 
     private final OtpChallengeRepository repository;
@@ -89,14 +93,14 @@ class OtpChallengeVerifier {
         if (ownerId == null || reference == null) {
             abuseProtection.throttleInvalidVerification(
                     reference, context);
-            return OtpVerificationOutcome.INVALID_CHALLENGE;
+            return logEarlyRejection();
         }
 
         abuseProtection.verifyOwned(
                 ownerId, reference, context);
 
         if (!isOwnedPurpose(expectedPurpose)) {
-            return OtpVerificationOutcome.INVALID_CHALLENGE;
+            return logEarlyRejection();
         }
 
         return verify(
@@ -123,7 +127,7 @@ class OtpChallengeVerifier {
                 || !isRecoveryPurpose(expectedPurpose)) {
             abuseProtection.throttleInvalidVerification(
                     reference, context);
-            return OtpVerificationOutcome.INVALID_CHALLENGE;
+            return logEarlyRejection();
         }
 
         OtpRecoveryIdentity identity = repository
@@ -138,7 +142,7 @@ class OtpChallengeVerifier {
         if (identity == null) {
             abuseProtection.throttleInvalidVerification(
                     reference, context);
-            return OtpVerificationOutcome.INVALID_CHALLENGE;
+            return logEarlyRejection();
         }
 
         abuseProtection.verifyRecovery(
@@ -192,9 +196,7 @@ class OtpChallengeVerifier {
                     reference, context
             );
 
-            return VerificationResult.keep(
-                    OtpVerificationOutcome.INVALID_CHALLENGE
-            );
+            return VerificationResult.keep(logEarlyRejection());
         }
 
         abuseProtection.verifyRegistration(
@@ -226,13 +228,12 @@ class OtpChallengeVerifier {
             String expectedRegistrationEmail
     ) {
         if (reference == null) {
-            return VerificationResult.keep(
-                    OtpVerificationOutcome.INVALID_CHALLENGE
-            );
+            return VerificationResult.keep(logEarlyRejection());
         }
 
         // Redis access and cached cryptographic evaluation
         // occur before acquiring the PostgreSQL row lock.
+        long started = System.nanoTime();
         Optional<OtpActiveCache.CachedMatch> cachedMatch =
                 activeCache.evaluate(reference, expectedPurpose, code);
 
@@ -303,12 +304,19 @@ class OtpChallengeVerifier {
             boolean matches = cachedMatch
                     .filter(candidate -> candidate.appliesTo(challenge))
                     .map(OtpActiveCache.CachedMatch::matches)
-                    .orElseGet(() -> hasher.matches(
-                            challenge.getChallengeReference(),
-                            challenge.getPurpose(),
-                            code,
-                            challenge.getCodeHash()
-                    ));
+                    .orElseGet(() -> {
+                        log.atDebug()
+                                .addKeyValue("event", "OTP_VERIFIER_FALLBACK")
+                                .addKeyValue("operation", "OTP_VERIFICATION")
+                                .addKeyValue("outcome", "FALLBACK")
+                                .log("Using authoritative database verifier");
+                        return hasher.matches(
+                                challenge.getChallengeReference(),
+                                challenge.getPurpose(),
+                                code,
+                                challenge.getCodeHash()
+                        );
+                    });
 
             // Synthetic challenges can never verify successfully.
             if (!matches || challenge.isSynthetic()) {
@@ -321,6 +329,16 @@ class OtpChallengeVerifier {
                         "OTP_CHALLENGE",
                         challenge.getId().toString()
                 );
+
+                if (TransactionSynchronizationManager.isActualTransactionActive()
+                        && TransactionSynchronizationManager.isSynchronizationActive()) {
+                    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            logOutcome(OtpVerificationOutcome.INVALID_OTP, started);
+                        }
+                    });
+                }
 
                 boolean exhausted = challenge.getAttemptCount()
                         >= policy.maxAttempts();
@@ -346,8 +364,23 @@ class OtpChallengeVerifier {
                     challenge.getId().toString()
             );
 
+            if (TransactionSynchronizationManager.isActualTransactionActive()
+                    && TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        logOutcome(OtpVerificationOutcome.VERIFIED, started);
+                    }
+                });
+            }
+
             return VerificationResult.success(challenge);
         });
+
+        if (result.outcome() != OtpVerificationOutcome.VERIFIED
+                && result.outcome() != OtpVerificationOutcome.INVALID_OTP) {
+            logOutcome(result.outcome(), started);
+        }
 
         // No invalidation is performed if the transaction fails.
         if (result.invalidateCache()) {
@@ -355,6 +388,26 @@ class OtpChallengeVerifier {
         }
 
         return result;
+    }
+
+    private static OtpVerificationOutcome logEarlyRejection() {
+        logOutcome(OtpVerificationOutcome.INVALID_CHALLENGE, -1);
+        return OtpVerificationOutcome.INVALID_CHALLENGE;
+    }
+
+    private static void logOutcome(OtpVerificationOutcome outcome, long started) {
+        boolean verified = outcome == OtpVerificationOutcome.VERIFIED;
+        var entry = (verified ? log.atInfo() : log.atWarn())
+                .addKeyValue("event", verified ? "OTP_CHALLENGE_VERIFIED" : "OTP_VERIFICATION_REJECTED")
+                .addKeyValue("operation", "OTP_VERIFICATION")
+                .addKeyValue("outcome", verified ? "SUCCEEDED" : "REJECTED");
+        if (!verified) {
+            entry.addKeyValue("errorCode", outcome.name());
+        }
+        if (started != -1) {
+            entry.addKeyValue("durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+        }
+        entry.log("OTP verification evaluated");
     }
 
     // Ownership and flow validation

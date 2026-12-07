@@ -1,5 +1,8 @@
 package com.apexbank.modules.auth.application.registration;
 
+import java.util.concurrent.TimeUnit;
+import com.apexbank.shared.exception.ApexBankException;
+import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.auth.application.otp.RegistrationOtpOperations;
 import com.apexbank.modules.auth.application.registration.context.NormalizedIdentity;
 import com.apexbank.modules.auth.application.registration.context.RegistrationContext;
@@ -27,6 +30,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
         havingValue = "true",
         matchIfMissing = false
 )
+@Slf4j
 public class RegistrationInitiationService {
 
     private final RegistrationIdentityValidator identityValidator;
@@ -50,6 +54,43 @@ public class RegistrationInitiationService {
     }
 
     public InitiationResponse initiate(
+            RegistrationInput input,
+            String trustedClientIp
+    ) {
+        long started = System.nanoTime();
+        try {
+            InitiationResponse response = initiateInternal(input, trustedClientIp);
+            log.atInfo()
+                    .addKeyValue("event", "REGISTRATION_INITIATION_SUCCEEDED")
+                    .addKeyValue("operation", "REGISTRATION_INITIATION")
+                    .addKeyValue("outcome", "VERIFICATION_REQUIRED")
+                    .addKeyValue("durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
+                    .log("Registration initiation completed");
+            return response;
+        } catch (ApexBankException failure) {
+            var entry = failure.getStatus().is5xxServerError() ? log.atError() : log.atWarn();
+            String code = failure.getErrorCode();
+            entry.addKeyValue("event", "REGISTRATION_INITIATION_FAILED")
+                    .addKeyValue("operation", "REGISTRATION_INITIATION")
+                    .addKeyValue("outcome", failure.getStatus().is5xxServerError() ? "FAILED" : "REJECTED")
+                    .addKeyValue("errorCode", code != null && code.matches("[A-Z][A-Z0-9_]{0,63}") ? code : "UNCLASSIFIED_ERROR")
+                    .addKeyValue("durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
+                    .log("Registration operation did not complete");
+            throw failure;
+        } catch (RuntimeException failure) {
+            log.atError()
+                    .addKeyValue("event", "REGISTRATION_INITIATION_FAILED")
+                    .addKeyValue("operation", "REGISTRATION_INITIATION")
+                    .addKeyValue("outcome", "FAILED")
+                    .addKeyValue("errorCode", "REGISTRATION_INITIATION_FAILED")
+                    .addKeyValue("exceptionType", failure.getClass().getName())
+                    .addKeyValue("durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
+                    .log("Registration operation did not complete");
+            throw failure;
+        }
+    }
+
+    private InitiationResponse initiateInternal(
             RegistrationInput input,
             String trustedClientIp
     ) {

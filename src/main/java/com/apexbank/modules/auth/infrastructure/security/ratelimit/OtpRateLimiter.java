@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.infrastructure.security.ratelimit;
 
+import lombok.extern.slf4j.Slf4j;
 import com.apexbank.shared.exception.ApexBankException;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataAccessException;
@@ -14,6 +15,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+@Slf4j
 public final class OtpRateLimiter {
 
     public enum Scope {
@@ -122,7 +124,7 @@ public final class OtpRateLimiter {
             );
 
         } catch (DataAccessException | IllegalStateException exception) {
-            throw unavailable();
+            throw unavailable(counters);
         }
 
         if (Long.valueOf(1L).equals(result)) {
@@ -130,6 +132,13 @@ public final class OtpRateLimiter {
         }
 
         if (Long.valueOf(0L).equals(result)) {
+            log.atWarn()
+                    .addKeyValue("event", "OTP_RATE_LIMIT_REJECTED")
+                    .addKeyValue("operation", "OTP_RATE_LIMIT")
+                    .addKeyValue("outcome", "REJECTED")
+                    .addKeyValue("errorCode", "RATE_LIMIT_EXCEEDED")
+                    .addKeyValue("scopeCount", counters.size())
+                    .log("OTP rate limit exceeded");
             throw new ApexBankException(
                     "RATE_LIMIT_EXCEEDED",
                     HttpStatus.TOO_MANY_REQUESTS,
@@ -137,7 +146,7 @@ public final class OtpRateLimiter {
             );
         }
 
-        throw unavailable();
+        throw unavailable(counters);
     }
 
     private static void requireStandaloneExecution() {
@@ -169,7 +178,14 @@ public final class OtpRateLimiter {
         return script;
     }
 
-    private static ApexBankException unavailable() {
+    private static ApexBankException unavailable(List<Counter> counters) {
+        log.atError()
+                .addKeyValue("event", "OTP_RATE_LIMIT_UNAVAILABLE")
+                .addKeyValue("operation", "OTP_RATE_LIMIT")
+                .addKeyValue("outcome", "FAILED")
+                .addKeyValue("errorCode", "OTP_RATE_LIMIT_UNAVAILABLE")
+                .addKeyValue("scopeCount", counters.size())
+                .log("OTP rate limiter unavailable");
         return new ApexBankException(
                 "OTP_RATE_LIMIT_UNAVAILABLE",
                 HttpStatus.SERVICE_UNAVAILABLE,

@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.otp;
 
+import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import com.apexbank.modules.auth.infrastructure.security.otp.HmacOtpCodeHasher;
@@ -12,8 +13,6 @@ import java.time.format.DateTimeParseException;
 import java.util.Optional;
 import java.util.UUID;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.dao.DataAccessException;
@@ -31,10 +30,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
         havingValue = "true",
         matchIfMissing = false
 )
+@Slf4j
 class OtpActiveCache {
-
-    private static final Logger LOGGER =
-            LoggerFactory.getLogger(OtpActiveCache.class);
 
     private static final String KEY_PREFIX =
             "apexbank:otp:active:";
@@ -78,7 +75,12 @@ class OtpActiveCache {
             );
 
         } catch (DataAccessException exception) {
-            LOGGER.warn("OTP cache publication failed.");
+            log.atWarn()
+                    .addKeyValue("event", "OTP_CACHE_PUBLICATION_FAILED")
+                    .addKeyValue("operation", "OTP_CACHE_PUBLICATION")
+                    .addKeyValue("outcome", "FAILED")
+                    .addKeyValue("errorCode", "OTP_CACHE_UNAVAILABLE")
+                    .log("OTP cache publication failed");
         }
     }
 
@@ -97,11 +99,21 @@ class OtpActiveCache {
             cached = redisStringStore.get(key(reference));
 
         } catch (DataAccessException exception) {
-            LOGGER.warn("OTP cache lookup failed.");
+            log.atWarn()
+                    .addKeyValue("event", "OTP_CACHE_LOOKUP_FAILED")
+                    .addKeyValue("operation", "OTP_CACHE_LOOKUP")
+                    .addKeyValue("outcome", "FAILED")
+                    .addKeyValue("errorCode", "OTP_CACHE_UNAVAILABLE")
+                    .log("OTP cache lookup failed");
             return Optional.empty();
         }
 
         if (cached.isEmpty()) {
+            log.atDebug()
+                    .addKeyValue("event", "OTP_CACHE_MISS")
+                    .addKeyValue("operation", "OTP_CACHE_LOOKUP")
+                    .addKeyValue("outcome", "MISS")
+                    .log("OTP cache entry not available");
             return Optional.empty();
         }
 
@@ -146,7 +158,12 @@ class OtpActiveCache {
             redisStringStore.delete(key(reference));
 
         } catch (DataAccessException exception) {
-            LOGGER.warn("OTP cache invalidation failed.");
+            log.atWarn()
+                    .addKeyValue("event", "OTP_CACHE_INVALIDATION_FAILED")
+                    .addKeyValue("operation", "OTP_CACHE_INVALIDATION")
+                    .addKeyValue("outcome", "FAILED")
+                    .addKeyValue("errorCode", "OTP_CACHE_UNAVAILABLE")
+                    .log("OTP cache invalidation failed");
         }
     }
 

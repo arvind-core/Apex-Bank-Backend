@@ -1,5 +1,8 @@
 package com.apexbank.modules.auth.application.registration;
 
+import org.springframework.transaction.support.TransactionSynchronization;
+import java.util.concurrent.TimeUnit;
+import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.auth.application.otp.RegistrationOtpOperations;
 import com.apexbank.modules.auth.application.registration.context.NormalizedIdentity;
 import com.apexbank.modules.auth.application.registration.context.RegistrationContext;
@@ -43,6 +46,7 @@ import org.springframework.transaction.support.TransactionTemplate;
         havingValue = "true",
         matchIfMissing = false
 )
+@Slf4j
 public class RegistrationCompletionService {
 
     private static final String COMPLETION_FINGERPRINT_SCHEMA =
@@ -115,6 +119,38 @@ public class RegistrationCompletionService {
     // Standalone application entry point
 
     public CompletionResponse complete(
+            UUID verificationChallengeId,
+            String idempotencyKey,
+            String trustedClientIp
+    ) {
+        long started = System.nanoTime();
+        try {
+            CompletionResponse response = completeInternal(verificationChallengeId, idempotencyKey, trustedClientIp);
+            return response;
+        } catch (ApexBankException failure) {
+            var entry = failure.getStatus().is5xxServerError() ? log.atError() : log.atWarn();
+            String code = failure.getErrorCode();
+            entry.addKeyValue("event", "REGISTRATION_COMPLETION_FAILED")
+                    .addKeyValue("operation", "REGISTRATION_COMPLETION")
+                    .addKeyValue("outcome", failure.getStatus().is5xxServerError() ? "FAILED" : "REJECTED")
+                    .addKeyValue("errorCode", code != null && code.matches("[A-Z][A-Z0-9_]{0,63}") ? code : "UNCLASSIFIED_ERROR")
+                    .addKeyValue("durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
+                    .log("Registration operation did not complete");
+            throw failure;
+        } catch (RuntimeException failure) {
+            log.atError()
+                    .addKeyValue("event", "REGISTRATION_COMPLETION_FAILED")
+                    .addKeyValue("operation", "REGISTRATION_COMPLETION")
+                    .addKeyValue("outcome", "FAILED")
+                    .addKeyValue("errorCode", "REGISTRATION_COMPLETION_FAILED")
+                    .addKeyValue("exceptionType", failure.getClass().getName())
+                    .addKeyValue("durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
+                    .log("Registration operation did not complete");
+            throw failure;
+        }
+    }
+
+    private CompletionResponse completeInternal(
             UUID verificationChallengeId,
             String idempotencyKey,
             String trustedClientIp
@@ -321,6 +357,20 @@ public class RegistrationCompletionService {
                 "USER_ACCOUNT",
                 userAccountId.toString()
         );
+
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    log.atInfo()
+                            .addKeyValue("event", "CUSTOMER_REGISTRATION_COMPLETED")
+                            .addKeyValue("operation", "REGISTRATION_COMPLETION")
+                            .addKeyValue("outcome", "SUCCEEDED")
+                            .log("Customer registration committed");
+                }
+            });
+        }
 
         // The existing idempotency service persists this
         // logical result reference before transaction commit.

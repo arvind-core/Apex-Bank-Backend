@@ -507,3 +507,41 @@ First Admin bootstrap is not an administrator recovery mechanism.
 If an administrator already exists, bootstrap must remain disabled.
 
 No HTTP endpoint is provided for First Admin provisioning.
+
+## Application logging and observability
+
+Start with the normal `local` profile to enable human-readable console and
+`logs/apex-bank.log`. Files append across process restarts and roll only by size,
+not date. Five gzip archives are kept; the default 10 MB threshold is a rollover
+trigger, not a strict file-size cap. Override with environment variables:
+
+```bash
+export APEXBANK_LOG_DIRECTORY=logs
+export APEXBANK_LOG_MAX_FILE_SIZE=10MB
+```
+
+`prod` uses structured Logstash JSON on stdout and no local rolling files. The
+Lambda runtime must collect stdout in CloudWatch; configure 30-day log retention
+as the initial operational recommendation and verify UTC JVM timestamps during
+deployment. `test` and the default profile use only console logging. Test takes
+precedence over prod, which takes precedence over local. The first-admin CLI
+retains its existing text status messages and exit codes.
+
+Use `event`, `operation`, `outcome`, `traceId`, `durationMs`, `httpStatus`, and
+`errorCode` where applicable. HTTP logs use framework route templates rather than
+raw URLs. Sensitive values are excluded from application events; avoid passing
+secrets as trace IDs. Diagnostic SQLState/approved constraint names remain
+available, but raw database error details, JDBC URL logging, SQL/bind/extract
+logging, and mail debug logging are excluded by the configured safeguards.
+Review third-party log output whenever adding integrations. Audit history is
+separate and remains transactional.
+
+Run the complete regression and observability tests with:
+
+```bash
+./mvnw clean verify
+```
+
+The isolated logging tests use temporary directories and subprocesses and do not
+write into the developer's normal `logs/` directory. No cloud deployment or
+CloudWatch provisioning is performed by this application change.

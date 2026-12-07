@@ -183,7 +183,8 @@ class RegistrationFlowIntegrationTest extends RegistrationFlowOtpTestSupport {
     // Successful registration initiation
 
     @Test
-    void initiatesRegistrationWithoutCreatingPermanentIdentity() {
+    @ExtendWith(OutputCaptureExtension.class)
+    void initiatesRegistrationWithoutCreatingPermanentIdentity(CapturedOutput output) {
 
         RegistrationInput input = input(100);
 
@@ -215,7 +216,11 @@ class RegistrationFlowIntegrationTest extends RegistrationFlowOtpTestSupport {
         }).when(emailSender)
                 .send(anyString(), anyString(), anyString());
 
+        int logStart = output.getAll().length();
         var response = initiation.initiate(input, IP);
+        assertThat(output.getAll().substring(logStart))
+                .contains("OTP_CHALLENGE_ISSUED", "REGISTRATION_INITIATION_SUCCEEDED")
+                .doesNotContain(input.password(), input.profile().email(), input.loginId());
 
         assertThat(response.status())
                 .isEqualTo("VERIFICATION_REQUIRED");
@@ -316,7 +321,8 @@ class RegistrationFlowIntegrationTest extends RegistrationFlowOtpTestSupport {
     }
 
     @Test
-    void activeCacheFailureDoesNotInvalidateCommittedRegistration() {
+    @ExtendWith(OutputCaptureExtension.class)
+    void activeCacheFailureDoesNotInvalidateCommittedRegistration(CapturedOutput output) {
 
         // Fail active OTP cache publication only.
         // Mandatory Redis rate limiting remains operational.
@@ -330,6 +336,7 @@ class RegistrationFlowIntegrationTest extends RegistrationFlowOtpTestSupport {
                 any(Duration.class)
         );
 
+        int logStart = output.getAll().length();
         var initial = initiation.initiate(input(504), IP);
 
         OtpChallenge stored = reload(initial.challengeId());
@@ -363,6 +370,9 @@ class RegistrationFlowIntegrationTest extends RegistrationFlowOtpTestSupport {
 
         assertThat(reload(initial.challengeId()).getStatus())
                 .isEqualTo(OtpChallengeStatus.VERIFIED);
+        assertThat(output.getAll().substring(logStart))
+                .contains("OTP_CACHE_PUBLICATION_FAILED", "OTP_CHALLENGE_VERIFIED")
+                .doesNotContain("Test cache publication failure", CODE, stored.getTargetEmail());
     }
 
     // Early rejection and orchestration
@@ -611,8 +621,10 @@ class RegistrationFlowIntegrationTest extends RegistrationFlowOtpTestSupport {
     }
 
     @Test
-    void ipQuotaAppliesEvenToInvalidRegistrationInputs() {
+    @ExtendWith(OutputCaptureExtension.class)
+    void ipQuotaAppliesEvenToInvalidRegistrationInputs(CapturedOutput output) {
 
+        int logStart = output.getAll().length();
         long before = repository.count();
 
         for (int i = 0; i < 30; i++) {
@@ -631,16 +643,20 @@ class RegistrationFlowIntegrationTest extends RegistrationFlowOtpTestSupport {
         );
 
         assertNoIssuance(before);
+        assertThat(output.getAll().substring(logStart)).contains("OTP_RATE_LIMIT_REJECTED", "RATE_LIMIT_EXCEEDED")
+                .doesNotContain(IP);
     }
 
     @Test
-    void unavailableRedisPreventsRegistrationAndResend()
+    @ExtendWith(OutputCaptureExtension.class)
+    void unavailableRedisPreventsRegistrationAndResend(CapturedOutput output)
             throws Exception {
 
         var initial = initiation.initiate(input(231), IP);
 
         OtpChallenge stored = reload(initial.challengeId());
 
+        int logStart = output.getAll().length();
         long before = repository.count();
 
         clearInvocations(passwordEncoder, emailSender);
@@ -678,12 +694,15 @@ class RegistrationFlowIntegrationTest extends RegistrationFlowOtpTestSupport {
         assertNoIssuance(before);
 
         assertUnchanged(stored, reload(initial.challengeId()));
+        assertThat(output.getAll().substring(logStart)).contains("OTP_RATE_LIMIT_UNAVAILABLE")
+                .doesNotContain(IP, initial.challengeId().toString(), stored.getTargetEmail());
     }
 
     // Resend lifecycle
 
     @Test
-    void resendWithinCooldownReusesMetadataWithoutDelivery() {
+    @ExtendWith(OutputCaptureExtension.class)
+    void resendWithinCooldownReusesMetadataWithoutDelivery(CapturedOutput output) {
 
         var initial = initiation.initiate(input(300), IP);
 
@@ -693,7 +712,10 @@ class RegistrationFlowIntegrationTest extends RegistrationFlowOtpTestSupport {
 
         clearInvocations(emailSender, generator, passwordEncoder);
 
+        int logStart = output.getAll().length();
         var result = challenges.resend(initial.challengeId(), IP);
+        assertThat(output.getAll().substring(logStart)).contains("OTP_CHALLENGE_REUSED")
+                .doesNotContain("event=\"OTP_CHALLENGE_RESENT\"");
 
         assertThat(result.status()).isEqualTo("RESENT");
 
@@ -716,9 +738,11 @@ class RegistrationFlowIntegrationTest extends RegistrationFlowOtpTestSupport {
     }
 
     @Test
-    void resendRotatesCodeWithoutChangingRegistrationBinding() {
+    @ExtendWith(OutputCaptureExtension.class)
+    void resendRotatesCodeWithoutChangingRegistrationBinding(CapturedOutput output) {
 
         var initial = initiation.initiate(input(301), IP);
+        int verificationLogStart = output.getAll().length();
 
         assertError(
                 () -> challenges.verify(
@@ -738,7 +762,9 @@ class RegistrationFlowIntegrationTest extends RegistrationFlowOtpTestSupport {
 
         clearInvocations(emailSender, passwordEncoder);
 
+        int logStart = output.getAll().length();
         var result = challenges.resend(initial.challengeId(), IP);
+        assertThat(output.getAll().substring(logStart)).contains("OTP_CHALLENGE_RESENT");
 
         OtpChallenge after = reload(initial.challengeId());
 
@@ -791,6 +817,9 @@ class RegistrationFlowIntegrationTest extends RegistrationFlowOtpTestSupport {
         );
 
         assertThat(verified.status()).isEqualTo("VERIFIED");
+        assertThat(output.getAll().substring(verificationLogStart))
+                .contains("OTP_VERIFICATION_REJECTED", "INVALID_OTP", "OTP_CHALLENGE_VERIFIED")
+                .doesNotContain(initial.challengeId().toString(), after.getTargetEmail(), after.getCodeHash());
 
         assertThat(reload(initial.challengeId()).getAttemptCount())
                 .isEqualTo(2);
@@ -1343,7 +1372,9 @@ class RegistrationFlowIntegrationTest extends RegistrationFlowOtpTestSupport {
 
             // Useful database diagnostics remain available.
             assertThat(failureOutput)
-                    .contains("chk_test_registration_insert");
+                    .contains("chk_test_registration_insert")
+                    .doesNotContain("event=\"OTP_CHALLENGE_ISSUED\"",
+                            "event=\"REGISTRATION_INITIATION_SUCCEEDED\"");
 
             // Sensitive registration values must not appear
             // in application error logs.

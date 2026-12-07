@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import org.springframework.transaction.support.TransactionSynchronization;
+import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPolicy;
@@ -37,6 +39,7 @@ import com.apexbank.modules.audit.application.AuditRecorder;
         havingValue = "true",
         matchIfMissing = false
 )
+@Slf4j
 class OtpChallengeIssuer {
 
     private static final List<OtpChallengeStatus> ACTIVE_STATES =
@@ -528,6 +531,20 @@ class OtpChallengeIssuer {
                 challenge.getId().toString()
         );
 
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    log.atInfo()
+                            .addKeyValue("event", "OTP_CHALLENGE_ISSUED")
+                            .addKeyValue("operation", "OTP_ISSUANCE")
+                            .addKeyValue("outcome", "SUCCEEDED")
+                            .log("OTP state transition committed");
+                }
+            });
+        }
+
         return IssuanceResult.changed(
                 challenge, new Delivery(email, code));
     }
@@ -558,6 +575,20 @@ class OtpChallengeIssuer {
                 "OTP_CHALLENGE",
                 challenge.getId().toString()
         );
+
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    log.atInfo()
+                            .addKeyValue("event", "OTP_CHALLENGE_ISSUED")
+                            .addKeyValue("operation", "OTP_ISSUANCE")
+                            .addKeyValue("outcome", "SUCCEEDED")
+                            .log("OTP state transition committed");
+                }
+            });
+        }
 
         return IssuanceResult.changed(challenge, null);
     }
@@ -664,6 +695,19 @@ class OtpChallengeIssuer {
         static IssuanceResult reused(
                 OtpChallenge challenge
         ) {
+            if (TransactionSynchronizationManager.isActualTransactionActive()
+                    && TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        log.atInfo()
+                                .addKeyValue("event", "OTP_CHALLENGE_REUSED")
+                                .addKeyValue("operation", "OTP_ISSUANCE")
+                                .addKeyValue("outcome", "REUSED")
+                                .log("Existing OTP challenge reused");
+                    }
+                });
+            }
             return new IssuanceResult(
                     new IssuedChallenge(
                             challenge.getChallengeReference(),
