@@ -418,6 +418,60 @@ Use the following layers where applicable:
 
 A module need not contain an empty folder for every layer.
 
+#### Functional subpackage organization
+
+Within each architectural layer, organize related classes into
+cohesive functional subpackages according to their primary
+responsibility.
+
+Examples include:
+
+- `application/registration/` — registration use cases and
+  workflow orchestration.
+- `application/registration/context/` — registration context
+  and normalized identity representations.
+- `application/otp/` — OTP lifecycle operations, policy
+  enforcement, abuse protection, verification, and consumption.
+- `application/bootstrap/` — system bootstrap use cases.
+- `domain/identity/` — identity-related domain concepts
+  and invariants.
+- `infrastructure/persistence/identity/` — identity persistence.
+- `infrastructure/config/registration/` — registration-specific
+  configuration and configuration properties.
+- `api/security/` — security-related HTTP boundary components.
+
+Apply the following principles:
+
+- Organize classes according to responsibility and cohesion,
+  rather than merely according to their technical dependencies.
+- Keep business workflow orchestration separate from reusable
+  supporting mechanisms.
+- Access another functional subpackage's capabilities through
+  narrow, explicitly defined boundaries where appropriate.
+- Keep implementation details package-private wherever possible.
+  Public visibility must be justified by a legitimate boundary
+  or framework requirement.
+- Do not introduce circular dependencies between functional
+  subpackages.
+- Avoid oversized classes that combine unrelated responsibilities.
+  Extract cohesive components when separation improves
+  maintainability, encapsulation, and testability.
+- Do not introduce unnecessary interfaces, abstractions,
+  architectural layers, or artificial package fragmentation.
+- Organize tests according to the primary responsibility being
+  verified. Preserve access to package-private implementation
+  details without unnecessarily widening production visibility.
+- Enforce important ownership, dependency, and visibility
+  constraints through ArchUnit tests where practical.
+
+Functional subpackages remain part of their existing architectural
+layer and business module. They do not constitute separate business
+modules or deployment units.
+
+Package restructuring must preserve existing business behavior,
+security guarantees, transaction boundaries, database integrity,
+API contracts, and regression test coverage.
+
 ### 10.4 — Dependency direction
 
 Maintain one-way dependency rules. Domain/business rules must not depend on controllers or provider-specific infrastructure. Application services orchestrate domain logic and technical interfaces through appropriate boundaries.

@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.registration.context.NormalizedIdentity;
+import com.apexbank.modules.auth.application.registration.context.RegistrationContext;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter;
 import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.Counter;
@@ -110,7 +112,7 @@ class OtpAbuseProtection {
     // Issuance
 
     void issueRegistration(
-            RegistrationIdentityValidator.NormalizedIdentity identity,
+            NormalizedIdentity identity,
             OtpRequestContext context
     ) {
 

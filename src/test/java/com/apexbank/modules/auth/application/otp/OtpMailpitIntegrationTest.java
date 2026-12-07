@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.registration.RegistrationInput;
+import com.apexbank.modules.auth.application.registration.RegistrationInitiationService;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;

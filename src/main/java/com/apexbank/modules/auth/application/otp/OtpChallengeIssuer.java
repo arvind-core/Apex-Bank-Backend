@@ -9,7 +9,6 @@ import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepo
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.auth.infrastructure.security.otp.HmacOtpCodeHasher;
 import com.apexbank.modules.auth.infrastructure.security.otp.SecureRandomOtpGenerator;
-import com.apexbank.shared.email.EmailSender;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.Email;
 import java.time.Clock;
@@ -27,11 +26,6 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import com.apexbank.modules.audit.application.AuditRecorder;
-import com.apexbank.modules.customer.application.identity.CustomerIdentityService;
-import com.apexbank.shared.exception.ApexBankException;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.LockModeType;
-import org.springframework.http.HttpStatus;
 
 @Service
 @ConditionalOnWebApplication(
@@ -51,8 +45,6 @@ class OtpChallengeIssuer {
                     OtpChallengeStatus.VERIFIED
             );
 
-    private static final int MAX_REPLACEMENT_GENERATION_ATTEMPTS = 5;
-
     private final OtpChallengeRepository repository;
     private final UserAccountRepository userAccountRepository;
     private final SecureRandomOtpGenerator generator;
@@ -61,12 +53,10 @@ class OtpChallengeIssuer {
     private final Validator validator;
     private final TransactionTemplate transaction;
     private final AuditRecorder auditRecorder;
-    private final EmailSender emailSender;
-    private final OtpActiveCache activeCache;
+    private final OtpIssuanceDelivery issuanceDelivery;
+    private final OtpChallengeRotator rotator;
     private final OtpPolicyResolver policyResolver;
     private final OtpAbuseProtection abuseProtection;
-    private final CustomerIdentityService customerIdentityService;
-    private final EntityManager entityManager;
 
     OtpChallengeIssuer(
             OtpChallengeRepository repository,
@@ -77,12 +67,10 @@ class OtpChallengeIssuer {
             Validator validator,
             PlatformTransactionManager transactionManager,
             AuditRecorder auditRecorder,
-            EmailSender emailSender,
-            OtpActiveCache activeCache,
+            OtpIssuanceDelivery issuanceDelivery,
+            OtpChallengeRotator rotator,
             OtpPolicyResolver policyResolver,
-            OtpAbuseProtection abuseProtection,
-            CustomerIdentityService customerIdentityService,
-            EntityManager entityManager
+            OtpAbuseProtection abuseProtection
     ) {
         this.repository = repository;
         this.userAccountRepository = userAccountRepository;
@@ -102,38 +90,13 @@ class OtpChallengeIssuer {
         this.transaction.setIsolationLevel(
                 TransactionDefinition.ISOLATION_READ_COMMITTED
         );
-        this.emailSender = emailSender;
-        this.activeCache = activeCache;
+        this.issuanceDelivery = issuanceDelivery;
+        this.rotator = rotator;
         this.policyResolver = policyResolver;
         this.abuseProtection = abuseProtection;
-        this.customerIdentityService = customerIdentityService;
-        this.entityManager = entityManager;
     }
 
     // Purpose-specific issuance operations
-
-    IssuedChallenge issueRegistration(
-            RegistrationContext registration,
-            OtpPolicy policy
-    ) {
-        requireStandaloneTransaction();
-
-        if (registration == null || policy == null) {
-            throw new IllegalArgumentException(
-                    "Registration context and OTP policy are required"
-            );
-        }
-
-        IssuanceResult result = transaction.execute(status ->
-                createRegistrationChallenge(
-                        registration,
-                        policy,
-                        currentTime()
-                )
-        );
-
-        return completeIssuance(result);
-    }
 
     public IssuedChallenge issueLogin(
             UUID ownerId,
@@ -170,7 +133,7 @@ class OtpChallengeIssuer {
             OtpChallenge existing = singleActiveChallenge(candidates, now);
 
             if (existing != null) {
-                return reuseOrRotateRealChallenge(
+                return rotator.reuseOrRotateRealChallenge(
                         existing, email, policy, now,
                         rotationReference);
             }
@@ -277,10 +240,10 @@ class OtpChallengeIssuer {
                         existing, ownerId, purpose, identity);
 
                 return owner == null
-                        ? reuseOrRotateSyntheticChallenge(
+                        ? rotator.reuseOrRotateSyntheticChallenge(
                                 existing, policy, now,
                                 rotationReference)
-                        : reuseOrRotateRealChallenge(
+                        : rotator.reuseOrRotateRealChallenge(
                                 existing, email, policy, now,
                                 rotationReference);
             }
@@ -297,136 +260,6 @@ class OtpChallengeIssuer {
     }
 
     // Explicit resend
-
-    IssuedChallenge resendRegistration(
-            UUID reference,
-            OtpRequestContext context
-    ) {
-        requireStandaloneTransaction();
-
-        abuseProtection.admitResend(false, context);
-
-        OtpPolicy policy = policyResolver.resolve();
-
-        if (reference == null) {
-
-            abuseProtection.throttleInvalidResend(
-                    null,
-                    context
-            );
-
-            throw invalidRegistrationChallenge();
-        }
-
-        // Preliminary inspection is used only to determine
-        // the registration identities to charge.
-        OtpChallenge preliminary = repository
-                .findByChallengeReference(reference)
-                .orElse(null);
-
-        RegistrationContext registration;
-
-        try {
-
-            registration = requireRegistrationContext(
-                    preliminary
-            );
-
-        } catch (IllegalArgumentException exception) {
-
-            abuseProtection.throttleInvalidResend(
-                    reference,
-                    context
-            );
-
-            throw invalidRegistrationChallenge();
-        }
-
-        String admittedFingerprint =
-                registration.fingerprint(reference);
-
-        abuseProtection.resendRegistration(
-                registration,
-                reference,
-                context
-        );
-
-        IssuanceResult result = transaction.execute(status -> {
-
-            OtpChallenge challenge = repository
-                    .findByChallengeReferenceForUpdate(reference)
-                    .orElseThrow(
-                            OtpChallengeIssuer::invalidRegistrationChallenge
-                    );
-
-            // Reload the authoritative persistent state even
-            // if the persistence context already contains
-            // an older representation of this challenge.
-            entityManager.refresh(
-                    challenge,
-                    LockModeType.PESSIMISTIC_WRITE
-            );
-
-            RegistrationContext lockedRegistration;
-
-            try {
-
-                lockedRegistration =
-                        requireRegistrationContext(challenge);
-
-            } catch (IllegalArgumentException exception) {
-
-                throw invalidRegistrationChallenge();
-            }
-
-            // The snapshot authorized by the rate limiter
-            // must match the authoritative locked snapshot.
-            if (!admittedFingerprint.equals(
-                    lockedRegistration.fingerprint(reference)
-            )) {
-
-                throw invalidRegistrationChallenge();
-            }
-
-            if (challenge.getStatus()
-                    != OtpChallengeStatus.PENDING) {
-
-                throw invalidRegistrationChallenge();
-            }
-
-            // Evaluate time only after acquiring the lock.
-            Instant now = currentTime();
-
-            if (challenge.isExpiredAt(now)) {
-
-                throw new ApexBankException(
-                        "CHALLENGE_EXPIRED",
-                        HttpStatus.CONFLICT,
-                        "The OTP challenge has expired."
-                );
-            }
-
-            if (challenge.getAttemptCount()
-                    >= policy.maxAttempts()) {
-
-                throw new ApexBankException(
-                        "OTP_ATTEMPTS_EXCEEDED",
-                        HttpStatus.CONFLICT,
-                        "The permitted OTP attempts have been exceeded."
-                );
-            }
-
-            return reuseOrRotateRealChallenge(
-                    challenge,
-                    lockedRegistration.profile().email(),
-                    policy,
-                    now,
-                    reference
-            );
-        });
-
-        return completeIssuance(result);
-    }
 
     public IssuedChallenge resendLogin(
             UUID ownerId,
@@ -463,7 +296,7 @@ class OtpChallengeIssuer {
                         "Invalid OTP challenge");
             }
 
-            return reuseOrRotateRealChallenge(
+            return rotator.reuseOrRotateRealChallenge(
                     existing, existing.getTargetEmail(),
                     policy, now, reference);
         });
@@ -560,9 +393,9 @@ class OtpChallengeIssuer {
             }
 
             return ownerId == null
-                    ? reuseOrRotateSyntheticChallenge(
+                    ? rotator.reuseOrRotateSyntheticChallenge(
                             challenge, policy, now, reference)
-                    : reuseOrRotateRealChallenge(
+                    : rotator.reuseOrRotateRealChallenge(
                             challenge, challenge.getTargetEmail(),
                             policy, now, reference);
         });
@@ -660,65 +493,7 @@ class OtpChallengeIssuer {
         }
     }
 
-    private static void requireRotationAuthorization(
-            OtpChallenge challenge,
-            UUID rotationReference
-    ) {
-        if (!challenge.getChallengeReference()
-                .equals(rotationReference)) {
-
-            throw new com.apexbank.shared.exception.ApexBankException(
-                    "OTP_ISSUANCE_RETRY_REQUIRED",
-                    org.springframework.http.HttpStatus.CONFLICT,
-                    "The OTP challenge changed. Please retry the request."
-            );
-        }
-    }
-
     // New challenge creation
-
-    private IssuanceResult createRegistrationChallenge(
-            RegistrationContext registration,
-            OtpPolicy policy,
-            Instant now
-    ) {
-        UUID reference = UUID.randomUUID();
-
-        OtpPurpose purpose = OtpPurpose.REGISTER_CUSTOMER;
-
-        String email = registration.profile().email();
-
-        String code = generator.generate(policy.length());
-
-        String fingerprint =
-                registration.fingerprint(reference);
-
-        OtpChallenge challenge = OtpChallenge.create(
-                reference,
-                null,
-                purpose,
-                email,
-                registration.toPayload(),
-                hasher.hash(reference, purpose, code),
-                fingerprint,
-                null,
-                expiry(now, policy),
-                now
-        );
-
-        repository.saveAndFlush(challenge);
-
-        auditRecorder.recordSystemEvent(
-                "OTP_CHALLENGE_ISSUED",
-                "OTP_CHALLENGE",
-                challenge.getId().toString()
-        );
-
-        return IssuanceResult.changed(
-                challenge,
-                new Delivery(email, code)
-        );
-    }
 
     private IssuanceResult createRealChallenge(
             UserAccount owner,
@@ -787,175 +562,14 @@ class OtpChallengeIssuer {
         return IssuanceResult.changed(challenge, null);
     }
 
-    private IssuanceResult reuseOrRotateSyntheticChallenge(
-            OtpChallenge challenge,
-            OtpPolicy policy,
-            Instant now,
-            UUID rotationReference
-    ) {
-        if (!challenge.isSynthetic()
-                || challenge.getStatus() != OtpChallengeStatus.PENDING
-                || challenge.isExpiredAt(now)
-                || challenge.getAttemptCount() >= policy.maxAttempts()) {
-
-            throw new IllegalStateException(
-                    "Invalid OTP challenge");
-        }
-
-        if (now.isBefore(
-                challenge.getLastCodeIssuedAt()
-                        .plus(policy.resendCooldown()))) {
-
-            return IssuanceResult.reused(challenge);
-        }
-
-        requireRotationAuthorization(
-                challenge, rotationReference);
-
-        rotateSyntheticVerifier(challenge, now);
-
-        repository.saveAndFlush(challenge);
-
-        auditRecorder.recordSystemEvent(
-                "OTP_CHALLENGE_RESENT",
-                "OTP_CHALLENGE",
-                challenge.getId().toString()
-        );
-
-        return IssuanceResult.changed(challenge, null);
-    }
-
-    private IssuanceResult reuseOrRotateRealChallenge(
-            OtpChallenge challenge,
-            String normalizedEmail,
-            OtpPolicy policy,
-            Instant now,
-            UUID rotationReference
-    ) {
-        if (challenge.getStatus() != OtpChallengeStatus.PENDING
-                || !normalizedEmail.equals(challenge.getTargetEmail())
-                || challenge.getAttemptCount() >= policy.maxAttempts()) {
-
-            throw new IllegalStateException(
-                    "An active OTP challenge already exists"
-            );
-        }
-
-        if (now.isBefore(
-                challenge.getLastCodeIssuedAt()
-                        .plus(policy.resendCooldown())
-        )) {
-            return IssuanceResult.reused(challenge);
-        }
-
-        requireRotationAuthorization(
-                challenge, rotationReference);
-
-        String replacementCode =
-                generateAndRotateCode(challenge, policy, now);
-
-        repository.saveAndFlush(challenge);
-
-        auditRecorder.recordSystemEvent(
-                "OTP_CHALLENGE_RESENT",
-                "OTP_CHALLENGE",
-                challenge.getId().toString()
-        );
-
-        return IssuanceResult.changed(
-                challenge,
-                new Delivery(
-                        challenge.getTargetEmail(),
-                        replacementCode
-                )
-        );
-    }
-
-    private String generateAndRotateCode(
-            OtpChallenge challenge,
-            OtpPolicy policy,
-            Instant now
-    ) {
-        for (int attempt = 0;
-             attempt < MAX_REPLACEMENT_GENERATION_ATTEMPTS;
-             attempt++) {
-
-            String candidateCode =
-                    generator.generate(policy.length());
-
-            String candidateHash = hasher.hash(
-                    challenge.getChallengeReference(),
-                    challenge.getPurpose(),
-                    candidateCode
-            );
-
-            if (!challenge.getCodeHash().equals(candidateHash)) {
-                challenge.rotateCode(candidateHash, now);
-
-                return candidateCode;
-            }
-        }
-
-        throw new IllegalStateException(
-                "Unable to generate a distinct OTP replacement"
-        );
-    }
-
-    private void rotateSyntheticVerifier(
-            OtpChallenge challenge,
-            Instant now
-    ) {
-        for (int attempt = 0;
-             attempt < MAX_REPLACEMENT_GENERATION_ATTEMPTS;
-             attempt++) {
-
-            String candidateHash =
-                    hasher.generateSyntheticVerifier();
-
-            if (!challenge.getCodeHash().equals(candidateHash)) {
-                challenge.rotateCode(candidateHash, now);
-
-                return;
-            }
-        }
-
-        throw new IllegalStateException(
-                "Unable to generate a distinct OTP replacement"
-        );
-    }
-
     private IssuedChallenge completeIssuance(
             IssuanceResult result
     ) {
-        requireStandaloneTransaction();
 
-        if (result.snapshot() != null) {
-            activeCache.publish(result.snapshot());
-        }
-
-        return submitDelivery(result.issued());
-    }
-
-    private IssuedChallenge submitDelivery(
-            IssuedChallenge issued
-    ) {
-        Delivery delivery = issued.delivery();
-
-        if (delivery == null) {
-            return issued;
-        }
-
-        requireStandaloneTransaction();
-
-        emailSender.send(
-                delivery.targetEmail(),
-                "Apex Bank verification code",
-                "Your Apex Bank verification code is: "
-                        + delivery.code()
-                        + "\n\nDo not share this code with anyone."
+        return issuanceDelivery.complete(
+                result.issued(),
+                result.snapshot()
         );
-
-        return issued;
     }
 
     // Transaction validation
@@ -972,33 +586,6 @@ class OtpChallengeIssuer {
     }
 
     // Policy and input validation
-
-    private RegistrationContext requireRegistrationContext(
-            OtpChallenge challenge
-    ) {
-
-        if (challenge == null
-                || challenge.getIdempotencyKey() != null) {
-
-            throw new IllegalArgumentException(
-                    "Invalid registration context"
-            );
-        }
-
-        return RegistrationContext.requireBoundContext(
-                challenge,
-                customerIdentityService
-        );
-    }
-
-    private static ApexBankException invalidRegistrationChallenge() {
-
-        return new ApexBankException(
-                "INVALID_CHALLENGE",
-                HttpStatus.BAD_REQUEST,
-                "The OTP challenge is invalid."
-        );
-    }
 
     private static void requireRecoveryPurpose(
             OtpPurpose purpose
@@ -1055,7 +642,7 @@ class OtpChallengeIssuer {
     private record EmailAddress(@Email String value) {
     }
 
-    private record IssuanceResult(
+    record IssuanceResult(
             IssuedChallenge issued,
             OtpActiveCache.Snapshot snapshot
     ) {

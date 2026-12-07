@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.registration.context.NormalizedIdentity;
+import com.apexbank.modules.auth.application.registration.context.RegistrationContext;
 import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter;
 import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.Counter;
 import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.Scope;
@@ -255,10 +257,10 @@ class RegistrationAbuseProtectionTest {
     }
 
     private static
-    RegistrationIdentityValidator.NormalizedIdentity identity(
+    NormalizedIdentity identity(
             String loginId
     ) {
-        return new RegistrationIdentityValidator.NormalizedIdentity(
+        return new NormalizedIdentity(
                 loginId,
                 PROFILE
         );

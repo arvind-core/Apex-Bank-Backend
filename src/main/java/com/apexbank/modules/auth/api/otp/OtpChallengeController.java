@@ -4,6 +4,7 @@ import com.apexbank.modules.auth.application.otp.OtpChallengeApplicationService;
 import com.apexbank.modules.auth.application.otp.OtpChallengeApplicationService.ResendResponse;
 import com.apexbank.modules.auth.application.otp.OtpChallengeApplicationService.VerificationResponse;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.modules.auth.api.security.OtpClientIpResolver;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.util.UUID;

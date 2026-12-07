@@ -470,4 +470,135 @@ class ArchitectureTest {
 
 		private JavaMailSender javaMailSender;
 	}
+
+	private static final String AUTH = "com.apexbank.modules.auth.";
+	private static final String OTP_APPLICATION = AUTH + "application.otp";
+	private static final String REGISTRATION_APPLICATION = AUTH + "application.registration";
+	private static final String REGISTRATION_CONTEXT = REGISTRATION_APPLICATION + ".context";
+	private static final String REGISTRATION_OTP_BOUNDARY = OTP_APPLICATION + ".RegistrationOtpOperations";
+
+	@Test
+	void registrationClassesHaveCorrectOwnershipAndVisibility() {
+		assertOwnedType(REGISTRATION_APPLICATION, "RegistrationInitiationService", true);
+		assertOwnedType(REGISTRATION_APPLICATION, "RegistrationCompletionService", true);
+		assertOwnedType(REGISTRATION_APPLICATION, "RegistrationInput", true);
+		assertOwnedType(REGISTRATION_APPLICATION, "RegistrationIdentityValidator", false);
+		assertOwnedType(REGISTRATION_APPLICATION, "RegistrationPersistenceFailureMapper", false);
+		assertOwnedType(REGISTRATION_CONTEXT, "RegistrationContext", true);
+		assertOwnedType(REGISTRATION_CONTEXT, "NormalizedIdentity", true);
+		assertOwnedType(AUTH + "infrastructure.config.registration", "RegistrationCompletionConfig", null);
+		assertOwnedType(AUTH + "infrastructure.config.registration", "RegistrationCompletionProperties", null);
+		assertOwnedType(AUTH + "api.security", "OtpClientIpResolver", true);
+	}
+
+	@Test
+	void otpApplicationExposesOnlyApprovedPublicBoundaries() {
+		for (String name : java.util.List.of("OtpAbuseProtection", "OtpActiveCache",
+				"OtpChallengeConsumer", "OtpChallengeIssuer", "OtpChallengeRotator",
+				"OtpChallengeVerifier", "OtpIssuanceDelivery", "OtpPolicyResolver",
+				"OtpRecoveryIdentity", "OtpRequestContext", "OtpVerificationOutcome",
+				"RegistrationOtpIssuer")) {
+			assertOwnedType(OTP_APPLICATION, name, false);
+		}
+		assertOwnedType(OTP_APPLICATION, "OtpChallengeApplicationService", true);
+		assertOwnedType(OTP_APPLICATION, "RegistrationOtpOperations", true);
+		var allowed = java.util.Set.of(
+				OTP_APPLICATION + ".OtpChallengeApplicationService",
+				OTP_APPLICATION + ".OtpChallengeApplicationService$VerificationResponse",
+				OTP_APPLICATION + ".OtpChallengeApplicationService$ResendResponse",
+				REGISTRATION_OTP_BOUNDARY,
+				REGISTRATION_OTP_BOUNDARY + "$IssuedRegistrationChallenge",
+				REGISTRATION_OTP_BOUNDARY + "$ConsumptionRejectedException"
+		);
+		for (JavaClass type : PRODUCTION_CLASSES) {
+			if (inPackageTree(type, OTP_APPLICATION) && type.getModifiers().contains(JavaModifier.PUBLIC)) {
+				assertThat(allowed).as("Public OTP type: %s", type.getName()).contains(type.getName());
+			}
+		}
+	}
+
+	@Test
+	void registrationWorkflowsUseOnlyTheOtpBoundary() {
+		for (JavaClass origin : PRODUCTION_CLASSES) {
+			if (!origin.getPackageName().equals(REGISTRATION_APPLICATION)) continue;
+			boolean usesBoundary = false;
+			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+				JavaClass target = dependency.getTargetClass();
+				if (!inPackageTree(target, OTP_APPLICATION)) continue;
+				assertThat(isRegistrationOtpBoundary(target)).as(dependency.getDescription()).isTrue();
+				if (target.getName().equals(REGISTRATION_OTP_BOUNDARY)) usesBoundary = true;
+			}
+			if (origin.getName().equals(REGISTRATION_APPLICATION + ".RegistrationInitiationService")
+					|| origin.getName().equals(REGISTRATION_APPLICATION + ".RegistrationCompletionService")) {
+				assertThat(usesBoundary).as("Workflow must use OTP boundary: %s", origin.getName()).isTrue();
+			}
+		}
+	}
+
+	@Test
+	void otpApplicationCannotDependOnRegistrationOrchestration() {
+		for (JavaClass origin : PRODUCTION_CLASSES) {
+			if (!inPackageTree(origin, OTP_APPLICATION)) continue;
+			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+				JavaClass target = dependency.getTargetClass();
+				if (inPackageTree(target, REGISTRATION_APPLICATION)) {
+					assertThat(inPackageTree(target, REGISTRATION_CONTEXT)).as(dependency.getDescription()).isTrue();
+				}
+			}
+		}
+	}
+
+	@Test
+	void registrationContextDoesNotDependOnAuthWorkflowOrOtpApplication() {
+		noClasses().that().resideInAPackage(REGISTRATION_CONTEXT + "..")
+				.should().dependOnClassesThat().resideInAnyPackage(
+						REGISTRATION_APPLICATION, OTP_APPLICATION + "..")
+				.check(PRODUCTION_CLASSES);
+	}
+
+	@Test
+	void registrationOtpBoundaryIsNotUsedByUnrelatedComponents() {
+		for (JavaClass origin : PRODUCTION_CLASSES) {
+			if (inPackageTree(origin, OTP_APPLICATION)) continue;
+			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+				if (!isRegistrationOtpBoundary(dependency.getTargetClass())) continue;
+				assertThat(origin.getPackageName()).as(dependency.getDescription()).isEqualTo(REGISTRATION_APPLICATION);
+			}
+		}
+	}
+
+	@Test
+	void otpInternalTypesAreNotAccessedOutsideOtpApplication() {
+		for (JavaClass origin : PRODUCTION_CLASSES) {
+			if (inPackageTree(origin, OTP_APPLICATION)) continue;
+			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+				JavaClass target = dependency.getTargetClass();
+				if (inPackageTree(target, OTP_APPLICATION)) {
+					assertThat(target.getModifiers()).as(dependency.getDescription()).contains(JavaModifier.PUBLIC);
+				}
+			}
+		}
+	}
+
+	private static boolean inPackageTree(JavaClass type, String pkg) {
+		return type.getPackageName().equals(pkg) || type.getPackageName().startsWith(pkg + ".");
+	}
+
+	private static boolean isRegistrationOtpBoundary(JavaClass type) {
+		return type.getName().equals(REGISTRATION_OTP_BOUNDARY)
+				|| type.getName().startsWith(REGISTRATION_OTP_BOUNDARY + "$");
+	}
+
+	private static void assertOwnedType(String pkg, String name, Boolean publicType) {
+		var matches = new java.util.ArrayList<JavaClass>();
+		for (JavaClass type : PRODUCTION_CLASSES) {
+			if (type.getSimpleName().equals(name)) matches.add(type);
+		}
+		assertThat(matches).as("Exactly one production type named %s", name).hasSize(1);
+		JavaClass type = matches.getFirst();
+		assertThat(type.getPackageName()).as(name).isEqualTo(pkg);
+		if (publicType != null) {
+			assertThat(type.getModifiers().contains(JavaModifier.PUBLIC)).as(name + " visibility").isEqualTo(publicType);
+		}
+	}
 }

@@ -22,11 +22,11 @@ import org.springframework.stereotype.Service;
 public class OtpChallengeApplicationService {
 
     private final OtpChallengeVerifier verifier;
-    private final OtpChallengeIssuer issuer;
+    private final RegistrationOtpIssuer issuer;
 
     OtpChallengeApplicationService(
             OtpChallengeVerifier verifier,
-            OtpChallengeIssuer issuer
+            RegistrationOtpIssuer issuer
     ) {
         this.verifier = verifier;
         this.issuer = issuer;
