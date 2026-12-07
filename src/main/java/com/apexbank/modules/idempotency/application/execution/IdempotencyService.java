@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -131,25 +132,80 @@ public class IdempotencyService {
         return new Result(resultReference, false);
     }
 
+    /**
+     * Replays an existing registration result without
+     * acquiring a new processing claim.
+     *
+     * Intended for registration completion when current
+     * retention configuration is unavailable.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<Result> replayRegistration(
+            UUID registrationChallengeReference,
+            String idempotencyKey,
+            RequestFingerprint fingerprint
+    ) {
+
+        requireWritableTransaction();
+
+        Objects.requireNonNull(
+                fingerprint,
+                "Request fingerprint is required"
+        );
+
+        Scope scope = Scope.registration(
+                registrationChallengeReference
+        );
+
+        String keyDigest = digestKey(idempotencyKey);
+
+        return findReplay(
+                scope,
+                keyDigest,
+                fingerprint
+        );
+    }
+
     private Result replay(
             Scope scope,
             String keyDigest,
             RequestFingerprint fingerprint
     ) {
 
-        IdempotencyRecord record = repository
+        return findReplay(
+                scope,
+                keyDigest,
+                fingerprint
+        ).orElseThrow(() ->
+                new IllegalStateException(
+                        "Conflicting idempotency record "
+                                + "is no longer available"
+                )
+        );
+    }
+
+    private Optional<Result> findReplay(
+            Scope scope,
+            String keyDigest,
+            RequestFingerprint fingerprint
+    ) {
+
+        return repository
                 .findScopedRecordForUpdate(
                         scope.userAccountId(),
                         scope.registrationChallengeReference(),
                         scope.operationType(),
                         keyDigest
                 )
-                .orElseThrow(() ->
-                        new IllegalStateException(
-                                "Conflicting idempotency record "
-                                        + "is no longer available"
-                        )
+                .map(record ->
+                        validateReplay(record, fingerprint)
                 );
+    }
+
+    private Result validateReplay(
+            IdempotencyRecord record,
+            RequestFingerprint fingerprint
+    ) {
 
         // Ensure that a caller-owned persistence context
         // cannot supply a stale managed representation.
@@ -221,7 +277,7 @@ public class IdempotencyService {
         }
     }
 
-    private static String digestKey(String key) {
+    public static String digestKey(String key) {
 
         if (key == null
                 || !KEY_PATTERN.matcher(key).matches()) {

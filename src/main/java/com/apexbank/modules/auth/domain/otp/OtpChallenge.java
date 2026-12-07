@@ -273,6 +273,65 @@ public class OtpChallenge {
         updatedAt = now;
     }
 
+    public void bindRegistrationCompletion(
+            String expectedFingerprint,
+            String completionKeyDigest,
+            Instant now
+    ) {
+        if (purpose != OtpPurpose.REGISTER_CUSTOMER
+                || userAccount != null) {
+
+            throw new IllegalStateException(
+                    "Registration completion binding requires "
+                            + "an unowned registration challenge"
+            );
+        }
+
+        requireStatus(OtpChallengeStatus.VERIFIED);
+        validateTransitionTime(now);
+        requireNotExpired(now);
+
+        if (contextPayload == null) {
+
+            throw new IllegalStateException(
+                    "Registration context is unavailable"
+            );
+        }
+
+        if (expectedFingerprint == null
+                || !expectedFingerprint.matches("[0-9a-f]{64}")
+                || !expectedFingerprint.equals(requestFingerprint)) {
+
+            throw new IllegalArgumentException(
+                    "Invalid registration fingerprint binding"
+            );
+        }
+
+        if (completionKeyDigest == null
+                || !completionKeyDigest.matches("[0-9a-f]{64}")) {
+
+            throw new IllegalArgumentException(
+                    "Invalid registration completion key digest"
+            );
+        }
+
+        if (idempotencyKey != null) {
+
+            if (!idempotencyKey.equals(completionKeyDigest)) {
+
+                throw new IllegalStateException(
+                        "Registration completion binding "
+                                + "cannot be replaced"
+                );
+            }
+
+            return;
+        }
+
+        idempotencyKey = completionKeyDigest;
+        updatedAt = now;
+    }
+
     public void markConsumed(Instant now) {
         requireStatus(OtpChallengeStatus.VERIFIED);
         validateTransitionTime(now);

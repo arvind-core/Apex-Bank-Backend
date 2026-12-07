@@ -28,6 +28,9 @@ import java.util.UUID;
 )
 class OtpAbuseProtection {
 
+    private static final String REGISTRATION_COMPLETION_PREFIX =
+            "registration-completion:";
+
     private final OtpRateLimiter limiter;
 
     OtpAbuseProtection(OtpRateLimiter limiter) {
@@ -68,6 +71,36 @@ class OtpAbuseProtection {
 
     void admitVerification(OtpRequestContext context) {
         admitIp(Scope.VERIFY_IP, context);
+    }
+
+    void admitRegistrationCompletion(
+            UUID reference,
+            OtpRequestContext context
+    ) {
+
+        String trustedIp = clientIp(context);
+
+        // Charge every completion request by trusted IP,
+        // including invalid references and successful replays.
+        limiter.enforce(List.of(
+                new Counter(
+                        Scope.VERIFY_IP,
+                        REGISTRATION_COMPLETION_PREFIX + trustedIp
+                )
+        ));
+
+        if (reference != null) {
+
+            // All completion attempts against the same challenge
+            // share a quota regardless of IP or idempotency key.
+            limiter.enforce(List.of(
+                    new Counter(
+                            Scope.VERIFY_CHALLENGE,
+                            REGISTRATION_COMPLETION_PREFIX
+                                    + challengeIdentity(reference)
+                    )
+            ));
+        }
     }
 
     private void admitIp(Scope scope, OtpRequestContext context) {

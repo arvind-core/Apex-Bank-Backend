@@ -106,6 +106,72 @@ class OtpChallengeConsumer {
         );
     }
 
+    public OtpChallenge lockVerifiedRegistration(
+            UUID reference
+    ) {
+        requireWritableTransaction();
+
+        OtpChallenge challenge =
+                lockAndRefresh(reference);
+
+        requireConsumable(
+                challenge,
+                null,
+                OtpPurpose.REGISTER_CUSTOMER,
+                ConsumptionMode.REGISTRATION_BOUND
+        );
+
+        return challenge;
+    }
+
+    public void bindRegistrationCompletion(
+            UUID reference,
+            String expectedFingerprint,
+            String completionKeyDigest
+    ) {
+        requireWritableTransaction();
+
+        OtpChallenge challenge =
+                lockAndRefresh(reference);
+
+        Instant now = requireConsumable(
+                challenge,
+                null,
+                OtpPurpose.REGISTER_CUSTOMER,
+                ConsumptionMode.REGISTRATION_BOUND
+        );
+
+        if (expectedFingerprint == null
+                || !expectedFingerprint.matches("[0-9a-f]{64}")
+                || !expectedFingerprint.equals(
+                challenge.getRequestFingerprint()
+        )
+                || completionKeyDigest == null
+                || !completionKeyDigest.matches("[0-9a-f]{64}")) {
+
+            throw rejected(Rejection.BINDING_MISMATCH);
+        }
+
+        String storedKey = challenge.getIdempotencyKey();
+
+        if (storedKey != null
+                && !storedKey.equals(completionKeyDigest)) {
+
+            throw rejected(Rejection.BINDING_MISMATCH);
+        }
+
+        challenge.bindRegistrationCompletion(
+                expectedFingerprint,
+                completionKeyDigest,
+                now
+        );
+
+        // The existing consumption path refreshes the entity.
+        // Flush the binding before that refresh can occur.
+        // This does not commit the enclosing transaction.
+        repository.saveAndFlush(challenge);
+    }
+
     // Registration consumption
 
     public void consumeBoundRegistration(
@@ -138,52 +204,19 @@ class OtpChallengeConsumer {
         if (reference == null
                 || (mode != ConsumptionMode.REGISTRATION_BOUND
                 && ownerId == null)) {
+
             throw rejected(Rejection.INVALID_CHALLENGE);
         }
 
-        OtpChallenge challenge = repository
-                .findByChallengeReferenceForUpdate(reference)
-                .orElseThrow(() ->
-                        rejected(Rejection.INVALID_CHALLENGE)
-                );
+        OtpChallenge challenge =
+                lockAndRefresh(reference);
 
-        // A caller-owned persistence context may already
-        // contain an older representation of this challenge.
-        // Reload its authoritative state under the row lock.
-        entityManager.refresh(
+        Instant now = requireConsumable(
                 challenge,
-                LockModeType.PESSIMISTIC_WRITE
+                ownerId,
+                expectedPurpose,
+                mode
         );
-
-        if (challenge.getPurpose() != expectedPurpose
-                || challenge.isSynthetic()
-                || !isAuthorized(challenge, ownerId, mode)) {
-            throw rejected(Rejection.INVALID_CHALLENGE);
-        }
-
-        if (challenge.getStatus()
-                == OtpChallengeStatus.CONSUMED) {
-            throw rejected(Rejection.ALREADY_CONSUMED);
-        }
-
-        if (challenge.getStatus()
-                != OtpChallengeStatus.VERIFIED) {
-            throw rejected(Rejection.INVALID_CHALLENGE);
-        }
-
-        if (mode == ConsumptionMode.REGISTRATION_BOUND
-                && challenge.getContextPayload() == null) {
-            throw rejected(Rejection.INVALID_CHALLENGE);
-        }
-
-        // Evaluate expiry only after acquiring the lock
-        // and refreshing the persistent state.
-        Instant now = clock.instant()
-                .truncatedTo(ChronoUnit.MICROS);
-
-        if (challenge.isExpiredAt(now)) {
-            throw rejected(Rejection.CHALLENGE_EXPIRED);
-        }
 
         validateBinding(
                 challenge,
@@ -201,6 +234,75 @@ class OtpChallengeConsumer {
                 "OTP_CHALLENGE",
                 challenge.getId().toString()
         );
+    }
+
+    private OtpChallenge lockAndRefresh(
+            UUID reference
+    ) {
+        if (reference == null) {
+
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
+
+        OtpChallenge challenge = repository
+                .findByChallengeReferenceForUpdate(reference)
+                .orElseThrow(() ->
+                        rejected(Rejection.INVALID_CHALLENGE)
+                );
+
+        // A caller-owned persistence context may already
+        // contain an older representation of this challenge.
+        // Reload authoritative state under the row lock.
+        entityManager.refresh(
+                challenge,
+                LockModeType.PESSIMISTIC_WRITE
+        );
+
+        return challenge;
+    }
+
+    private Instant requireConsumable(
+            OtpChallenge challenge,
+            UUID ownerId,
+            OtpPurpose expectedPurpose,
+            ConsumptionMode mode
+    ) {
+        if (challenge.getPurpose() != expectedPurpose
+                || challenge.isSynthetic()
+                || !isAuthorized(challenge, ownerId, mode)) {
+
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
+
+        if (challenge.getStatus()
+                == OtpChallengeStatus.CONSUMED) {
+
+            throw rejected(Rejection.ALREADY_CONSUMED);
+        }
+
+        if (challenge.getStatus()
+                != OtpChallengeStatus.VERIFIED) {
+
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
+
+        if (mode == ConsumptionMode.REGISTRATION_BOUND
+                && challenge.getContextPayload() == null) {
+
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
+
+        // Evaluate expiry only after acquiring the lock
+        // and refreshing the persistent state.
+        Instant now = clock.instant()
+                .truncatedTo(ChronoUnit.MICROS);
+
+        if (challenge.isExpiredAt(now)) {
+
+            throw rejected(Rejection.CHALLENGE_EXPIRED);
+        }
+
+        return now;
     }
 
     // Ownership validation
