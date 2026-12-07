@@ -234,6 +234,17 @@ Customer registration uses two public registration endpoints, with the shared OT
 
 Registration initiation validates the format and current uniqueness of `loginId`, email and simulated Indian mobile number, hashes the password with Argon2id, and creates a purpose-bound `REGISTER_CUSTOMER` OTP challenge. The pending registration snapshot, including the already-hashed password, is stored only in the PostgreSQL challenge context. Redis stores the active OTP fast-path value, not the pending registration snapshot. The backend does not create `user_account`, `customer`, `customer_preferences`, Trust Score or UPI rows before OTP verification succeeds.
 
+The customer password policy is a fixed product rule.
+Passwords must contain between 12 and 128 Unicode code
+points, inclusive. No mandatory uppercase, lowercase,
+digit or special-character composition rules apply.
+Spaces and valid Unicode characters are permitted.
+Malformed Unicode is rejected. Passwords are not trimmed,
+normalized or truncated before hashing. Customer passwords
+are hashed using the configured Argon2id password encoder.
+The password policy is not configurable through the Admin
+Control Center.
+
 The generic purpose-bound OTP verification endpoint verifies the registration code and moves the challenge from `PENDING` to `VERIFIED` for the short consumption window. `POST /api/v1/auth/verify-registration` then rechecks uniqueness under database constraints and atomically consumes the verified challenge and creates `user_account`, `customer`, `customer_preferences`, the initial `trust_score`, an initial `trust_score_history` entry and the reserved default phone UPI record with no account mapping until the customer's first account is created.
 
 The registration completion response does not automatically authenticate the customer. Registration ends in a clean state and requires the customer to log in through the normal authentication flow. Repeated completion requests for the same successful registration must not create duplicate records and should return the same logical result where the original idempotency context is available.

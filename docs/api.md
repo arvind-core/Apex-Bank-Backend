@@ -1261,6 +1261,16 @@ POST /api/v1/auth/register
 
 The request includes the proposed `loginId`, password, full name, date of birth, primary email, required simulated Indian mobile number and required profile fields. The backend normalizes and validates the identifiers, checks current uniqueness, hashes the password with Argon2id, stores the short-lived pending registration snapshot in `otp_challenge.context_payload`, and sends a purpose-bound `REGISTER_CUSTOMER` OTP to the email. It does not reserve the login ID, email or phone number by creating identity rows.
 
+The submitted password must satisfy the fixed customer
+password policy: 12–128 Unicode code points, inclusive,
+without mandatory character-composition rules. Spaces
+and valid Unicode are permitted. The backend rejects
+malformed Unicode and does not trim, normalize or
+truncate passwords before hashing.
+
+A password-policy violation returns HTTP `400 Bad Request`
+with error code `PASSWORD_POLICY_VIOLATION`.
+
 The response is `202 Accepted` with `status = "VERIFICATION_REQUIRED"`, `challengeId` and `expiresAt`.
 
 ### Complete registration

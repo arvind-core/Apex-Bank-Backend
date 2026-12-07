@@ -4,6 +4,7 @@ import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter;
 import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.Counter;
 import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.Scope;
+import com.apexbank.modules.customer.application.identity.CustomerIdentityService.Profile;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
@@ -75,6 +76,27 @@ class OtpAbuseProtection {
 
     // Issuance
 
+    void issueRegistration(
+            RegistrationIdentityValidator.NormalizedIdentity identity,
+            OtpRequestContext context
+    ) {
+
+        clientIp(context);
+
+        Objects.requireNonNull(
+                identity,
+                "Registration identity is required"
+        );
+
+        limiter.enforce(
+                registrationCounters(
+                        Scope.ISSUE_IDENTITY,
+                        identity.loginId(),
+                        identity.profile()
+                )
+        );
+    }
+
     void issueOwned(
             UUID ownerId,
             UUID rotationReference,
@@ -130,6 +152,37 @@ class OtpAbuseProtection {
     }
 
     // Explicit resend
+
+    void resendRegistration(
+            RegistrationContext registration,
+            UUID reference,
+            OtpRequestContext context
+    ) {
+
+        clientIp(context);
+
+        Objects.requireNonNull(
+                registration,
+                "Registration context is required"
+        );
+
+        List<Counter> counters = new ArrayList<>();
+
+        counters.add(new Counter(
+                Scope.RESEND_CHALLENGE,
+                challengeIdentity(reference)
+        ));
+
+        counters.addAll(
+                registrationCounters(
+                        Scope.RESEND_IDENTITY,
+                        registration.loginId(),
+                        registration.profile()
+                )
+        );
+
+        limiter.enforce(counters);
+    }
 
     void resendOwned(
             UUID ownerId,
@@ -263,6 +316,51 @@ class OtpAbuseProtection {
     }
 
     // Counter construction
+
+    private static List<Counter> registrationCounters(
+            Scope scope,
+            String loginId,
+            Profile profile
+    ) {
+
+        Objects.requireNonNull(
+                loginId,
+                "Registration login ID is required"
+        );
+
+        Objects.requireNonNull(
+                profile,
+                "Registration profile is required"
+        );
+
+        String email = Objects.requireNonNull(
+                profile.email(),
+                "Registration email is required"
+        );
+
+        String phoneNumber = Objects.requireNonNull(
+                profile.phoneNumber(),
+                "Registration mobile number is required"
+        );
+
+        return List.of(
+                new Counter(
+                        scope,
+                        "registration:login:"
+                                + loginId.toLowerCase(Locale.ROOT)
+                ),
+                new Counter(
+                        scope,
+                        "registration:email:"
+                                + email
+                ),
+                new Counter(
+                        scope,
+                        "registration:phone:"
+                                + phoneNumber
+                )
+        );
+    }
 
     private static void addResendCounters(
             List<Counter> counters,

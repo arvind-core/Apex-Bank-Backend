@@ -7,6 +7,7 @@ import com.apexbank.modules.auth.infrastructure.security.otp.SecureRandomOtpGene
 import com.apexbank.shared.email.EmailSender;
 import com.apexbank.shared.redis.RedisStringStore;
 import com.apexbank.modules.auth.api.otp.OtpChallengeController;
+import com.apexbank.modules.customer.application.identity.CustomerIdentityService;
 import jakarta.persistence.EntityManager;
 import jakarta.validation.Validator;
 import java.time.Clock;
@@ -18,9 +19,11 @@ import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.FilterType;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import com.apexbank.modules.audit.application.AuditRecorder;
+
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -51,7 +54,9 @@ class OtpLifecycleActivationTest {
                             OtpAbuseProtection.class,
                             OtpChallengeConsumer.class,
                             OtpChallengeApplicationService.class,
-                            ChallengeApiConfigurationImport.class
+                            ChallengeApiConfigurationImport.class,
+                            RegistrationIdentityValidator.class,
+                            RegistrationInitiationService.class
                     );
 
     private final ApplicationContextRunner nonWebRunner =
@@ -65,7 +70,9 @@ class OtpLifecycleActivationTest {
                             OtpAbuseProtection.class,
                             OtpChallengeConsumer.class,
                             OtpChallengeApplicationService.class,
-                            ChallengeApiConfigurationImport.class
+                            ChallengeApiConfigurationImport.class,
+                            RegistrationIdentityValidator.class,
+                            RegistrationInitiationService.class
                     );
 
     @Test
@@ -81,6 +88,8 @@ class OtpLifecycleActivationTest {
                     .doesNotHaveBean(HmacOtpCodeHasher.class)
                     .doesNotHaveBean(SecureRandomOtpGenerator.class)
                     .doesNotHaveBean(OtpChallengeApplicationService.class)
+                    .doesNotHaveBean(RegistrationIdentityValidator.class)
+                    .doesNotHaveBean(RegistrationInitiationService.class)
                     .doesNotHaveBean(OtpChallengeController.class)
                     .doesNotHaveBean("otpClientIpResolver");
         });
@@ -101,6 +110,8 @@ class OtpLifecycleActivationTest {
                             .doesNotHaveBean(HmacOtpCodeHasher.class)
                             .doesNotHaveBean(SecureRandomOtpGenerator.class)
                             .doesNotHaveBean(OtpChallengeApplicationService.class)
+                            .doesNotHaveBean(RegistrationIdentityValidator.class)
+                            .doesNotHaveBean(RegistrationInitiationService.class)
                             .doesNotHaveBean(OtpChallengeController.class)
                             .doesNotHaveBean("otpClientIpResolver");
                 });
@@ -121,6 +132,8 @@ class OtpLifecycleActivationTest {
                             .doesNotHaveBean(HmacOtpCodeHasher.class)
                             .doesNotHaveBean(SecureRandomOtpGenerator.class)
                             .doesNotHaveBean(OtpChallengeApplicationService.class)
+                            .doesNotHaveBean(RegistrationIdentityValidator.class)
+                            .doesNotHaveBean(RegistrationInitiationService.class)
                             .doesNotHaveBean(OtpChallengeController.class)
                             .doesNotHaveBean("otpClientIpResolver");
                 });
@@ -142,7 +155,9 @@ class OtpLifecycleActivationTest {
                             .hasSingleBean(SecureRandomOtpGenerator.class)
                             .hasSingleBean(OtpChallengeApplicationService.class)
                             .hasSingleBean(OtpChallengeController.class)
-                            .hasBean("otpClientIpResolver");
+                            .hasBean("otpClientIpResolver")
+                            .hasSingleBean(RegistrationIdentityValidator.class)
+                            .hasSingleBean(RegistrationInitiationService.class);
                 });
     }
 
@@ -228,6 +243,10 @@ class OtpLifecycleActivationTest {
                         () -> mock(UserAccountRepository.class)
                 )
                 .withBean(
+                        CustomerIdentityService.class,
+                        () -> mock(CustomerIdentityService.class)
+                )
+                .withBean(
                         EntityManager.class,
                         () -> mock(EntityManager.class)
                 )
@@ -254,6 +273,10 @@ class OtpLifecycleActivationTest {
                 .withBean(
                         RedisStringStore.class,
                         () -> mock(RedisStringStore.class)
+                )
+                .withBean(
+                        PasswordEncoder.class,
+                        () -> mock(PasswordEncoder.class)
                 );
     }
 

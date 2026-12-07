@@ -22,17 +22,14 @@ import org.springframework.stereotype.Service;
 public class OtpChallengeApplicationService {
 
     private final OtpChallengeVerifier verifier;
-    private final OtpAbuseProtection abuseProtection;
-    private final OtpPolicyResolver policyResolver;
+    private final OtpChallengeIssuer issuer;
 
     OtpChallengeApplicationService(
             OtpChallengeVerifier verifier,
-            OtpAbuseProtection abuseProtection,
-            OtpPolicyResolver policyResolver
+            OtpChallengeIssuer issuer
     ) {
         this.verifier = verifier;
-        this.abuseProtection = abuseProtection;
-        this.policyResolver = policyResolver;
+        this.issuer = issuer;
     }
 
     public VerificationResponse verify(
@@ -81,19 +78,17 @@ public class OtpChallengeApplicationService {
         OtpRequestContext context =
                 requestContext(trustedClientIp);
 
-        abuseProtection.admitResend(false, context);
+        OtpChallengeIssuer.IssuedChallenge issued =
+                issuer.resendRegistration(
+                        challengeId,
+                        context
+                );
 
-        policyResolver.resolve();
-
-        abuseProtection.throttleInvalidResend(
-                challengeId,
-                context
+        return new ResendResponse(
+                issued.challengeReference(),
+                "RESENT",
+                issued.expiresAt()
         );
-
-        // No public resend workflow currently has a
-        // complete authorization and issuance contract.
-        // Do not dispatch to login or recovery issuance.
-        throw invalidChallenge();
     }
 
     private static OtpRequestContext requestContext(

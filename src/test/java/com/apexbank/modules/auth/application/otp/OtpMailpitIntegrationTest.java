@@ -12,6 +12,8 @@ import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccount
 import com.apexbank.modules.auth.infrastructure.security.otp.HmacOtpCodeHasher;
 import com.apexbank.modules.auth.infrastructure.security.otp.SecureRandomOtpGenerator;
 import com.apexbank.shared.redis.RedisStringStore;
+import com.apexbank.modules.customer.application.identity.CustomerIdentityService.Address;
+import com.apexbank.modules.customer.application.identity.CustomerIdentityService.Profile;
 
 import jakarta.mail.Message;
 import jakarta.mail.Session;
@@ -29,6 +31,7 @@ import java.time.ZoneOffset;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.time.LocalDate;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -128,6 +131,17 @@ class OtpMailpitIntegrationTest {
     @Autowired private TestClock clock;
     @MockitoSpyBean private SecureRandomOtpGenerator generator;
 
+    @Autowired
+    private RegistrationInitiationService registrationInitiation;
+
+    @Autowired
+    private OtpChallengeApplicationService challengeApplicationService;
+
+    @org.junit.jupiter.api.BeforeEach
+    void resetClock() {
+        clock.time.set(NOW);
+    }
+
     @Test
     void deliversInitialAndReplacementOtpThroughRealSmtpAndCompletesLifecycle() throws Exception {
         UserAccount owner = userAccountRepository.saveAndFlush(UserAccount.create(
@@ -166,6 +180,113 @@ class OtpMailpitIntegrationTest {
         assertThat(reload(reference).getStatus()).isEqualTo(OtpChallengeStatus.CONSUMED);
         assertThat(verifier.verifyOwned(owner.getId(), reference, OtpPurpose.LOGIN, REPLACEMENT, REQUEST_CONTEXT))
                 .isEqualTo(OtpVerificationOutcome.INVALID_CHALLENGE);
+    }
+
+    @Test
+    void deliversRegistrationAndReplacementOtpThroughRealSmtp()
+            throws Exception {
+
+        String registrationCode = "629148";
+
+        String replacementCode = "371824";
+
+        doReturn(registrationCode, replacementCode)
+                .when(generator).generate(POLICY.length());
+
+        RegistrationInput input = new RegistrationInput(
+                "registration-mail-" + UUID.randomUUID(),
+                "test registration password",
+                new Profile(
+                        "Example Customer",
+                        LocalDate.of(2000, 1, 15),
+                        EMAIL,
+                        "9876543210",
+                        new Address(
+                                "Example Road",
+                                null,
+                                "Bengaluru",
+                                "Karnataka",
+                                "560001",
+                                "IN"
+                        ),
+                        null
+                )
+        );
+
+        var initial = registrationInitiation.initiate(
+                input,
+                REQUEST_CONTEXT.clientIp()
+        );
+
+        UUID reference = initial.challengeId();
+
+        OtpChallenge before = reload(reference);
+
+        assertThat(before.getCodeHash())
+                .isEqualTo(hasher.hash(
+                        reference,
+                        OtpPurpose.REGISTER_CUSTOMER,
+                        registrationCode
+                ));
+
+        assertCached(before);
+
+        assertMailpitMessage(
+                registrationCode,
+                replacementCode
+        );
+
+        clock.advance(POLICY.resendCooldown());
+
+        var replacement = challengeApplicationService.resend(
+                reference,
+                REQUEST_CONTEXT.clientIp()
+        );
+
+        assertThat(replacement.challengeId())
+                .isEqualTo(reference);
+
+        assertThat(replacement.expiresAt())
+                .isEqualTo(initial.expiresAt());
+
+        OtpChallenge after = reload(reference);
+
+        assertThat(after.getCodeHash())
+                .isEqualTo(hasher.hash(
+                        reference,
+                        OtpPurpose.REGISTER_CUSTOMER,
+                        replacementCode
+                ));
+
+        assertThat(after.getContextPayload())
+                .isEqualTo(before.getContextPayload());
+
+        assertThat(after.getRequestFingerprint())
+                .isEqualTo(before.getRequestFingerprint());
+
+        assertCached(after);
+
+        assertMailpitMessage(
+                replacementCode,
+                registrationCode
+        );
+
+        var verified = challengeApplicationService.verify(
+                reference,
+                replacementCode,
+                REQUEST_CONTEXT.clientIp()
+        );
+
+        assertThat(verified.status()).isEqualTo("VERIFIED");
+
+        assertThat(reload(reference).getStatus())
+                .isEqualTo(OtpChallengeStatus.VERIFIED);
+
+        assertThat(reload(reference).getContextPayload())
+                .isNotNull();
+
+        assertThat(reload(reference).getUserAccount())
+                .isNull();
     }
 
     private OtpChallenge reload(UUID reference) {

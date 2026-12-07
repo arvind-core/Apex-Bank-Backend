@@ -57,7 +57,7 @@ public class UserAccount {
             UserAccountStatus status,
             Instant createdAt
     ) {
-        this.loginId = normalizeRequiredText(loginId, "loginId");
+        this.loginId = normalizeLoginId(loginId);
         this.passwordHash = requireNonBlank(passwordHash, "passwordHash");
         this.role = Objects.requireNonNull(role, "role must not be null");
         this.status = Objects.requireNonNull(status, "status must not be null");
@@ -118,11 +118,28 @@ public class UserAccount {
         this.updatedAt = Objects.requireNonNull(now, "now must not be null");
     }
 
-    private static String normalizeRequiredText(String value, String fieldName) {
-        if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException(fieldName + " must not be null or blank");
+    public static String normalizeLoginId(String loginId) {
+
+        if (loginId == null || loginId.isBlank()) {
+            throw invalidLoginId();
         }
-        return value.trim();
+
+        String normalized = loginId.trim();
+
+        if (normalized.isBlank()
+                || normalized.length() > 64
+                || normalized.codePoints()
+                .anyMatch(Character::isISOControl)) {
+
+            throw invalidLoginId();
+        }
+
+        return normalized;
+    }
+
+    private static IllegalArgumentException invalidLoginId() {
+
+        return new IllegalArgumentException("Invalid loginId");
     }
 
     private static String requireNonBlank(String value, String fieldName) {

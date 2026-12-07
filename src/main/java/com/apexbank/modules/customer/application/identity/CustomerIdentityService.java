@@ -53,15 +53,7 @@ public class CustomerIdentityService {
                 "address must not be null"
         );
 
-        String normalizedEmail = Customer.normalizeEmail(profile.email());
-
-        if (!validator.validate(
-                new EmailAddress(normalizedEmail)
-        ).isEmpty()) {
-            throw new IllegalArgumentException(
-                    "Invalid customer profile field: email"
-            );
-        }
+        String normalizedEmail = normalizeAndValidateEmail(profile.email());
 
         CustomerAddress customerAddress =
                 CustomerAddress.create(
@@ -167,6 +159,77 @@ public class CustomerIdentityService {
         return customerRepository.existsByPhoneNumber(
                 Customer.validatePhoneNumber(phoneNumber)
         );
+    }
+
+    public Profile normalizeProfile(Profile profile) {
+
+        if (profile == null
+                || profile.address() == null
+                || profile.dateOfBirth() == null) {
+
+            throw new IllegalArgumentException(
+                    "Required customer profile information is missing"
+            );
+        }
+
+        Address address = profile.address();
+
+        CustomerAddress normalizedAddress =
+                CustomerAddress.create(
+                        address.line1(),
+                        address.line2(),
+                        address.city(),
+                        address.state(),
+                        address.postalCode(),
+                        address.country()
+                );
+
+        Instant now = clock.instant()
+                .truncatedTo(ChronoUnit.MICROS);
+
+        return new Profile(
+                Customer.normalizeFullName(
+                        profile.fullName()
+                ),
+                Customer.validateDateOfBirth(
+                        profile.dateOfBirth(),
+                        now
+                ),
+                normalizeAndValidateEmail(
+                        profile.email()
+                ),
+                Customer.validatePhoneNumber(
+                        profile.phoneNumber()
+                ),
+                new Address(
+                        normalizedAddress.getLine1(),
+                        normalizedAddress.getLine2(),
+                        normalizedAddress.getCity(),
+                        normalizedAddress.getState(),
+                        normalizedAddress.getPostalCode(),
+                        normalizedAddress.getCountry()
+                ),
+                Customer.normalizeNickname(
+                        profile.nickname()
+                )
+        );
+    }
+
+    private String normalizeAndValidateEmail(String email) {
+
+        String normalizedEmail =
+                Customer.normalizeEmail(email);
+
+        if (!validator.validate(
+                new EmailAddress(normalizedEmail)
+        ).isEmpty()) {
+
+            throw new IllegalArgumentException(
+                    "Invalid customer profile field: email"
+            );
+        }
+
+        return normalizedEmail;
     }
 
     private record EmailAddress(@Email String value) {

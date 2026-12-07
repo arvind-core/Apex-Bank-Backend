@@ -8,6 +8,8 @@ spring:
       idle-timeout: 30000
       max-lifetime: 300000
       connection-timeout: 10000
+      data-source-properties:
+        "[logServerErrorDetail]": "false"
   jpa:
     open-in-view: false
     hibernate:

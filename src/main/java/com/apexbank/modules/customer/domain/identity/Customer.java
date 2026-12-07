@@ -97,9 +97,7 @@ public class Customer {
                 now, "now must not be null"
         );
 
-        this.fullName = CustomerProfileValues.requiredText(
-                fullName, 150, "fullName"
-        );
+        this.fullName = normalizeFullName(fullName);
 
         this.dateOfBirth = validateDateOfBirth(
                 dateOfBirth, timestamp
@@ -112,9 +110,7 @@ public class Customer {
                 address, "address must not be null"
         );
 
-        this.nickname = CustomerProfileValues.optionalText(
-                nickname, 150, "nickname"
-        );
+        this.nickname = normalizeNickname(nickname);
 
         this.createdAt = timestamp;
         this.updatedAt = timestamp;
@@ -142,6 +138,24 @@ public class Customer {
         );
     }
 
+    public static String normalizeFullName(String fullName) {
+
+        return CustomerProfileValues.requiredText(
+                fullName,
+                150,
+                "fullName"
+        );
+    }
+
+    public static String normalizeNickname(String nickname) {
+
+        return CustomerProfileValues.optionalText(
+                nickname,
+                150,
+                "nickname"
+        );
+    }
+
     public static String normalizeEmail(String email) {
         return CustomerProfileValues.normalizeEmail(email);
     }
@@ -150,7 +164,7 @@ public class Customer {
         return CustomerProfileValues.validatePhoneNumber(phoneNumber);
     }
 
-    private static LocalDate validateDateOfBirth(
+    public static LocalDate validateDateOfBirth(
             LocalDate dateOfBirth,
             Instant now
     ) {
