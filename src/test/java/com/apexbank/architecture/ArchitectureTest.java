@@ -721,6 +721,58 @@ class ArchitectureTest {
 				.check(PRODUCTION_CLASSES);
 	}
 
+	@Test
+	void loginFoundationClassesHaveCorrectOwnershipAndVisibility() {
+		String application = AUTH + "application.login";
+		String infrastructure = AUTH + "infrastructure.security.login";
+		for (String name : java.util.List.of("LoginCredentials", "LoginPasswordVerifier",
+				"LoginCredentialVerifier", "LoginService", "VerifiedIdentity")) {
+			assertOwnedType(application, name, false);
+		}
+		assertOwnedType(application, "LoginAbuseProtection", true);
+		assertOwnedType(AUTH + "application.identity", "IdentityEligibilityService", true);
+		for (String name : java.util.List.of("LoginRateLimiter", "LoginRateLimitProperties",
+				"LoginRateLimitConfig", "LoginRateLimitKeyFactory")) {
+			assertOwnedType(infrastructure, name, false);
+		}
+		var allowedPublicTypes = java.util.Set.of(application + ".LoginAbuseProtection",
+				application + ".LoginAbuseProtection$Reservation", application + ".LoginAbuseProtection$Outcome");
+		for (JavaClass type : PRODUCTION_CLASSES) {
+			if (inPackageTree(type, application) && type.getModifiers().contains(JavaModifier.PUBLIC)) {
+				assertThat(allowedPublicTypes).as("Public login application type: %s", type.getName())
+						.contains(type.getName());
+			}
+		}
+	}
+
+	@Test
+	void loginFoundationCannotBeBypassedOrEstablishAuthentication() {
+		String application = AUTH + "application.login";
+		String infrastructure = AUTH + "infrastructure.security.login";
+		String boundary = application + ".LoginAbuseProtection";
+		for (JavaClass origin : PRODUCTION_CLASSES) {
+			boolean loginApplication = inPackageTree(origin, application);
+			boolean loginInfrastructure = inPackageTree(origin, infrastructure);
+			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+				JavaClass target = dependency.getTargetClass();
+				if (inPackageTree(target, application) && !loginApplication) {
+					assertThat(loginInfrastructure && (target.getName().equals(boundary)
+							|| target.getName().startsWith(boundary + "$")))
+							.as(dependency.getDescription()).isTrue();
+				}
+				if (inPackageTree(target, infrastructure) && !loginInfrastructure) {
+					assertThat(false).as(dependency.getDescription()).isTrue();
+				}
+				if (loginApplication || loginInfrastructure) {
+					assertThat(inPackageTree(target, OTP_APPLICATION)
+							|| inPackageTree(target, TOKEN_APPLICATION)
+							|| target.getPackageName().startsWith("org.springframework.security.core.context"))
+							.as(dependency.getDescription()).isFalse();
+				}
+			}
+		}
+	}
+
 	private static boolean inPackageTree(JavaClass type, String pkg) {
 		return type.getPackageName().equals(pkg) || type.getPackageName().startsWith(pkg + ".");
 	}

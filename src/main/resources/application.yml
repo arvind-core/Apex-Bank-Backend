@@ -119,3 +119,20 @@ apexbank:
         public-recovery-ip:
           max-requests: ${OTP_RL_RECOVERY_IP_MAX:}
           window: ${OTP_RL_RECOVERY_IP_WINDOW:}
+    login:
+      enabled: ${LOGIN_ENABLED:false}
+      rate-limit:
+        hmac-key: ${LOGIN_RATE_LIMIT_HMAC_KEY:}
+        request-ip:
+          max-attempts: ${LOGIN_RL_REQUEST_IP_MAX:}
+          window: ${LOGIN_RL_REQUEST_IP_WINDOW:}
+        request-identity:
+          max-attempts: ${LOGIN_RL_REQUEST_IDENTITY_MAX:}
+          window: ${LOGIN_RL_REQUEST_IDENTITY_WINDOW:}
+        failure-ip:
+          max-attempts: ${LOGIN_RL_FAILURE_IP_MAX:}
+          window: ${LOGIN_RL_FAILURE_IP_WINDOW:}
+        failure-identity:
+          max-attempts: ${LOGIN_RL_FAILURE_IDENTITY_MAX:}
+          window: ${LOGIN_RL_FAILURE_IDENTITY_WINDOW:}
+        block-duration: ${LOGIN_RL_BLOCK_DURATION:}
