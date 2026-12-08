@@ -10,13 +10,17 @@ import com.apexbank.shared.logging.TraceIdFilter;
 import com.apexbank.shared.security.ApiAccessDeniedHandler;
 import com.apexbank.shared.security.ApiAuthenticationEntryPoint;
 import com.apexbank.shared.security.SecurityConfig;
+import com.apexbank.modules.auth.application.token.TokenOperations;
+import com.apexbank.modules.auth.domain.identity.UserRole;
+import com.apexbank.modules.auth.infrastructure.security.jwt.JwtTestConfiguration;
 
 import java.time.Instant;
+import java.time.Clock;
+import java.util.stream.Stream;
 import java.util.List;
 import java.util.UUID;
 
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.http.MediaType;
@@ -24,6 +28,12 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.http.HttpHeaders;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.web.FilterChainProxy;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -104,29 +114,50 @@ class RegistrationHttpActivationTest {
             new Route(RESEND, null)
     );
 
+    static Stream<Arguments> activationCases() {
+
+        return Stream.of(
+                "test,true,true,none,true",
+                "local,true,true,none,true",
+                "local+test,true,true,none,true",
+                "prod,true,true,none,false",
+                "test+prod,true,true,none,false",
+                "local+prod,true,true,none,false",
+                "default,true,true,none,false",
+                "test,false,true,none,false",
+                "test,unset,true,none,false",
+                "test,true,false,none,false",
+                "test,true,unset,none,false",
+                "test,true,true,framework,false",
+                "test,true,true,native,false",
+                "test,true,true,unset,false"
+        ).flatMap(row -> {
+
+            String[] values = row.split(",");
+
+            return Stream.of(false, true)
+                    .map(jwtEnabled ->
+                            Arguments.of(
+                                    values[0],
+                                    values[1],
+                                    values[2],
+                                    values[3],
+                                    Boolean.parseBoolean(values[4]),
+                                    jwtEnabled
+                            )
+                    );
+        });
+    }
+
     @ParameterizedTest
-    @CsvSource({
-            "test,       true,  true,  none,      true",
-            "local,      true,  true,  none,      true",
-            "local+test, true,  true,  none,      true",
-            "prod,       true,  true,  none,      false",
-            "test+prod,  true,  true,  none,      false",
-            "local+prod, true,  true,  none,      false",
-            "default,    true,  true,  none,      false",
-            "test,       false, true,  none,      false",
-            "test,       unset, true,  none,      false",
-            "test,       true,  false, none,      false",
-            "test,       true,  unset, none,      false",
-            "test,       true,  true,  framework, false",
-            "test,       true,  true,  native,    false",
-            "test,       true,  true,  unset,     false"
-    })
+    @MethodSource("activationCases")
     void registrationRequiresEveryActivationCondition(
             String profiles,
             String otpEnabled,
             String httpEnabled,
             String forwardingStrategy,
-            boolean expectedAccessible
+            boolean expectedAccessible,
+            boolean jwtEnabled
     ) {
 
         RegistrationInitiationService initiation =
@@ -143,12 +174,24 @@ class RegistrationHttpActivationTest {
                         .withUserConfiguration(
                                 MvcConfiguration.class,
                                 SecurityConfig.class,
+                                JwtTestConfiguration.class,
                                 ApiAuthenticationEntryPoint.class,
                                 ApiAccessDeniedHandler.class,
                                 GlobalExceptionHandler.class,
                                 RegistrationController.class,
                                 OtpChallengeController.class,
                                 OtpClientIpResolver.class
+                        )
+                        .withBean(
+                                Clock.class,
+                                Clock::systemUTC
+                        )
+                        .withPropertyValues(
+                                "apexbank.auth.jwt.enabled=" + jwtEnabled,
+                                "apexbank.auth.jwt.access-signing-key="
+                                        + JwtTestConfiguration.ACCESS_KEY,
+                                "apexbank.auth.jwt.refresh-signing-key="
+                                        + JwtTestConfiguration.REFRESH_KEY
                         )
                         .withBean(
                                 JsonMapper.class,
@@ -204,6 +247,33 @@ class RegistrationHttpActivationTest {
 
             assertThat(context).hasNotFailed();
 
+            if (jwtEnabled) {
+
+                assertThat(context)
+                        .hasSingleBean(TokenOperations.class)
+                        .hasSingleBean(JwtDecoder.class);
+
+            } else {
+
+                assertThat(context)
+                        .doesNotHaveBean(TokenOperations.class)
+                        .doesNotHaveBean(JwtDecoder.class);
+            }
+
+            var securityFilters = context
+                    .getBean(FilterChainProxy.class)
+                    .getFilters(REGISTER);
+
+            long bearerFilterCount = securityFilters.stream()
+                    .filter(
+                            BearerTokenAuthenticationFilter.class
+                                    ::isInstance
+                    )
+                    .count();
+
+            assertThat(bearerFilterCount)
+                    .isEqualTo(jwtEnabled ? 1L : 0L);
+
             if ("true".equals(otpEnabled)) {
 
                 assertThat(context)
@@ -243,6 +313,36 @@ class RegistrationHttpActivationTest {
                         completion,
                         challenges
                 );
+            }
+            if (jwtEnabled) {
+
+                TokenOperations tokens = context.getBean(
+                        TokenOperations.class
+                );
+
+                if (expectedAccessible) {
+
+                    assertInvalidBearerRejected(mvc);
+
+                    verifyNoMoreInteractions(
+                            initiation,
+                            completion,
+                            challenges
+                    );
+
+                } else {
+
+                    assertRealBearerCannotBypassRestrictions(
+                            mvc,
+                            tokens
+                    );
+
+                    verifyNoInteractions(
+                            initiation,
+                            completion,
+                            challenges
+                    );
+                }
             }
         });
     }
@@ -415,6 +515,99 @@ class RegistrationHttpActivationTest {
                         .andReturn();
 
                 assertThat(authenticated.getHandler()).isNull();
+            }
+        }
+    }
+
+    private static void assertInvalidBearerRejected(
+            MockMvc mvc
+    ) throws Exception {
+
+        for (Route route : ROUTES) {
+
+            var result = mvc.perform(
+                            request(route)
+                                    .header(
+                                            HttpHeaders.AUTHORIZATION,
+                                            "Bearer aaa.bbb.ccc"
+                                    )
+                    )
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(
+                            jsonPath("$.code")
+                                    .value("AUTHENTICATION_REQUIRED")
+                    )
+                    .andExpect(
+                            jsonPath("$.traceId").value(TRACE)
+                    )
+                    .andExpect(
+                            header().string(
+                                    HttpHeaders.WWW_AUTHENTICATE,
+                                    "Bearer error=\"invalid_token\""
+                            )
+                    )
+                    .andExpect(
+                            cookie().doesNotExist("JSESSIONID")
+                    )
+                    .andReturn();
+
+            assertThat(result.getHandler()).isNull();
+
+            assertThat(
+                    result.getRequest().getSession(false)
+            ).isNull();
+        }
+    }
+
+    private static void assertRealBearerCannotBypassRestrictions(
+            MockMvc mvc,
+            TokenOperations tokens
+    ) throws Exception {
+
+        UUID userId = UUID.fromString(
+                "550e8400-e29b-41d4-a716-446655440000"
+        );
+
+        for (UserRole role : UserRole.values()) {
+
+            String token = tokens.issueAccessToken(
+                    userId,
+                    role
+            ).tokenValue();
+
+            for (Route route : ROUTES) {
+
+                var result = mvc.perform(
+                                request(route)
+                                        .header(
+                                                HttpHeaders.AUTHORIZATION,
+                                                "Bearer " + token
+                                        )
+                        )
+                        .andExpect(status().isForbidden())
+                        .andExpect(
+                                jsonPath("$.code")
+                                        .value("ACCESS_DENIED")
+                        )
+                        .andExpect(
+                                jsonPath("$.traceId")
+                                        .value(TRACE)
+                        )
+                        .andExpect(
+                                cookie().doesNotExist("JSESSIONID")
+                        )
+                        .andReturn();
+
+                assertThat(result.getHandler()).isNull();
+
+                assertThat(
+                        result.getRequest().getSession(false)
+                ).isNull();
+
+                assertThat(
+                        result.getResponse()
+                                .getContentAsString()
+                ).doesNotContain(token);
             }
         }
     }

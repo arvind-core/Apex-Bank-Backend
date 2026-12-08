@@ -472,6 +472,14 @@ class ArchitectureTest {
 	}
 
 	private static final String AUTH = "com.apexbank.modules.auth.";
+	private static final String JWT_INFRASTRUCTURE =
+			AUTH + "infrastructure.security.jwt";
+
+	private static final String TOKEN_APPLICATION =
+			AUTH + "application.token";
+
+	private static final String SHARED_SECURITY =
+			"com.apexbank.shared.security";
 	private static final String OTP_APPLICATION = AUTH + "application.otp";
 	private static final String REGISTRATION_APPLICATION = AUTH + "application.registration";
 	private static final String REGISTRATION_CONTEXT = REGISTRATION_APPLICATION + ".context";
@@ -578,6 +586,139 @@ class ArchitectureTest {
 				}
 			}
 		}
+	}
+
+	@Test
+	void jwtClassesHaveCorrectOwnershipAndVisibility() {
+
+		for (String name : java.util.List.of(
+				"JwtCryptoProperties",
+				"JwtSigningKeys",
+				"JwtCryptoConfig",
+				"JwtTokenType",
+				"JwtTokenValidator",
+				"JwtTokenService",
+				"JwtAuthenticatedIdentity"
+		)) {
+
+			assertOwnedType(
+					JWT_INFRASTRUCTURE,
+					name,
+					false
+			);
+		}
+
+		assertOwnedType(
+				TOKEN_APPLICATION,
+				"TokenOperations",
+				true
+		);
+
+		assertOwnedType(
+				SHARED_SECURITY,
+				"AuthenticatedIdentity",
+				true
+		);
+
+		assertOwnedType(
+				SHARED_SECURITY,
+				"StrictBearerTokenResolver",
+				false
+		);
+
+		assertOwnedType(
+				"com.apexbank.shared.logging",
+				"SafeSecurityLogFilter",
+				true
+		);
+	}
+
+	@Test
+	void tokenApplicationBoundaryDoesNotExposeJwtLibraries() {
+
+		noClasses()
+				.that()
+				.resideInAPackage(
+						TOKEN_APPLICATION + ".."
+				)
+				.should()
+				.dependOnClassesThat()
+				.resideInAnyPackage(
+						JWT_INFRASTRUCTURE + "..",
+						"com.nimbusds..",
+						"org.springframework.security.oauth2..",
+						"org.springframework.security.web..",
+						"org.springframework.web..",
+						"jakarta.servlet..",
+						"jakarta.persistence.."
+				)
+				.because(
+						"token operations must expose an "
+								+ "application-level contract"
+				)
+				.check(PRODUCTION_CLASSES);
+	}
+
+	@Test
+	void jwtLibrariesAreRestrictedToSecurityInfrastructure() {
+
+		noClasses()
+				.that()
+				.resideOutsideOfPackages(
+						JWT_INFRASTRUCTURE + "..",
+						SHARED_SECURITY + ".."
+				)
+				.should()
+				.dependOnClassesThat()
+				.resideInAnyPackage(
+						"com.nimbusds..",
+						"org.springframework.security.oauth2.."
+				)
+				.because(
+						"JWT library implementation details "
+								+ "must remain inside security infrastructure"
+				)
+				.check(PRODUCTION_CLASSES);
+	}
+
+	@Test
+	void jwtImplementationIsNotAccessedOutsideItsPackage() {
+
+		noClasses()
+				.that()
+				.resideOutsideOfPackages(
+						JWT_INFRASTRUCTURE + ".."
+				)
+				.should()
+				.dependOnClassesThat()
+				.resideInAPackage(
+						JWT_INFRASTRUCTURE + ".."
+				)
+				.because(
+						"JWT implementation classes are internal "
+								+ "to the authentication infrastructure"
+				)
+				.check(PRODUCTION_CLASSES);
+	}
+
+	@Test
+	void onlyAuthenticationModuleCanAccessTokenIssuanceBoundary() {
+
+		noClasses()
+				.that()
+				.resideOutsideOfPackages(
+						AUTH + "..".substring(1)
+				)
+				.should()
+				.dependOnClassesThat()
+				.resideInAPackage(
+						TOKEN_APPLICATION + ".."
+				)
+				.because(
+						"unrelated modules must not issue "
+								+ "authentication tokens"
+				)
+				.check(PRODUCTION_CLASSES);
 	}
 
 	private static boolean inPackageTree(JavaClass type, String pkg) {

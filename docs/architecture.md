@@ -766,6 +766,164 @@ Session management uses a two-token stateless JWT model:
 - **Refresh Token:** 2-hour JWT kept in an `HttpOnly` session cookie (deleted when the browser window closes) containing `userId` and a unique `tokenId`. The cookie is host-only (no `Domain` attribute), `Secure`, `HttpOnly`, uses `Path=/api/v1/auth`, and omits `Max-Age` and `Expires`.
 - **Redis Accelerator:** Redis records used and revoked refresh `tokenId` values for 2 hours to enforce Refresh Token Rotation and logout revocation without database lookups. If Redis is unreachable, signature verification of the refresh JWT proceeds with a logged warning so availability is preserved.
 
+## 14.1 JWT Authentication Foundation
+
+The JWT foundation uses Spring Security OAuth2 Resource Server
+and its managed JOSE/Nimbus dependencies for cryptographic
+signing, verification and bearer authentication.
+
+### Token contracts
+
+| Property | Access token | Refresh token |
+|---|---|---|
+| Signing algorithm | HS256 | HS256 |
+| Lifetime | 300 seconds | 7200 seconds |
+| Issuer | apexbank | apexbank |
+| Audience | apexbank-api | apexbank-session-renewal |
+| Subject | Internal user account UUID | Internal user account UUID |
+| Token purpose (`token_use`) | access | refresh |
+| Additional claims | role | userId, tokenId |
+
+Both token types contain `iss`, `aud`, `sub`, `iat`, `exp`
+and `token_use`.
+
+Access tokens contain exactly one business role:
+`CUSTOMER`, `MANAGER` or `ADMIN`.
+
+Refresh tokens contain a `userId` matching the subject
+and a cryptographically generated UUIDv4 `tokenId`.
+They do not contain a business role.
+
+Tokens are signed, not encrypted. Passwords, password hashes,
+OTP values, login identifiers, contact information and other
+unnecessary personal information must not be included.
+
+### Signing keys and activation
+
+JWT functionality is explicitly enabled through:
+
+- `JWT_ENABLED`
+- `JWT_ACCESS_SIGNING_KEY`
+- `JWT_REFRESH_SIGNING_KEY`
+
+JWT functionality is disabled by default.
+
+When enabled in a servlet application, both signing keys
+must contain exactly 32 independently generated random bytes,
+encoded using canonical standard padded Base64.
+
+Missing, blank, malformed, incorrectly sized or identical
+signing keys cause application startup to fail.
+
+There are no default signing keys or fallback secrets.
+
+Signing keys must be provided through environment configuration
+or an approved secret-management mechanism and must never be
+committed to source control.
+
+For local development, generate each signing key independently
+using `openssl rand -base64 32`.
+
+JWT infrastructure is not activated in the non-web First Admin
+bootstrap process, even when JWT configuration is enabled.
+
+### Validation and authentication
+
+Token validation enforces:
+
+- HS256 signatures using the appropriate token-specific key.
+- The expected JWT header type.
+- The correct issuer, audience and token purpose.
+- The exact permitted claim set for the token type.
+- Canonical, non-nil user account UUIDs.
+- Valid issuance and expiration timestamps.
+- Exact token-specific lifetimes.
+- Zero clock-skew tolerance.
+- Valid business roles for access tokens.
+- Matching subject and userId claims for refresh tokens.
+- Valid UUIDv4 refresh token identifiers.
+
+Tokens exceeding 4096 characters are rejected.
+
+Only access tokens may authenticate protected HTTP requests.
+Refresh tokens cannot be substituted for access tokens.
+
+HTTP bearer credentials are accepted exclusively through the
+Authorization header. Query parameters, form parameters and
+cookies are not used as access-token authentication sources.
+
+Malformed or duplicate Authorization headers are rejected.
+Conflicting existing authentication contexts are also rejected.
+
+Authentication remains stateless. Missing or invalid
+authentication produces the centralized HTTP 401 response.
+Insufficient authorization produces the centralized HTTP 403
+response.
+
+Role-based route restrictions and method-level authorization
+remain enforced without implicit role inheritance.
+
+The existing registration and OTP HTTP activation conditions
+remain independent of JWT activation.
+
+### Application boundaries
+
+The authentication module owns token issuance and refresh-token
+validation through the `TokenOperations` application contract.
+
+JWT implementation details remain inside the authentication
+module's security infrastructure.
+
+Shared security configuration integrates the Spring Security
+authentication components without depending on authentication
+module implementation classes.
+
+The immutable `AuthenticatedIdentity` contract exposes the
+verified internal user account UUID and business role to
+authorized application components.
+
+Other business modules must not depend on JWT cryptographic
+implementation classes or directly issue authentication tokens.
+
+### Confidentiality and observability
+
+JWT credentials, signing keys, encoded payloads, signatures
+and sensitive identifiers must not appear in operational logs
+or authentication error responses.
+
+JWT issuance failures, validation failures and bearer credential
+rejections produce sanitized structured operational events.
+
+Security-specific Logback appender filters suppress sensitive
+OAuth2 and Nimbus diagnostics and Spring Security TRACE/DEBUG
+events, including when logger levels are explicitly overridden.
+
+Existing request trace correlation and centralized error
+handling remain in effect.
+
+### Implementation boundary
+
+This foundation provides internal token issuance, cryptographic
+validation and HTTP access-token authentication.
+
+It does not implement:
+
+- Password-based login or login OTP orchestration.
+- Public token-issuance endpoints.
+- Refresh-token HTTP endpoints or cookie handling.
+- Refresh-token rotation, replay detection or logout revocation.
+- Account-status revalidation or immediate access-token revocation.
+- Account recovery, password changes or additional authentication
+  factors.
+- Production ingress and deployment configuration.
+
+The previously approved refresh-token cookie, rotation,
+revocation and Redis failure policies remain applicable to
+their subsequent implementation increments.
+
+This foundation introduces no database migrations, persistent
+session tables or additional Redis state.
+
 ---
 
 # 15. OTP Architecture

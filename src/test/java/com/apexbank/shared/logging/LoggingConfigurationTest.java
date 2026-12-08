@@ -1,5 +1,9 @@
 package com.apexbank.shared.logging;
 
+import ch.qos.logback.classic.Level;
+
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import ch.qos.logback.classic.LoggerContext;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -92,6 +96,63 @@ public class LoggingConfigurationTest {
         assertThat(defaultLogs).doesNotExist();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "",
+            "test",
+            "local",
+            "prod"
+    })
+    void securityDiagnosticsAreFilteredByActualAppenders(
+            String profile
+    ) throws Exception {
+
+        Path logs = temp.resolve("security-logs");
+
+        String output = run(
+                profile,
+                logs,
+                "1MB",
+                "security",
+                1
+        );
+
+        assertSecurityProbeOutput(output);
+
+        if ("local".equals(profile)) {
+
+            Path active = logs.resolve("apex-bank.log");
+
+            assertThat(active).exists();
+
+            assertSecurityProbeOutput(
+                    Files.readString(active)
+            );
+
+        } else {
+
+            assertThat(logs).doesNotExist();
+        }
+    }
+
+    private static void assertSecurityProbeOutput(
+            String output
+    ) {
+
+        assertThat(output)
+                .contains(
+                        "security-safe-application-control",
+                        "security-safe-framework-warning"
+                )
+                .doesNotContain(
+                        "security-oauth-diagnostic-secret",
+                        "security-nimbus-diagnostic-secret",
+                        "security-framework-debug-secret",
+                        "security-framework-trace-secret",
+                        "security-exception-secret"
+                );
+    }
+
     private void assertProduction(String profiles) throws Exception {
         Path logs = temp.resolve("prod-logs");
         String output = run(profiles, logs, "1KB", "production", 1);
@@ -179,6 +240,10 @@ public class LoggingConfigurationTest {
                                 .addKeyValue("errorCode", "PROBE_FAILURE")
                                 .setCause(new IllegalStateException("probe-throwable-secret")).log("Safe probe failure");
                         LoggerFactory.getLogger("org.hibernate.orm.jdbc.error").warn("ERROR: private value probe-sql-secret");
+
+                        if (marker.equals("security")) {
+                            emitSecurityDiagnostics();
+                        }
                     }
                 } finally {
                     MDC.remove("traceId");
@@ -187,5 +252,111 @@ public class LoggingConfigurationTest {
                 ((LoggerContext) LoggerFactory.getILoggerFactory()).stop();
             }
         }
+    }
+
+    private static void emitSecurityDiagnostics() {
+
+        LoggerContext context =
+                (LoggerContext)
+                        LoggerFactory.getILoggerFactory();
+
+        var oauthLogger = context.getLogger(
+                "org.springframework.security.oauth2.jwt.NimbusJwtDecoder"
+        );
+
+        var nimbusLogger = context.getLogger(
+                "com.nimbusds.jwt.SignedJWT"
+        );
+
+        var frameworkLogger = context.getLogger(
+                "org.springframework.security.web.FilterChainProxy"
+        );
+
+        // Deliberately override application.yml logger levels.
+        // The appender filters must still reject unsafe events.
+        oauthLogger.setLevel(Level.TRACE);
+        nimbusLogger.setLevel(Level.TRACE);
+        frameworkLogger.setLevel(Level.TRACE);
+
+        for (Level level : new Level[]{
+                Level.TRACE,
+                Level.DEBUG,
+                Level.INFO,
+                Level.WARN,
+                Level.ERROR
+        }) {
+
+            switch (level.toInt()) {
+
+                case Level.TRACE_INT -> {
+                    oauthLogger.trace(
+                            "security-oauth-diagnostic-secret"
+                    );
+                    nimbusLogger.trace(
+                            "security-nimbus-diagnostic-secret"
+                    );
+                }
+
+                case Level.DEBUG_INT -> {
+                    oauthLogger.debug(
+                            "security-oauth-diagnostic-secret"
+                    );
+                    nimbusLogger.debug(
+                            "security-nimbus-diagnostic-secret"
+                    );
+                }
+
+                case Level.INFO_INT -> {
+                    oauthLogger.info(
+                            "security-oauth-diagnostic-secret"
+                    );
+                    nimbusLogger.info(
+                            "security-nimbus-diagnostic-secret"
+                    );
+                }
+
+                case Level.WARN_INT -> {
+                    oauthLogger.warn(
+                            "security-oauth-diagnostic-secret"
+                    );
+                    nimbusLogger.warn(
+                            "security-nimbus-diagnostic-secret"
+                    );
+                }
+
+                case Level.ERROR_INT -> {
+                    oauthLogger.error(
+                            "security-oauth-diagnostic-secret",
+                            new IllegalStateException(
+                                    "security-exception-secret"
+                            )
+                    );
+                    nimbusLogger.error(
+                            "security-nimbus-diagnostic-secret"
+                    );
+                }
+
+                default -> throw new IllegalStateException(
+                        "Unexpected logging level"
+                );
+            }
+        }
+
+        frameworkLogger.debug(
+                "security-framework-debug-secret"
+        );
+
+        frameworkLogger.trace(
+                "security-framework-trace-secret"
+        );
+
+        frameworkLogger.warn(
+                "security-safe-framework-warning"
+        );
+
+        LoggerFactory.getLogger(Probe.class)
+                .warn(
+                        "security-safe-application-control"
+                );
     }
 }

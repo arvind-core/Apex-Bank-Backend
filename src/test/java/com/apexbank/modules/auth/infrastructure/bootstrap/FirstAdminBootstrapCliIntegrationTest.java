@@ -2,6 +2,8 @@ package com.apexbank.modules.auth.infrastructure.bootstrap;
 
 import com.apexbank.ApexBankBackendApplication;
 import com.apexbank.modules.auth.application.bootstrap.FirstAdminProvisioningService;
+import com.apexbank.modules.auth.application.token.TokenOperations;
+
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -21,6 +23,8 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -130,8 +134,7 @@ class FirstAdminBootstrapCliIntegrationTest {
 
         application.addListeners(
                 (ApplicationListener<ApplicationReadyEvent>) event -> {
-                    ConfigurableApplicationContext context =
-                            event.getApplicationContext();
+                    ConfigurableApplicationContext context = event.getApplicationContext();
 
                     contextReference.set(context);
 
@@ -140,6 +143,18 @@ class FirstAdminBootstrapCliIntegrationTest {
 
                     assertThat(context.getBeansOfType(
                             SecurityFilterChain.class
+                    )).isEmpty();
+
+                    assertThat(context.getBeansOfType(
+                            TokenOperations.class
+                    )).isEmpty();
+
+                    assertThat(context.getBeansOfType(
+                            JwtDecoder.class
+                    )).isEmpty();
+
+                    assertThat(context.getBeansOfType(
+                            JwtAuthenticationConverter.class
                     )).isEmpty();
 
                     assertThat(context.getBeansOfType(

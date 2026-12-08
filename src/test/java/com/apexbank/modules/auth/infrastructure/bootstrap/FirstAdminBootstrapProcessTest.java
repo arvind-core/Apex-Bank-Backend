@@ -102,6 +102,14 @@ class FirstAdminBootstrapProcessTest {
                 "First Admin bootstrap completed successfully."
         );
 
+        assertThat(successfulBootstrap.output())
+                .doesNotContain(
+                        "JWT_AUTHENTICATION_ENABLED",
+                        "invalid-bootstrap-access-key",
+                        "invalid-bootstrap-refresh-key",
+                        "JWT signing key must"
+                );
+
         assertNoSecretLeakage(successfulBootstrap.output());
 
         assertThat(countAdmins(jdbcClient)).isEqualTo(1L);
@@ -345,6 +353,21 @@ class FirstAdminBootstrapProcessTest {
                         Integer.toString(unavailableRedisPort)
                 )
         ));
+
+        if (List.of(args).contains(BOOTSTRAP_FLAG)) {
+
+            environment.put("JWT_ENABLED", "true");
+
+            environment.put(
+                    "JWT_ACCESS_SIGNING_KEY",
+                    "invalid-bootstrap-access-key"
+            );
+
+            environment.put(
+                    "JWT_REFRESH_SIGNING_KEY",
+                    "invalid-bootstrap-refresh-key"
+            );
+        }
 
         if (includePassword) {
             environment.put(

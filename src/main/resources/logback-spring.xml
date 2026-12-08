@@ -20,6 +20,7 @@
             <target>System.out</target>
 
             <filter class="com.apexbank.shared.logging.SafeDatabaseLogFilter"/>
+            <filter class="com.apexbank.shared.logging.SafeSecurityLogFilter"/>
             <encoder>
                 <charset>UTF-8</charset>
                 <pattern>${TEXT_PATTERN}</pattern>
@@ -62,6 +63,7 @@
             </triggeringPolicy>
 
             <filter class="com.apexbank.shared.logging.SafeDatabaseLogFilter"/>
+            <filter class="com.apexbank.shared.logging.SafeSecurityLogFilter"/>
             <encoder>
                 <charset>UTF-8</charset>
                 <pattern>${TEXT_PATTERN}</pattern>
@@ -85,6 +87,7 @@
             <target>System.out</target>
 
             <filter class="com.apexbank.shared.logging.SafeDatabaseLogFilter"/>
+            <filter class="com.apexbank.shared.logging.SafeSecurityLogFilter"/>
             <encoder class="org.springframework.boot.logging.logback.StructuredLogEncoder">
                 <format>logstash</format>
                 <charset>UTF-8</charset>

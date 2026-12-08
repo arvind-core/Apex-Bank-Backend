@@ -65,7 +65,10 @@ logging:
     org.hibernate.SQL: "OFF"
     org.hibernate.orm.jdbc.bind: "OFF"
     org.hibernate.orm.jdbc.extract: "OFF"
-
+    org.springframework.security: WARN
+    org.springframework.security.oauth2.jwt: "OFF"
+    org.springframework.security.oauth2.server.resource: "OFF"
+    com.nimbusds: "OFF"
 
 apexbank:
   business-time-zone: Asia/Kolkata
@@ -76,6 +79,10 @@ apexbank:
   upi:
     bank-suffix: ${UPI_BANK_SUFFIX:}
   auth:
+    jwt:
+      enabled: ${JWT_ENABLED:false}
+      access-signing-key: ${JWT_ACCESS_SIGNING_KEY:}
+      refresh-signing-key: ${JWT_REFRESH_SIGNING_KEY:}
     otp:
       enabled: ${OTP_CRYPTO_ENABLED:false}
       http-enabled: ${OTP_HTTP_ENABLED:false}

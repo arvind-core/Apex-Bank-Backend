@@ -1,7 +1,12 @@
 package com.apexbank.shared.security;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -16,7 +21,17 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.HttpHeaders;
+import org.springframework.security.authentication.ProviderManager;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationProvider;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+import org.springframework.security.web.context.RequestAttributeSecurityContextRepository;
 
+@Slf4j
 @Configuration
 @ConditionalOnWebApplication(
         type = ConditionalOnWebApplication.Type.SERVLET
@@ -32,7 +47,9 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
-            Environment environment
+            Environment environment,
+            ObjectProvider<JwtDecoder> jwtDecoders,
+            ObjectProvider<JwtAuthenticationConverter> jwtConverters
     ) throws Exception {
 
         boolean registrationHttpEnabled =
@@ -98,7 +115,173 @@ public class SecurityConfig {
                     auth.anyRequest().authenticated();
                 });
 
-        return http.build();
+        boolean jwtEnabled = isJwtEnabled(environment);
+
+        if (jwtEnabled) {
+
+            configureJwtAuthentication(
+                    http,
+                    jwtDecoders.getObject(),
+                    jwtConverters.getObject()
+            );
+        }
+
+        SecurityFilterChain filterChain = http.build();
+
+        if (jwtEnabled) {
+
+            log.atInfo()
+                    .addKeyValue(
+                            "event",
+                            "JWT_AUTHENTICATION_ENABLED"
+                    )
+                    .addKeyValue(
+                            "operation",
+                            "SECURITY_CONFIGURATION"
+                    )
+                    .addKeyValue(
+                            "outcome",
+                            "SUCCEEDED"
+                    )
+                    .log("JWT bearer authentication enabled");
+        }
+
+        return filterChain;
+    }
+
+    private void configureJwtAuthentication(
+            HttpSecurity http,
+            JwtDecoder jwtDecoder,
+            JwtAuthenticationConverter jwtConverter
+    ) throws Exception {
+
+        JwtAuthenticationProvider provider = new JwtAuthenticationProvider(jwtDecoder);
+
+        provider.setJwtAuthenticationConverter(
+                jwtConverter
+        );
+
+        ProviderManager authenticationManager = new ProviderManager(provider);
+
+        AuthenticationManager guardedManager =
+                authentication -> {
+
+                    Authentication current =
+                            SecurityContextHolder
+                                    .getContext()
+                                    .getAuthentication();
+
+                    if (current != null
+                            && current.isAuthenticated()) {
+
+                        log.atWarn()
+                                .addKeyValue(
+                                        "event",
+                                        "JWT_BEARER_CREDENTIAL_REJECTED"
+                                )
+                                .addKeyValue(
+                                        "operation",
+                                        "JWT_AUTHENTICATION"
+                                )
+                                .addKeyValue(
+                                        "outcome",
+                                        "REJECTED"
+                                )
+                                .addKeyValue(
+                                        "reason",
+                                        "EXISTING_AUTHENTICATION"
+                                )
+                                .log(
+                                        "Conflicting authentication rejected"
+                                );
+
+                        throw new BadCredentialsException(
+                                "Invalid authentication context"
+                        );
+                    }
+
+                    return authenticationManager.authenticate(
+                            authentication
+                    );
+                };
+
+        BearerTokenAuthenticationConverter bearerConverter =
+                new BearerTokenAuthenticationConverter();
+
+        bearerConverter.setBearerTokenResolver(
+                new StrictBearerTokenResolver()
+        );
+
+        bearerConverter.setAuthenticationDetailsSource(
+                request -> null
+        );
+
+        BearerTokenAuthenticationFilter bearerFilter =
+                new BearerTokenAuthenticationFilter(
+                        guardedManager,
+                        bearerConverter
+                );
+
+        RequestAttributeSecurityContextRepository
+                contextRepository =
+                new RequestAttributeSecurityContextRepository();
+
+        bearerFilter.setSecurityContextRepository(
+                contextRepository
+        );
+
+        bearerFilter.setAuthenticationEntryPoint(
+                (request, response, exception) -> {
+
+                    response.setHeader(
+                            HttpHeaders.WWW_AUTHENTICATE,
+                            "Bearer error=\"invalid_token\""
+                    );
+
+                    authenticationEntryPoint.commence(
+                            request,
+                            response,
+                            exception
+                    );
+                }
+        );
+
+        http.securityContext(context ->
+                context.securityContextRepository(
+                        contextRepository
+                )
+        );
+
+        http.exceptionHandling(exceptions ->
+                exceptions.authenticationEntryPoint(
+                        (request, response, exception) -> {
+
+                            response.setHeader(
+                                    HttpHeaders.WWW_AUTHENTICATE,
+                                    "Bearer"
+                            );
+
+                            authenticationEntryPoint.commence(
+                                    request,
+                                    response,
+                                    exception
+                            );
+                        }
+                )
+        );
+
+        http.addFilter(bearerFilter);
+    }
+
+    private static boolean isJwtEnabled(
+            Environment environment
+    ) {
+
+        return "true".equalsIgnoreCase(
+                environment.getProperty(
+                        "apexbank.auth.jwt.enabled"
+                )
+        );
     }
 
     private static boolean isRegistrationHttpEnabled(
