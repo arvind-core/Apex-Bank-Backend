@@ -6,6 +6,8 @@ import com.apexbank.modules.auth.application.otp.OtpChallengeApplicationService;
 import com.apexbank.modules.auth.application.otp.OtpChallengeApplicationService.ResendResponse;
 import com.apexbank.modules.auth.application.otp.OtpChallengeApplicationService.VerificationResponse;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.security.AuthHttpActivation;
+import org.springframework.core.env.Environment;
 import java.io.IOException;
 import org.springframework.http.HttpStatus;
 import jakarta.servlet.http.HttpServletRequest;
@@ -44,14 +46,17 @@ public class OtpChallengeController {
             applicationService;
 
     private final OtpClientIpResolver clientIpResolver;
+    private final Environment environment;
 
     OtpChallengeController(
             OtpChallengeApplicationService applicationService,
-            OtpClientIpResolver clientIpResolver
+            OtpClientIpResolver clientIpResolver,
+            Environment environment
     ) {
 
         this.applicationService = applicationService;
         this.clientIpResolver = clientIpResolver;
+        this.environment = environment;
     }
 
     @PostMapping(
@@ -101,7 +106,9 @@ public class OtpChallengeController {
         ResendResponse response =
                 applicationService.resend(
                         reference,
-                        clientIp
+                        clientIp,
+                        AuthHttpActivation.registration(environment),
+                        AuthHttpActivation.login(environment)
                 );
 
         return ResponseEntity.ok()

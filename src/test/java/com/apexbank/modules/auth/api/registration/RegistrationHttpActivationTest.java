@@ -391,7 +391,7 @@ class RegistrationHttpActivationTest {
                         )
                 );
 
-        when(challenges.resend(REFERENCE, IP))
+        when(challenges.resend(REFERENCE, IP, true, false))
                 .thenReturn(
                         new OtpChallengeApplicationService.ResendResponse(
                                 REFERENCE,
@@ -450,7 +450,7 @@ class RegistrationHttpActivationTest {
 
         verify(challenges).verify(REFERENCE, "004729", IP);
 
-        verify(challenges).resend(REFERENCE, IP);
+        verify(challenges).resend(REFERENCE, IP, true, false);
 
         verifyNoMoreInteractions(
                 initiation,

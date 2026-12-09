@@ -11,7 +11,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplicat
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
-import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -53,7 +52,8 @@ public class SecurityConfig {
     ) throws Exception {
 
         boolean registrationHttpEnabled =
-                isRegistrationHttpEnabled(environment);
+                AuthHttpActivation.registration(environment);
+        boolean loginHttpEnabled = AuthHttpActivation.login(environment);
 
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -98,12 +98,21 @@ public class SecurityConfig {
                                 HttpMethod.POST,
                                 "/api/v1/auth/register",
                                 "/api/v1/auth/verify-registration",
-                                "/api/v1/auth/challenges/{challengeId}/verify",
-                                "/api/v1/auth/challenges/{challengeId}/resend"
+                                "/api/v1/auth/challenges/{challengeId}/verify"
                         ).permitAll();
                     }
 
-                    // Deny disabled registration endpoints,
+                    if (loginHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST,
+                                "/api/v1/auth/login", "/api/v1/auth/verify-second-factor").permitAll();
+                        auth.requestMatchers(HttpMethod.GET, "/api/v1/auth/me").authenticated();
+                    }
+                    if (loginHttpEnabled || registrationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST,
+                                "/api/v1/auth/challenges/{challengeId}/resend").permitAll();
+                    }
+
+                    // Deny disabled authentication endpoints,
                     // unsupported HTTP methods and all other
                     // challenge operations.
                     auth.requestMatchers(
@@ -111,6 +120,9 @@ public class SecurityConfig {
                             "/api/v1/auth/verify-registration",
                             "/api/v1/auth/challenges/**"
                     ).denyAll();
+
+                    auth.requestMatchers("/api/v1/auth/login", "/api/v1/auth/verify-second-factor",
+                            "/api/v1/auth/me").denyAll();
 
                     auth.anyRequest().authenticated();
                 });
@@ -282,45 +294,6 @@ public class SecurityConfig {
                         "apexbank.auth.jwt.enabled"
                 )
         );
-    }
-
-    private static boolean isRegistrationHttpEnabled(
-            Environment environment
-    ) {
-
-        boolean otpEnabled =
-                "true".equalsIgnoreCase(
-                        environment.getProperty(
-                                "apexbank.auth.otp.enabled"
-                        )
-                );
-
-        boolean httpEnabled =
-                "true".equalsIgnoreCase(
-                        environment.getProperty(
-                                "apexbank.auth.otp.http-enabled"
-                        )
-                );
-
-        boolean directConnectionEnvironment =
-                environment.acceptsProfiles(
-                        Profiles.of(
-                                "local & !prod",
-                                "test & !prod"
-                        )
-                );
-
-        boolean forwardingDisabled =
-                "none".equalsIgnoreCase(
-                        environment.getProperty(
-                                "server.forward-headers-strategy"
-                        )
-                );
-
-        return otpEnabled
-                && httpEnabled
-                && directConnectionEnvironment
-                && forwardingDisabled;
     }
 
     @Bean

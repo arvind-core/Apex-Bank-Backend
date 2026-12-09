@@ -121,6 +121,7 @@ apexbank:
           window: ${OTP_RL_RECOVERY_IP_WINDOW:}
     login:
       enabled: ${LOGIN_ENABLED:false}
+      http-enabled: ${LOGIN_HTTP_ENABLED:false}
       rate-limit:
         hmac-key: ${LOGIN_RATE_LIMIT_HMAC_KEY:}
         request-ip:

@@ -115,13 +115,17 @@ class RegistrationOtpIssuer {
         return completeIssuance(result);
     }
 
-    IssuedChallenge resendRegistration(
+    IssuedChallenge resendRegistration(UUID reference, OtpRequestContext context) {
+        requireStandaloneTransaction();
+        abuseProtection.admitResend(false, context);
+        return resendAdmittedRegistration(reference, context);
+    }
+
+    IssuedChallenge resendAdmittedRegistration(
             UUID reference,
             OtpRequestContext context
     ) {
         requireStandaloneTransaction();
-
-        abuseProtection.admitResend(false, context);
 
         OtpPolicy policy = policyResolver.resolve();
 

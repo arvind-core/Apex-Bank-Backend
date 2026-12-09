@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 215 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Only Foundation Milestones 1–6 are currently implemented. Business domain requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 215 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration and customer login. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -157,13 +157,15 @@
       "description": "**Domain Group:** Authentication (`docs/api.md` Section 28)\n**Part of Planning Group:** Authentication / Customer / Accounts (52 total endpoints in `api.md` Section 164.15; 13 concrete Authentication endpoints in Section 28).\n\n### Documented V1 Endpoints (13)\n1. `POST /api/v1/auth/register` (28.12 — Public)\n2. `POST /api/v1/auth/verify-registration` (28.12 — Public, `Idempotency-Key` required)\n3. `POST /api/v1/auth/login` (28.1 — Public)\n4. `POST /api/v1/auth/verify-second-factor` (28.2 — Public with pending challenge)\n5. `GET /api/v1/auth/me` (28.3 — Authenticated)\n6. `POST /api/v1/auth/refresh` (28.8 — `HttpOnly` refresh cookie on `Path=/api/v1/auth`)\n7. `POST /api/v1/auth/logout` (28.9 — Authenticated or refresh cookie)\n8. `POST /api/v1/auth/challenges/{challengeId}/verify` (28.10 — Challenge verification)\n9. `POST /api/v1/auth/challenges/{challengeId}/resend` (28.11 — Challenge resend)\n10. `POST /api/v1/auth/forgot-user-id` (28.4 — Public)\n11. `POST /api/v1/auth/forgot-password` (28.5 — Public)\n12. `POST /api/v1/auth/reset-password` (28.6 — Public with reset challenge)\n13. `POST /api/v1/auth/change-password` (28.7 — Authenticated)",
       "item": [
         {
-          "name": "Start Customer Registration [CONTRACT - UNIMPLEMENTED]",
+          "name": "Start Customer Registration",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 202\", function () { pm.response.to.have.status(202); });",
+                  "",
                   "if (pm.response.code === 202) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Contract 202 Accepted: returns VERIFICATION_REQUIRED and challengeId\", function () {",
@@ -172,10 +174,6 @@
                   "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
                   "    });",
                   "    pm.environment.set(\"challengeId\", body.challengeId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Endpoint not yet implemented (expected 202 once Milestone 8 is built)\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
                   "}"
                 ]
               }
@@ -200,7 +198,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"loginId\": \"arvind.customer\",\n  \"password\": \"StrongPass#2026\",\n  \"fullName\": \"Arvind Dhakar\",\n  \"dateOfBirth\": \"2003-05-15\",\n  \"email\": \"arvind@example.com\",\n  \"mobileNumber\": \"9876543210\",\n  \"address\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Near Central Park\",\n    \"city\": \"Indore\",\n    \"state\": \"Madhya Pradesh\",\n    \"postalCode\": \"452001\",\n    \"country\": \"IN\"\n  }\n}"
+              "raw": "{\n  \"loginId\": \"sample.customer\",\n  \"password\": \"{{registrationPassword}}\",\n  \"fullName\": \"Sample Customer\",\n  \"dateOfBirth\": \"2003-05-15\",\n  \"email\": \"sample.customer@example.com\",\n  \"phoneNumber\": \"9876543210\",\n  \"address\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Near Central Park\",\n    \"city\": \"Indore\",\n    \"state\": \"Madhya Pradesh\",\n    \"postalCode\": \"452001\",\n    \"country\": \"IN\"\n  }\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/auth/register",
@@ -217,13 +215,15 @@
           "response": []
         },
         {
-          "name": "Verify Purpose-Bound OTP Challenge [CONTRACT - UNIMPLEMENTED]",
+          "name": "Verify Purpose-Bound OTP Challenge",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                  "",
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Contract 200 OK: challenge transitions to VERIFIED\", function () {",
@@ -233,10 +233,6 @@
                   "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
                   "    });",
                   "    pm.environment.set(\"verificationChallengeId\", body.challengeId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Endpoint not yet implemented (expected 200 once Milestone 8 is built)\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
                   "}"
                 ]
               }
@@ -258,7 +254,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"code\": \"123456\"\n}"
+              "raw": "{\n  \"code\": \"{{otpCode}}\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/auth/challenges/{{challengeId}}/verify",
@@ -277,7 +273,7 @@
           "response": []
         },
         {
-          "name": "Complete Customer Registration [CONTRACT - UNIMPLEMENTED]",
+          "name": "Complete Customer Registration",
           "event": [
             {
               "listen": "prerequest",
@@ -298,13 +294,11 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 201\", function () { pm.response.to.have.status(201); });",
+                  "",
                   "if (pm.response.code === 201) {",
                   "    pm.test(\"Contract 201 Created: registration completed\", function () {",
                   "        pm.response.to.have.status(201);",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Endpoint not yet implemented (expected 201 once Milestone 8 is built)\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
                   "    });",
                   "}"
                 ]
@@ -352,13 +346,15 @@
           "response": []
         },
         {
-          "name": "Login (Step 1: Credentials) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Login (Step 1: Credentials)",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                  "",
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Contract 200 OK: returns SECOND_FACTOR_REQUIRED and challengeId\", function () {",
@@ -367,10 +363,6 @@
                   "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
                   "    });",
                   "    pm.environment.set(\"challengeId\", body.challengeId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Endpoint not yet implemented (expected 200 once Milestone 8 is built)\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
                   "}"
                 ]
               }
@@ -395,7 +387,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"loginId\": \"customer123\",\n  \"password\": \"StrongPass#2026\"\n}"
+              "raw": "{\n  \"loginId\": \"sample.customer\",\n  \"password\": \"{{registrationPassword}}\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/auth/login",
@@ -412,13 +404,15 @@
           "response": []
         },
         {
-          "name": "Verify Second Factor (Step 2: Issue JWT & Cookie) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Verify Second Factor (Step 2: Issue JWT & Cookie)",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                  "",
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Contract 200 OK: returns AUTHENTICATED, Bearer accessToken, and user summary\", function () {",
@@ -428,19 +422,9 @@
                   "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
                   "        pm.expect(body).to.have.property(\"user\").that.is.an(\"object\");",
                   "        pm.expect(body.user).to.have.property(\"userId\").that.is.a(\"string\");",
-                  "        pm.expect(body.user).to.have.property(\"role\").that.is.oneOf([\"CUSTOMER\", \"MANAGER\", \"ADMIN\"]);",
+                  "        pm.expect(body.user).to.have.property(\"role\", \"CUSTOMER\");",
                   "    });",
-                  "    if (body.user && body.user.role === \"CUSTOMER\") {",
-                  "        pm.environment.set(\"customerAccessToken\", body.accessToken);",
-                  "    } else if (body.user && body.user.role === \"MANAGER\") {",
-                  "        pm.environment.set(\"managerAccessToken\", body.accessToken);",
-                  "    } else if (body.user && body.user.role === \"ADMIN\") {",
-                  "        pm.environment.set(\"adminAccessToken\", body.accessToken);",
-                  "    }",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Endpoint not yet implemented (expected 200 once Milestone 8 is built)\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
+                  "    pm.environment.set(\"customerAccessToken\", body.accessToken);",
                   "}"
                 ]
               }
@@ -465,7 +449,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"challengeId\": \"{{challengeId}}\",\n  \"code\": \"123456\"\n}"
+              "raw": "{\n  \"challengeId\": \"{{challengeId}}\",\n  \"code\": \"{{otpCode}}\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/auth/verify-second-factor",
@@ -477,28 +461,26 @@
                 "verify-second-factor"
               ]
             },
-            "description": "`docs/api.md` Section 28.2 — Completes 2FA login, sets the 2-hour `HttpOnly` refresh cookie (`Path=/api/v1/auth`), and saves the 5-minute `accessToken` into the role-appropriate secret environment variable (`customerAccessToken`, `managerAccessToken`, or `adminAccessToken`)."
+            "description": "Completes customer login, sets the Secure refresh cookie and saves the bearer access token as customerAccessToken."
           },
           "response": []
         },
         {
-          "name": "Get Current Authenticated User (/auth/me) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Get Current Authenticated User (/auth/me)",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                  "",
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Contract 200 OK: returns userId, role, and status\", function () {",
                   "        pm.expect(body).to.have.property(\"userId\").that.is.a(\"string\");",
                   "        pm.expect(body).to.have.property(\"role\").that.is.oneOf([\"CUSTOMER\", \"MANAGER\", \"ADMIN\"]);",
                   "        pm.expect(body).to.have.property(\"status\").that.is.a(\"string\");",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Authentication is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
                   "    });",
                   "}"
                 ]
@@ -525,6 +507,49 @@
               ]
             },
             "description": "`docs/api.md` Section 28.3 — Returns the authenticated user's basic identity (`userId`, `role`, `status`)."
+          },
+          "response": []
+        },
+        {
+          "name": "Resend Pending Registration or Login Code",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                  "if (pm.response.code === 200) {",
+                  "    const body = pm.response.json();",
+                  "    pm.test(\"Returns retained challenge metadata\", function () {",
+                  "        pm.expect(body.status).to.equal(\"RESENT\");",
+                  "        pm.expect(body.challengeId).to.equal(pm.environment.get(\"challengeId\"));",
+                  "        pm.expect(body.expiresAt).to.be.a(\"string\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/auth/challenges/{{challengeId}}/resend",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "challenges",
+                "{{challengeId}}",
+                "resend"
+              ]
+            },
+            "description": "Resends a pending registration or customer login code after its cooldown. Within cooldown, the response reuses existing metadata."
           },
           "response": []
         },

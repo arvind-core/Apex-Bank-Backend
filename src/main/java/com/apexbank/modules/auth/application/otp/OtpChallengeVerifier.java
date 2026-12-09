@@ -235,7 +235,7 @@ class OtpChallengeVerifier {
 
     /** Completion resolves the owner from durable state, not caller input. */
     OtpVerificationOutcome verifyLoginForCompletion(
-            UUID reference, String code, OtpRequestContext context,
+            UUID reference, String code, OtpRequestContext context, UserRole requiredRole,
             BiConsumer<UUID, UserRole> completeFreshVerification
     ) {
         requireStandaloneTransaction();
@@ -252,7 +252,7 @@ class OtpChallengeVerifier {
         // Charge both challenge and owner even for stale/malformed contexts.
         abuseProtection.verifyOwned(ownerId, reference, context);
         return verify(ownerId, reference, OtpPurpose.LOGIN, code, null,
-                VerificationFlow.OWNED, null, null, null,
+                VerificationFlow.OWNED, null, null, requiredRole,
                 completeFreshVerification).outcome();
     }
 
@@ -295,7 +295,7 @@ class OtpChallengeVerifier {
             String loginEmail = null;
             if (expectedPurpose == OtpPurpose.LOGIN) {
                 loginOwner = accounts.findByIdForUpdate(ownerId).orElse(null);
-                if (loginOwner == null || (loginCompletion == null
+                if (loginOwner == null || (loginRole != null
                         && loginOwner.getRole() != loginRole)) {
                     return VerificationResult.keep(OtpVerificationOutcome.INVALID_CHALLENGE);
                 }

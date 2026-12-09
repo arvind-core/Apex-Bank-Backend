@@ -286,18 +286,25 @@ class OtpChallengeIssuer {
     // Explicit resend
 
     IssuedChallenge resendLogin(UUID reference, OtpRequestContext context) {
-        return resendLoginInternal(null, reference, context, false);
+        requireStandaloneTransaction();
+        abuseProtection.admitResend(false, context);
+        return resendAdmittedLogin(null, reference, context, false, null);
     }
 
     // Internal owner-bound callers may additionally constrain ownership; this is not authorization.
     IssuedChallenge resendLogin(UUID expectedOwnerId, UUID reference, OtpRequestContext context) {
-        return resendLoginInternal(expectedOwnerId, reference, context, true);
-    }
-
-    private IssuedChallenge resendLoginInternal(UUID expectedOwnerId, UUID reference,
-                                                OtpRequestContext context, boolean requireExpectedOwner) {
         requireStandaloneTransaction();
         abuseProtection.admitResend(false, context);
+        return resendAdmittedLogin(expectedOwnerId, reference, context, true, null);
+    }
+
+    IssuedChallenge resendAdmittedCustomerLogin(UUID reference, OtpRequestContext context) {
+        return resendAdmittedLogin(null, reference, context, false, UserRole.CUSTOMER);
+    }
+
+    private IssuedChallenge resendAdmittedLogin(UUID expectedOwnerId, UUID reference,
+            OtpRequestContext context, boolean requireExpectedOwner, UserRole requiredRole) {
+        requireStandaloneTransaction();
         if (reference == null || (requireExpectedOwner && expectedOwnerId == null)) {
             abuseProtection.throttleInvalidResend(reference, context);
             throw new LoginChallengeRejected();
@@ -313,6 +320,9 @@ class OtpChallengeIssuer {
         abuseProtection.resendOwned(ownerId, reference, context);
         UserRole role = userAccountRepository.findById(ownerId).map(UserAccount::getRole)
                 .orElseThrow(() -> new LoginChallengeRejected());
+        if (requiredRole != null && role != requiredRole) {
+            throw new LoginChallengeRejected();
+        }
         OtpPolicy policy = loginPolicyResolver.resolve(role);
         IssuanceResult result = transaction.execute(status -> {
             UserAccount owner = userAccountRepository.findByIdForUpdate(ownerId)

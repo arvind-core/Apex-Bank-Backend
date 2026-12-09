@@ -103,9 +103,9 @@ Protected endpoints use an authenticated user context via a short-lived JWT acce
 Authorization: Bearer <access-token>
 ```
 
-Session renewal uses a 2-hour stateless JWT refresh token (containing `userId` and a unique `tokenId`) stored in an `HttpOnly` session cookie (without `Max-Age` or `Expires`, so it is deleted when the browser window closes). The cookie is named `apexbank_refresh_token`, is host-only, omits the `Domain` attribute, uses `Path=/api/v1/auth`, and is marked `Secure` and `HttpOnly` with `SameSite=Lax` for the same-origin Vercel rewrite. Clearing uses the same name, path and security attributes with an empty value and `Max-Age=0`.
+Session renewal uses a 2-hour stateless JWT refresh token (containing `userId` and a unique `tokenId`) stored in an `HttpOnly` session cookie (without `Max-Age` or `Expires`). The cookie is named `apexbank_refresh_token`, is host-only, omits the `Domain` attribute, uses `Path=/api/v1/auth`, and is marked `Secure` and `HttpOnly` with `SameSite=Lax` for the same-origin Vercel rewrite. Clearing uses the same name, path and security attributes with an empty value and `Max-Age=0`.
 
-Redis tracks rotated (`token:used:{tokenId}`) and logged-out (`token:revoked:{tokenId}`) refresh tokens for 2 hours. If Redis is temporarily unavailable, the backend logs a warning and follows the documented refresh-token failure policy. Client IP rate limits use forwarded headers only when derived from the configured trusted Vercel proxy path; arbitrary client-supplied forwarding headers are not trusted.
+Redis tracks rotated (`token:used:{tokenId}`) and logged-out (`token:revoked:{tokenId}`) refresh tokens for 2 hours. When implemented, refresh and logout will require Redis enforcement. An outage returns a sanitized `503`; refresh issues no credentials and logout retains the cookie for retry. Client IP rate limits use forwarded headers only when derived from the configured trusted Vercel proxy path; arbitrary client-supplied forwarding headers are not trusted.
 
 Authentication establishes the current user. Authorization decides whether that user may perform the requested operation.
 
@@ -787,10 +787,9 @@ The authentication API identifies the user and completes the required authentica
 
 ## 28.1 Login
 
-**Implementation status — Increment 9B:** Credential verification, distributed
-abuse protection, revision-bound login challenge issuance and internal resend
-are prepared in application services. This HTTP endpoint is not exposed.
-The first-stage `LOGIN_CREDENTIALS_ACCEPTED` system audit event is not a
+Customer login HTTP requires explicit activation in a direct-connection `local`
+or `test` environment without the `prod` profile. Login, OTP and JWT must be
+enabled. Registration has a separate activation switch. The first-stage `LOGIN_CREDENTIALS_ACCEPTED` system audit event is not a
 successful login, does not establish an authenticated actor, and does not issue
 access or refresh tokens or update `last_login_at`.
 
@@ -880,8 +879,6 @@ public employee authentication remains disabled pending finalized production pol
 
 ## 28.2 Verify Second Factor
 
-**Implementation status — Increment 9C:** Internal second-factor completion and
-refresh-cookie construction are prepared. This HTTP endpoint is not exposed.
 Completion revalidates the durable authentication-state revision, role, current
 eligibility and authoritative email under the account-before-challenge locking
 protocol. Only a freshly verified PENDING LOGIN challenge can authenticate.
@@ -915,7 +912,7 @@ Request:
 Validation:
 
 - Challenge must exist.
-- Challenge must be for an authentication purpose.
+- The canonical lowercase UUID must identify a pending customer LOGIN challenge.
 - Challenge must not be expired.
 - Maximum attempts must not be exceeded.
 - Challenge must belong to the authentication flow being completed.
@@ -941,7 +938,7 @@ Example:
 }
 ```
 
-The OTP/code itself is never returned. On successful authentication, the backend issues a 5-minute access token and sets the 2-hour JWT refresh token in the `apexbank_refresh_token` `HttpOnly` session cookie. The refresh token never appears in the JSON body. No persistent Spring Security session is created.
+Both login POSTs require exactly the documented JSON string fields. Browser origin and fetch metadata are checked when present. The OTP/code itself is never returned. On successful authentication, the backend issues a 5-minute access token and sets the 2-hour JWT refresh token in the `apexbank_refresh_token` `HttpOnly` session cookie. The refresh token never appears in the JSON body. No persistent Spring Security session is created.
 
 Possible errors include:
 
@@ -986,7 +983,7 @@ Example:
 }
 ```
 
-The endpoint should not become a replacement for customer, manager or admin domain APIs. It returns authentication-context information only.
+The API reads current account status and rejects missing or ineligible accounts and access tokens with a stale role.
 
 ## 28.4 Forgot User ID
 
@@ -1267,7 +1264,7 @@ The protected operation must still validate the challenge owner, purpose, `VERIF
 
 ## 28.11 Resend OTP Challenge
 
-**Implementation status — Increment 7E / 9B:** Only public `REGISTER_CUSTOMER` challenges are supported by this HTTP endpoint. All other purposes are rejected with `400 INVALID_CHALLENGE`. LOGIN resend is prepared internally, resolving the owner from the challenge reference and checking current revision, eligibility, destination and abuse limits; this HTTP endpoint does not activate it.
+Pending `REGISTER_CUSTOMER` and customer `LOGIN` challenges are supported when their respective HTTP workflows are enabled. The server applies abuse admission before resolving the persisted purpose and owner. Unsupported purposes and employee login challenges return `400 INVALID_CHALLENGE`.
 
 ```http
 POST /api/v1/auth/challenges/{challengeId}/resend
@@ -1294,7 +1291,7 @@ Success:
   "expiresAt": "2026-10-06T18:35:00Z"
 }
 ```
-For registration, this endpoint accepts no request body. The challenge identifier must be a canonical hyphenated UUID.
+This endpoint accepts no request body. The challenge identifier must be a canonical hyphenated UUID.
 
 A request within the resend cooldown returns the existing challenge metadata without generating a new code or submitting another email. The `RESENT` status alone does not guarantee that another email was submitted.
 
@@ -1310,7 +1307,7 @@ Customer registration consists of registration initiation, purpose-bound OTP ver
 
 ### HTTP availability
 
-The following four HTTP operations are available only when all activation conditions are satisfied:
+The registration workflow is available only when all activation conditions are satisfied:
 
 - `apexbank.auth.otp.enabled=true`
 - `apexbank.auth.otp.http-enabled=true`
@@ -1319,7 +1316,7 @@ The following four HTTP operations are available only when all activation condit
 
 Both OTP activation properties default to false.
 
-These operations require no authenticated session when enabled. When disabled, anonymous requests are rejected with HTTP 401 and authenticated requests with HTTP 403, regardless of role.
+These operations require no authenticated session when enabled. When disabled, registration routes and generic verification deny access. Shared resend may still accept customer LOGIN challenges when login HTTP is enabled.
 
 Production registration remains disabled until the trusted client-IP resolution and ingress security requirements have been implemented and verified.
 
@@ -1548,8 +1545,6 @@ If initial registration fails before the client receives a challenge identifier,
 Abandoned and expired registration challenges require the planned cleanup mechanism.
 
 ### Current scope restrictions
-
-Increment 7E implements registration only. Login, session issuance, token refresh, account recovery, authenticated OTP workflows, bank-account creation and scheduled cleanup are outside this increment.
 
 Production activation requires separate verification of the trusted ingress chain, client-IP extraction, HTTP framing and request-size controls.
 

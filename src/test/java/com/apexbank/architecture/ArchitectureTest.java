@@ -739,7 +739,10 @@ class ArchitectureTest {
 				"LoginRateLimitConfig", "LoginRateLimitKeyFactory")) {
 			assertOwnedType(infrastructure, name, false);
 		}
-		var allowedPublicTypes = java.util.Set.of(application + ".LoginAbuseProtection",
+		assertOwnedType(application, "LoginHttpOperations", true);
+		var allowedPublicTypes = java.util.Set.of(application + ".LoginHttpOperations",
+				application + ".LoginHttpOperations$Challenge", application + ".LoginHttpOperations$Session",
+				application + ".LoginAbuseProtection",
 				application + ".LoginAbuseProtection$Reservation", application + ".LoginAbuseProtection$Outcome");
 		for (JavaClass type : PRODUCTION_CLASSES) {
 			if (inPackageTree(type, application) && type.getModifiers().contains(JavaModifier.PUBLIC)) {
@@ -762,8 +765,11 @@ class ArchitectureTest {
 			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
 				JavaClass target = dependency.getTargetClass();
 				if (inPackageTree(target, application) && !loginApplication) {
-					assertThat(loginInfrastructure && (target.getName().equals(boundary)
-							|| target.getName().startsWith(boundary + "$")))
+					boolean authHttp = inPackageTree(origin, AUTH + "api.login")
+							&& (target.getName().equals(application + ".LoginHttpOperations")
+							|| target.getName().startsWith(application + ".LoginHttpOperations$"));
+					assertThat(authHttp || (loginInfrastructure && (target.getName().equals(boundary)
+							|| target.getName().startsWith(boundary + "$"))))
 							.as(dependency.getDescription()).isTrue();
 				}
 				if (inPackageTree(target, infrastructure) && !loginInfrastructure) {

@@ -166,12 +166,11 @@ Key fields:
 - `email` — primary communication email, normalized consistently and unique case-insensitively
 - `phone_number` — required, non-null and unique simulated Indian mobile number
 - `telegram_chat_id` — nullable unique Telegram private-chat ID when linked
-- customer lifecycle/status fields
 - timestamps
 
 Constraints:
 
-- One customer maps to exactly one `user_account`.
+- One customer maps to exactly one `user_account`, which stores the authoritative lifecycle status.
 - Email is unique case-insensitively using a unique index on `LOWER(email)`.
 - Phone number is `NOT NULL`, unique and validated in the form of exactly 10 digits beginning with 6, 7, 8 or 9.
 - A non-null Telegram chat ID is globally unique among customer records so one Telegram account cannot be linked to multiple customers.
@@ -198,7 +197,7 @@ Key fields:
 
 Constraints:
 
-- One employee maps to exactly one `user_account` (`MANAGER` or `ADMIN`).
+- One employee maps to exactly one `user_account`. The application enforces `MANAGER` or `ADMIN` ownership. The foreign key alone cannot enforce that role, which must be addressed before employee-management implementation.
 - `employee_number` is globally unique.
 - `email` is unique case-insensitively using a unique index on `LOWER(email)`.
 - Managers and Admins do not have a phone-number field.
@@ -1137,17 +1136,13 @@ A singleton checkpoint row with a fixed singleton key is inserted during databas
 
 Purpose: database-level protection against duplicate critical requests.
 
-Key fields:
-
-- `id`
-- `user_account_id`
-- idempotency key
-- operation type/scope
-- request/result reference
-- status
-- timestamps
-
-The exact uniqueness scope will be enforced according to the API operation, but the database remains the final integrity guard after any Redis fast-path check.
+V10 stores a key digest, operation type, request fingerprint, status, optional
+result reference and retention timestamps. The uniqueness constraint scopes a
+key digest to its operation and either an authenticated account or a
+registration challenge. A registration completion uses
+`registration_challenge_reference` with no account owner, so a retry can find
+the original result after the challenge is consumed. An expired retained
+record rejects reuse until cleanup removes it.
 
 ---
 

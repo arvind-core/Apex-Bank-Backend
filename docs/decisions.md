@@ -2,7 +2,8 @@
 
 **Document type:** Decision register and implementation-planning reference  
 **Project:** Apex Bank — simulated banking system  
-**Last updated:** 19 October 2026  
+**Last updated:** 10 December 2026
+
 **Status:** Phases 8–10 architecture decisions finalized; implementation workflow decisions recorded.
 **Purpose:** Architectural Decision Record (ADR) and engineering baseline for Apex Bank
 
@@ -805,9 +806,18 @@ Previously VERIFIED or CONSUMED challenges cannot authenticate and lost response
 require fresh login. No persistent token replay, session storage or immediate JWT
 revocation is introduced. The HTTP-only cookie name is `apexbank_refresh_token`;
 issuance and clearing use the existing approved scope and security attributes.
-Internal completion requires login, OTP and JWT activation; no public login or
-completion endpoint is activated. Employee production policy remains unresolved.
-No migration or dependency changes are needed.
+Public customer login requires a separate opt-in alongside login, OTP and JWT
+activation. The HTTP boundary is limited to direct local or test connections.
+Employee authentication policy remains unresolved.
+
+## 16E. Mandatory refresh enforcement
+
+Refresh rotation and revocation require Redis. This supersedes signature-only
+fallback. The session implementation must bind refresh credentials to the
+durable authentication-state revision and reject credentials without it.
+Activation depends on verifying Redis durability, eviction and failover behavior.
+Password changes and resets invalidate earlier refresh credentials through the
+revision. Stateless access credentials can remain valid until expiry.
 
 # Part IV — Phase 11: Implementation and development workflow decisions
 
@@ -872,7 +882,7 @@ A backend feature is ready to be treated as complete when its relevant code, mig
 
 ### 11.12 — Progress log
 
-Maintain a development progress log containing completed features, current work, verified commands, failures, outstanding tasks, and important decisions. This is in addition to Git history.
+Use Git history and source as implementation checkpoints. The implementation agent can edit, test and commit locally. Each push requires explicit approval for the identified commit, and the next increment starts after the reviewer confirms green CI.
 
 ## 18. Agreed development flow
 

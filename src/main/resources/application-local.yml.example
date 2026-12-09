@@ -20,6 +20,7 @@ spring:
       "[mail.smtp.starttls.enable]": false
       "[mail.smtp.starttls.required]": false
 server:
+  address: 127.0.0.1
   forward-headers-strategy: none
 apexbank:
   email:

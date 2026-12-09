@@ -3,6 +3,7 @@ package com.apexbank.modules.auth.application.login;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.login.LoginAbuseProtection.Outcome;
 import com.apexbank.modules.auth.application.login.LoginCredentialVerifier.VerifiedIdentity;
+import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.shared.exception.ApexBankException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -48,6 +49,11 @@ final class LoginService {
      */
     VerifiedIdentity verifyCredentials(String loginId, String password,
                                        String trustedClientIp) {
+        return verifyCredentials(loginId, password, trustedClientIp, null);
+    }
+
+    VerifiedIdentity verifyCredentials(String loginId, String password, String trustedClientIp,
+                                       UserRole requiredRole) {
         requireStandaloneExecution();
         LoginCredentials credentials = new LoginCredentials(loginId, password);
         var reservation = abuseProtection.admit(credentials.loginId(), trustedClientIp);
@@ -60,7 +66,8 @@ final class LoginService {
         // On a technical failure, leave the reservation charged until expiry.
         // Do not count an infrastructure failure as an incorrect password or retry
         // an ambiguous Redis operation. No acceptance result can escape that path.
-        var verified = credentialVerifier.verify(credentials);
+        var verified = credentialVerifier.verify(credentials)
+                .filter(identity -> requiredRole == null || identity.role() == requiredRole);
         abuseProtection.settle(reservation, verified.isPresent()
                 ? Outcome.CREDENTIALS_ACCEPTED : Outcome.CREDENTIALS_REJECTED);
 

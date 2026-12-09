@@ -264,7 +264,7 @@ Redis should not be used to store the authoritative account balance, transaction
 If Redis is unavailable:
 
 - Financial correctness must remain intact.
-- JWT refresh-token verification catches the Redis error, logs a warning, and gracefully falls back to verifying the self-contained JWT signature so active users are not logged out.
+- Session renewal and revocation require Redis. An enforcement failure returns a sanitized temporary-unavailability response while unrelated operations continue.
 - Cache-dependent reads and statement lookups should fall back to PostgreSQL where practical.
 - Rate-limiting behaviour should fail according to the operation's safety requirements.
 - OTP verification falls back to PostgreSQL when the active-OTP cache is unavailable or missing, provided mandatory Redis-backed rate-limiting enforcement succeeds.
@@ -763,8 +763,8 @@ The frontend may hide unauthorized controls, but this is only a usability measur
 Session management uses a two-token stateless JWT model:
 
 - **Access Token:** 5-minute JWT kept in frontend memory and sent via `Authorization: Bearer <access-token>`.
-- **Refresh Token:** 2-hour JWT kept in an `HttpOnly` session cookie (deleted when the browser window closes) containing `userId` and a unique `tokenId`. The cookie is host-only (no `Domain` attribute), `Secure`, `HttpOnly`, uses `Path=/api/v1/auth`, and omits `Max-Age` and `Expires`.
-- **Redis Accelerator:** Redis records used and revoked refresh `tokenId` values for 2 hours to enforce Refresh Token Rotation and logout revocation without database lookups. If Redis is unreachable, signature verification of the refresh JWT proceeds with a logged warning so availability is preserved.
+- **Refresh Token:** 2-hour JWT kept in an `HttpOnly` session cookie containing `userId` and a unique `tokenId`. The cookie is host-only (no `Domain` attribute), `Secure`, `HttpOnly`, uses `Path=/api/v1/auth`, and omits `Max-Age` and `Expires`.
+- **Refresh enforcement:** The approved session design validates the authoritative account revision and atomically claims refresh token identifiers in Redis for their remaining lifetime. Redis unavailability prevents renewal and prevents logout from reporting revocation.
 
 ## 14.1 JWT Authentication Foundation
 
@@ -977,33 +977,15 @@ revocation of already-issued stateless JWTs.
 `RefreshTokenCookie` in `auth.api.security` builds the host-only session cookie
 `apexbank_refresh_token`, with `Secure`, `HttpOnly`, `SameSite=Lax` and
 `Path=/api/v1/auth`, no Domain, Max-Age or Expires on issuance. Clearing uses the
-same attributes and Max-Age=0. No public login/completion, refresh or logout
-endpoint is activated; existing registration activation is unchanged.
+same attributes and Max-Age=0. Public customer login and current identity use a
+separate disabled-by-default switch with local/test and direct-connection guards.
+Shared resend checks the persisted challenge purpose after applying early IP
+admission. Login resend and completion enforce the customer role under the
+account lock before changing OTP state. Only the completion endpoint can turn a
+LOGIN challenge into credentials.
 
-### Implementation boundary
-
-The JWT foundation provides internal token issuance, cryptographic
-validation and HTTP access-token authentication.
-
-The JWT foundation alone does not implement the following (9B and 9C prepare
-internal login orchestration and cookie construction, without exposing endpoints):
-
-- Password-based login or login OTP orchestration.
-- Public token-issuance endpoints.
-- Refresh-token HTTP endpoints or cookie handling.
-- Refresh-token rotation, replay detection or logout revocation.
-- Account-status revalidation or immediate access-token revocation.
-- Account recovery, password changes or additional authentication
-  factors.
-- Production ingress and deployment configuration.
-
-The previously approved refresh-token cookie, rotation,
-revocation and Redis failure policies remain applicable to
-their subsequent implementation increments.
-
-The JWT foundation alone introduced no database migrations, persistent
-session tables or additional Redis state. The separate 9B login foundation
-introduces V11 and reuses existing OTP and login Redis mechanisms.
+Refresh and logout HTTP, recovery, password changes and deployment integration
+remain planned.
 
 ---
 

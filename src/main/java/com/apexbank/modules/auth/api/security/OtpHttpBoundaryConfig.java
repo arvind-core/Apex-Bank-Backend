@@ -46,6 +46,8 @@ class OtpHttpBoundaryConfig implements WebMvcConfigurer {
 
         registry.addInterceptor(new HeaderInterceptor())
                 .addPathPatterns(
+                        "/api/v1/auth/login",
+                        "/api/v1/auth/verify-second-factor",
                         "/api/v1/auth/register",
                         "/api/v1/auth/verify-registration",
                         "/api/v1/auth/challenges/{challengeId}/verify",

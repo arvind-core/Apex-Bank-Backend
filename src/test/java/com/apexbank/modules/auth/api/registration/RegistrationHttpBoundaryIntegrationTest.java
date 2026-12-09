@@ -282,7 +282,9 @@ class RegistrationHttpBoundaryIntegrationTest {
 
         when(challenges.resend(
                 REFERENCE,
-                IP
+                IP,
+                true,
+                false
         )).thenReturn(
                 new ResendResponse(
                         REFERENCE,
@@ -310,7 +312,9 @@ class RegistrationHttpBoundaryIntegrationTest {
 
         verify(challenges).resend(
                 REFERENCE,
-                IP
+                IP,
+                true,
+                false
         );
 
         verifyNoMoreInteractions(challenges);

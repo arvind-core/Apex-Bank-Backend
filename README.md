@@ -736,6 +736,33 @@ Use synthetic customer information only.
 
 Do not supply a real password, real customer personal information or production secrets in test requests.
 
+### Customer login APIs
+
+After initializing the local bank policy above, enable `LOGIN_ENABLED`,
+`OTP_CRYPTO_ENABLED`, `JWT_ENABLED` and `LOGIN_HTTP_ENABLED` for the `local`
+profile. Registration uses its own `OTP_HTTP_ENABLED` switch. Configure independent
+32-byte Base64 keys for `JWT_ACCESS_SIGNING_KEY`, `JWT_REFRESH_SIGNING_KEY` and
+`LOGIN_RATE_LIMIT_HMAC_KEY` using the same local secret generation command above.
+Keep the OTP and login rate-limit secrets independent.
+
+The following synthetic settings are suitable for a disposable local environment.
+
+| Environment variable | Example |
+|---|---|
+| `LOGIN_RL_REQUEST_IP_MAX` / `LOGIN_RL_REQUEST_IP_WINDOW` | `30` / `5m` |
+| `LOGIN_RL_REQUEST_IDENTITY_MAX` / `LOGIN_RL_REQUEST_IDENTITY_WINDOW` | `10` / `4m` |
+| `LOGIN_RL_FAILURE_IP_MAX` / `LOGIN_RL_FAILURE_IP_WINDOW` | `15` / `10m` |
+| `LOGIN_RL_FAILURE_IDENTITY_MAX` / `LOGIN_RL_FAILURE_IDENTITY_WINDOW` | `5` / `8m` |
+| `LOGIN_RL_BLOCK_DURATION` | `20m` |
+
+Use `POST /api/v1/auth/login` with the registered customer credentials, retrieve
+the code from Mailpit, and submit it to `POST /api/v1/auth/verify-second-factor`.
+Send the returned bearer token to `GET /api/v1/auth/me`. The refresh credential
+is issued in a Secure session cookie. Browser cookie behavior on HTTP loopback
+depends on the client. Public employee login and production HTTP activation
+remain disabled. In the Postman local environment, set `registrationPassword`
+to a synthetic password and update `otpCode` for each challenge.
+
 ### Registration lifecycle
 
 1. Submit the registration details to `/api/v1/auth/register`.

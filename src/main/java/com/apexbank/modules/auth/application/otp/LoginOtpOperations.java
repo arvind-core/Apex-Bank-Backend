@@ -56,7 +56,7 @@ public class LoginOtpOperations {
      * The result is returned exclusively after the verifier transaction commits.
      */
     public <T> T complete(UUID reference, String code, String trustedClientIp,
-                          Function<CompletionIdentity, T> authenticatedAction) {
+                          UserRole requiredRole, Function<CompletionIdentity, T> authenticatedAction) {
         OtpVerificationContract.requireReference(reference);
         OtpVerificationContract.validateCode(code);
         OtpRequestContext context = requestContext(trustedClientIp);
@@ -65,7 +65,7 @@ public class LoginOtpOperations {
         AtomicReference<T> completed = new AtomicReference<>();
         OtpVerificationOutcome outcome;
         try {
-            outcome = verifier.verifyLoginForCompletion(reference, code, context,
+            outcome = verifier.verifyLoginForCompletion(reference, code, context, requiredRole,
                     (ownerId, role) -> {
                         consumer.consumeLogin(ownerId, reference);
                         completed.set(Objects.requireNonNull(authenticatedAction.apply(
@@ -88,7 +88,7 @@ public class LoginOtpOperations {
         @Override public String toString() { return "CompletionIdentity[REDACTED]"; }
     }
 
-    private static ApexBankException rejection(OtpChallengeIssuer.LoginChallengeRejected rejected) {
+    static ApexBankException rejection(OtpChallengeIssuer.LoginChallengeRejected rejected) {
         if ("OTP_ATTEMPTS_EXCEEDED".equals(rejected.errorCode())) {
             return new ApexBankException("OTP_ATTEMPTS_EXCEEDED", HttpStatus.CONFLICT,
                     "The permitted OTP attempts have been exceeded.");
