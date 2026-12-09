@@ -16,6 +16,9 @@ public interface UserAccountRepository extends JpaRepository<UserAccount, UUID> 
 
     Optional<UserAccount> findByLoginId(String loginId);
 
+    @Query("SELECT u.id FROM UserAccount u WHERE u.loginId = :loginId")
+    Optional<UUID> findAccountIdByLoginId(@Param("loginId") String loginId);
+
     boolean existsByLoginId(String loginId);
 
     boolean existsByRole(UserRole role);

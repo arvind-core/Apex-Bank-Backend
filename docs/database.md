@@ -1089,6 +1089,17 @@ Redis contains the active fast-path OTP; PostgreSQL remains the durable record f
 
 LOGIN context uses exactly the versioned JSON fields `version` (currently 1), `authRevision` (positive integral account revision) and `role`. The existing `user_account_id` and `target_email` columns complete the binding. Legacy unbound/malformed LOGIN rows are rejected by application verification, resend and consumption; fresh credential-verified initiation may delete an active stale row and create a new one in the same transaction, with an invalidation audit record. V11 does not rewrite legacy challenge contexts or add a new OTP status. The original expiry and attempt count remain unchanged on valid rotation. Expired rows remain subject to normal cleanup. Successful LOGIN completion performs both PENDING → VERIFIED and VERIFIED → CONSUMED in the same transaction as the account timestamp and successful authentication audit. A prior VERIFIED challenge cannot complete login; failed OTP attempts retain their durable count and audit before rejection.
 
+Customer recovery binds a real challenge to its purpose, owner, authoritative
+email and positive authentication revision. Its context contains
+`recoveryBindingVersion` (currently 1), `authRevision`,
+`recoveryIdentityDigest` and `recoveryRateLimitDigest`. The digests represent
+the canonical lookup binding and the case-folded abuse-limit identity.
+Synthetic challenges use the digest fields with no owner or destination.
+When a binding changes, fresh initiation can create a new challenge while
+the superseded row remains eligible for ordinary expiry cleanup. V12 indexes
+active recovery lookups by purpose, binding digest and expiry.
+
+
 ---
 
 ## 14.2 `telegram_link_challenge`

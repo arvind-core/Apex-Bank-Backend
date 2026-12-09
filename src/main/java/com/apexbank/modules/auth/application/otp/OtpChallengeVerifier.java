@@ -326,10 +326,9 @@ class OtpChallengeVerifier {
             // The identity charged by the limiter must agree
             // with the authoritative locked challenge.
             if (flow == VerificationFlow.PUBLIC_RECOVERY
-                    && !OtpRecoveryIdentity.fromContextPayload(
-                            challenge.getContextPayload())
-                            .filter(expectedRecoveryIdentity::equals)
-                            .isPresent()) {
+                    && (RecoveryChallengeState.isBound(challenge)
+                    || OtpRecoveryIdentity.fromContextPayload(challenge.getContextPayload())
+                            .filter(expectedRecoveryIdentity::equals).isEmpty())) {
 
                 return VerificationResult.keep(
                         OtpVerificationOutcome.INVALID_CHALLENGE

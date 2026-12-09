@@ -41,6 +41,8 @@ class AuthHttpBoundaryConfig implements WebMvcConfigurer {
                 .addPathPatterns(
                         "/api/v1/auth/refresh",
                         "/api/v1/auth/logout",
+                        "/api/v1/auth/forgot-user-id",
+                        "/api/v1/auth/forgot-password",
                         "/api/v1/auth/login",
                         "/api/v1/auth/verify-second-factor",
                         "/api/v1/auth/register",

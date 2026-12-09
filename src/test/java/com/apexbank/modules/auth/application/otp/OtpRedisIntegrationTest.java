@@ -137,6 +137,9 @@ class OtpRedisIntegrationTest {
     private OtpChallengeIssuer issuer;
 
     @Autowired
+    private RecoveryOtpIssuer recoveryIssuer;
+
+    @Autowired
     private OtpChallengeVerifier verifier;
 
     @Autowired
@@ -284,7 +287,7 @@ class OtpRedisIntegrationTest {
     void cachesSyntheticIssuanceAndRotationWithoutEmail(
             OtpPurpose purpose
     ) {
-        var issued = issuer.issueSyntheticRecovery(
+        var issued = recoveryIssuer.issueSyntheticRecovery(
                 purpose,
                 OtpIssuanceTestSupport.identifier(null, purpose),
                 REQUEST_CONTEXT
@@ -305,7 +308,7 @@ class OtpRedisIntegrationTest {
 
         cacheFixture(older);
 
-        issuer.resendSyntheticRecovery(
+        recoveryIssuer.resendSyntheticRecovery(
                 older.getChallengeReference(),
                 purpose,
                 REQUEST_CONTEXT
@@ -739,7 +742,7 @@ class OtpRedisIntegrationTest {
             );
         }
 
-        return issuer.issueRecovery(
+        return recoveryIssuer.issueRecovery(
                 ownerId,
                 purpose,
                 EMAIL,

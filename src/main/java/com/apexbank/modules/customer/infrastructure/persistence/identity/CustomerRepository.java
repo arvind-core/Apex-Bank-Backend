@@ -37,5 +37,8 @@ public interface CustomerRepository extends JpaRepository<Customer, UUID> {
             @Param("email") String email
     );
 
+    @Query("SELECT c.userAccountId FROM Customer c WHERE LOWER(c.email) = LOWER(:email)")
+    Optional<UUID> findUserAccountIdByEmail(@Param("email") String email);
+
     boolean existsByPhoneNumber(String phoneNumber);
 }

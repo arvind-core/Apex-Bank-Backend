@@ -150,6 +150,9 @@ class OtpRedisConsistencyIntegrationTest {
     private OtpChallengeIssuer issuer;
 
     @Autowired
+    private RecoveryOtpIssuer recoveryIssuer;
+
+    @Autowired
     private OtpChallengeVerifier verifier;
 
     @Autowired
@@ -355,11 +358,11 @@ class OtpRedisConsistencyIntegrationTest {
     @Test
     void syntheticCooldownReuseDoesNotRepublishVerifier() {
         OtpPurpose purpose = OtpPurpose.FORGOT_USER_ID;
-        var issued = issuer.issueSyntheticRecovery(purpose, OtpIssuanceTestSupport.identifier(null, purpose), REQUEST_CONTEXT);
+        var issued = recoveryIssuer.issueSyntheticRecovery(purpose, OtpIssuanceTestSupport.identifier(null, purpose), REQUEST_CONTEXT);
         UUID reference = issued.challengeReference();
         OtpChallenge challenge = reload(reference);
         clearInvocations(redisStringStore, generator, emailSender);
-        var reused = issuer.resendSyntheticRecovery(reference, purpose, REQUEST_CONTEXT);
+        var reused = recoveryIssuer.resendSyntheticRecovery(reference, purpose, REQUEST_CONTEXT);
         assertThat(reused.challengeReference()).isEqualTo(reference);
         assertThat(reused.expiresAt()).isEqualTo(issued.expiresAt());
         assertThat(reused.delivery()).isNull();
@@ -390,7 +393,7 @@ class OtpRedisConsistencyIntegrationTest {
                 ready.countDown();
                 await(start);
                 return synthetic
-                        ? issuer.resendSyntheticRecovery(reference, purpose, REQUEST_CONTEXT)
+                        ? recoveryIssuer.resendSyntheticRecovery(reference, purpose, REQUEST_CONTEXT)
                         : issuer.resendLogin(owner.getId(), reference, REQUEST_CONTEXT);
             };
             Future<OtpChallengeIssuer.IssuedChallenge> first = executor.submit(operation);
@@ -789,11 +792,11 @@ class OtpRedisConsistencyIntegrationTest {
         java.util.function.Supplier<
                 OtpChallengeIssuer.IssuedChallenge> issue =
                 () -> synthetic
-                        ? issuer.issueSyntheticRecovery(
+                        ? recoveryIssuer.issueSyntheticRecovery(
                         OtpPurpose.FORGOT_PASSWORD,
                         submitted,
                         context)
-                        : issuer.issueRecovery(
+                        : recoveryIssuer.issueRecovery(
                         owner.getId(),
                         OtpPurpose.FORGOT_PASSWORD,
                         EMAIL,

@@ -1019,6 +1019,25 @@ for client-side clearing only. The renewal decoder continues to enforce expiry.
 
 ---
 
+### Customer recovery initiation
+
+The recovery workflow validates and normalizes the submitted identifier. Redis
+charges IP and identity scopes before any customer lookup. A PostgreSQL advisory
+lock serializes issuance and resend for the bound recovery identity. A candidate
+account is locked and rechecked against its current eligibility, identifier
+and authoritative email before issuing a real challenge. Missing and ineligible
+identities use synthetic challenges with the same response fields and expiry
+policy. Initiation reuses a current challenge. Explicit resend applies cooldown
+and rotation rules.
+
+OTP email submission runs after commit, with a pre-dispatch check of the
+generation, account revision and destination. SMTP failures preserve the accepted
+response. Real and synthetic workflows can have different latency because of
+identity reads and SMTP. The public routes remain closed until verification and
+recovery completion are implemented.
+
+---
+
 # 15. OTP Architecture
 
 OTP challenges are durable in PostgreSQL while Redis provides the active fast path.

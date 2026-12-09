@@ -505,12 +505,14 @@ class ArchitectureTest {
 				"OtpChallengeConsumer", "OtpChallengeIssuer", "OtpChallengeRotator",
 				"OtpChallengeVerifier", "OtpIssuanceDelivery", "OtpPolicyResolver",
 				"OtpRecoveryIdentity", "OtpRequestContext", "OtpVerificationOutcome", "OtpVerificationContract",
-				"RegistrationOtpIssuer", "LoginChallengeState", "LoginOtpPolicyResolver", "EmployeeLoginOtpProperties")) {
+				"RegistrationOtpIssuer", "LoginChallengeState", "LoginOtpPolicyResolver", "EmployeeLoginOtpProperties",
+				"RecoveryChallengeState")) {
 			assertOwnedType(OTP_APPLICATION, name, false);
 		}
 		assertOwnedType(OTP_APPLICATION, "OtpChallengeApplicationService", true);
 		assertOwnedType(OTP_APPLICATION, "RegistrationOtpOperations", true);
 		assertOwnedType(OTP_APPLICATION, "LoginOtpOperations", true);
+		assertOwnedType(OTP_APPLICATION, "RecoveryOtpIssuer", true);
 		var allowed = java.util.Set.of(
 				OTP_APPLICATION + ".OtpChallengeApplicationService",
 				OTP_APPLICATION + ".OtpChallengeApplicationService$VerificationResponse",
@@ -520,7 +522,9 @@ class ArchitectureTest {
 				REGISTRATION_OTP_BOUNDARY + "$ConsumptionRejectedException",
 				OTP_APPLICATION + ".LoginOtpOperations",
 				OTP_APPLICATION + ".LoginOtpOperations$Challenge",
-				OTP_APPLICATION + ".LoginOtpOperations$CompletionIdentity"
+				OTP_APPLICATION + ".LoginOtpOperations$CompletionIdentity",
+				OTP_APPLICATION + ".RecoveryOtpIssuer",
+				OTP_APPLICATION + ".RecoveryOtpIssuer$Challenge"
 		);
 		for (JavaClass type : PRODUCTION_CLASSES) {
 			if (inPackageTree(type, OTP_APPLICATION) && type.getModifiers().contains(JavaModifier.PUBLIC)) {
@@ -575,6 +579,24 @@ class ArchitectureTest {
 			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
 				if (!isRegistrationOtpBoundary(dependency.getTargetClass())) continue;
 				assertThat(origin.getPackageName()).as(dependency.getDescription()).isEqualTo(REGISTRATION_APPLICATION);
+			}
+		}
+	}
+
+	@Test
+	void customerRecoveryUsesTheDedicatedOtpBoundary() {
+		String recovery = AUTH + "application.recovery";
+		String boundary = OTP_APPLICATION + ".RecoveryOtpIssuer";
+		for (JavaClass origin : PRODUCTION_CLASSES) {
+			if (inPackageTree(origin, OTP_APPLICATION)) continue;
+			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+				var target = dependency.getTargetClass();
+				boolean recoveryBoundary = target.getName().equals(boundary)
+						|| target.getName().startsWith(boundary + "$");
+				if (recoveryBoundary || (inPackageTree(origin, recovery) && inPackageTree(target, OTP_APPLICATION))) {
+					assertThat(recoveryBoundary && inPackageTree(origin, recovery))
+							.as(dependency.getDescription()).isTrue();
+				}
 			}
 		}
 	}

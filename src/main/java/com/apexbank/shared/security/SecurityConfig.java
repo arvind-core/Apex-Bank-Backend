@@ -130,6 +130,8 @@ public class SecurityConfig {
                     auth.requestMatchers("/api/v1/auth/login", "/api/v1/auth/verify-second-factor",
                             "/api/v1/auth/me", "/api/v1/auth/refresh", "/api/v1/auth/logout").denyAll();
 
+                    auth.requestMatchers("/api/v1/auth/forgot-user-id", "/api/v1/auth/forgot-password").denyAll();
+
                     auth.anyRequest().authenticated();
                 });
 

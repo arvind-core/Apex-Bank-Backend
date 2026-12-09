@@ -987,6 +987,10 @@ The API reads current account status and rejects missing or ineligible accounts 
 
 ## 28.4 Forgot User ID
 
+Recovery initiation and resend are available through the application workflow.
+Public HTTP access remains blocked until recovery verification and completion
+are available.
+
 ```http
 POST /api/v1/auth/forgot-user-id
 ```
@@ -1007,7 +1011,7 @@ Request:
 }
 ```
 
-The exact verification mechanism remains part of the security design, but the workflow must use the approved strong-authentication channel.
+The backend trims and normalizes the email and sends a purpose-bound OTP to the currently eligible customer’s authoritative email address.
 
 Response:
 
@@ -1015,7 +1019,7 @@ Response:
 202 Accepted
 ```
 
-The response should not reveal whether the email belongs to a registered customer. If the email is unknown, the backend persists a synthetic `FORGOT_USER_ID` challenge with no `user_account_id` and an unmatchable random code hash. Verification and resend responses follow the same public contract as a real challenge and must not reveal account existence. A successful real `FORGOT_USER_ID` verification consumes the challenge and initiates asynchronous email delivery of the customer's login ID; a synthetic challenge produces no email.
+Unknown emails and ineligible identities receive the same public response as eligible customers. For those identities, the backend persists a synthetic `FORGOT_USER_ID` challenge with no `user_account_id` and an unmatchable random code hash. Verification and resend responses follow the same public contract as a real challenge and must not reveal account existence. A successful real `FORGOT_USER_ID` verification consumes the challenge and initiates asynchronous email delivery of the customer's login ID; a synthetic challenge produces no email.
 
 Example:
 
@@ -1057,7 +1061,7 @@ Response:
 202 Accepted
 ```
 
-The response should avoid account-enumeration leaks. If the login ID is unknown, the backend persists a synthetic `FORGOT_PASSWORD` challenge with no `user_account_id` and an unmatchable random code hash. Verification and resend responses remain consistent with real challenges, and the synthetic challenge never results in a password-reset operation.
+The login ID is trimmed and matched with its stored case. Unknown login IDs and ineligible identities receive the same public response as eligible customers. For those identities, the backend persists a synthetic `FORGOT_PASSWORD` challenge with no `user_account_id` and an unmatchable random code hash. Verification and resend responses remain consistent with real challenges, and the synthetic challenge never results in a password-reset operation.
 
 Example:
 
@@ -1068,6 +1072,13 @@ Example:
   "expiresAt": "..."
 }
 ```
+
+Both initiation flows apply distributed abuse limits before identity lookup.
+A repeated request reuses an unexpired challenge for the same current binding.
+Explicit resend rotates a pending OTP after cooldown while preserving the
+reference, expiry, and failed-attempt count. SMTP failure after commit preserves
+the accepted response. Redis admission failure returns a temporary-unavailability
+error before challenge creation or resend.
 
 ## 28.6 Reset Password
 

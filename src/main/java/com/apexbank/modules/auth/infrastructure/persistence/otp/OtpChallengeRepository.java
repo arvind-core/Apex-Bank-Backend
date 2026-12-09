@@ -4,6 +4,7 @@ import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import jakarta.persistence.LockModeType;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -99,6 +100,23 @@ public interface OtpChallengeRepository
     List<OtpChallenge> findByRecoveryIdentityForUpdate(
             @Param("purpose") String purpose,
             @Param("digest") String digest
+    );
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    @Query(value = """
+            SELECT *
+            FROM otp_challenge
+            WHERE purpose = :purpose
+              AND context_payload ->> 'recoveryIdentityDigest' = :digest
+              AND status IN ('PENDING', 'VERIFIED')
+              AND expires_at > :now
+            ORDER BY id
+            FOR UPDATE
+            """, nativeQuery = true)
+    List<OtpChallenge> findUnexpiredRecoveryIdentityForUpdate(
+            @Param("purpose") String purpose,
+            @Param("digest") String digest,
+            @Param("now") Instant now
     );
 
     @Transactional(propagation = Propagation.MANDATORY)

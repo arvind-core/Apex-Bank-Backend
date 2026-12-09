@@ -154,6 +154,12 @@ public class CustomerIdentityService {
         );
     }
 
+    /** Preliminary lookup. Authentication callers must revalidate under the account lock. */
+    @Transactional(readOnly = true)
+    public Optional<UUID> findUserAccountIdByPrimaryEmail(String email) {
+        return customerRepository.findUserAccountIdByEmail(email);
+    }
+
     @Transactional(readOnly = true)
     public boolean existsByEmail(String email) {
         return customerRepository.existsByEmailIgnoreCase(

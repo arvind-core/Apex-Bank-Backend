@@ -87,6 +87,9 @@ class OtpSecurityPipelineIntegrationTest {
     private static final String EMAIL = "customer@example.com";
 
     @Autowired private OtpChallengeIssuer issuer;
+
+    @Autowired
+    private RecoveryOtpIssuer recoveryIssuer;
     @Autowired private OtpChallengeVerifier verifier;
     @Autowired private UserAccountRepository users;
     @Autowired private JdbcClient jdbc;
@@ -171,8 +174,8 @@ class OtpSecurityPipelineIntegrationTest {
         String lower = upper.toLowerCase(java.util.Locale.ROOT);
         UserAccount owner = owner(upper);
         var context = new OtpRequestContext("192.0.2.62");
-        var synthetic = issuer.issueSyntheticRecovery(OtpPurpose.FORGOT_PASSWORD, lower, context);
-        var real = issuer.issueRecovery(owner.getId(), OtpPurpose.FORGOT_PASSWORD, EMAIL, upper, context);
+        var synthetic = recoveryIssuer.issueSyntheticRecovery(OtpPurpose.FORGOT_PASSWORD, lower, context);
+        var real = recoveryIssuer.issueRecovery(owner.getId(), OtpPurpose.FORGOT_PASSWORD, EMAIL, upper, context);
         assertThat(real.challengeReference()).isNotEqualTo(synthetic.challengeReference());
         var syntheticBinding = binding(synthetic.challengeReference());
         var realBinding = binding(real.challengeReference());
@@ -183,10 +186,10 @@ class OtpSecurityPipelineIntegrationTest {
         assertThat(synthetic.delivery()).isNull();
 
         for (int i = 0; i < 3; i++) {
-            assertThat(issuer.issueSyntheticRecovery(OtpPurpose.FORGOT_PASSWORD, lower, context)
+            assertThat(recoveryIssuer.issueSyntheticRecovery(OtpPurpose.FORGOT_PASSWORD, lower, context)
                     .challengeReference()).isEqualTo(synthetic.challengeReference());
         }
-        assertError(() -> issuer.issueRecovery(owner.getId(), OtpPurpose.FORGOT_PASSWORD, EMAIL, upper, context),
+        assertError(() -> recoveryIssuer.issueRecovery(owner.getId(), OtpPurpose.FORGOT_PASSWORD, EMAIL, upper, context),
                 "RATE_LIMIT_EXCEEDED", 429);
         assertThat(verifier.verifyPublicRecovery(real.challengeReference(), OtpPurpose.FORGOT_PASSWORD,
                 real.delivery().code(), context)).isEqualTo(OtpVerificationOutcome.VERIFIED);
@@ -232,13 +235,13 @@ class OtpSecurityPipelineIntegrationTest {
     void invalidRecoveryResendsExhaustRecoveryIpBudgetBeforeLookup() {
         var context = new OtpRequestContext("192.0.2.67");
         for (int i = 0; i < 20; i++) {
-            assertThatThrownBy(() -> issuer.resendSyntheticRecovery(UUID.randomUUID(),
+            assertThatThrownBy(() -> recoveryIssuer.resendSyntheticRecovery(UUID.randomUUID(),
                     OtpPurpose.FORGOT_PASSWORD, context))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessage("Invalid OTP challenge");
         }
         clearInvocations(configuration, challenges, email);
-        assertError(() -> issuer.resendSyntheticRecovery(UUID.randomUUID(),
+        assertError(() -> recoveryIssuer.resendSyntheticRecovery(UUID.randomUUID(),
                 OtpPurpose.FORGOT_PASSWORD, context), "RATE_LIMIT_EXCEEDED", 429);
         verifyNoInteractions(configuration, challenges, email);
     }

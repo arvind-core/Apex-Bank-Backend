@@ -132,6 +132,9 @@ class OtpChallengeIssuerIntegrationTest {
     private OtpChallengeIssuer issuer;
 
     @Autowired
+    private RecoveryOtpIssuer recoveryIssuer;
+
+    @Autowired
     private OtpChallengeRepository repository;
 
     @Autowired
@@ -181,7 +184,7 @@ class OtpChallengeIssuerIntegrationTest {
     void issuesRealRecoveryChallenge(OtpPurpose purpose) {
         UUID ownerId = createOwner().getId();
 
-        var issued = issuer.issueRecovery(
+        var issued = recoveryIssuer.issueRecovery(
                 ownerId,
                 purpose,
                 EMAIL,
@@ -200,7 +203,7 @@ class OtpChallengeIssuerIntegrationTest {
             names = {"FORGOT_USER_ID", "FORGOT_PASSWORD"}
     )
     void issuesSyntheticRecoveryWithoutDelivery(OtpPurpose purpose) {
-        var issued = issuer.issueSyntheticRecovery(
+        var issued = recoveryIssuer.issueSyntheticRecovery(
                 purpose,
                 OtpIssuanceTestSupport.identifier(null, purpose),
                 REQUEST_CONTEXT
@@ -291,7 +294,7 @@ class OtpChallengeIssuerIntegrationTest {
                 OtpIssuanceTestSupport.evidence(userAccountRepository, owner.getId()),
                 REQUEST_CONTEXT
         )
-                : issuer.issueRecovery(
+                : recoveryIssuer.issueRecovery(
                 owner.getId(),
                 purpose,
                 EMAIL,
@@ -443,7 +446,7 @@ class OtpChallengeIssuerIntegrationTest {
                 NOW.plusSeconds(60)
         );
 
-        var issued = issuer.issueRecovery(
+        var issued = recoveryIssuer.issueRecovery(
                 owner.getId(),
                 OtpPurpose.FORGOT_PASSWORD,
                 EMAIL,
@@ -689,7 +692,7 @@ class OtpChallengeIssuerIntegrationTest {
                 OtpIssuanceTestSupport.evidence(userAccountRepository, owner.getId()),
                 REQUEST_CONTEXT
         )
-                : issuer.issueRecovery(
+                : recoveryIssuer.issueRecovery(
                 owner.getId(),
                 purpose,
                 EMAIL,
@@ -1204,7 +1207,7 @@ class OtpChallengeIssuerIntegrationTest {
                 .when(generator)
                 .generate(POLICY.length());
 
-        var result = issuer.resendRecovery(
+        var result = recoveryIssuer.resendRecovery(
                 owner.getId(),
                 reference,
                 purpose,
@@ -1322,7 +1325,7 @@ class OtpChallengeIssuerIntegrationTest {
 
         clearInvocations(generator);
 
-        var result = issuer.resendSyntheticRecovery(
+        var result = recoveryIssuer.resendSyntheticRecovery(
                 reference,
                 purpose,
                 REQUEST_CONTEXT
@@ -1453,13 +1456,13 @@ class OtpChallengeIssuerIntegrationTest {
 
         assertThatThrownBy(() -> {
             if (synthetic) {
-                issuer.resendSyntheticRecovery(
+                recoveryIssuer.resendSyntheticRecovery(
                         reference,
                         OtpPurpose.FORGOT_PASSWORD,
                         REQUEST_CONTEXT
                 );
             } else {
-                issuer.resendRecovery(
+                recoveryIssuer.resendRecovery(
                         owner.getId(),
                         reference,
                         OtpPurpose.FORGOT_PASSWORD,
@@ -1478,7 +1481,7 @@ class OtpChallengeIssuerIntegrationTest {
     void rejectsRecoveryResendWithIncorrectPurposeOrOwnershipMode() {
         UserAccount owner = createOwner();
 
-        var real = issuer.issueRecovery(
+        var real = recoveryIssuer.issueRecovery(
                 owner.getId(),
                 OtpPurpose.FORGOT_PASSWORD,
                 EMAIL,
@@ -1486,7 +1489,7 @@ class OtpChallengeIssuerIntegrationTest {
                 REQUEST_CONTEXT
         );
 
-        var synthetic = issuer.issueSyntheticRecovery(
+        var synthetic = recoveryIssuer.issueSyntheticRecovery(
                 OtpPurpose.FORGOT_PASSWORD,
                 OtpIssuanceTestSupport.identifier(null, OtpPurpose.FORGOT_PASSWORD),
                 REQUEST_CONTEXT
@@ -1500,27 +1503,27 @@ class OtpChallengeIssuerIntegrationTest {
 
         clearInvocations(generator);
 
-        assertThatThrownBy(() -> issuer.resendRecovery(
+        assertThatThrownBy(() -> recoveryIssuer.resendRecovery(
                 owner.getId(),
                 real.challengeReference(),
                 OtpPurpose.FORGOT_USER_ID,
                 REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
-        assertThatThrownBy(() -> issuer.resendRecovery(
+        assertThatThrownBy(() -> recoveryIssuer.resendRecovery(
                 owner.getId(),
                 synthetic.challengeReference(),
                 OtpPurpose.FORGOT_PASSWORD,
                 REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
-        assertThatThrownBy(() -> issuer.resendSyntheticRecovery(
+        assertThatThrownBy(() -> recoveryIssuer.resendSyntheticRecovery(
                 real.challengeReference(),
                 OtpPurpose.FORGOT_PASSWORD,
                 REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
-        assertThatThrownBy(() -> issuer.resendSyntheticRecovery(
+        assertThatThrownBy(() -> recoveryIssuer.resendSyntheticRecovery(
                 synthetic.challengeReference(),
                 OtpPurpose.FORGOT_USER_ID,
                 REQUEST_CONTEXT
@@ -1562,13 +1565,13 @@ class OtpChallengeIssuerIntegrationTest {
 
         clearInvocations(generator);
 
-        assertThatThrownBy(() -> issuer.resendSyntheticRecovery(
+        assertThatThrownBy(() -> recoveryIssuer.resendSyntheticRecovery(
                 reference,
                 OtpPurpose.FORGOT_PASSWORD,
                 REQUEST_CONTEXT
         )).isInstanceOf(IllegalStateException.class);
 
-        assertThatThrownBy(() -> issuer.resendSyntheticRecovery(
+        assertThatThrownBy(() -> recoveryIssuer.resendSyntheticRecovery(
                 UUID.randomUUID(),
                 OtpPurpose.FORGOT_PASSWORD,
                 REQUEST_CONTEXT
@@ -1598,14 +1601,14 @@ class OtpChallengeIssuerIntegrationTest {
 
         clearInvocations(generator);
 
-        assertThatThrownBy(() -> issuer.resendRecovery(
+        assertThatThrownBy(() -> recoveryIssuer.resendRecovery(
                 ownerId,
                 reference,
                 purpose,
                 REQUEST_CONTEXT
         )).isInstanceOf(IllegalArgumentException.class);
 
-        assertThatThrownBy(() -> issuer.resendSyntheticRecovery(
+        assertThatThrownBy(() -> recoveryIssuer.resendSyntheticRecovery(
                 reference,
                 purpose,
                 REQUEST_CONTEXT
@@ -1639,7 +1642,7 @@ class OtpChallengeIssuerIntegrationTest {
 
         assertThatThrownBy(() ->
                 transaction.executeWithoutResult(status ->
-                        issuer.resendRecovery(
+                        recoveryIssuer.resendRecovery(
                                 ownerId,
                                 reference,
                                 OtpPurpose.FORGOT_PASSWORD,
@@ -1650,7 +1653,7 @@ class OtpChallengeIssuerIntegrationTest {
 
         assertThatThrownBy(() ->
                 transaction.executeWithoutResult(status ->
-                        issuer.resendSyntheticRecovery(
+                        recoveryIssuer.resendSyntheticRecovery(
                                 reference,
                                 OtpPurpose.FORGOT_PASSWORD,
                                 REQUEST_CONTEXT
@@ -1856,13 +1859,13 @@ class OtpChallengeIssuerIntegrationTest {
     void neverSendsEmailForSyntheticChallengeLifecycle(
             OtpPurpose purpose
     ) {
-        var issued = issuer.issueSyntheticRecovery(
+        var issued = recoveryIssuer.issueSyntheticRecovery(
                 purpose,
                 OtpIssuanceTestSupport.identifier(null, purpose),
                 REQUEST_CONTEXT
         );
 
-        issuer.resendSyntheticRecovery(
+        recoveryIssuer.resendSyntheticRecovery(
                 issued.challengeReference(),
                 purpose,
                 REQUEST_CONTEXT
@@ -1886,7 +1889,7 @@ class OtpChallengeIssuerIntegrationTest {
 
         repository.saveAndFlush(eligibleForRotation);
 
-        var rotated = issuer.resendSyntheticRecovery(
+        var rotated = recoveryIssuer.resendSyntheticRecovery(
                 reference,
                 purpose,
                 REQUEST_CONTEXT
@@ -2161,7 +2164,7 @@ class OtpChallengeIssuerIntegrationTest {
     void rejectsUnsupportedRecoveryPurpose(OtpPurpose purpose) {
         UUID ownerId = createOwner().getId();
 
-        assertThatThrownBy(() -> issuer.issueRecovery(
+        assertThatThrownBy(() -> recoveryIssuer.issueRecovery(
                 ownerId,
                 purpose,
                 EMAIL,
@@ -2169,7 +2172,7 @@ class OtpChallengeIssuerIntegrationTest {
                 REQUEST_CONTEXT
         )).isInstanceOf(IllegalArgumentException.class);
 
-        assertThatThrownBy(() -> issuer.issueSyntheticRecovery(
+        assertThatThrownBy(() -> recoveryIssuer.issueSyntheticRecovery(
                 purpose,
                 OtpIssuanceTestSupport.identifier(null, purpose),
                 REQUEST_CONTEXT
@@ -2311,7 +2314,7 @@ class OtpChallengeIssuerIntegrationTest {
                     () -> {
                         start.await();
 
-                        return issuer.issueSyntheticRecovery(
+                        return recoveryIssuer.issueSyntheticRecovery(
                                 OtpPurpose.FORGOT_PASSWORD,
                                 submitted,
                                 REQUEST_CONTEXT
@@ -2429,11 +2432,11 @@ class OtpChallengeIssuerIntegrationTest {
         );
 
         var issued = synthetic
-                ? issuer.issueSyntheticRecovery(
+                ? recoveryIssuer.issueSyntheticRecovery(
                 OtpPurpose.FORGOT_PASSWORD,
                 submitted,
                 REQUEST_CONTEXT)
-                : issuer.issueRecovery(
+                : recoveryIssuer.issueRecovery(
                 ownerId,
                 OtpPurpose.FORGOT_PASSWORD,
                 EMAIL,
@@ -2716,7 +2719,7 @@ class OtpChallengeIssuerIntegrationTest {
             );
         }
 
-        return issuer.issueRecovery(
+        return recoveryIssuer.issueRecovery(
                 ownerId,
                 purpose,
                 EMAIL,
@@ -2738,7 +2741,7 @@ class OtpChallengeIssuerIntegrationTest {
             );
         }
 
-        return issuer.resendRecovery(
+        return recoveryIssuer.resendRecovery(
                 ownerId,
                 reference,
                 purpose,

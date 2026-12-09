@@ -115,6 +115,9 @@ class OtpLifecycleAuditIntegrationTest {
     private OtpChallengeIssuer issuer;
 
     @Autowired
+    private RecoveryOtpIssuer recoveryIssuer;
+
+    @Autowired
     private OtpChallengeVerifier verifier;
 
     @Autowired
@@ -170,7 +173,7 @@ class OtpLifecycleAuditIntegrationTest {
         UserAccount owner = createOwner();
 
         OtpChallengeIssuer.IssuedChallenge issued =
-                issuer.issueRecovery(
+                recoveryIssuer.issueRecovery(
                         owner.getId(),
                         purpose,
                         EMAIL,
@@ -193,7 +196,7 @@ class OtpLifecycleAuditIntegrationTest {
             OtpPurpose purpose
     ) {
         OtpChallengeIssuer.IssuedChallenge issued =
-                issuer.issueSyntheticRecovery(
+                recoveryIssuer.issueSyntheticRecovery(
                         purpose,
                         OtpIssuanceTestSupport.identifier(null, purpose),
                         REQUEST_CONTEXT
