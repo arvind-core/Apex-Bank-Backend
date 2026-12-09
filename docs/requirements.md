@@ -160,7 +160,10 @@ OTP generation and verification are rate-limited. The system also limits repeate
 
 For a public Forgot User ID flow, successful verification consumes the challenge and initiates the asynchronous email containing the customer's login ID. For registration, successful OTP verification marks the challenge `VERIFIED`; the following registration-completion endpoint consumes it while creating the customer records atomically. For other protected operations, the challenge is consumed by the operation it authorizes.
 
-OTP rows and abandoned registration contexts that remain because of an expired or abandoned flow are removed later by the scheduled cleanup job.
+Bounded authentication cleanup removes expired OTP rows, abandoned registration
+snapshots, expired recovery delivery intents and idempotency records after
+their retention deadlines. The application entry point is available to future
+scheduled-job infrastructure.
 
 ## 4.2 Customer profile
 
@@ -2489,8 +2492,8 @@ OTP challenges:
 
 - Durable short-lived challenge records in PostgreSQL
 - Redis stores the current active OTP for the fast verification path
-- Successful verification removes the corresponding PostgreSQL challenge
-- Expired or abandoned challenges are removed by periodic cleanup
+- Successful verification records the purpose-specific state transition. Protected operations consume their verified challenge during completion.
+- Cleanup removes expired challenges and any remaining temporary context.
 
 Idempotency records:
 

@@ -1051,6 +1051,25 @@ cause duplicate submission. An identity change after the final database check
 can race with SMTP acceptance. The local/test worker polls only when recovery
 HTTP is activated. Future scheduled jobs can invoke `RecoveredLoginIdDelivery.processBatch()`.
 
+### Expired authentication data
+
+`AuthenticationDataCleanup.runBatch` uses one UTC cutoff and one READ COMMITTED
+transaction per invocation. It deletes up to the requested limit of 100 rows
+per store. Expiry indexes support selection, and `FOR UPDATE SKIP LOCKED`
+leaves rows held by foreground requests or other workers for later runs.
+The idempotency batch precedes OTP deletion, consistent with registration's
+lock order. A challenge with a remaining recovery delivery intent stays in
+place until the intent can be deleted within its own batch. Audit history
+is permanent, and Redis OTP cache entries expire through their own TTL.
+
+Registration replay lasts until its stored deadline independently of the
+OTP row. If cleanup removes an expired idempotency record between a conflicting
+insert and the replay lookup, that request returns an idempotency conflict
+without executing the operation. Once an owner-scoped record has been removed,
+a later use of the key is a new request and must satisfy that operation's
+own business preconditions. The cleanup entry point is available for a
+future scheduled Lambda.
+
 ### Authenticated password change
 
 Before Argon2id work, the service admits the request through distributed IP and

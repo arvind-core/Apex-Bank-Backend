@@ -1542,6 +1542,12 @@ Concurrent submissions cannot create duplicate customer identities. Attempting t
 The completion endpoint, including successful replay, remains subject to mandatory rate limiting.
 
 The replay retention period is configured through `apexbank.auth.registration.idempotency-retention`.
+An expired idempotency record still present in PostgreSQL returns
+`409 IDEMPOTENCY_CONFLICT`. After cleanup removes it, the original success
+response is unavailable. If the consumed OTP row still exists, the challenge
+is already consumed. Once cleanup removes that row too, completion returns
+`400 INVALID_CHALLENGE`. Either case requires a new registration attempt
+when registration has not already succeeded.
 
 ### Error responses
 
@@ -1587,7 +1593,9 @@ A client that already possesses the challenge identifier may use the resend oper
 
 If initial registration fails before the client receives a challenge identifier, the client may submit a new registration initiation after service recovery. A new initiation is not an idempotent replay of the previous initiation and may create another pending challenge. It remains subject to rate limiting.
 
-Abandoned and expired registration challenges require the planned cleanup mechanism.
+Authentication cleanup removes expired registration challenges and their abandoned
+registration snapshots. The completion endpoint enforces OTP expiry before
+cleanup runs.
 
 ### Current scope restrictions
 

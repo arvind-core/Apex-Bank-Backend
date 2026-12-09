@@ -10,6 +10,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Propagation;
@@ -17,6 +18,25 @@ import org.springframework.transaction.annotation.Transactional;
 
 public interface OtpChallengeRepository
         extends JpaRepository<OtpChallenge, UUID> {
+
+    @Modifying(flushAutomatically = true)
+    @Transactional(propagation = Propagation.MANDATORY)
+    @Query(value = """
+            WITH expired AS (
+                SELECT challenge.id
+                FROM otp_challenge AS challenge
+                WHERE challenge.expires_at <= :cutoff
+                  AND NOT EXISTS (
+                      SELECT 1 FROM recovered_login_id_delivery AS delivery
+                      WHERE delivery.challenge_id = challenge.id
+                  )
+                ORDER BY challenge.expires_at
+                LIMIT :batchSize FOR UPDATE OF challenge SKIP LOCKED
+            )
+            DELETE FROM otp_challenge AS challenge USING expired
+            WHERE challenge.id = expired.id AND challenge.expires_at <= :cutoff
+            """, nativeQuery = true)
+    int deleteExpiredBatch(@Param("cutoff") Instant cutoff, @Param("batchSize") int batchSize);
 
     Optional<OtpChallenge> findByChallengeReference(
             UUID challengeReference

@@ -1,6 +1,7 @@
 package com.apexbank.modules.auth.api.registration;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.auth.application.cleanup.AuthenticationDataCleanup;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
@@ -226,6 +227,9 @@ class RegistrationHttpLifecycleIntegrationTest {
 
     @Autowired
     private TestClock clock;
+
+    @Autowired
+    private AuthenticationDataCleanup authenticationCleanup;
 
     @Autowired
     private JavaMailSender javaMailSender;
@@ -679,15 +683,10 @@ class RegistrationHttpLifecycleIntegrationTest {
         assertThat(snapshot())
                 .isEqualTo(committedSnapshot);
 
-        // 9. Remove the OTP row to simulate completed cleanup.
+        // 9. Run cleanup at the consumed OTP's expiry while replay is still retained.
 
-        assertThat(jdbc.sql("""
-                DELETE FROM otp_challenge
-                WHERE challenge_reference = :ref
-                """)
-                .param("ref", reference)
-                .update())
-                .isEqualTo(1);
+        clock.set(consumed.getExpiresAt());
+        assertThat(authenticationCleanup.runBatch(100).otpChallenges()).isPositive();
 
         assertThat(
                 otpRepository.findByChallengeReference(
@@ -718,6 +717,15 @@ class RegistrationHttpLifecycleIntegrationTest {
                 .encode(any(CharSequence.class));
 
         verifyNoInteractions(generator, emailSender);
+
+        clock.advance(Duration.ofMinutes(10));
+        assertError(complete(reference, KEY), 409, "IDEMPOTENCY_CONFLICT");
+        assertThat(snapshot()).isEqualTo(afterDeletion);
+
+        assertThat(authenticationCleanup.runBatch(100).idempotencyRecords()).isPositive();
+        Snapshot afterRetention = snapshot();
+        assertError(complete(reference, KEY), 400, "INVALID_CHALLENGE");
+        assertThat(snapshot()).isEqualTo(afterRetention);
 
         // 11. Operational logs must remain redacted.
 

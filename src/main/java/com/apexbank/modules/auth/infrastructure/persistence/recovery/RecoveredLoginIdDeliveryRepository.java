@@ -69,6 +69,19 @@ public class RecoveredLoginIdDeliveryRepository {
                 .param("lease", claim.lease()).update() == 1;
     }
 
+    public int deleteExpiredBatch(Instant cutoff, int batchSize) {
+        return jdbc.sql("""
+                WITH expired AS (
+                    SELECT challenge_id FROM recovered_login_id_delivery
+                    WHERE expires_at <= :cutoff
+                    ORDER BY expires_at, challenge_id
+                    LIMIT :batchSize FOR UPDATE SKIP LOCKED
+                )
+                DELETE FROM recovered_login_id_delivery AS delivery USING expired
+                WHERE delivery.challenge_id = expired.challenge_id AND delivery.expires_at <= :cutoff
+                """).param("cutoff", utc(cutoff)).param("batchSize", batchSize).update();
+    }
+
     private static OffsetDateTime utc(Instant instant) {
         return instant.atOffset(ZoneOffset.UTC);
     }

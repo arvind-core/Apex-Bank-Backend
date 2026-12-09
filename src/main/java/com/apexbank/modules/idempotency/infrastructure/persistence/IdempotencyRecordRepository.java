@@ -15,6 +15,20 @@ public interface IdempotencyRecordRepository extends JpaRepository<IdempotencyRe
 
     @Modifying(flushAutomatically = true)
     @Transactional(propagation = Propagation.MANDATORY)
+    @Query(value = """
+            WITH expired AS (
+                SELECT id FROM idempotency_record
+                WHERE expires_at <= :cutoff
+                ORDER BY expires_at
+                LIMIT :batchSize FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM idempotency_record AS record USING expired
+            WHERE record.id = expired.id AND record.expires_at <= :cutoff
+            """, nativeQuery = true)
+    int deleteExpiredBatch(@Param("cutoff") Instant cutoff, @Param("batchSize") int batchSize);
+
+    @Modifying(flushAutomatically = true)
+    @Transactional(propagation = Propagation.MANDATORY)
     @Query(
             value = """
                     INSERT INTO idempotency_record (

@@ -194,10 +194,7 @@ public class IdempotencyService {
                 keyDigest,
                 fingerprint
         ).orElseThrow(() ->
-                new IllegalStateException(
-                        "Conflicting idempotency record "
-                                + "is no longer available"
-                )
+                conflict("The retained idempotency context is no longer available.")
         );
     }
 

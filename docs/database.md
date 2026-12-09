@@ -1165,7 +1165,10 @@ key digest to its operation and either an authenticated account or a
 registration challenge. A registration completion uses
 `registration_challenge_reference` with no account owner, so a retry can find
 the original result after the challenge is consumed. An expired retained
-record rejects reuse until cleanup removes it.
+record rejects reuse until cleanup removes it. Committed results retain their
+stored deadline independently of the OTP row. Synchronous processing writes
+the claim and business result in one transaction, so there is no committed
+in-flight claim for cleanup to remove.
 
 ---
 
@@ -1521,7 +1524,8 @@ These can be cleaned according to their lifecycle:
 - Notifications after `valid_until`
 - Notification deliveries with their parent notification
 - Statement requests
-- OTP challenges and pending registration context
+- Expired OTP challenges, including registration snapshots and recovery context
+- Expired recovered User ID delivery intents
 - Telegram link challenges after expiry/consumption
 - Telegram update receipts are not retained separately in V1; the durable checkpoint and atomic challenge update provide retry safety
 - Idempotency records after their required retention period

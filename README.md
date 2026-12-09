@@ -782,6 +782,14 @@ verify the Mailpit code, then repeat the password fields with
 `verificationChallengeId`. Completion returns `204` and invalidates earlier
 refresh credentials.
 
+### Authentication cleanup
+
+`AuthenticationDataCleanup.runBatch(batchSize)` runs one transactional batch
+for expired OTP challenges, recovery delivery intents and idempotency records.
+The batch size accepts 1 through 100 rows per store. A future scheduled job
+can invoke it repeatedly as needed. Registration replay keeps its stored
+retention deadline even after the associated OTP row is deleted.
+
 ### Refresh and logout
 
 Login issues revision-bound refresh credentials. To enable local session HTTP,
