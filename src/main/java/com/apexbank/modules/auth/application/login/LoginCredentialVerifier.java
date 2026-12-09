@@ -1,6 +1,7 @@
 package com.apexbank.modules.auth.application.login;
 
 import com.apexbank.modules.auth.application.identity.IdentityEligibilityService;
+import com.apexbank.modules.auth.application.identity.VerifiedLoginState;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserAccountStatus;
 import com.apexbank.modules.auth.domain.identity.UserRole;
@@ -105,6 +106,7 @@ final class LoginCredentialVerifier {
                 || snapshot.role() == null
                 || snapshot.status() != UserAccountStatus.ACTIVE
                 || snapshot.updatedAt() == null
+                || snapshot.authRevision() <= 0
                 || !credentials.loginId().equals(
                 snapshot.loginId()
         )) {
@@ -244,7 +246,9 @@ final class LoginCredentialVerifier {
 
             UserAccountStatus status,
 
-            Instant updatedAt
+            Instant updatedAt,
+
+            long authRevision
 
     ) {
 
@@ -264,7 +268,9 @@ final class LoginCredentialVerifier {
 
                     account.getStatus(),
 
-                    account.getUpdatedAt()
+                    account.getUpdatedAt(),
+
+                    account.getAuthRevision()
             );
         }
 
@@ -291,6 +297,8 @@ final class LoginCredentialVerifier {
                     && account.getStatus()
                     == UserAccountStatus.ACTIVE
 
+                    && authRevision == account.getAuthRevision()
+
                     && updatedAt.equals(
                     account.getUpdatedAt()
             );
@@ -303,13 +311,15 @@ final class LoginCredentialVerifier {
         }
     }
 
-    static final class VerifiedIdentity {
+    static final class VerifiedIdentity implements VerifiedLoginState {
 
         private final UUID accountId;
 
         private final UserRole role;
 
         private final Instant accountUpdatedAt;
+
+        private final long authRevision;
 
         // Internal, process-local credential-state evidence. Not a raw password
         // hash, not a client token, not persisted and never exposed or logged.
@@ -320,6 +330,7 @@ final class LoginCredentialVerifier {
             this.accountId = Objects.requireNonNull(account.getId());
             this.role = Objects.requireNonNull(account.getRole());
             this.accountUpdatedAt = Objects.requireNonNull(account.getUpdatedAt());
+            this.authRevision = account.getAuthRevision();
             this.credentialFingerprint = fingerprint(account);
         }
 
@@ -334,6 +345,8 @@ final class LoginCredentialVerifier {
                     && accountId.equals(account.getId())
                     && role == account.getRole()
                     && account.getStatus() == UserAccountStatus.ACTIVE
+                    && authRevision > 0
+                    && authRevision == account.getAuthRevision()
                     && accountUpdatedAt.equals(account.getUpdatedAt())
                     && account.getLoginId() != null
                     && account.getPasswordHash() != null
@@ -352,12 +365,32 @@ final class LoginCredentialVerifier {
             }
         }
 
-        UUID accountId() {
+        @Override
+        public UUID accountId() {
 
             return accountId;
         }
 
-        UserRole role() {
+        VerifiedLoginState loginState() {
+            return this;
+        }
+
+        @Override
+        public long revision() {
+            return authRevision;
+        }
+
+        @Override
+        public boolean matches(UserAccount lockedAccount) {
+            return matchesCurrentState(lockedAccount);
+        }
+
+        long authRevision() {
+            return authRevision;
+        }
+
+        @Override
+        public UserRole role() {
 
             return role;
         }

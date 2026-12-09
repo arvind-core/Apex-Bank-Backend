@@ -71,6 +71,16 @@ import static org.mockito.Mockito.verifyNoInteractions;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OtpRedisIntegrationTest {
 
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver loginEmailResolver;
+
+    @org.junit.jupiter.api.BeforeEach
+    void configureLoginDestinationFixture() {
+        org.mockito.Mockito.when(loginEmailResolver.resolve(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(java.util.Optional.of(EMAIL));
+    }
+
+
     @org.junit.jupiter.api.BeforeEach
     void configureRecoveryBinding() {
         org.mockito.Mockito.doAnswer(invocation ->
@@ -552,8 +562,7 @@ class OtpRedisIntegrationTest {
         );
 
         var issued = issuer.issueLogin(
-                owner.getId(),
-                EMAIL,
+                OtpIssuanceTestSupport.evidence(userAccountRepository, owner.getId()),
                 REQUEST_CONTEXT
         );
 
@@ -725,9 +734,8 @@ class OtpRedisIntegrationTest {
     ) {
         if (purpose == OtpPurpose.LOGIN) {
             return issuer.issueLogin(
-                    ownerId,
-                    EMAIL,
-                    REQUEST_CONTEXT
+                OtpIssuanceTestSupport.evidence(userAccountRepository, ownerId),
+                REQUEST_CONTEXT
             );
         }
 

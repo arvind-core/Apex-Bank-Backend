@@ -787,6 +787,13 @@ The authentication API identifies the user and completes the required authentica
 
 ## 28.1 Login
 
+**Implementation status — Increment 9B:** Credential verification, distributed
+abuse protection, revision-bound login challenge issuance and internal resend
+are prepared in application services. This HTTP endpoint is not exposed.
+The first-stage `LOGIN_CREDENTIALS_ACCEPTED` system audit event is not a
+successful login, does not establish an authenticated actor, and does not issue
+access or refresh tokens or update `last_login_at`.
+
 ```http
 POST /api/v1/auth/login
 ```
@@ -817,11 +824,11 @@ Validation:
 
 Behaviour:
 
-1. Locate the authentication identity without revealing whether an account exists.
-2. Verify the password.
-3. Apply login security rules and temporary blocking where configured.
-4. If the required second authentication step is pending, create a purpose-bound challenge.
-5. Do not issue a fully authenticated access token before the required authentication flow is complete.
+1. Validate credentials and enforce mandatory distributed login admission before password verification.
+2. Locate the authentication identity without revealing whether an account exists; verify the password and check current role-specific eligibility.
+3. Resolve the authoritative email and enforce mandatory OTP issuance limits. Revalidate credential state, eligibility and email under the account lock before creating or reusing a LOGIN challenge.
+4. Return only `SECOND_FACTOR_REQUIRED`, the challenge ID and expiry. The durable challenge binds the owner, role, authentication-state revision and authoritative email.
+5. Submit email after commit, with a pre-dispatch recheck. Do not issue tokens, establish authentication or update the last-login timestamp before second-factor completion.
 
 Invalid credentials:
 
@@ -852,11 +859,31 @@ The challenge identifier is not an authentication token by itself.
 Possible errors include:
 
 - `AUTHENTICATION_FAILED`
-- `AUTHENTICATION_TEMPORARILY_BLOCKED`
-- `RATE_LIMIT_EXCEEDED`
-- `VALIDATION_FAILED`
+- `AUTHENTICATION_TEMPORARILY_BLOCKED` (429)
+- `RATE_LIMIT_EXCEEDED` (429)
+- `VALIDATION_FAILED` (400)
+- `LOGIN_RATE_LIMIT_UNAVAILABLE` (503, mandatory login abuse protection unavailable)
+- `AUTHENTICATION_UNAVAILABLE` (503, credential verification, acceptance audit, required employee policy or challenge persistence unavailable)
+- `OTP_RATE_LIMIT_UNAVAILABLE` (503)
+- `OTP_POLICY_UNAVAILABLE` (503)
+- `OTP_CLIENT_IP_UNAVAILABLE` (503)
+- `EMAIL_DELIVERY_UNAVAILABLE` (503; a committed challenge is not rolled back)
+- `OTP_ISSUANCE_RETRY_REQUIRED` (409)
+- `OTP_ATTEMPTS_EXCEEDED` (409)
+- `INVALID_CHALLENGE` (400; a challenge is no longer eligible)
+
+Repeated initiation verifies the password again. A valid pending challenge may be
+reused within cooldown; rotation preserves expiry and attempts. Stale bindings
+are rejected; a fresh credential-verified initiation may replace a stale row.
+Manager/Admin OTP policy is separately configured in trusted runtime settings;
+public employee authentication remains disabled pending finalized production policy.
 
 ## 28.2 Verify Second Factor
+
+The planned login completion endpoint is not activated by 9B. Completion must
+revalidate the durable authentication-state revision, role, current eligibility
+and authoritative email under the account-before-challenge locking protocol.
+Internal OTP lifecycle verification alone does not establish authentication.
 
 ```http
 POST /api/v1/auth/verify-second-factor
@@ -1229,7 +1256,7 @@ The protected operation must still validate the challenge owner, purpose, `VERIF
 
 ## 28.11 Resend OTP Challenge
 
-**Implementation status — Increment 7E:** Only public `REGISTER_CUSTOMER` challenges are supported by this HTTP endpoint. All other purposes are rejected with `400 INVALID_CHALLENGE`. Authenticated resend flows remain planned.
+**Implementation status — Increment 7E / 9B:** Only public `REGISTER_CUSTOMER` challenges are supported by this HTTP endpoint. All other purposes are rejected with `400 INVALID_CHALLENGE`. LOGIN resend is prepared internally, resolving the owner from the challenge reference and checking current revision, eligibility, destination and abuse limits; this HTTP endpoint does not activate it.
 
 ```http
 POST /api/v1/auth/challenges/{challengeId}/resend

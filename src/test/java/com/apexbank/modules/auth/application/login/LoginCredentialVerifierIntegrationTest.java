@@ -2,6 +2,7 @@ package com.apexbank.modules.auth.application.login;
 
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.auth.application.identity.IdentityEligibilityService;
+import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
 import com.apexbank.modules.auth.domain.identity.Employee;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserAccountStatus;
@@ -79,6 +80,9 @@ class LoginCredentialVerifierIntegrationTest {
 
     @Autowired
     private IdentityEligibilityService eligibilityService;
+
+    @Autowired
+    private AuthenticationEmailResolver emailResolver;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -348,7 +352,13 @@ class LoginCredentialVerifierIntegrationTest {
 
             "UPDATED_AT",
 
-            "EMPLOYEE"
+            "EMPLOYEE",
+
+            "STATUS_ABA",
+
+            "PASSWORD_ABA",
+
+            "EMPLOYEE_ABA"
     })
     void rejectsCredentialOrEligibilityChangesDuringPasswordVerification(
             String change
@@ -418,6 +428,78 @@ class LoginCredentialVerifierIntegrationTest {
                 .isNull();
 
         assertOutsideTransaction();
+    }
+
+    @ParameterizedTest
+    @EnumSource(UserRole.class)
+    void resolvesAuthoritativeEmailUnderAccountLock(UserRole role) {
+        AccountFixture fixture = createAccount(role, true);
+        String expectedEmail = jdbc.sql(role == UserRole.CUSTOMER
+                        ? "SELECT email FROM customer WHERE user_account_id = :id"
+                        : "SELECT email FROM employee WHERE user_account_id = :id")
+                .param("id", fixture.accountId()).query(String.class).single();
+        Optional<String> destination = transaction.execute(status -> emailResolver.resolve(
+                accountRepository.findByIdForUpdate(fixture.accountId()).orElseThrow()));
+        assertThat(destination).contains(expectedEmail);
+    }
+
+    @ParameterizedTest
+    @EnumSource(UserRole.class)
+    void missingRoleSpecificIdentityHasNoAuthenticationDestination(UserRole role) {
+        AccountFixture fixture = createAccount(role, false);
+        Optional<String> destination = transaction.execute(status -> emailResolver.resolve(
+                accountRepository.findByIdForUpdate(fixture.accountId()).orElseThrow()));
+        assertThat(destination).isEmpty();
+    }
+
+    @Test
+    void invalidEmployeeDestinationCannotBeUsedForAuthentication() {
+        AccountFixture fixture = createAccount(UserRole.MANAGER, true);
+        jdbc.sql("UPDATE employee SET email = 'not-an-email' WHERE user_account_id = :id")
+                .param("id", fixture.accountId()).update();
+        Optional<String> destination = transaction.execute(status -> emailResolver.resolve(
+                accountRepository.findByIdForUpdate(fixture.accountId()).orElseThrow()));
+        assertThat(destination).isEmpty();
+    }
+
+    @ParameterizedTest
+    @EnumSource(UserRole.class)
+    void emailChangeAndRestorationInvalidatePreviouslyVerifiedEvidence(UserRole role) {
+        AccountFixture fixture = createAccount(role, true);
+        var verified = verifier.verify(credentials(fixture)).orElseThrow();
+        String table = role == UserRole.CUSTOMER ? "customer" : "employee";
+        String original = jdbc.sql("SELECT email FROM " + table + " WHERE user_account_id = :id")
+                .param("id", fixture.accountId()).query(String.class).single();
+        long revision = reload(fixture).getAuthRevision();
+        assertThat(verified.authRevision()).isEqualTo(revision);
+        transaction.executeWithoutResult(status -> {
+            accountRepository.findByIdForUpdate(fixture.accountId()).orElseThrow();
+            jdbc.sql("UPDATE " + table + " SET email = :email WHERE user_account_id = :id")
+                    .param("email", UUID.randomUUID() + "@example.com")
+                    .param("id", fixture.accountId()).update();
+            jdbc.sql("UPDATE " + table + " SET email = :email WHERE user_account_id = :id")
+                    .param("email", original).param("id", fixture.accountId()).update();
+        });
+        UserAccount after = reload(fixture);
+        assertThat(after.getAuthRevision()).isEqualTo(revision + 2);
+        assertThat(verified.matchesCurrentState(after)).isFalse();
+        assertThat(verifier.verify(credentials(fixture))).isPresent();
+    }
+
+    @Test
+    void rollbackDoesNotAdvanceDurableRevision() {
+        AccountFixture fixture = createAccount(UserRole.MANAGER, true);
+        long revision = reload(fixture).getAuthRevision();
+        transaction.executeWithoutResult(status -> {
+            accountRepository.findByIdForUpdate(fixture.accountId()).orElseThrow();
+            jdbc.sql("UPDATE employee SET status = 'INACTIVE' WHERE user_account_id = :id")
+                    .param("id", fixture.accountId()).update();
+            assertThat(jdbc.sql("SELECT auth_revision FROM user_account WHERE id = :id")
+                    .param("id", fixture.accountId()).query(Long.class).single()).isEqualTo(revision + 1);
+            status.setRollbackOnly();
+        });
+        assertThat(reload(fixture).getAuthRevision()).isEqualTo(revision);
+        assertThat(verifier.verify(credentials(fixture))).isPresent();
     }
 
     @Test
@@ -738,6 +820,27 @@ class LoginCredentialVerifierIntegrationTest {
                     """)
                     .param("id", fixture.accountId())
                     .update();
+
+            case "STATUS_ABA" -> {
+                jdbc.sql("UPDATE user_account SET status = 'LOCKED' WHERE id = :id")
+                        .param("id", fixture.accountId()).update();
+                yield jdbc.sql("UPDATE user_account SET status = 'ACTIVE' WHERE id = :id")
+                        .param("id", fixture.accountId()).update();
+            }
+            case "PASSWORD_ABA" -> {
+                String original = reload(fixture).getPasswordHash();
+                jdbc.sql("UPDATE user_account SET password_hash = :hash WHERE id = :id")
+                        .param("hash", passwordEncoder.encode("replacement-password"))
+                        .param("id", fixture.accountId()).update();
+                yield jdbc.sql("UPDATE user_account SET password_hash = :hash WHERE id = :id")
+                        .param("hash", original).param("id", fixture.accountId()).update();
+            }
+            case "EMPLOYEE_ABA" -> {
+                jdbc.sql("UPDATE employee SET status = 'INACTIVE' WHERE user_account_id = :id")
+                        .param("id", fixture.accountId()).update();
+                yield jdbc.sql("UPDATE employee SET status = 'ACTIVE' WHERE user_account_id = :id")
+                        .param("id", fixture.accountId()).update();
+            }
 
             default -> throw new AssertionError(
                     "Unsupported test mutation"

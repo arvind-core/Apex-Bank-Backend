@@ -62,6 +62,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OtpChallengeConsumerIntegrationTest {
 
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver loginEmailResolver;
+
+    @org.junit.jupiter.api.BeforeEach
+    void configureLoginDestinationFixture() {
+        org.mockito.Mockito.when(loginEmailResolver.resolve(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(java.util.Optional.of(EMAIL));
+    }
+
+
     private static final Instant NOW =
             Instant.parse("2026-12-02T10:00:00Z");
 
@@ -114,6 +124,19 @@ class OtpChallengeConsumerIntegrationTest {
         ));
 
         assertConsumed(challenge);
+    }
+
+    @Test
+    void rejectsVerifiedLoginAfterDurableRevisionChanges() {
+        UserAccount owner = createOwner();
+        OtpChallenge challenge = seedVerified(owner, OtpPurpose.LOGIN, null, null);
+        jdbcClient.sql("UPDATE user_account SET status = 'INACTIVE' WHERE id = :id")
+                .param("id", owner.getId()).update();
+        jdbcClient.sql("UPDATE user_account SET status = 'ACTIVE' WHERE id = :id")
+                .param("id", owner.getId()).update();
+        assertRejected(OtpChallengeConsumer.Rejection.INVALID_CHALLENGE,
+                () -> consumer.consumeLogin(owner.getId(), challenge.getChallengeReference()));
+        assertUnchanged(challenge);
     }
 
     @Test
@@ -981,7 +1004,7 @@ class OtpChallengeConsumerIntegrationTest {
                 "loginId", "pending-customer",
                 "passwordHash", "test-password-hash"
         )
-                : null;
+                : purpose == OtpPurpose.LOGIN ? LoginChallengeState.context(owner) : null;
 
         String targetEmail =
                 owner == null && !registration
@@ -1234,7 +1257,8 @@ class OtpChallengeConsumerIntegrationTest {
                 WHERE datname = current_database()
                   AND wait_event_type = 'Lock'
                   AND cardinality(pg_blocking_pids(pid)) > 0
-                  AND lower(query) LIKE '%otp_challenge%'
+                  AND (lower(query) LIKE '%otp_challenge%'
+                       OR lower(query) LIKE '%user_account%')
                 """)
                     .query(Long.class)
                     .single();

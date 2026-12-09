@@ -1,6 +1,10 @@
 package com.apexbank.modules.auth.application.otp;
 
 import com.apexbank.modules.auth.domain.identity.UserAccount;
+import com.apexbank.modules.auth.domain.identity.UserRole;
+import com.apexbank.modules.auth.domain.identity.UserAccountStatus;
+import com.apexbank.modules.auth.application.identity.VerifiedLoginState;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 
 import java.nio.charset.StandardCharsets;
@@ -13,6 +17,21 @@ import java.util.UUID;
 final class OtpIssuanceTestSupport {
 
     private OtpIssuanceTestSupport() {
+    }
+
+    // OTP-layer fixtures deliberately isolate password verification. Full login
+    // initiation tests exercise actual password and identity verification.
+    static VerifiedLoginState evidence(UserAccountRepository accounts, UUID ownerId) {
+        return ownerId == null ? null : accounts.findById(ownerId)
+                .map(account -> new FixtureEvidence(account.getId(), account.getRole(), account.getAuthRevision()))
+                .orElse(null);
+    }
+
+    private record FixtureEvidence(UUID accountId, UserRole role, long revision) implements VerifiedLoginState {
+        @Override public boolean matches(UserAccount account) {
+            return account != null && accountId.equals(account.getId()) && role == account.getRole()
+                    && revision == account.getAuthRevision() && account.getStatus() == UserAccountStatus.ACTIVE;
+        }
     }
 
     static String identifier(
@@ -47,6 +66,9 @@ final class OtpIssuanceTestSupport {
             OtpPurpose purpose
     ) {
 
+        if (purpose == OtpPurpose.LOGIN) {
+            return LoginChallengeState.context(owner);
+        }
         if (purpose != OtpPurpose.FORGOT_USER_ID
                 && purpose != OtpPurpose.FORGOT_PASSWORD) {
             return null;

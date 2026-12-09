@@ -56,6 +56,31 @@ class CoreIdentityPersistenceIntegrationTest {
     }
 
     @Test
+    void authenticationRevisionAdvancesOnSecurityChangesButNotLoginTimestamp() {
+        UserAccount account = userAccountRepository.saveAndFlush(UserAccount.create(
+                "revision-" + UUID.randomUUID(), "sample-hash", UserRole.MANAGER, NOW));
+        long initial = account.getAuthRevision();
+        assertThat(initial).isEqualTo(1);
+        account.recordLogin(NOW.plusSeconds(1));
+        userAccountRepository.saveAndFlush(account);
+        assertThat(account.getAuthRevision()).isEqualTo(initial);
+        account.lock(NOW.plusSeconds(2));
+        userAccountRepository.saveAndFlush(account);
+        assertThat(account.getAuthRevision()).isEqualTo(initial + 1);
+        account.activate(NOW.plusSeconds(2));
+        userAccountRepository.saveAndFlush(account);
+        assertThat(account.getAuthRevision()).isEqualTo(initial + 2);
+    }
+
+    @Test
+    void authenticationRevisionCannotBeReset() {
+        UserAccount account = userAccountRepository.saveAndFlush(UserAccount.create(
+                "revision-" + UUID.randomUUID(), "sample-hash", UserRole.MANAGER, NOW));
+        assertThatThrownBy(() -> jdbcClient.sql("UPDATE user_account SET auth_revision = 0 WHERE id = :id")
+                .param("id", account.getId()).update()).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
     void persistsAndLoadsUserAccountWithRoleAndStatus() {
         UserAccount account = UserAccount.create(
                 "cust.arvind",

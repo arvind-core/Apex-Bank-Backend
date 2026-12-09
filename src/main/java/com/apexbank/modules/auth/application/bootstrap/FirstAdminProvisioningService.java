@@ -4,6 +4,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.auth.domain.identity.Employee;
+import com.apexbank.modules.auth.domain.identity.AuthenticationPasswordInput;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.EmployeeRepository;
@@ -158,7 +159,7 @@ public class FirstAdminProvisioningService {
     }
 
     private void validatePassword(String password) {
-        if (password == null || password.isBlank()) {
+        if (!AuthenticationPasswordInput.isSupported(password) || password.isBlank()) {
             throw invalidInput("password");
         }
     }

@@ -742,6 +742,46 @@ subsequent increments.
 Do not expose a public token-issuance endpoint solely for
 development or testing.
 
+## 16C. Login initiation design (Increment 9B)
+
+The approved design uses a dedicated positive PostgreSQL authentication-state
+revision, with versioned LOGIN challenge context containing the revision and
+role. The challenge owner and target email complete the binding. V11 uses
+transactional database triggers to advance the revision, including related
+identity changes and change-and-restore sequences. Application mutations must
+acquire account locks before touching associated identity or challenge rows.
+No password-derived value is persisted in LOGIN context.
+
+Approved continuation behavior: valid pending challenges may be reused within
+cooldown or rotated after cooldown without resetting expiry or accumulated
+attempts. Stale LOGIN challenges are invalidated transactionally, with an audit
+record, and replaced only after fresh credential verification and mandatory
+rate-limit enforcement. Resend must revalidate the current binding, eligibility
+and destination; it is not an authentication token. Employee OTP policy must
+come from explicit protected runtime configuration, never the customer control
+center; production values are unresolved and employee public login is not
+activated. SMTP remains post-commit; even a pre-dispatch recheck cannot rule out
+an identity change during the SMTP call, so stale challenges must never be able
+to authorize authentication.
+
+Implementation scope: V11, credential-state evidence, authoritative email,
+login initiation and internal resend use the approved design. Internal OTP
+verification and consumption reject legacy/stale LOGIN binding and lock account
+before challenge. The existing LOGIN_CREDENTIALS_ACCEPTED audit is historical
+first-stage acceptance, not authentication. Stale challenge replacement writes
+LOGIN_CHALLENGE_INVALIDATED in the same transaction as removal and new issuance.
+Existing registration/JWT HTTP boundaries remain unchanged.
+
+Employee OTP policy uses explicit, validated, deployment-owned configuration
+under `apexbank.auth.login.employee-otp`; default is disabled. No production
+thresholds are set. Existing deployment-owned Redis rate limits remain mandatory;
+any additional role-specific restrictions and final employee authentication
+policy must be approved before public employee login. The post-cache pre-SMTP
+recheck suppresses stale deliveries where detectable, without holding a database
+transaction across Redis or SMTP. The residual delivery race does not authorize
+stale verification or consumption. Completion still requires passing local tests
+and green CI; no public login endpoint or second-factor completion is activated.
+
 ---
 
 # Part IV — Phase 11: Implementation and development workflow decisions

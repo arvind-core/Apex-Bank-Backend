@@ -57,6 +57,8 @@ class OtpLifecycleActivationTest {
                             OtpIssuanceDelivery.class,
                             OtpChallengeVerifier.class,
                             OtpPolicyResolver.class,
+                            LoginOtpPolicyResolver.class,
+                            LoginOtpOperations.class,
                             OtpAbuseProtection.class,
                             OtpChallengeConsumer.class,
                             OtpChallengeApplicationService.class,
@@ -77,6 +79,8 @@ class OtpLifecycleActivationTest {
                             OtpIssuanceDelivery.class,
                             OtpChallengeVerifier.class,
                             OtpPolicyResolver.class,
+                            LoginOtpPolicyResolver.class,
+                            LoginOtpOperations.class,
                             OtpAbuseProtection.class,
                             OtpChallengeConsumer.class,
                             OtpChallengeApplicationService.class,
@@ -94,6 +98,8 @@ class OtpLifecycleActivationTest {
             assertThat(context)
                     .doesNotHaveBean(OtpActiveCache.class)
                     .doesNotHaveBean(OtpChallengeIssuer.class)
+                            .doesNotHaveBean(LoginOtpOperations.class)
+                            .doesNotHaveBean(LoginOtpPolicyResolver.class)
                     .doesNotHaveBean(RegistrationOtpIssuer.class)
                     .doesNotHaveBean(OtpChallengeRotator.class)
                     .doesNotHaveBean(OtpIssuanceDelivery.class)
@@ -120,6 +126,8 @@ class OtpLifecycleActivationTest {
                     assertThat(context)
                             .doesNotHaveBean(OtpActiveCache.class)
                             .doesNotHaveBean(OtpChallengeIssuer.class)
+                            .doesNotHaveBean(LoginOtpOperations.class)
+                            .doesNotHaveBean(LoginOtpPolicyResolver.class)
                             .doesNotHaveBean(RegistrationOtpIssuer.class)
                             .doesNotHaveBean(OtpChallengeRotator.class)
                             .doesNotHaveBean(OtpIssuanceDelivery.class)
@@ -146,6 +154,8 @@ class OtpLifecycleActivationTest {
                     assertThat(context)
                             .doesNotHaveBean(OtpActiveCache.class)
                             .doesNotHaveBean(OtpChallengeIssuer.class)
+                            .doesNotHaveBean(LoginOtpOperations.class)
+                            .doesNotHaveBean(LoginOtpPolicyResolver.class)
                             .doesNotHaveBean(RegistrationOtpIssuer.class)
                             .doesNotHaveBean(OtpChallengeRotator.class)
                             .doesNotHaveBean(OtpIssuanceDelivery.class)
@@ -172,6 +182,8 @@ class OtpLifecycleActivationTest {
                     assertThat(context)
                             .hasSingleBean(OtpActiveCache.class)
                             .hasSingleBean(OtpChallengeIssuer.class)
+                            .hasSingleBean(LoginOtpOperations.class)
+                            .hasSingleBean(LoginOtpPolicyResolver.class)
                             .hasSingleBean(RegistrationOtpIssuer.class)
                             .hasSingleBean(OtpChallengeRotator.class)
                             .hasSingleBean(OtpIssuanceDelivery.class)
@@ -268,6 +280,10 @@ class OtpLifecycleActivationTest {
                 .withBean(
                         UserAccountRepository.class,
                         () -> mock(UserAccountRepository.class)
+                )
+                .withBean(
+                        com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver.class,
+                        () -> mock(com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver.class)
                 )
                 .withBean(
                         CustomerIdentityService.class,

@@ -282,6 +282,24 @@ class FirstAdminProvisioningServiceIntegrationTest {
     }
 
     @Test
+    void acceptsPasswordAtDefensiveBoundaryWithoutApplyingCustomerCreationPolicy() {
+        String rawPassword = " " + "😀".repeat(2047) + " ";
+        assertThat(rawPassword.length()).isEqualTo(4096);
+        UUID accountId = provisioningService.provision("admin.boundary", rawPassword,
+                "First Administrator", "EMP-BOUNDARY", "boundary@example.com");
+        assertThat(passwordEncoder.matches(rawPassword,
+                userAccountRepository.findById(accountId).orElseThrow().getPasswordHash())).isTrue();
+    }
+
+    @Test
+    void doesNotImposeCustomerMinimumPasswordLengthOnBootstrap() {
+        UUID accountId = provisioningService.provision("admin.short", "x",
+                "First Administrator", "EMP-SHORT", "short@example.com");
+        assertThat(passwordEncoder.matches("x",
+                userAccountRepository.findById(accountId).orElseThrow().getPasswordHash())).isTrue();
+    }
+
+    @Test
     void serializesConcurrentFirstAdminProvisioning() throws Exception {
         TransactionTemplate transactionTemplate =
                 new TransactionTemplate(transactionManager);
@@ -555,6 +573,9 @@ class FirstAdminProvisioningServiceIntegrationTest {
 
         Stream<Arguments> malformedInputs = Stream.of(
                 Arguments.of("loginId", "a".repeat(65)),
+                Arguments.of("password", "a".repeat(4097)),
+                Arguments.of("password", "invalid-" + (char) 0xD800),
+                Arguments.of("password", "invalid-" + (char) 0xDC00),
                 Arguments.of("fullName", "a".repeat(151)),
                 Arguments.of("employeeNumber", "a".repeat(33)),
                 Arguments.of(

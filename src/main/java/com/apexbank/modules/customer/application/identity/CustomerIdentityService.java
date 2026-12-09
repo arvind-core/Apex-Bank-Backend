@@ -108,6 +108,13 @@ public class CustomerIdentityService {
                 .map(Customer::getId);
     }
 
+    /** Caller must hold the authoritative user-account lock before authentication use. */
+    @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
+    public Optional<String> findPrimaryEmailByUserAccountId(UUID userAccountId) {
+        Objects.requireNonNull(userAccountId, "userAccountId must not be null");
+        return customerRepository.findByUserAccountId(userAccountId).map(Customer::getEmail);
+    }
+
     @Transactional(readOnly = true)
     public boolean existsByCustomerId(UUID customerId) {
 

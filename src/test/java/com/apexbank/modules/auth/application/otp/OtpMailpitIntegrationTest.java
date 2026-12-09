@@ -73,6 +73,16 @@ import static org.mockito.Mockito.doReturn;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OtpMailpitIntegrationTest {
 
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver loginEmailResolver;
+
+    @org.junit.jupiter.api.BeforeEach
+    void configureLoginDestinationFixture() {
+        org.mockito.Mockito.when(loginEmailResolver.resolve(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(java.util.Optional.of(EMAIL));
+    }
+
+
     @org.junit.jupiter.api.BeforeEach
     void configureRecoveryBinding() {
         org.mockito.Mockito.doAnswer(invocation ->
@@ -152,7 +162,9 @@ class OtpMailpitIntegrationTest {
         ));
         doReturn(CODE, REPLACEMENT).when(generator).generate(POLICY.length());
 
-        var initial = issuer.issueLogin(owner.getId(), EMAIL, REQUEST_CONTEXT);
+        var initial = issuer.issueLogin(
+                OtpIssuanceTestSupport.evidence(userAccountRepository, owner.getId()),
+                REQUEST_CONTEXT);
         UUID reference = initial.challengeReference();
         OtpChallenge first = reload(reference);
         assertThat(first.getCodeHash()).isEqualTo(hasher.hash(reference, OtpPurpose.LOGIN, CODE));

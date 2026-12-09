@@ -117,6 +117,10 @@ OTP rules include:
 
 Customer security policies may be configurable by Admin where explicitly provided. Employee/Admin authentication has a stricter protected policy.
 
+LOGIN challenges are bound to the current authentication-state revision, role, owner and authoritative email. Authentication-relevant mutations invalidate earlier challenges even if the prior values are later restored. Fresh initiation must verify credentials again; resend cannot change the destination or restore a stale challenge. Employee login OTP policy must be explicitly configured outside the Admin Control Center, and public employee login remains disabled until its stricter production policy is finalized.
+
+Login input accepts nonempty passwords within a defensive limit of 4096 UTF-16 code units and requires valid Unicode. Passwords are never trimmed, normalized or truncated. This defensive input bound is not the customer password creation policy. Newly bootstrapped First Admin passwords also must fit this boundary and retain the existing nonblank requirement; the customer creation length policy is not applied to employee bootstrap. Previously provisioned credentials outside this bound require an approved recovery procedure.
+
 ### Session and JWT token architecture
 
 Authentication uses stateless JWT tokens for both access and refresh tokens:

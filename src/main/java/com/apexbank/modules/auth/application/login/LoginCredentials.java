@@ -1,6 +1,7 @@
 package com.apexbank.modules.auth.application.login;
 
 import com.apexbank.modules.auth.domain.identity.UserAccount;
+import com.apexbank.modules.auth.domain.identity.AuthenticationPasswordInput;
 import com.apexbank.shared.exception.ApexBankException;
 
 import org.springframework.http.HttpStatus;
@@ -15,16 +16,11 @@ record LoginCredentials(
     private static final int MAX_RAW_LOGIN_ID_LENGTH =
             4096;
 
-    private static final int MAX_PASSWORD_LENGTH =
-            4096;
-
     LoginCredentials {
 
         if (loginId == null
                 || loginId.length() > MAX_RAW_LOGIN_ID_LENGTH
-                || password == null
-                || password.isEmpty()
-                || password.length() > MAX_PASSWORD_LENGTH) {
+                || !AuthenticationPasswordInput.isSupported(password)) {
 
             throw invalidCredentialsInput();
         }
@@ -32,8 +28,7 @@ record LoginCredentials(
         var encoder =
                 StandardCharsets.UTF_8.newEncoder();
 
-        if (!encoder.canEncode(loginId)
-                || !encoder.canEncode(password)) {
+        if (!encoder.canEncode(loginId)) {
 
             throw invalidCredentialsInput();
         }

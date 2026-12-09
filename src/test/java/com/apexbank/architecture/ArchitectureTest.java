@@ -505,18 +505,21 @@ class ArchitectureTest {
 				"OtpChallengeConsumer", "OtpChallengeIssuer", "OtpChallengeRotator",
 				"OtpChallengeVerifier", "OtpIssuanceDelivery", "OtpPolicyResolver",
 				"OtpRecoveryIdentity", "OtpRequestContext", "OtpVerificationOutcome",
-				"RegistrationOtpIssuer")) {
+				"RegistrationOtpIssuer", "LoginChallengeState", "LoginOtpPolicyResolver", "EmployeeLoginOtpProperties")) {
 			assertOwnedType(OTP_APPLICATION, name, false);
 		}
 		assertOwnedType(OTP_APPLICATION, "OtpChallengeApplicationService", true);
 		assertOwnedType(OTP_APPLICATION, "RegistrationOtpOperations", true);
+		assertOwnedType(OTP_APPLICATION, "LoginOtpOperations", true);
 		var allowed = java.util.Set.of(
 				OTP_APPLICATION + ".OtpChallengeApplicationService",
 				OTP_APPLICATION + ".OtpChallengeApplicationService$VerificationResponse",
 				OTP_APPLICATION + ".OtpChallengeApplicationService$ResendResponse",
 				REGISTRATION_OTP_BOUNDARY,
 				REGISTRATION_OTP_BOUNDARY + "$IssuedRegistrationChallenge",
-				REGISTRATION_OTP_BOUNDARY + "$ConsumptionRejectedException"
+				REGISTRATION_OTP_BOUNDARY + "$ConsumptionRejectedException",
+				OTP_APPLICATION + ".LoginOtpOperations",
+				OTP_APPLICATION + ".LoginOtpOperations$Challenge"
 		);
 		for (JavaClass type : PRODUCTION_CLASSES) {
 			if (inPackageTree(type, OTP_APPLICATION) && type.getModifiers().contains(JavaModifier.PUBLIC)) {
@@ -726,7 +729,7 @@ class ArchitectureTest {
 		String application = AUTH + "application.login";
 		String infrastructure = AUTH + "infrastructure.security.login";
 		for (String name : java.util.List.of("LoginCredentials", "LoginPasswordVerifier",
-				"LoginCredentialVerifier", "LoginService", "VerifiedIdentity")) {
+				"LoginCredentialVerifier", "LoginService", "VerifiedIdentity", "LoginInitiationService")) {
 			assertOwnedType(application, name, false);
 		}
 		assertOwnedType(application, "LoginAbuseProtection", true);
@@ -764,7 +767,9 @@ class ArchitectureTest {
 					assertThat(false).as(dependency.getDescription()).isTrue();
 				}
 				if (loginApplication || loginInfrastructure) {
-					assertThat(inPackageTree(target, OTP_APPLICATION)
+					assertThat((inPackageTree(target, OTP_APPLICATION)
+							&& !(origin.getName().equals(application + ".LoginInitiationService")
+							&& isLoginOtpBoundary(target)))
 							|| inPackageTree(target, TOKEN_APPLICATION)
 							|| target.getPackageName().startsWith("org.springframework.security.core.context"))
 							.as(dependency.getDescription()).isFalse();
@@ -772,6 +777,41 @@ class ArchitectureTest {
 			}
 		}
 	}
+
+    @Test
+    void loginOtpUsesOnlyVerifiedCredentialEvidenceAndAcyclicBoundaries() {
+        String login = AUTH + "application.login";
+        String identity = AUTH + "application.identity";
+        var evidence = com.apexbank.modules.auth.application.identity.VerifiedLoginState.class;
+        assertOwnedType(identity, "VerifiedLoginState", true);
+        assertOwnedType(identity, "AuthenticationEmailResolver", true);
+        var implementors = new java.util.ArrayList<String>();
+        for (JavaClass origin : PRODUCTION_CLASSES) {
+            if (origin.isAssignableTo(evidence) && !origin.isInterface()) {
+                implementors.add(origin.getName());
+            }
+            for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+                JavaClass target = dependency.getTargetClass();
+                if (isLoginOtpBoundary(target) && !inPackageTree(origin, OTP_APPLICATION)) {
+                    assertThat(origin.getName()).as(dependency.getDescription())
+                            .isEqualTo(login + ".LoginInitiationService");
+                }
+                if (inPackageTree(origin, identity)) {
+                    assertThat(inPackageTree(target, login) || inPackageTree(target, OTP_APPLICATION))
+                            .as(dependency.getDescription()).isFalse();
+                }
+                if (inPackageTree(origin, OTP_APPLICATION)) {
+                    assertThat(inPackageTree(target, login)).as(dependency.getDescription()).isFalse();
+                }
+            }
+        }
+        assertThat(implementors).containsExactly(login + ".LoginCredentialVerifier$VerifiedIdentity");
+    }
+
+    private static boolean isLoginOtpBoundary(JavaClass type) {
+        return type.getName().equals(OTP_APPLICATION + ".LoginOtpOperations")
+                || type.getName().equals(OTP_APPLICATION + ".LoginOtpOperations$Challenge");
+    }
 
 	private static boolean inPackageTree(JavaClass type, String pkg) {
 		return type.getPackageName().equals(pkg) || type.getPackageName().startsWith(pkg + ".");

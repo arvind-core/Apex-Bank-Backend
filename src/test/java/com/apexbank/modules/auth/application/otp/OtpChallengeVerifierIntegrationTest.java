@@ -66,6 +66,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OtpChallengeVerifierIntegrationTest {
 
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver loginEmailResolver;
+
+    @org.junit.jupiter.api.BeforeEach
+    void configureLoginDestinationFixture() {
+        org.mockito.Mockito.when(loginEmailResolver.resolve(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(java.util.Optional.of(EMAIL));
+    }
+
+
     @org.junit.jupiter.api.BeforeEach
     void configureRecoveryBinding() {
         org.mockito.Mockito.doAnswer(invocation ->
@@ -168,6 +178,31 @@ class OtpChallengeVerifierIntegrationTest {
 
         assertThat(stored.getCodeHash())
                 .isEqualTo(challenge.getCodeHash());
+    }
+
+    @Test
+    void rejectsStaleLoginBindingEvenAfterReactivation() {
+        UserAccount owner = createOwner();
+        OtpChallenge challenge = seedLogin(owner);
+        jdbcClient.sql("UPDATE user_account SET status = 'LOCKED' WHERE id = :id")
+                .param("id", owner.getId()).update();
+        jdbcClient.sql("UPDATE user_account SET status = 'ACTIVE' WHERE id = :id")
+                .param("id", owner.getId()).update();
+        assertThat(verifyLogin(owner, challenge, CODE, POLICY))
+                .isEqualTo(OtpVerificationOutcome.INVALID_CHALLENGE);
+        assertPending(challenge, 0);
+    }
+
+    @Test
+    void rejectsLegacyUnboundLoginChallenge() {
+        UserAccount owner = createOwner();
+        UUID reference = UUID.randomUUID();
+        var challenge = repository.saveAndFlush(OtpChallenge.create(reference, owner,
+                OtpPurpose.LOGIN, EMAIL, null, hasher.hash(reference, OtpPurpose.LOGIN, CODE),
+                null, null, NOW.plusSeconds(300), NOW.minusSeconds(60)));
+        assertThat(verifyLogin(owner, challenge, CODE, POLICY))
+                .isEqualTo(OtpVerificationOutcome.INVALID_CHALLENGE);
+        assertPending(challenge, 0);
     }
 
     // Durable failed attempts
@@ -750,9 +785,8 @@ class OtpChallengeVerifierIntegrationTest {
 
             Future<?> issuance = executor.submit(() ->
                     assertThatThrownBy(() -> issuer.issueLogin(
-                            owner.getId(),
-                            EMAIL,
-                            REQUEST_CONTEXT
+                OtpIssuanceTestSupport.evidence(userAccountRepository, owner.getId()),
+                REQUEST_CONTEXT
                     ))
                             .isInstanceOf(IllegalStateException.class)
                             .hasMessage(
@@ -941,7 +975,7 @@ class OtpChallengeVerifierIntegrationTest {
                 || purpose == OtpPurpose.FORGOT_PASSWORD)
                 ? java.util.Map.of("recoveryIdentityDigest", "a".repeat(64),
                         "recoveryRateLimitDigest", "b".repeat(64))
-                : null;
+                : purpose == OtpPurpose.LOGIN ? LoginChallengeState.context(owner) : null;
 
         String targetEmail =
                 owner == null && !registration
@@ -1059,7 +1093,8 @@ class OtpChallengeVerifierIntegrationTest {
                 WHERE datname = current_database()
                   AND wait_event_type = 'Lock'
                   AND cardinality(pg_blocking_pids(pid)) > 0
-                  AND lower(query) LIKE '%otp_challenge%'
+                  AND (lower(query) LIKE '%otp_challenge%'
+                       OR lower(query) LIKE '%user_account%')
                 """)
                     .query(Long.class)
                     .single();

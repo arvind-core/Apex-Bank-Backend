@@ -4,6 +4,10 @@ import java.util.concurrent.TimeUnit;
 import org.springframework.transaction.support.TransactionSynchronization;
 import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
+import com.apexbank.modules.auth.domain.identity.UserAccount;
+import com.apexbank.modules.auth.domain.identity.UserRole;
+import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPolicy;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
@@ -45,6 +49,9 @@ class OtpChallengeVerifier {
     private final OtpActiveCache activeCache;
     private final OtpPolicyResolver policyResolver;
     private final OtpAbuseProtection abuseProtection;
+    private final UserAccountRepository accounts;
+    private final AuthenticationEmailResolver emailResolver;
+    private final LoginOtpPolicyResolver loginPolicyResolver;
 
     OtpChallengeVerifier(
             OtpChallengeRepository repository,
@@ -54,7 +61,10 @@ class OtpChallengeVerifier {
             AuditRecorder auditRecorder,
             OtpActiveCache activeCache,
             OtpPolicyResolver policyResolver,
-            OtpAbuseProtection abuseProtection
+            OtpAbuseProtection abuseProtection,
+            UserAccountRepository accounts,
+            AuthenticationEmailResolver emailResolver,
+            LoginOtpPolicyResolver loginPolicyResolver
     ) {
         this.repository = repository;
         this.hasher = hasher;
@@ -63,6 +73,9 @@ class OtpChallengeVerifier {
         this.activeCache = activeCache;
         this.policyResolver = policyResolver;
         this.abuseProtection = abuseProtection;
+        this.accounts = accounts;
+        this.emailResolver = emailResolver;
+        this.loginPolicyResolver = loginPolicyResolver;
 
         this.transaction =
                 new TransactionTemplate(transactionManager);
@@ -88,26 +101,30 @@ class OtpChallengeVerifier {
         requireStandaloneTransaction();
         abuseProtection.admitVerification(context);
 
-        OtpPolicy policy = policyResolver.resolve();
+        // Preserve policy resolution before owner/challenge quota charging.
+        // LOGIN selects its policy using the authoritative account role.
+        UserRole loginRole = null;
+        OtpPolicy policy = expectedPurpose == OtpPurpose.LOGIN
+                ? null : policyResolver.resolve();
 
         if (ownerId == null || reference == null) {
-            abuseProtection.throttleInvalidVerification(
-                    reference, context);
+            abuseProtection.throttleInvalidVerification(reference, context);
             return logEarlyRejection();
         }
 
-        abuseProtection.verifyOwned(
-                ownerId, reference, context);
-
-        if (!isOwnedPurpose(expectedPurpose)) {
-            return logEarlyRejection();
+        if (expectedPurpose == OtpPurpose.LOGIN) {
+            loginRole = accounts.findById(ownerId).map(UserAccount::getRole).orElse(null);
+            if (loginRole == null) {
+                abuseProtection.verifyOwned(ownerId, reference, context);
+                return logEarlyRejection();
+            }
+            policy = loginPolicyResolver.resolve(loginRole);
         }
 
-        return verify(
-                ownerId, reference, expectedPurpose,
-                code, policy, VerificationFlow.OWNED,
-                null, null
-        ).outcome();
+        abuseProtection.verifyOwned(ownerId, reference, context);
+        if (!isOwnedPurpose(expectedPurpose)) return logEarlyRejection();
+        return verify(ownerId, reference, expectedPurpose, code, policy,
+                VerificationFlow.OWNED, null, null, loginRole).outcome();
     }
 
     // Public recovery verification
@@ -151,7 +168,7 @@ class OtpChallengeVerifier {
         return verify(
                 null, reference, expectedPurpose,
                 code, policy, VerificationFlow.PUBLIC_RECOVERY,
-                identity, null
+                identity, null, null
         ).outcome();
     }
 
@@ -211,7 +228,7 @@ class OtpChallengeVerifier {
                 policy,
                 VerificationFlow.REGISTRATION,
                 null,
-                email
+                email, null
         );
     }
 
@@ -225,7 +242,8 @@ class OtpChallengeVerifier {
             OtpPolicy policy,
             VerificationFlow flow,
             OtpRecoveryIdentity expectedRecoveryIdentity,
-            String expectedRegistrationEmail
+            String expectedRegistrationEmail,
+            UserRole loginRole
     ) {
         if (reference == null) {
             return VerificationResult.keep(logEarlyRejection());
@@ -238,6 +256,15 @@ class OtpChallengeVerifier {
                 activeCache.evaluate(reference, expectedPurpose, code);
 
         VerificationResult result = transaction.execute(status -> {
+            UserAccount loginOwner = null;
+            String loginEmail = null;
+            if (expectedPurpose == OtpPurpose.LOGIN) {
+                loginOwner = accounts.findByIdForUpdate(ownerId).orElse(null);
+                if (loginOwner == null || loginOwner.getRole() != loginRole) {
+                    return VerificationResult.keep(OtpVerificationOutcome.INVALID_CHALLENGE);
+                }
+                loginEmail = emailResolver.resolve(loginOwner).orElse(null);
+            }
             OtpChallenge challenge = repository
                     .findByChallengeReferenceForUpdate(reference)
                     .orElse(null);
@@ -253,6 +280,11 @@ class OtpChallengeVerifier {
                 return VerificationResult.keep(
                         OtpVerificationOutcome.INVALID_CHALLENGE
                 );
+            }
+
+            if (expectedPurpose == OtpPurpose.LOGIN
+                    && !LoginChallengeState.matches(challenge, loginOwner, loginEmail)) {
+                return VerificationResult.remove(OtpVerificationOutcome.INVALID_CHALLENGE);
             }
 
             // The identity charged by the limiter must agree

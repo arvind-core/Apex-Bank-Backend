@@ -901,12 +901,62 @@ events, including when logger levels are explicitly overridden.
 Existing request trace correlation and centralized error
 handling remain in effect.
 
+### Authentication-state revision foundation (Increment 9B)
+
+V11 establishes a positive monotonic PostgreSQL `user_account.auth_revision`.
+The revision is advanced transactionally when authentication-relevant account or
+related identity state changes. See Database §3.1 for the precise mutation rules.
+The credential-verification snapshot and process-local verified evidence compare
+this revision as well as their existing state checks, including after an
+intervening change that restores the former values. No credential-derived
+fingerprint is persisted in challenge context.
+
+The authentication email resolver uses the customer application boundary for
+customer primary email and the employee identity for Manager/Admin email.
+It rejects missing/ineligible identities and malformed destinations. Its caller
+must acquire the authoritative account lock first. LOGIN issuance, resend,
+internal verification and consumption lock account before challenge and compare
+the durable revision, role, current eligibility and authoritative destination.
+The `LoginInitiationService` orchestration remains in `application.login` and
+uses the narrow `LoginOtpOperations` boundary. Its credential evidence interface
+has only one production implementation, the verifier's privately constructed
+`VerifiedIdentity`; ArchUnit enforces the dependency direction and implementation
+ownership. PostgreSQL JSON context stores only version, revision and role.
+
+Customer login uses the existing effective customer OTP settings. Manager/Admin
+login OTP policy is disabled unless explicitly configured through trusted
+`apexbank.auth.login.employee-otp` properties: `enabled`, `length`,
+`validity-duration`, `max-attempts`, `consumption-duration` and `resend-cooldown`.
+When enabled, all values are required and validated through `OtpPolicy`. Missing
+employee policy fails closed, with no fallback to customer settings. Existing
+Redis login/OTP rate-limit settings are deployment-owned rather than customer
+Admin settings. Exact production employee policy and additional role-specific
+abuse thresholds remain unresolved; public employee login must stay disabled
+until those decisions are finalized. No public login endpoint or token issuance
+is activated by 9B.
+
+Challenge creation and audit are atomic; valid reuse/rotation is serialized by
+the account and challenge locks. Invalidated stale challenges are removed with
+an audit record and their old cache entry is invalidated after commit. Password
+verification, mandatory Redis admission and SMTP run outside the PostgreSQL
+transaction. After cache publication, a short transaction rechecks the committed
+binding and code generation before SMTP. A stale/superseded challenge suppresses
+submission. A concurrent identity mutation during the external SMTP call cannot
+be excluded without holding locks across the network; stale OTPs cannot verify
+or be consumed, regardless of eventual email delivery.
+
+The login password defensive boundary is 4096 UTF-16 code units and valid
+Unicode; it is distinct from customer password creation policy. First Admin
+bootstrap shares this bound while retaining its nonblank requirement. Existing
+credentials created beyond the bound or with malformed Unicode may require an
+approved administrative recovery procedure; do not truncate or normalize them.
+
 ### Implementation boundary
 
-This foundation provides internal token issuance, cryptographic
+The JWT foundation provides internal token issuance, cryptographic
 validation and HTTP access-token authentication.
 
-It does not implement:
+The JWT foundation alone does not implement:
 
 - Password-based login or login OTP orchestration.
 - Public token-issuance endpoints.
@@ -921,8 +971,9 @@ The previously approved refresh-token cookie, rotation,
 revocation and Redis failure policies remain applicable to
 their subsequent implementation increments.
 
-This foundation introduces no database migrations, persistent
-session tables or additional Redis state.
+The JWT foundation alone introduced no database migrations, persistent
+session tables or additional Redis state. The separate 9B login foundation
+introduces V11 and reuses existing OTP and login Redis mechanisms.
 
 ---
 

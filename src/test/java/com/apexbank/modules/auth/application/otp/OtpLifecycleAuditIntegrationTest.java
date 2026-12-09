@@ -50,6 +50,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OtpLifecycleAuditIntegrationTest {
 
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver loginEmailResolver;
+
+    @org.junit.jupiter.api.BeforeEach
+    void configureLoginDestinationFixture() {
+        org.mockito.Mockito.when(loginEmailResolver.resolve(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(java.util.Optional.of(EMAIL));
+    }
+
+
     @org.junit.jupiter.api.BeforeEach
     void configureRecoveryBinding() {
         org.mockito.Mockito.doAnswer(invocation ->
@@ -139,9 +149,8 @@ class OtpLifecycleAuditIntegrationTest {
 
         OtpChallengeIssuer.IssuedChallenge issued =
                 issuer.issueLogin(
-                        owner.getId(),
-                        EMAIL,
-                        REQUEST_CONTEXT
+                OtpIssuanceTestSupport.evidence(userAccountRepository, owner.getId()),
+                REQUEST_CONTEXT
                 );
 
         assertAudit(
@@ -579,7 +588,7 @@ class OtpLifecycleAuditIntegrationTest {
                 || purpose == OtpPurpose.FORGOT_PASSWORD)
                 ? java.util.Map.of("recoveryIdentityDigest", "a".repeat(64),
                         "recoveryRateLimitDigest", "b".repeat(64))
-                : null;
+                : purpose == OtpPurpose.LOGIN ? LoginChallengeState.context(owner) : null;
 
         String targetEmail =
                 owner == null && !registration

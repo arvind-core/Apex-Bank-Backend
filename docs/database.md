@@ -137,6 +137,7 @@ Key fields:
 - `created_at`
 - `updated_at`
 - `last_login_at`
+- `auth_revision` — positive PostgreSQL `BIGINT`, default/backfill `1`, advanced by database triggers on authentication-relevant identity changes (V11).
 
 Constraints:
 
@@ -145,6 +146,10 @@ Constraints:
 - A user has one active role at a time.
 
 The table does not contain customer banking data or employee-specific fields.
+
+The authentication-state revision advances on changes to login ID, password hash, role or account status. Changes to related customer email, employee email, employee status or employee deactivation deadline, and insertion/deletion/reassignment of role-specific identity records also advance the owning account revision. Initial identity association creation advances the new account from its initial revision of 1. Reverting a security-relevant field to its former value does not restore its former revision. Ordinary profile edits and `last_login_at` updates do not advance this revision. A rollback rolls back the revision change as well.
+
+All application writers must lock the owning `user_account` before updating the related identity; when multiple owners are involved, lock them in UUID order. The triggers are a persistence integrity guard, not a replacement for lock ordering. Authentication readers use fresh authoritative state under the account lock; an already managed JPA entity must be refreshed after related-identity writes. LOGIN challenge issuance, resend, internal verification and consumption compare the durable revision, role, eligibility and authoritative email under the account lock before locking the challenge. No password-derived value is persisted in LOGIN context.
 
 ---
 
@@ -1082,6 +1087,8 @@ A check constraint enforces the permitted nullable-user purposes. Registration s
 `max_attempts` is intentionally not stored here. The current Admin configuration is the source of truth.
 
 Redis contains the active fast-path OTP; PostgreSQL remains the durable record for status, expiry, consumption and fallback verification.
+
+LOGIN context uses exactly the versioned JSON fields `version` (currently 1), `authRevision` (positive integral account revision) and `role`. The existing `user_account_id` and `target_email` columns complete the binding. Legacy unbound/malformed LOGIN rows are rejected by application verification, resend and consumption; fresh credential-verified initiation may delete an active stale row and create a new one in the same transaction, with an invalidation audit record. V11 does not rewrite legacy challenge contexts or add a new OTP status. The original expiry and attempt count remain unchanged on valid rotation. Expired rows remain subject to normal cleanup.
 
 ---
 

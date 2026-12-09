@@ -3,6 +3,10 @@ package com.apexbank.modules.auth.application.otp;
 import org.springframework.transaction.support.TransactionSynchronization;
 import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
+import com.apexbank.modules.auth.domain.identity.UserAccount;
+import com.apexbank.modules.auth.domain.identity.UserRole;
+import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepository;
@@ -39,17 +43,26 @@ class OtpChallengeConsumer {
     private final EntityManager entityManager;
     private final Clock clock;
     private final AuditRecorder auditRecorder;
+    private final UserAccountRepository accounts;
+    private final AuthenticationEmailResolver emailResolver;
+    private final LoginOtpPolicyResolver loginPolicyResolver;
 
     OtpChallengeConsumer(
             OtpChallengeRepository repository,
             EntityManager entityManager,
             Clock clock,
-            AuditRecorder auditRecorder
+            AuditRecorder auditRecorder,
+            UserAccountRepository accounts,
+            AuthenticationEmailResolver emailResolver,
+            LoginOtpPolicyResolver loginPolicyResolver
     ) {
         this.repository = repository;
         this.entityManager = entityManager;
         this.clock = clock;
         this.auditRecorder = auditRecorder;
+        this.accounts = accounts;
+        this.emailResolver = emailResolver;
+        this.loginPolicyResolver = loginPolicyResolver;
     }
 
     // Login consumption
@@ -211,8 +224,19 @@ class OtpChallengeConsumer {
             throw rejected(Rejection.INVALID_CHALLENGE);
         }
 
-        OtpChallenge challenge =
-                lockAndRefresh(reference);
+        UserAccount loginOwner = null;
+        String loginEmail = null;
+        if (expectedPurpose == OtpPurpose.LOGIN) {
+            loginOwner = accounts.findByIdForUpdate(ownerId)
+                    .orElseThrow(() -> rejected(Rejection.INVALID_CHALLENGE));
+            entityManager.refresh(loginOwner, LockModeType.PESSIMISTIC_WRITE);
+            loginEmail = emailResolver.resolve(loginOwner).orElse(null);
+        }
+        OtpChallenge challenge = lockAndRefresh(reference);
+        if (expectedPurpose == OtpPurpose.LOGIN
+                && !LoginChallengeState.matches(challenge, loginOwner, loginEmail)) {
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
 
         Instant now = requireConsumable(
                 challenge,
@@ -228,6 +252,9 @@ class OtpChallengeConsumer {
                 mode
         );
 
+        if (expectedPurpose == OtpPurpose.LOGIN && loginOwner.getRole() != UserRole.CUSTOMER) {
+            loginPolicyResolver.resolve(loginOwner.getRole());
+        }
         challenge.markConsumed(now);
 
         repository.saveAndFlush(challenge);

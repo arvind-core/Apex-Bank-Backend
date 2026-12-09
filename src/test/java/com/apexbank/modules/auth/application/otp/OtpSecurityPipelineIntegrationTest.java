@@ -73,6 +73,16 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OtpSecurityPipelineIntegrationTest {
 
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver loginEmailResolver;
+
+    @org.junit.jupiter.api.BeforeEach
+    void configureLoginDestinationFixture() {
+        org.mockito.Mockito.when(loginEmailResolver.resolve(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(java.util.Optional.of(EMAIL));
+    }
+
+
     private static final Instant NOW = Instant.parse("2026-12-01T10:00:00Z");
     private static final String EMAIL = "customer@example.com";
 
@@ -125,7 +135,9 @@ class OtpSecurityPipelineIntegrationTest {
     void actualPolicyChangesApplyWithoutRewritingIssuedCodeOrExpiry() {
         UserAccount owner = owner("policy-" + UUID.randomUUID());
         var context = new OtpRequestContext("192.0.2.61");
-        var issued = issuer.issueLogin(owner.getId(), EMAIL, context);
+        var issued = issuer.issueLogin(
+                OtpIssuanceTestSupport.evidence(users, owner.getId()),
+                context);
         UUID reference = issued.challengeReference();
         String code = issued.delivery().code();
         String wrong = code.equals("000000") ? "111111" : "000000";
@@ -187,13 +199,19 @@ class OtpSecurityPipelineIntegrationTest {
         UserAccount owner = owner("quota-" + UUID.randomUUID());
         var context = new OtpRequestContext("192.0.2.63");
         for (int i = 0; i < 5; i++) {
-            issuer.issueLogin(owner.getId(), EMAIL, context);
+            issuer.issueLogin(
+                OtpIssuanceTestSupport.evidence(users, owner.getId()),
+                context);
         }
         for (int i = 5; i < 30; i++) {
-            assertError(() -> issuer.issueLogin(owner.getId(), EMAIL, context), "RATE_LIMIT_EXCEEDED", 429);
+            assertError(() -> issuer.issueLogin(
+                OtpIssuanceTestSupport.evidence(users, owner.getId()),
+                context), "RATE_LIMIT_EXCEEDED", 429);
         }
         clearInvocations(configuration, challenges, email);
-        assertError(() -> issuer.issueLogin(owner.getId(), EMAIL, context), "RATE_LIMIT_EXCEEDED", 429);
+        assertError(() -> issuer.issueLogin(
+                OtpIssuanceTestSupport.evidence(users, owner.getId()),
+                context), "RATE_LIMIT_EXCEEDED", 429);
         verifyNoInteractions(configuration, challenges, email);
     }
 
@@ -229,7 +247,9 @@ class OtpSecurityPipelineIntegrationTest {
     void stalePreliminaryReadCannotAuthorizeImplicitRotation() {
         UserAccount owner = owner("race-" + UUID.randomUUID());
         var context = new OtpRequestContext("192.0.2.65");
-        var initial = issuer.issueLogin(owner.getId(), EMAIL, context);
+        var initial = issuer.issueLogin(
+                OtpIssuanceTestSupport.evidence(users, owner.getId()),
+                context);
         UUID reference = initial.challengeReference();
         // Seed an eligible existing row; simulate a preliminary read that missed it.
         jdbc.sql("""
@@ -243,7 +263,9 @@ class OtpSecurityPipelineIntegrationTest {
         doReturn(List.of()).when(challenges).findByOwnerAndPurpose(
                 eq(owner.getId()), eq(OtpPurpose.LOGIN), anyList());
         clearInvocations(email);
-        assertError(() -> issuer.issueLogin(owner.getId(), EMAIL, context),
+        assertError(() -> issuer.issueLogin(
+                OtpIssuanceTestSupport.evidence(users, owner.getId()),
+                context),
                 "OTP_ISSUANCE_RETRY_REQUIRED", 409);
         OtpChallenge after = reload(reference);
         assertThat(after.getCodeHash()).isEqualTo(before.getCodeHash());
@@ -258,14 +280,18 @@ class OtpSecurityPipelineIntegrationTest {
     void missingPersistedPolicyPreventsIssuanceAndVerification() {
         UserAccount owner = owner("missing-" + UUID.randomUUID());
         var context = new OtpRequestContext("192.0.2.66");
-        var initial = issuer.issueLogin(owner.getId(), EMAIL, context);
+        var initial = issuer.issueLogin(
+                OtpIssuanceTestSupport.evidence(users, owner.getId()),
+                context);
         jdbc.sql("DELETE FROM bank_configuration WHERE id = 1").update();
         clearInvocations(email);
         assertError(() -> issuer.resendLogin(owner.getId(), initial.challengeReference(), context),
                 "OTP_POLICY_UNAVAILABLE", 503);
         assertError(() -> verifier.verifyOwned(owner.getId(), initial.challengeReference(), OtpPurpose.LOGIN,
                 initial.delivery().code(), context), "OTP_POLICY_UNAVAILABLE", 503);
-        assertError(() -> issuer.issueLogin(owner.getId(), EMAIL, context), "OTP_POLICY_UNAVAILABLE", 503);
+        assertError(() -> issuer.issueLogin(
+                OtpIssuanceTestSupport.evidence(users, owner.getId()),
+                context), "OTP_POLICY_UNAVAILABLE", 503);
         OtpChallenge stored = reload(initial.challengeReference());
         assertThat(stored.getStatus()).isEqualTo(OtpChallengeStatus.PENDING);
         assertThat(stored.getAttemptCount()).isZero();
@@ -382,8 +408,7 @@ class OtpSecurityPipelineIntegrationTest {
         );
 
         var issued = issuer.issueLogin(
-                owner.getId(),
-                EMAIL,
+                OtpIssuanceTestSupport.evidence(users, owner.getId()),
                 new OtpRequestContext("192.0.2.80")
         );
 

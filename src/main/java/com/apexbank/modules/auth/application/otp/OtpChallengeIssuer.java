@@ -7,6 +7,12 @@ import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPolicy;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
+import com.apexbank.modules.auth.domain.identity.UserRole;
+import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
+import com.apexbank.modules.auth.application.identity.VerifiedLoginState;
+import com.apexbank.shared.exception.ApexBankException;
+import org.springframework.http.HttpStatus;
+import java.util.Map;
 import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.auth.infrastructure.security.otp.HmacOtpCodeHasher;
@@ -60,6 +66,9 @@ class OtpChallengeIssuer {
     private final OtpChallengeRotator rotator;
     private final OtpPolicyResolver policyResolver;
     private final OtpAbuseProtection abuseProtection;
+    private final AuthenticationEmailResolver emailResolver;
+    private final LoginOtpPolicyResolver loginPolicyResolver;
+    private final OtpActiveCache activeCache;
 
     OtpChallengeIssuer(
             OtpChallengeRepository repository,
@@ -73,7 +82,10 @@ class OtpChallengeIssuer {
             OtpIssuanceDelivery issuanceDelivery,
             OtpChallengeRotator rotator,
             OtpPolicyResolver policyResolver,
-            OtpAbuseProtection abuseProtection
+            OtpAbuseProtection abuseProtection,
+            AuthenticationEmailResolver emailResolver,
+            LoginOtpPolicyResolver loginPolicyResolver,
+            OtpActiveCache activeCache
     ) {
         this.repository = repository;
         this.userAccountRepository = userAccountRepository;
@@ -97,56 +109,65 @@ class OtpChallengeIssuer {
         this.rotator = rotator;
         this.policyResolver = policyResolver;
         this.abuseProtection = abuseProtection;
+        this.emailResolver = emailResolver;
+        this.loginPolicyResolver = loginPolicyResolver;
+        this.activeCache = activeCache;
     }
 
     // Purpose-specific issuance operations
 
-    public IssuedChallenge issueLogin(
-            UUID ownerId,
-            String targetEmail,
-            OtpRequestContext context
-    ) {
+    IssuedChallenge issueLogin(VerifiedLoginState evidence, OtpRequestContext context) {
         requireStandaloneTransaction();
         abuseProtection.admitIssue(false, context);
+        if (evidence == null) throw new IllegalArgumentException("Verified login state is required");
+        UUID ownerId = evidence.accountId();
 
-        if (ownerId == null) {
-            throw new IllegalArgumentException(
-                    "OTP owner is required");
-        }
+        // Resolve only from an eligible, authoritative identity under the account lock.
+        String email = transaction.execute(status -> {
+            UserAccount owner = userAccountRepository.findByIdForUpdate(ownerId)
+                    .filter(evidence::matches).orElseThrow(OtpChallengeIssuer::staleCredentials);
+            return emailResolver.resolve(owner)
+                    .orElseThrow(OtpChallengeIssuer::staleCredentials);
+        });
+        OtpPolicy policy = loginPolicyResolver.resolve(evidence.role());
+        UUID rotationReference = plannedRotation(repository.findByOwnerAndPurpose(
+                ownerId, OtpPurpose.LOGIN, ACTIVE_STATES).stream()
+                .filter(challenge -> LoginChallengeState.matches(challenge, evidence)
+                        && email.equals(challenge.getTargetEmail())).toList(), policy);
+        abuseProtection.issueOwned(ownerId, rotationReference, context);
 
-        String email = normalizeEmail(targetEmail);
-        OtpPolicy policy = policyResolver.resolve();
-
-        UUID rotationReference = plannedRotation(
-                repository.findByOwnerAndPurpose(
-                        ownerId, OtpPurpose.LOGIN, ACTIVE_STATES),
-                policy
-        );
-
-        abuseProtection.issueOwned(
-                ownerId, rotationReference, context);
-
-        IssuanceResult result = transaction.execute(status -> {
-            UserAccount owner = lockOwnerForIssue(ownerId);
-
-            List<OtpChallenge> candidates =
-                    repository.findByOwnerAndPurposeForUpdate(
-                            ownerId, OtpPurpose.LOGIN, ACTIVE_STATES);
+        LoginMutation mutation = transaction.execute(status -> {
+            UserAccount owner = userAccountRepository.findByIdForUpdate(ownerId)
+                    .filter(evidence::matches).orElseThrow(OtpChallengeIssuer::staleCredentials);
+            String currentEmail = emailResolver.resolve(owner)
+                    .orElseThrow(OtpChallengeIssuer::staleCredentials);
+            if (!email.equals(currentEmail)) throw staleCredentials();
+            List<OtpChallenge> candidates = repository.findByOwnerAndPurposeForUpdate(
+                    ownerId, OtpPurpose.LOGIN, ACTIVE_STATES);
             Instant now = currentTime();
             OtpChallenge existing = singleActiveChallenge(candidates, now);
-
-            if (existing != null) {
-                return rotator.reuseOrRotateRealChallenge(
-                        existing, email, policy, now,
-                        rotationReference);
+            UUID invalidated = null;
+            if (existing != null && !LoginChallengeState.matches(existing, owner, currentEmail)) {
+                invalidated = existing.getChallengeReference();
+                auditRecorder.recordSystemEvent("LOGIN_CHALLENGE_INVALIDATED", "OTP_CHALLENGE",
+                        existing.getId().toString());
+                repository.delete(existing);
+                repository.flush();
+                existing = null;
             }
-
-            return createRealChallenge(
-                    owner, OtpPurpose.LOGIN, email,
-                    null, policy, now);
+            IssuanceResult result = existing == null
+                    ? createRealChallengeWithContext(owner, OtpPurpose.LOGIN, currentEmail,
+                            LoginChallengeState.context(owner), policy, now)
+                    : reuseOrRotateLogin(existing, currentEmail, policy, now, rotationReference);
+            return new LoginMutation(result, invalidated);
         });
-
-        return completeIssuance(result);
+        if (mutation.invalidatedReference() != null) {
+            activeCache.invalidate(mutation.invalidatedReference());
+            log.atInfo().addKeyValue("event", "LOGIN_CHALLENGE_INVALIDATED")
+                    .addKeyValue("operation", "LOGIN_INITIATION")
+                    .addKeyValue("outcome", "SUCCEEDED").log("Stale login challenge invalidated");
+        }
+        return completeLoginIssuance(ownerId, mutation.result(), false);
     }
 
     public IssuedChallenge issueRecovery(
@@ -264,47 +285,110 @@ class OtpChallengeIssuer {
 
     // Explicit resend
 
-    public IssuedChallenge resendLogin(
-            UUID ownerId,
-            UUID reference,
-            OtpRequestContext context
-    ) {
+    IssuedChallenge resendLogin(UUID reference, OtpRequestContext context) {
+        return resendLoginInternal(null, reference, context, false);
+    }
+
+    // Internal owner-bound callers may additionally constrain ownership; this is not authorization.
+    IssuedChallenge resendLogin(UUID expectedOwnerId, UUID reference, OtpRequestContext context) {
+        return resendLoginInternal(expectedOwnerId, reference, context, true);
+    }
+
+    private IssuedChallenge resendLoginInternal(UUID expectedOwnerId, UUID reference,
+                                                OtpRequestContext context, boolean requireExpectedOwner) {
         requireStandaloneTransaction();
         abuseProtection.admitResend(false, context);
-
-        if (ownerId == null || reference == null) {
-            throw new IllegalArgumentException(
-                    "OTP owner and challenge reference are required");
+        if (reference == null || (requireExpectedOwner && expectedOwnerId == null)) {
+            abuseProtection.throttleInvalidResend(reference, context);
+            throw new LoginChallengeRejected();
         }
-
-        OtpPolicy policy = policyResolver.resolve();
-
-        abuseProtection.resendOwned(
-                ownerId, reference, context);
-
+        UUID ownerId = repository.findByChallengeReference(reference)
+                .filter(challenge -> challenge.getPurpose() == OtpPurpose.LOGIN)
+                .filter(challenge -> challenge.getUserAccount() != null)
+                .map(challenge -> challenge.getUserAccount().getId()).orElse(null);
+        if (ownerId == null || (requireExpectedOwner && !ownerId.equals(expectedOwnerId))) {
+            abuseProtection.throttleInvalidResend(reference, context);
+            throw new LoginChallengeRejected();
+        }
+        abuseProtection.resendOwned(ownerId, reference, context);
+        UserRole role = userAccountRepository.findById(ownerId).map(UserAccount::getRole)
+                .orElseThrow(() -> new LoginChallengeRejected());
+        OtpPolicy policy = loginPolicyResolver.resolve(role);
         IssuanceResult result = transaction.execute(status -> {
-            lockOwnerForResend(ownerId);
-
-            List<OtpChallenge> candidates =
-                    repository.findByOwnerAndPurposeForUpdate(
-                            ownerId, OtpPurpose.LOGIN, ACTIVE_STATES);
+            UserAccount owner = userAccountRepository.findByIdForUpdate(ownerId)
+                    .orElseThrow(() -> new LoginChallengeRejected());
+            String email = emailResolver.resolve(owner).orElse(null);
+            List<OtpChallenge> candidates = repository.findByOwnerAndPurposeForUpdate(
+                    ownerId, OtpPurpose.LOGIN, ACTIVE_STATES);
             Instant now = currentTime();
             OtpChallenge existing = singleActiveChallenge(candidates, now);
-
-            if (existing == null
-                    || !reference.equals(
-                            existing.getChallengeReference())) {
-
-                throw new IllegalStateException(
-                        "Invalid OTP challenge");
+            if (owner.getRole() != role || existing == null
+                    || !reference.equals(existing.getChallengeReference())
+                    || !LoginChallengeState.matches(existing, owner, email)) {
+                log.atWarn().addKeyValue("event", "LOGIN_CHALLENGE_STALE")
+                        .addKeyValue("operation", "LOGIN_RESEND")
+                        .addKeyValue("outcome", "REJECTED").log("Login challenge rejected");
+                throw new LoginChallengeRejected();
             }
-
-            return rotator.reuseOrRotateRealChallenge(
-                    existing, existing.getTargetEmail(),
-                    policy, now, reference);
+            return reuseOrRotateLogin(existing, email, policy, now, reference);
         });
+        return completeLoginIssuance(ownerId, result, true);
+    }
 
-        return completeIssuance(result);
+    private IssuanceResult reuseOrRotateLogin(OtpChallenge challenge, String email,
+            OtpPolicy policy, Instant now, UUID rotationReference) {
+        if (challenge.getStatus() != OtpChallengeStatus.PENDING) {
+            throw new LoginChallengeRejected("INVALID_CHALLENGE", "An active OTP challenge already exists");
+        }
+        if (challenge.getAttemptCount() >= policy.maxAttempts()) {
+            throw new LoginChallengeRejected("OTP_ATTEMPTS_EXCEEDED", "An active OTP challenge already exists");
+        }
+        return rotator.reuseOrRotateRealChallenge(challenge, email, policy, now, rotationReference);
+    }
+
+    private IssuedChallenge completeLoginIssuance(UUID ownerId, IssuanceResult result, boolean resend) {
+        // Run the guard after cache publication, immediately before SMTP. Neither external
+        // operation holds the account lock; the durable challenge remains authoritative.
+        return issuanceDelivery.complete(result.issued(), result.snapshot(), () -> {
+            Boolean current = transaction.execute(status -> {
+                UserAccount owner = userAccountRepository.findByIdForUpdate(ownerId).orElse(null);
+                if (owner == null) return false;
+                String email = emailResolver.resolve(owner).orElse(null);
+                OtpChallenge challenge = repository.findByChallengeReferenceForUpdate(
+                        result.issued().challengeReference()).orElse(null);
+                return challenge != null && LoginChallengeState.matches(challenge, owner, email)
+                        && challenge.getStatus() == OtpChallengeStatus.PENDING
+                        && !challenge.isExpiredAt(currentTime())
+                        && OtpActiveCache.Snapshot.from(challenge).equals(result.snapshot());
+            });
+            if (!Boolean.TRUE.equals(current)) {
+                activeCache.invalidate(result.issued().challengeReference());
+                if (resend) throw new LoginChallengeRejected();
+                throw staleCredentials();
+            }
+        });
+    }
+
+    private static ApexBankException staleCredentials() {
+        log.atWarn().addKeyValue("event", "LOGIN_CREDENTIAL_STATE_STALE")
+                .addKeyValue("operation", "LOGIN_INITIATION").addKeyValue("outcome", "REJECTED")
+                .addKeyValue("errorCode", "AUTHENTICATION_FAILED").log("Login credential state rejected");
+        return new ApexBankException("AUTHENTICATION_FAILED", HttpStatus.UNAUTHORIZED,
+                "Authentication failed.");
+    }
+
+    static final class LoginChallengeRejected extends IllegalStateException {
+        private final String errorCode;
+        LoginChallengeRejected() { this("INVALID_CHALLENGE", "Invalid OTP challenge"); }
+        LoginChallengeRejected(String errorCode, String message) {
+            super(message);
+            this.errorCode = errorCode;
+        }
+        String errorCode() { return errorCode; }
+    }
+
+    private record LoginMutation(IssuanceResult result, UUID invalidatedReference) {
+        @Override public String toString() { return "LoginMutation[REDACTED]"; }
     }
 
     public IssuedChallenge resendRecovery(
@@ -506,6 +590,12 @@ class OtpChallengeIssuer {
             OtpPolicy policy,
             Instant now
     ) {
+        return createRealChallengeWithContext(owner, purpose, email,
+                identity == null ? null : identity.toContextPayload(), policy, now);
+    }
+
+    private IssuanceResult createRealChallengeWithContext(UserAccount owner, OtpPurpose purpose,
+            String email, Map<String, Object> context, OtpPolicy policy, Instant now) {
         UUID reference = UUID.randomUUID();
         String code = generator.generate(policy.length());
 
@@ -514,8 +604,7 @@ class OtpChallengeIssuer {
                 owner,
                 purpose,
                 email,
-                identity == null
-                        ? null : identity.toContextPayload(),
+                context,
                 hasher.hash(reference, purpose, code),
                 null,
                 null,

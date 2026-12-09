@@ -14,6 +14,8 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import org.hibernate.annotations.UuidGenerator;
+import org.hibernate.annotations.Generated;
+import org.hibernate.generator.EventType;
 
 @Entity
 @Table(name = "user_account")
@@ -40,6 +42,11 @@ public class UserAccount {
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 32)
     private UserAccountStatus status;
+
+    // PostgreSQL owns the revision, including increments from related identities.
+    @Generated(event = {EventType.INSERT, EventType.UPDATE})
+    @Column(name = "auth_revision", nullable = false, insertable = false, updatable = false)
+    private long authRevision = 1;
 
     @Column(name = "last_login_at")
     private Instant lastLoginAt;

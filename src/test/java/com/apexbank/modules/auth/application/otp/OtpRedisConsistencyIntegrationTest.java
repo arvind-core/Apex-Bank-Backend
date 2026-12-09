@@ -80,6 +80,16 @@ import static org.mockito.Mockito.verifyNoInteractions;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OtpRedisConsistencyIntegrationTest {
 
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver loginEmailResolver;
+
+    @org.junit.jupiter.api.BeforeEach
+    void configureLoginDestinationFixture() {
+        org.mockito.Mockito.when(loginEmailResolver.resolve(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(java.util.Optional.of(EMAIL));
+    }
+
+
     @org.junit.jupiter.api.BeforeEach
     void configureRecoveryBinding() {
         org.mockito.Mockito.doAnswer(invocation ->
@@ -294,7 +304,9 @@ class OtpRedisConsistencyIntegrationTest {
                 if (rotation) {
                     issuer.resendLogin(owner.getId(), original.getChallengeReference(), REQUEST_CONTEXT);
                 } else {
-                    issuer.issueLogin(owner.getId(), EMAIL, REQUEST_CONTEXT);
+                    issuer.issueLogin(
+                OtpIssuanceTestSupport.evidence(userAccountRepository, owner.getId()),
+                REQUEST_CONTEXT);
                 }
             }).isInstanceOf(DataIntegrityViolationException.class)
                     .hasStackTraceContaining("chk_test_otp_consistency_audit");
@@ -322,7 +334,9 @@ class OtpRedisConsistencyIntegrationTest {
         doReturn(CODE).when(generator).generate(POLICY.length());
         doThrow(new EmailDeliveryException()).when(emailSender)
                 .send(anyString(), anyString(), anyString());
-        assertThatThrownBy(() -> issuer.issueLogin(owner.getId(), EMAIL, REQUEST_CONTEXT))
+        assertThatThrownBy(() -> issuer.issueLogin(
+                OtpIssuanceTestSupport.evidence(userAccountRepository, owner.getId()),
+                REQUEST_CONTEXT))
                 .isExactlyInstanceOf(EmailDeliveryException.class)
                 .hasMessage("Email submission failed.");
         UUID reference = jdbcClient.sql("""
@@ -473,7 +487,9 @@ class OtpRedisConsistencyIntegrationTest {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             Future<OtpChallengeIssuer.IssuedChallenge> issued = executor.submit(() ->
-                    issuer.issueLogin(owner.getId(), EMAIL, REQUEST_CONTEXT));
+                    issuer.issueLogin(
+                OtpIssuanceTestSupport.evidence(userAccountRepository, owner.getId()),
+                REQUEST_CONTEXT));
             await(publishing);
             UUID reference = jdbcClient.sql("""
                     SELECT challenge_reference FROM otp_challenge WHERE user_account_id = :ownerId
@@ -481,7 +497,10 @@ class OtpRedisConsistencyIntegrationTest {
             OtpChallenge challenge = reload(reference);
             assertThat(verifyLogin(owner, challenge, CODE)).isEqualTo(OtpVerificationOutcome.VERIFIED);
             resume.countDown();
-            assertThat(issued.get(15, TimeUnit.SECONDS).challengeReference()).isEqualTo(reference);
+            assertThatThrownBy(() -> issued.get(15, TimeUnit.SECONDS))
+                    .isInstanceOf(java.util.concurrent.ExecutionException.class)
+                    .hasCauseInstanceOf(com.apexbank.shared.exception.ApexBankException.class);
+            verifyNoInteractions(emailSender);
             assertThat(verifyLogin(owner, challenge, CODE)).isEqualTo(OtpVerificationOutcome.INVALID_CHALLENGE);
             assertThat(reload(reference).getStatus()).isEqualTo(OtpChallengeStatus.VERIFIED);
             assertThat(redisStringStore.get(key(reference))).isEmpty();
@@ -556,7 +575,7 @@ class OtpRedisConsistencyIntegrationTest {
         UserAccount owner = createOwner();
         UUID reference = UUID.randomUUID();
         OtpChallenge challenge = repository.saveAndFlush(OtpChallenge.create(
-                reference, owner, OtpPurpose.LOGIN, EMAIL, null,
+                reference, owner, OtpPurpose.LOGIN, EMAIL, LoginChallengeState.context(owner),
                 hasher.hash(reference, OtpPurpose.LOGIN, CODE), null, null,
                 NOW, NOW.minusSeconds(120)
         ));
@@ -850,7 +869,8 @@ class OtpRedisConsistencyIntegrationTest {
                 new OtpRequestContext("192.0.2.46");
 
         var initial = issuer.issueLogin(
-                owner.getId(), EMAIL, context);
+                OtpIssuanceTestSupport.evidence(userAccountRepository, owner.getId()),
+                context);
 
         UUID reference = initial.challengeReference();
 
@@ -931,7 +951,8 @@ class OtpRedisConsistencyIntegrationTest {
 
             assertThatThrownBy(() ->
                     issuer.issueLogin(
-                            owner.getId(), EMAIL, context))
+                OtpIssuanceTestSupport.evidence(userAccountRepository, owner.getId()),
+                context))
                     .isInstanceOfSatisfying(
                             com.apexbank.shared.exception.ApexBankException.class,
                             exception -> {
@@ -1010,7 +1031,7 @@ class OtpRedisConsistencyIntegrationTest {
                                         "recoveryIdentityDigest",
                                         "a".repeat(64),
                                         "recoveryRateLimitDigest", "b".repeat(64))
-                                : null,
+                                : purpose == OtpPurpose.LOGIN ? LoginChallengeState.context(owner) : null,
                         hash,
                         null,
                         null,

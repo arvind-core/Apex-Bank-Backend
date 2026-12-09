@@ -36,7 +36,14 @@ class OtpIssuanceDelivery {
             OtpChallengeIssuer.IssuedChallenge issued,
             OtpActiveCache.Snapshot snapshot
     ) {
+        return complete(issued, snapshot, () -> { });
+    }
 
+    OtpChallengeIssuer.IssuedChallenge complete(
+            OtpChallengeIssuer.IssuedChallenge issued,
+            OtpActiveCache.Snapshot snapshot,
+            Runnable beforeEmail
+    ) {
         requireStandaloneTransaction();
 
         if (snapshot != null) {
@@ -52,6 +59,7 @@ class OtpIssuanceDelivery {
             return issued;
         }
 
+        beforeEmail.run();
         requireStandaloneTransaction();
 
         emailSender.send(
