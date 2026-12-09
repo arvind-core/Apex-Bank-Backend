@@ -17,9 +17,17 @@ public final class AuthHttpActivation {
                 && enabled(environment, "login.enabled") && enabled(environment, "jwt.enabled");
     }
 
+    public static boolean session(Environment environment) {
+        return directConnection(environment) && enabled(environment, "jwt.enabled")
+                && enabled(environment, "session.enabled") && enabled(environment, "session.http-enabled");
+    }
+
     private static boolean directOtp(Environment environment) {
-        return enabled(environment, "otp.enabled")
-                && environment.acceptsProfiles(Profiles.of("local & !prod", "test & !prod"))
+        return enabled(environment, "otp.enabled") && directConnection(environment);
+    }
+
+    private static boolean directConnection(Environment environment) {
+        return environment.acceptsProfiles(Profiles.of("local & !prod", "test & !prod"))
                 && "none".equalsIgnoreCase(environment.getProperty("server.forward-headers-strategy"));
     }
 

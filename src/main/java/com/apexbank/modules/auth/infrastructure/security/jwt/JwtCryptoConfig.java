@@ -105,7 +105,8 @@ class JwtCryptoConfig {
         return createDecoder(
                 signingKeys.accessKey(),
                 JwtTokenType.ACCESS,
-                clock
+                clock,
+                false
         );
     }
 
@@ -152,13 +153,17 @@ class JwtCryptoConfig {
         JwtDecoder refreshDecoder = createDecoder(
                 signingKeys.refreshKey(),
                 JwtTokenType.REFRESH,
-                clock
+                clock,
+                false
         );
+
+        JwtDecoder logoutDecoder = createDecoder(signingKeys.refreshKey(), JwtTokenType.REFRESH, clock, true);
 
         return new JwtTokenService(
                 accessEncoder,
                 refreshEncoder,
                 refreshDecoder,
+                logoutDecoder,
                 clock
         );
     }
@@ -166,7 +171,8 @@ class JwtCryptoConfig {
     private static JwtDecoder createDecoder(
             SecretKey signingKey,
             JwtTokenType tokenType,
-            Clock clock
+            Clock clock,
+            boolean allowExpired
     ) {
 
         NimbusJwtDecoder decoder =
@@ -178,7 +184,8 @@ class JwtCryptoConfig {
         decoder.setJwtValidator(
                 new JwtTokenValidator(
                         tokenType,
-                        clock
+                        clock,
+                        allowExpired
                 )
         );
 

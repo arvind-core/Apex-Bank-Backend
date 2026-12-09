@@ -4,12 +4,14 @@ import com.apexbank.modules.auth.application.identity.IdentityEligibilityService
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.application.token.TokenOperations.VerifiedRefreshToken;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
+import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.shared.exception.ApexBankException;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Function;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
@@ -45,16 +47,24 @@ public class SessionService {
     }
 
     public Rotation rotate(String credential, UUID expectedUserId, String trustedClientIp) {
+        return rotate(credential, expectedUserId, trustedClientIp, null);
+    }
+
+    public Rotation rotateCustomer(String credential, UUID expectedUserId, String trustedClientIp) {
+        return rotate(credential, expectedUserId, trustedClientIp, UserRole.CUSTOMER);
+    }
+
+    private Rotation rotate(String credential, UUID expectedUserId, String trustedClientIp, UserRole requiredRole) {
         requireStandaloneExecution();
         store.admit(trustedClientIp);
-        var presented = verify(credential, expectedUserId);
+        var presented = verify(credential, expectedUserId, tokens::verifyRefreshToken);
         if (!store.claimRotation(presented.tokenId(), presented.expiresAt())) {
             throw rejected();
         }
 
         Rotation rotation;
         try {
-            rotation = Objects.requireNonNull(transaction.execute(status -> issue(presented)));
+            rotation = Objects.requireNonNull(transaction.execute(status -> issue(presented, requiredRole)));
         } catch (ApexBankException rejected) {
             throw rejected;
         } catch (RuntimeException failure) {
@@ -70,7 +80,13 @@ public class SessionService {
     public void revoke(String credential, UUID expectedUserId, String trustedClientIp) {
         requireStandaloneExecution();
         store.admit(trustedClientIp);
-        var presented = verify(credential, expectedUserId);
+        if (credential == null) {
+            return;
+        }
+        var presented = verify(credential, expectedUserId, tokens::verifyRefreshTokenForLogout);
+        if (!presented.expiresAt().isAfter(clock.instant())) {
+            return;
+        }
         if (!store.revoke(presented.tokenId(), presented.expiresAt())) {
             throw rejected();
         }
@@ -78,10 +94,11 @@ public class SessionService {
                 .addKeyValue("outcome", "SUCCEEDED").log("Presented session credential is blocked");
     }
 
-    private Rotation issue(VerifiedRefreshToken token) {
+    private Rotation issue(VerifiedRefreshToken token, UserRole requiredRole) {
         // The Redis claim is already final. Identity mutations serialize with this account lock.
         var account = accounts.findByIdForUpdate(token.userId()).orElseThrow(SessionService::rejected);
         if (account.getAuthRevision() != token.authRevision()
+                || (requiredRole != null && account.getRole() != requiredRole)
                 || !token.expiresAt().isAfter(clock.instant()) || !eligibility.isEligible(account)) {
             throw rejected();
         }
@@ -91,13 +108,14 @@ public class SessionService {
                 requireCredential(refresh.tokenValue()));
     }
 
-    private VerifiedRefreshToken verify(String credential, UUID expectedUserId) {
+    private VerifiedRefreshToken verify(String credential, UUID expectedUserId,
+                                        Function<String, VerifiedRefreshToken> verifier) {
         if (credential == null || credential.length() > 4096 || credential.isBlank()) {
             throw rejected();
         }
         VerifiedRefreshToken result;
         try {
-            result = Objects.requireNonNull(tokens.verifyRefreshToken(credential));
+            result = Objects.requireNonNull(verifier.apply(credential));
         } catch (TokenOperations.InvalidTokenException invalid) {
             throw rejected();
         } catch (RuntimeException failure) {

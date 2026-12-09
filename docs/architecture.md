@@ -1009,9 +1009,13 @@ its successor. Existing stateless access tokens can remain valid for five minute
 Redis data loss, eviction, or failover that loses acknowledged writes can remove
 blocks before JWT expiry. Production activation requires verification of
 persistence, eviction policy, failover and clock synchronization. Session
-operations are opt-in for `local` or `test` without the `prod` profile. Refresh
-and logout HTTP, recovery, password changes and deployment integration
-remain planned.
+operations are opt-in for `local` or `test` without the `prod` profile.
+The session HTTP switch separately requires direct connections and leaves
+registration activation independent. The session controller requires a custom
+header, checks browser origin and fetch metadata, and rejects ambiguous refresh
+cookies. It relies on the standard bearer filter when a bearer credential is
+present. The logout decoder verifies the signed identity of expired credentials
+for client-side clearing only. The renewal decoder continues to enforce expiry.
 
 ---
 

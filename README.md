@@ -763,15 +763,22 @@ depends on the client. Public employee login and production HTTP activation
 remain disabled. In the Postman local environment, set `registrationPassword`
 to a synthetic password and update `otpCode` for each challenge.
 
-### Session foundation
+### Refresh and logout
 
-Login issues revision-bound refresh credentials. Session rotation and revocation
-are currently application operations. The refresh and logout HTTP routes are
-planned. For local integration work, set `SESSION_ENABLED=true` with
-`JWT_ENABLED=true` in the `local` profile. Generate an independent 32-byte Base64
+Login issues revision-bound refresh credentials. To enable local session HTTP,
+set `SESSION_ENABLED=true`, `SESSION_HTTP_ENABLED=true` and `JWT_ENABLED=true`
+in the `local` profile with forwarding disabled. Generate an independent 32-byte Base64
 `SESSION_RATE_LIMIT_HMAC_KEY`. Set `SESSION_RATE_LIMIT_MAX_REQUESTS` and
 `SESSION_RATE_LIMIT_WINDOW` explicitly. For example, use `30` and `1m` for a
 disposable local environment.
+
+Use a bodyless `POST /api/v1/auth/refresh` or `POST /api/v1/auth/logout` with
+`X-ApexBank-Session: 1`. Let the client send the cookie from login and omit
+`Authorization`, particularly after the access token expires. Send browser
+requests from the same local backend origin, typically `http://localhost:8080`.
+The Postman requests use the cookie jar and include the required header. If the
+client withholds Secure cookies over HTTP, use HTTPS loopback or supply the
+synthetic login cookie in the request for isolated local testing.
 
 ### Registration lifecycle
 

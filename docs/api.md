@@ -1157,7 +1157,12 @@ Possible errors include:
 
 ## 28.8 Refresh Access Token
 
-The application operation is implemented. HTTP activation is pending.
+Customer session HTTP is opt-in in direct-connection `local` and `test`
+profiles without `prod`. JWT, the session foundation, and session HTTP must be
+enabled. Both session POSTs require the single header `X-ApexBank-Session: 1`
+and an empty request body. Browser requests must originate from the same local
+backend origin, such as `http://localhost:8080`. Both routes use
+`Cache-Control: no-store`.
 
 ```http
 POST /api/v1/auth/refresh
@@ -1169,14 +1174,16 @@ Issue a new 5-minute access token and rotate the 2-hour refresh token using the 
 
 Authentication:
 
-Requires a valid `HttpOnly` refresh token cookie.
+Requires a valid `apexbank_refresh_token` cookie. Omit the bearer header for
+cookie-only renewal. If supplied, the access token must be valid and identify
+the same account. An expired or malformed bearer credential returns `401`.
 
 Behaviour:
 
 - Apply distributed session admission before verifying the credential.
 - Verify the refresh JWT, including its required authentication-state revision. Refresh tokens issued before the revision claim was added require fresh login.
 - Atomically claim the presented token identifier in Redis. A used or revoked token yields `401 INVALID_REFRESH_TOKEN`.
-- Check the current account revision and eligibility. Issue a 5-minute access token with the current role and set a new 2-hour `HttpOnly` refresh cookie.
+- Check the current customer account revision and eligibility. Issue a 5-minute access token with the current role and set a new 2-hour `HttpOnly` refresh cookie.
 - If required infrastructure fails, return `503 SESSION_UNAVAILABLE` without credentials. Once a claim succeeds, a later failure or lost response can require fresh login.
 
 Success:
@@ -1195,7 +1202,7 @@ Success:
 
 ## 28.9 Logout
 
-The revocation operation is implemented. HTTP activation is pending.
+The activation, same-origin, header, and empty-body rules in Section 28.8 apply.
 
 ```http
 POST /api/v1/auth/logout
@@ -1207,12 +1214,14 @@ Revoke the active refresh token and clear the `HttpOnly` refresh token cookie.
 
 Authentication:
 
-Authenticated user or valid refresh cookie.
+A bearer token is optional. If supplied alongside a cookie, both credentials must identify the same account.
 
 Behaviour:
 
 - Apply distributed session admission and verify the presented credential.
-- Block the presented refresh token identifier in Redis until its original expiry. Clear the cookie after confirmed enforcement. If Redis enforcement fails, return `503 SESSION_UNAVAILABLE` and keep the cookie for retry.
+- Block a valid, unexpired refresh token identifier in Redis until its original expiry. Clear the cookie after confirmed enforcement. If Redis enforcement fails, return `503 SESSION_UNAVAILABLE` and keep the cookie for retry.
+- A missing cookie or a correctly signed expired refresh token returns `204` with cookie clearing after admission, without recording revocation. Repeating logout for an already blocked token is safe.
+- Malformed or duplicate refresh cookies return `400 INVALID_REFRESH_COOKIE`. A bad signature or conflicting identity returns `401`. These responses leave the cookie available for inspection or retry.
 - Logout applies to the presented refresh token. A concurrent renewal that already claimed that token can still issue a replacement. Previously issued access tokens remain valid until expiry.
 
 Success:

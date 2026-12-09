@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.api.login;
 
+import com.apexbank.modules.auth.api.security.AuthBrowserOrigin;
 import com.apexbank.modules.auth.api.security.ChallengeReferenceParser;
 import com.apexbank.modules.auth.api.security.OtpClientIpResolver;
 import com.apexbank.modules.auth.api.security.RefreshTokenCookie;
@@ -11,8 +12,6 @@ import com.apexbank.shared.security.AuthenticatedIdentity;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
-import java.util.Collections;
-import java.util.List;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
@@ -47,7 +46,7 @@ class LoginController {
 
     @PostMapping(path = "/login", consumes = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<LoginHttpOperations.Challenge> initiate(@RequestBody Credentials body, HttpServletRequest request) {
-        requireSameOrigin(request);
+        AuthBrowserOrigin.requireSameOrigin(request);
         var result = login.initiate(requiredString(body.loginId()), requiredString(body.password()),
                 clientIp.resolve(request));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
@@ -55,7 +54,7 @@ class LoginController {
 
     @PostMapping(path = "/verify-second-factor", consumes = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<AuthenticationResponse> complete(@RequestBody SecondFactor body, HttpServletRequest request) {
-        requireSameOrigin(request);
+        AuthBrowserOrigin.requireSameOrigin(request);
         String reference = requiredString(body.challengeId());
         UUID id = ChallengeReferenceParser.parse(reference);
         if (!id.toString().equals(reference)) {
@@ -71,20 +70,6 @@ class LoginController {
     @GetMapping("/me")
     ResponseEntity<CurrentIdentityService.Identity> me(@AuthenticationPrincipal AuthenticatedIdentity identity) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(identities.current(identity));
-    }
-
-    private static void requireSameOrigin(HttpServletRequest request) {
-        var origins = Collections.list(request.getHeaders(HttpHeaders.ORIGIN));
-        var fetchSites = Collections.list(request.getHeaders("Sec-Fetch-Site"));
-        // Local direct connections only. Compare against the connector, never forwarded headers or Host.
-        int port = request.getLocalPort();
-        String scheme = request.isSecure() ? "https" : "http";
-        String suffix = port == (request.isSecure() ? 443 : 80) ? "" : ":" + port;
-        if ((!origins.isEmpty() && !origins.equals(List.of(scheme + "://localhost" + suffix))
-                && !origins.equals(List.of(scheme + "://127.0.0.1" + suffix)))
-                || (!fetchSites.isEmpty() && !fetchSites.equals(List.of("same-origin")))) {
-            throw new ApexBankException("ACCESS_DENIED", HttpStatus.FORBIDDEN, "Access denied.");
-        }
     }
 
     private static String requiredString(JsonNode value) {

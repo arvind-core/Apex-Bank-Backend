@@ -54,6 +54,7 @@ public class SecurityConfig {
         boolean registrationHttpEnabled =
                 AuthHttpActivation.registration(environment);
         boolean loginHttpEnabled = AuthHttpActivation.login(environment);
+        boolean sessionHttpEnabled = AuthHttpActivation.session(environment);
 
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -112,6 +113,11 @@ public class SecurityConfig {
                                 "/api/v1/auth/challenges/{challengeId}/resend").permitAll();
                     }
 
+                    if (sessionHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST,
+                                "/api/v1/auth/refresh", "/api/v1/auth/logout").permitAll();
+                    }
+
                     // Deny disabled authentication endpoints,
                     // unsupported HTTP methods and all other
                     // challenge operations.
@@ -122,7 +128,7 @@ public class SecurityConfig {
                     ).denyAll();
 
                     auth.requestMatchers("/api/v1/auth/login", "/api/v1/auth/verify-second-factor",
-                            "/api/v1/auth/me").denyAll();
+                            "/api/v1/auth/me", "/api/v1/auth/refresh", "/api/v1/auth/logout").denyAll();
 
                     auth.anyRequest().authenticated();
                 });

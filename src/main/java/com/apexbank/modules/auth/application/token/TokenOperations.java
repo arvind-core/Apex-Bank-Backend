@@ -21,6 +21,9 @@ public interface TokenOperations {
             String token
     );
 
+    /** Checks the signed identity of an expired credential for logout only. */
+    VerifiedRefreshToken verifyRefreshTokenForLogout(String token);
+
     record IssuedToken(
             String tokenValue,
             Instant expiresAt

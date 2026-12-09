@@ -33,13 +33,16 @@ final class JwtTokenValidator
 
     private final JwtTokenType tokenType;
     private final Clock clock;
+    private final boolean allowExpired;
 
     JwtTokenValidator(
             JwtTokenType tokenType,
-            Clock clock
+            Clock clock,
+            boolean allowExpired
     ) {
         this.tokenType = tokenType;
         this.clock = clock;
+        this.allowExpired = allowExpired;
     }
 
     @Override
@@ -169,7 +172,7 @@ final class JwtTokenValidator
 
         if (issuedAt.isBefore(Instant.EPOCH)
                 || issuedAt.isAfter(now)
-                || !expiresAt.isAfter(now)
+                || (!allowExpired && !expiresAt.isAfter(now))
                 || !expiresAt.isAfter(issuedAt)) {
 
             return false;

@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 215 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration and customer login. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 215 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer login, refresh and logout. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -554,24 +554,28 @@
           "response": []
         },
         {
-          "name": "Refresh Access Token (HttpOnly Cookie) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Refresh Access Token (HttpOnly Cookie)",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                  "pm.test(\"Cache-Control includes no-store\", function () { pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"); });",
                   "if (pm.response.code === 200) {",
+                  "    const cookie = pm.response.headers.get(\"Set-Cookie\") || \"\";",
+                  "    pm.test(\"Refresh cookie has the expected scope\", function () {",
+                  "        pm.expect(cookie.startsWith(\"apexbank_refresh_token=\") && cookie.includes(\"Path=/api/v1/auth\") && cookie.includes(\"Secure\") && cookie.includes(\"HttpOnly\") && cookie.includes(\"SameSite=Lax\")).to.equal(true);",
+                  "    });",
                   "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: returns rotated accessToken and Bearer tokenType\", function () {",
+                  "    pm.test(\"Returns the renewed access credential\", function () {",
                   "        pm.expect(body).to.have.property(\"accessToken\").that.is.a(\"string\").and.not.empty;",
                   "        pm.expect(body).to.have.property(\"tokenType\", \"Bearer\");",
                   "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
+                  "        pm.expect(body).not.to.have.property(\"refreshToken\");",
                   "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Refresh endpoint is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
+                  "    pm.environment.set(\"customerAccessToken\", body.accessToken);",
                   "}"
                 ]
               }
@@ -587,6 +591,11 @@
                 "key": "Accept",
                 "value": "application/json",
                 "type": "text"
+              },
+              {
+                "key": "X-ApexBank-Session",
+                "value": "1",
+                "type": "text"
               }
             ],
             "url": {
@@ -599,26 +608,27 @@
                 "refresh"
               ]
             },
-            "description": "`docs/api.md` Section 28.8 — Uses Postman's Cookie Jar (`HttpOnly` refresh cookie on `Path=/api/v1/auth`) to issue a new 5-minute access token and rotate the 2-hour refresh token."
+            "description": "Uses the cookie jar to rotate the refresh credential and updates customerAccessToken. Send this request without an Authorization header."
           },
           "response": []
         },
         {
-          "name": "Logout (Revoke Refresh Cookie) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Logout (Revoke Refresh Cookie)",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 204\", function () { pm.response.to.have.status(204); });",
+                  "pm.test(\"Cache-Control includes no-store\", function () { pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"); });",
                   "if (pm.response.code === 204) {",
-                  "    pm.test(\"Contract 204 No Content: session logged out\", function () {",
-                  "        pm.response.to.have.status(204);",
+                  "    const cookie = pm.response.headers.get(\"Set-Cookie\") || \"\";",
+                  "    pm.test(\"Refresh cookie has the expected scope\", function () {",
+                  "        pm.expect(cookie.startsWith(\"apexbank_refresh_token=\") && cookie.includes(\"Path=/api/v1/auth\") && cookie.includes(\"Secure\") && cookie.includes(\"HttpOnly\") && cookie.includes(\"SameSite=Lax\")).to.equal(true);",
                   "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Logout endpoint is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
+                  "    pm.test(\"Clears the refresh cookie\", function () { pm.expect(cookie.includes(\"Max-Age=0\")).to.equal(true); });",
+                  "    pm.environment.unset(\"customerAccessToken\");",
                   "}"
                 ]
               }
@@ -630,6 +640,11 @@
               {
                 "key": "Accept",
                 "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-ApexBank-Session",
+                "value": "1",
                 "type": "text"
               }
             ],
@@ -643,7 +658,10 @@
                 "logout"
               ]
             },
-            "description": "`docs/api.md` Section 28.9 — Revokes the active refresh token `tokenId` in Redis and clears the `HttpOnly` refresh cookie. Expected status: `204 No Content`."
+            "description": "Revokes the refresh credential presented by the cookie jar and clears the local cookie. A missing or expired cookie also clears client state.",
+            "auth": {
+              "type": "noauth"
+            }
           },
           "response": []
         }

@@ -185,6 +185,12 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(jsonPath("$.userId").value(userId)).andExpect(jsonPath("$.role").value("CUSTOMER"))
                 .andExpect(jsonPath("$.status").value("ACTIVE"));
 
+        mvc.perform(post(AUTH + "/refresh")
+                .header("X-ApexBank-Session", "1")
+                .header(HttpHeaders.COOKIE, cookie.substring(0, cookie.indexOf(';')))
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + access))
+                .andExpect(status().isForbidden()).andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+
         var staleRole = tokens.issueAccessToken(UUID.fromString(userId), UserRole.ADMIN);
         mvc.perform(get(ME).header(HttpHeaders.AUTHORIZATION, "Bearer " + staleRole.tokenValue()))
                 .andExpect(status().isUnauthorized());

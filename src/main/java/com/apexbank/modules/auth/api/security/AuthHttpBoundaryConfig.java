@@ -9,7 +9,6 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.util.Enumeration;
 import java.util.List;
 
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpHeaders;
@@ -22,13 +21,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 @ConditionalOnWebApplication(
         type = ConditionalOnWebApplication.Type.SERVLET
 )
-@ConditionalOnProperty(
-        prefix = "apexbank.auth.otp",
-        name = "enabled",
-        havingValue = "true",
-        matchIfMissing = false
-)
-class OtpHttpBoundaryConfig implements WebMvcConfigurer {
+class AuthHttpBoundaryConfig implements WebMvcConfigurer {
 
     private static final List<String> SINGLE_VALUE_HEADERS =
             List.of(
@@ -46,6 +39,8 @@ class OtpHttpBoundaryConfig implements WebMvcConfigurer {
 
         registry.addInterceptor(new HeaderInterceptor())
                 .addPathPatterns(
+                        "/api/v1/auth/refresh",
+                        "/api/v1/auth/logout",
                         "/api/v1/auth/login",
                         "/api/v1/auth/verify-second-factor",
                         "/api/v1/auth/register",

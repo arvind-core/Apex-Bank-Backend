@@ -32,17 +32,20 @@ final class JwtTokenService implements TokenOperations {
     private final JwtEncoder accessEncoder;
     private final JwtEncoder refreshEncoder;
     private final JwtDecoder refreshDecoder;
+    private final JwtDecoder logoutDecoder;
     private final Clock clock;
 
     JwtTokenService(
             JwtEncoder accessEncoder,
             JwtEncoder refreshEncoder,
             JwtDecoder refreshDecoder,
+            JwtDecoder logoutDecoder,
             Clock clock
     ) {
         this.accessEncoder = accessEncoder;
         this.refreshEncoder = refreshEncoder;
         this.refreshDecoder = refreshDecoder;
+        this.logoutDecoder = logoutDecoder;
         this.clock = clock;
     }
 
@@ -108,12 +111,18 @@ final class JwtTokenService implements TokenOperations {
     }
 
     @Override
-    public VerifiedRefreshToken verifyRefreshToken(
-            String token
-    ) {
+    public VerifiedRefreshToken verifyRefreshToken(String token) {
+        return verifyRefreshToken(token, refreshDecoder);
+    }
 
+    @Override
+    public VerifiedRefreshToken verifyRefreshTokenForLogout(String token) {
+        return verifyRefreshToken(token, logoutDecoder);
+    }
+
+    private static VerifiedRefreshToken verifyRefreshToken(String token, JwtDecoder decoder) {
         try {
-            Jwt jwt = refreshDecoder.decode(token);
+            Jwt jwt = decoder.decode(token);
 
             return new VerifiedRefreshToken(
                     UUID.fromString(jwt.getSubject()),
