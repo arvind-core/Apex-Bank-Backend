@@ -951,12 +951,42 @@ bootstrap shares this bound while retaining its nonblank requirement. Existing
 credentials created beyond the bound or with malformed Unicode may require an
 approved administrative recovery procedure; do not truncate or normalize them.
 
+### Atomic second-factor completion (Increment 9C)
+
+`LoginCompletionService` uses the login-only `LoginOtpOperations` boundary.
+Mandatory distributed verification admission and advisory cache lookup precede
+PostgreSQL locking. Under the account-before-challenge lock protocol, the
+existing verifier revalidates the durable LOGIN binding and current policy.
+Only a fresh PENDING-to-VERIFIED transition invokes consumption and the trusted
+login action inside that transaction. The action updates `last_login_at`, writes
+`LOGIN_SUCCEEDED` as an actor audit on the user account, and uses `TokenOperations`
+for local signing. OTP verification/consumption audits and the actor audit commit
+with the account update. Incorrect-code accounting commits before rejection;
+any failure of successful completion rolls back its database changes and returns
+no tokens. No tokens are returned before transaction commit. Active-cache
+invalidation occurs outside the committed transaction; cache lookup failure may
+fall back to PostgreSQL only after mandatory admission succeeds.
+
+The durable code generation and binding, not the advisory cache or reference,
+authorize the operation. Current role-specific attempt and consumption policy is
+applied; the issued code's hash and stored expiry remain authoritative. A prior
+VERIFIED or CONSUMED challenge is rejected, and a lost response after successful
+commit requires fresh login. This revision binding does not provide immediate
+revocation of already-issued stateless JWTs.
+
+`RefreshTokenCookie` in `auth.api.security` builds the host-only session cookie
+`apexbank_refresh_token`, with `Secure`, `HttpOnly`, `SameSite=Lax` and
+`Path=/api/v1/auth`, no Domain, Max-Age or Expires on issuance. Clearing uses the
+same attributes and Max-Age=0. No public login/completion, refresh or logout
+endpoint is activated; existing registration activation is unchanged.
+
 ### Implementation boundary
 
 The JWT foundation provides internal token issuance, cryptographic
 validation and HTTP access-token authentication.
 
-The JWT foundation alone does not implement:
+The JWT foundation alone does not implement the following (9B and 9C prepare
+internal login orchestration and cookie construction, without exposing endpoints):
 
 - Password-based login or login OTP orchestration.
 - Public token-issuance endpoints.

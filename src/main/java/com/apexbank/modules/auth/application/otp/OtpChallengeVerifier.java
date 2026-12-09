@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.stereotype.Service;
@@ -232,6 +233,29 @@ class OtpChallengeVerifier {
         );
     }
 
+    /** Completion resolves the owner from durable state, not caller input. */
+    OtpVerificationOutcome verifyLoginForCompletion(
+            UUID reference, String code, OtpRequestContext context,
+            BiConsumer<UUID, UserRole> completeFreshVerification
+    ) {
+        requireStandaloneTransaction();
+        java.util.Objects.requireNonNull(completeFreshVerification);
+        abuseProtection.admitVerification(context);
+        UUID ownerId = repository.findByChallengeReference(reference)
+                .filter(challenge -> challenge.getPurpose() == OtpPurpose.LOGIN)
+                .filter(challenge -> challenge.getUserAccount() != null)
+                .map(challenge -> challenge.getUserAccount().getId()).orElse(null);
+        if (ownerId == null) {
+            abuseProtection.throttleInvalidVerification(reference, context);
+            return logEarlyRejection();
+        }
+        // Charge both challenge and owner even for stale/malformed contexts.
+        abuseProtection.verifyOwned(ownerId, reference, context);
+        return verify(ownerId, reference, OtpPurpose.LOGIN, code, null,
+                VerificationFlow.OWNED, null, null, null,
+                completeFreshVerification).outcome();
+    }
+
     // Transactional verification
 
     private VerificationResult verify(
@@ -244,6 +268,17 @@ class OtpChallengeVerifier {
             OtpRecoveryIdentity expectedRecoveryIdentity,
             String expectedRegistrationEmail,
             UserRole loginRole
+    ) {
+        return verify(ownerId, reference, expectedPurpose, code, policy, flow,
+                expectedRecoveryIdentity, expectedRegistrationEmail, loginRole, null);
+    }
+
+    private VerificationResult verify(
+            UUID ownerId, UUID reference, OtpPurpose expectedPurpose,
+            String code, OtpPolicy policy, VerificationFlow flow,
+            OtpRecoveryIdentity expectedRecoveryIdentity,
+            String expectedRegistrationEmail, UserRole loginRole,
+            BiConsumer<UUID, UserRole> loginCompletion
     ) {
         if (reference == null) {
             return VerificationResult.keep(logEarlyRejection());
@@ -260,7 +295,8 @@ class OtpChallengeVerifier {
             String loginEmail = null;
             if (expectedPurpose == OtpPurpose.LOGIN) {
                 loginOwner = accounts.findByIdForUpdate(ownerId).orElse(null);
-                if (loginOwner == null || loginOwner.getRole() != loginRole) {
+                if (loginOwner == null || (loginCompletion == null
+                        && loginOwner.getRole() != loginRole)) {
                     return VerificationResult.keep(OtpVerificationOutcome.INVALID_CHALLENGE);
                 }
                 loginEmail = emailResolver.resolve(loginOwner).orElse(null);
@@ -315,6 +351,15 @@ class OtpChallengeVerifier {
                 );
             }
 
+            if (loginCompletion != null && (challenge.getRequestFingerprint() != null
+                    || challenge.getIdempotencyKey() != null)) {
+                return VerificationResult.keep(OtpVerificationOutcome.INVALID_CHALLENGE);
+            }
+
+            // For completion, select current policy only from the locked owner.
+            OtpPolicy effectivePolicy = loginCompletion == null ? policy
+                    : loginPolicyResolver.resolve(loginOwner.getRole());
+
             // Read the clock only after acquiring the row lock.
             Instant now = clock.instant()
                     .truncatedTo(ChronoUnit.MICROS);
@@ -325,7 +370,7 @@ class OtpChallengeVerifier {
                 );
             }
 
-            if (challenge.getAttemptCount() >= policy.maxAttempts()) {
+            if (challenge.getAttemptCount() >= effectivePolicy.maxAttempts()) {
                 return VerificationResult.remove(
                         OtpVerificationOutcome.OTP_ATTEMPTS_EXCEEDED
                 );
@@ -373,7 +418,7 @@ class OtpChallengeVerifier {
                 }
 
                 boolean exhausted = challenge.getAttemptCount()
-                        >= policy.maxAttempts();
+                        >= effectivePolicy.maxAttempts();
 
                 return new VerificationResult(
                         OtpVerificationOutcome.INVALID_OTP,
@@ -383,7 +428,7 @@ class OtpChallengeVerifier {
             }
 
             Instant consumptionDeadline = now
-                    .plus(policy.consumptionDuration())
+                    .plus(effectivePolicy.consumptionDuration())
                     .truncatedTo(ChronoUnit.MICROS);
 
             challenge.markVerified(now, consumptionDeadline);
@@ -406,6 +451,12 @@ class OtpChallengeVerifier {
                 });
             }
 
+            // Only a fresh PENDING -> VERIFIED transition reaches this callback.
+            // It consumes the challenge and performs login work in THIS transaction.
+            // An exception rolls back verification, consumption, login and audit.
+            if (loginCompletion != null) {
+                loginCompletion.accept(ownerId, loginOwner.getRole());
+            }
             return VerificationResult.success(challenge);
         });
 

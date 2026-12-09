@@ -784,6 +784,31 @@ and green CI; no public login endpoint or second-factor completion is activated.
 
 ---
 
+## 16D. Atomic login second-factor completion (Increment 9C)
+
+The login application completes only a freshly verified PENDING LOGIN challenge.
+The login-only OTP boundary reuses the existing cryptographic and lifecycle
+mechanisms. Mandatory distributed rate admission and cache access occur outside
+the PostgreSQL transaction. Under the account-before-challenge lock order,
+completion validates the persisted owner, role, revision, email, eligibility,
+expiry, attempts and effective role-specific policy. Verification, consumption,
+last-login update, local JWT signing and actor audit `LOGIN_SUCCEEDED` (entity
+`USER_ACCOUNT`) commit together. Wrong-code attempts and their audit commit before
+rejection. No result containing tokens may be returned before successful commit.
+The trusted in-transaction callback is restricted to the login completion
+workflow; registration and recovery verification retain their standalone behavior.
+
+The original OTP generation and stored expiry remain authoritative; current
+role-specific attempt and consumption policy applies. Cache invalidation occurs
+after the transaction; missing cache never bypasses distributed rate enforcement.
+Previously VERIFIED or CONSUMED challenges cannot authenticate and lost responses
+require fresh login. No persistent token replay, session storage or immediate JWT
+revocation is introduced. The HTTP-only cookie name is `apexbank_refresh_token`;
+issuance and clearing use the existing approved scope and security attributes.
+Internal completion requires login, OTP and JWT activation; no public login or
+completion endpoint is activated. Employee production policy remains unresolved.
+No migration or dependency changes are needed.
+
 # Part IV — Phase 11: Implementation and development workflow decisions
 
 ## 17. Implementation workflow (Decisions 11.1–11.12)

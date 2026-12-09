@@ -504,7 +504,7 @@ class ArchitectureTest {
 		for (String name : java.util.List.of("OtpAbuseProtection", "OtpActiveCache",
 				"OtpChallengeConsumer", "OtpChallengeIssuer", "OtpChallengeRotator",
 				"OtpChallengeVerifier", "OtpIssuanceDelivery", "OtpPolicyResolver",
-				"OtpRecoveryIdentity", "OtpRequestContext", "OtpVerificationOutcome",
+				"OtpRecoveryIdentity", "OtpRequestContext", "OtpVerificationOutcome", "OtpVerificationContract",
 				"RegistrationOtpIssuer", "LoginChallengeState", "LoginOtpPolicyResolver", "EmployeeLoginOtpProperties")) {
 			assertOwnedType(OTP_APPLICATION, name, false);
 		}
@@ -519,7 +519,8 @@ class ArchitectureTest {
 				REGISTRATION_OTP_BOUNDARY + "$IssuedRegistrationChallenge",
 				REGISTRATION_OTP_BOUNDARY + "$ConsumptionRejectedException",
 				OTP_APPLICATION + ".LoginOtpOperations",
-				OTP_APPLICATION + ".LoginOtpOperations$Challenge"
+				OTP_APPLICATION + ".LoginOtpOperations$Challenge",
+				OTP_APPLICATION + ".LoginOtpOperations$CompletionIdentity"
 		);
 		for (JavaClass type : PRODUCTION_CLASSES) {
 			if (inPackageTree(type, OTP_APPLICATION) && type.getModifiers().contains(JavaModifier.PUBLIC)) {
@@ -729,7 +730,7 @@ class ArchitectureTest {
 		String application = AUTH + "application.login";
 		String infrastructure = AUTH + "infrastructure.security.login";
 		for (String name : java.util.List.of("LoginCredentials", "LoginPasswordVerifier",
-				"LoginCredentialVerifier", "LoginService", "VerifiedIdentity", "LoginInitiationService")) {
+				"LoginCredentialVerifier", "LoginService", "VerifiedIdentity", "LoginInitiationService", "LoginCompletionService")) {
 			assertOwnedType(application, name, false);
 		}
 		assertOwnedType(application, "LoginAbuseProtection", true);
@@ -749,13 +750,15 @@ class ArchitectureTest {
 	}
 
 	@Test
-	void loginFoundationCannotBeBypassedOrEstablishAuthentication() {
+	void loginFoundationRestrictsOtpAndTokenIssuanceToApprovedWorkflows() {
 		String application = AUTH + "application.login";
 		String infrastructure = AUTH + "infrastructure.security.login";
 		String boundary = application + ".LoginAbuseProtection";
 		for (JavaClass origin : PRODUCTION_CLASSES) {
 			boolean loginApplication = inPackageTree(origin, application);
 			boolean loginInfrastructure = inPackageTree(origin, infrastructure);
+			boolean initiation = origin.getName().equals(application + ".LoginInitiationService");
+			boolean completion = origin.getName().equals(application + ".LoginCompletionService");
 			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
 				JavaClass target = dependency.getTargetClass();
 				if (inPackageTree(target, application) && !loginApplication) {
@@ -768,9 +771,8 @@ class ArchitectureTest {
 				}
 				if (loginApplication || loginInfrastructure) {
 					assertThat((inPackageTree(target, OTP_APPLICATION)
-							&& !(origin.getName().equals(application + ".LoginInitiationService")
-							&& isLoginOtpBoundary(target)))
-							|| inPackageTree(target, TOKEN_APPLICATION)
+							&& !((initiation || completion) && isLoginOtpBoundary(target)))
+							|| (inPackageTree(target, TOKEN_APPLICATION) && !completion)
 							|| target.getPackageName().startsWith("org.springframework.security.core.context"))
 							.as(dependency.getDescription()).isFalse();
 				}
@@ -794,7 +796,7 @@ class ArchitectureTest {
                 JavaClass target = dependency.getTargetClass();
                 if (isLoginOtpBoundary(target) && !inPackageTree(origin, OTP_APPLICATION)) {
                     assertThat(origin.getName()).as(dependency.getDescription())
-                            .isEqualTo(login + ".LoginInitiationService");
+                            .isIn(login + ".LoginInitiationService", login + ".LoginCompletionService");
                 }
                 if (inPackageTree(origin, identity)) {
                     assertThat(inPackageTree(target, login) || inPackageTree(target, OTP_APPLICATION))
@@ -808,9 +810,35 @@ class ArchitectureTest {
         assertThat(implementors).containsExactly(login + ".LoginCredentialVerifier$VerifiedIdentity");
     }
 
+    @Test
+    void loginCompletionAndCookieHaveNarrowOwnership() {
+        String login = AUTH + "application.login";
+        String completion = login + ".LoginCompletionService";
+        String boundary = OTP_APPLICATION + ".LoginOtpOperations";
+        assertOwnedType(AUTH + "api.security", "RefreshTokenCookie", true);
+        for (JavaClass origin : PRODUCTION_CLASSES) {
+            for (var call : origin.getMethodCallsFromSelf()) {
+                if (call.getTargetOwner().getName().equals(boundary)) {
+                    String name = call.getTarget().getName();
+                    if (name.equals("complete")) {
+                        assertThat(origin.getName()).as(call.getDescription()).isEqualTo(completion);
+                    } else if (name.equals("issue") || name.equals("resend")) {
+                        assertThat(origin.getName()).as(call.getDescription())
+                                .isEqualTo(login + ".LoginInitiationService");
+                    }
+                }
+                if (call.getTargetOwner().getName().equals(OTP_APPLICATION + ".OtpChallengeVerifier")
+                        && call.getTarget().getName().equals("verifyLoginForCompletion")) {
+                    assertThat(origin.getName()).as(call.getDescription()).isEqualTo(boundary);
+                }
+            }
+        }
+    }
+
     private static boolean isLoginOtpBoundary(JavaClass type) {
         return type.getName().equals(OTP_APPLICATION + ".LoginOtpOperations")
-                || type.getName().equals(OTP_APPLICATION + ".LoginOtpOperations$Challenge");
+                || type.getName().equals(OTP_APPLICATION + ".LoginOtpOperations$Challenge")
+                 || type.getName().equals(OTP_APPLICATION + ".LoginOtpOperations$CompletionIdentity");
     }
 
 	private static boolean inPackageTree(JavaClass type, String pkg) {

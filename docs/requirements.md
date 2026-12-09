@@ -93,7 +93,7 @@ Customer login uses:
 
 Email is the main communication channel for 2FA, OTPs and critical customer communication.
 
-Successful customer login requires the configured second authentication step.
+Successful customer login requires the configured second authentication step. LOGIN completion requires a fresh valid OTP and atomically consumes its challenge, updates last-login state, records successful authentication and generates the token pair. Tokens are returned only after database commit. A previously verified or consumed challenge cannot authenticate; a lost successful response requires fresh login.
 
 The system does not use phone numbers for login, OTP delivery, authentication or security notifications.
 
@@ -126,7 +126,7 @@ Login input accepts nonempty passwords within a defensive limit of 4096 UTF-16 c
 Authentication uses stateless JWT tokens for both access and refresh tokens:
 
 - **Access Token:** Short-lived JWT (5-minute expiry) containing the authenticated user's identity and role, held in frontend memory and sent in the `Authorization: Bearer <access-token>` header.
-- **Refresh Token:** JWT (2-hour expiry) signed by the backend containing `userId` and a unique `tokenId`, stored in a host-only `Secure`, `HttpOnly` session cookie using `Path=/api/v1/auth` and `SameSite=Lax`, without `Domain`, `Max-Age` or `Expires`, so the browser removes it when the window closes.
+- **Refresh Token:** JWT (2-hour expiry) signed by the backend containing `userId` and a unique `tokenId`, stored in the host-only `Secure`, `HttpOnly` session cookie `apexbank_refresh_token` using `Path=/api/v1/auth` and `SameSite=Lax`, without `Domain`, `Max-Age` or `Expires` on issuance. It is never returned in JSON. Clearing uses the matching cookie attributes and `Max-Age=0`.
 - **Normal refresh flow:** When the access token expires, the frontend calls the refresh endpoint using the `HttpOnly` refresh cookie. The backend verifies the JWT signature and claims without requiring a database lookup.
 - **Redis rotation and revocation tracking:** Redis is used as an accelerator to track Refresh Token Rotation (`token:used:{tokenId} = true`) and explicit logouts (`token:revoked:{tokenId} = true`) for the 2-hour token lifetime.
 - **Redis failure resilience:** If Redis is temporarily unavailable during token refresh or logout, the backend catches the Redis error, logs a warning, and falls back to verifying the cryptographic JWT signature so active users are not logged out and the application continues operating without downtime.

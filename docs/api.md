@@ -103,7 +103,7 @@ Protected endpoints use an authenticated user context via a short-lived JWT acce
 Authorization: Bearer <access-token>
 ```
 
-Session renewal uses a 2-hour stateless JWT refresh token (containing `userId` and a unique `tokenId`) stored in an `HttpOnly` session cookie (without `Max-Age` or `Expires`, so it is deleted when the browser window closes). The cookie is host-only, omits the `Domain` attribute, uses `Path=/api/v1/auth`, and is marked `Secure` and `HttpOnly` with `SameSite=Lax` for the same-origin Vercel rewrite.
+Session renewal uses a 2-hour stateless JWT refresh token (containing `userId` and a unique `tokenId`) stored in an `HttpOnly` session cookie (without `Max-Age` or `Expires`, so it is deleted when the browser window closes). The cookie is named `apexbank_refresh_token`, is host-only, omits the `Domain` attribute, uses `Path=/api/v1/auth`, and is marked `Secure` and `HttpOnly` with `SameSite=Lax` for the same-origin Vercel rewrite. Clearing uses the same name, path and security attributes with an empty value and `Max-Age=0`.
 
 Redis tracks rotated (`token:used:{tokenId}`) and logged-out (`token:revoked:{tokenId}`) refresh tokens for 2 hours. If Redis is temporarily unavailable, the backend logs a warning and follows the documented refresh-token failure policy. Client IP rate limits use forwarded headers only when derived from the configured trusted Vercel proxy path; arbitrary client-supplied forwarding headers are not trusted.
 
@@ -880,10 +880,16 @@ public employee authentication remains disabled pending finalized production pol
 
 ## 28.2 Verify Second Factor
 
-The planned login completion endpoint is not activated by 9B. Completion must
-revalidate the durable authentication-state revision, role, current eligibility
-and authoritative email under the account-before-challenge locking protocol.
-Internal OTP lifecycle verification alone does not establish authentication.
+**Implementation status — Increment 9C:** Internal second-factor completion and
+refresh-cookie construction are prepared. This HTTP endpoint is not exposed.
+Completion revalidates the durable authentication-state revision, role, current
+eligibility and authoritative email under the account-before-challenge locking
+protocol. Only a freshly verified PENDING LOGIN challenge can authenticate.
+Verification, consumption, last-login update, successful actor audit and local
+JWT signing are one database transaction. Tokens are returned only after commit.
+Wrong-code accounting commits before rejection. A previously VERIFIED or CONSUMED
+challenge cannot authorize authentication. Lost successful responses require a
+fresh login, not replay of credentials or tokens.
 
 ```http
 POST /api/v1/auth/verify-second-factor
@@ -935,7 +941,7 @@ Example:
 }
 ```
 
-The OTP/code itself is never returned. On successful authentication, the backend issues a 5-minute access token and sets the 2-hour JWT refresh token in an `HttpOnly` session cookie.
+The OTP/code itself is never returned. On successful authentication, the backend issues a 5-minute access token and sets the 2-hour JWT refresh token in the `apexbank_refresh_token` `HttpOnly` session cookie. The refresh token never appears in the JSON body. No persistent Spring Security session is created.
 
 Possible errors include:
 
@@ -943,7 +949,12 @@ Possible errors include:
 - `CHALLENGE_EXPIRED`
 - `INVALID_OTP`
 - `OTP_ATTEMPTS_EXCEEDED`
-- `RATE_LIMIT_EXCEEDED`
+- `RATE_LIMIT_EXCEEDED` (429)
+- `OTP_RATE_LIMIT_UNAVAILABLE` (503)
+- `OTP_POLICY_UNAVAILABLE` (503)
+- `AUTHENTICATION_UNAVAILABLE` (503)
+- `OTP_CLIENT_IP_UNAVAILABLE` (503)
+- `VALIDATION_FAILED` (400)
 
 ## 28.3 Current Authenticated User
 
