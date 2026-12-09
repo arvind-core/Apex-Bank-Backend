@@ -987,9 +987,11 @@ The API reads current account status and rejects missing or ineligible accounts 
 
 ## 28.4 Forgot User ID
 
-Recovery initiation and resend are available through the application workflow.
-Public HTTP access remains blocked until recovery verification and completion
-are available.
+Customer recovery HTTP requires `apexbank.auth.otp.enabled=true`,
+`apexbank.auth.recovery.http-enabled=true`, the `local` or `test` profile without
+`prod`, and `server.forward-headers-strategy=none`. Both switches default to
+false. Registration, login and session HTTP have separate switches. Production
+recovery remains disabled pending trusted-ingress verification.
 
 ```http
 POST /api/v1/auth/forgot-user-id
@@ -1031,7 +1033,7 @@ Example:
 }
 ```
 
-After successful verification, the required User ID information is delivered through the approved communication flow.
+Use the shared verify and resend endpoints for the returned challenge. The verification response contains challenge metadata only. The recovered login ID is submitted asynchronously to the authoritative email address.
 
 ## 28.5 Forgot Password
 
@@ -1092,7 +1094,7 @@ Set a new password after the password-recovery verification flow has successfull
 
 Authentication:
 
-Requires a valid password-reset challenge/token produced by the recovery workflow.
+Public. Requires a verified, revision-bound `FORGOT_PASSWORD` challenge from the customer recovery workflow.
 
 Request:
 
@@ -1117,7 +1119,7 @@ Success:
 
 A successful password reset ends the recovery flow and does not automatically log the customer in.
 
-Any previous authentication state that must be invalidated is handled by the security implementation.
+The password update invalidates earlier refresh credentials through the authentication-state revision. Previously issued access credentials remain usable until their configured expiry.
 
 Possible errors include:
 
@@ -1280,7 +1282,7 @@ Success:
 }
 ```
 
-For customer registration, `purpose` is `REGISTER_CUSTOMER`. The returned `expiresAt` is the deadline for consuming the verified challenge, rather than the original OTP validity deadline.
+Public verification accepts `REGISTER_CUSTOMER`, `FORGOT_USER_ID` and `FORGOT_PASSWORD` when the corresponding workflow is enabled. The returned `expiresAt` is the verified consumption deadline. For `FORGOT_USER_ID`, verification already consumes the challenge and queues email delivery.
 
 The `challengeId` path parameter must be a canonical hyphenated UUID. The `code` field must be a JSON string containing between 1 and 12 ASCII digits. Leading zeroes are significant. Structurally invalid codes return `400 VALIDATION_FAILED`. A structurally valid but incorrect code, including an incorrect number of digits for the issued OTP, returns `400 INVALID_OTP` and counts toward the configured verification-attempt limit.
 
@@ -1290,7 +1292,7 @@ The protected operation must still validate the challenge owner, purpose, `VERIF
 
 ## 28.11 Resend OTP Challenge
 
-Pending `REGISTER_CUSTOMER` and customer `LOGIN` challenges are supported when their respective HTTP workflows are enabled. The server applies abuse admission before resolving the persisted purpose and owner. Unsupported purposes and employee login challenges return `400 INVALID_CHALLENGE`.
+Pending `REGISTER_CUSTOMER`, customer `LOGIN`, `FORGOT_USER_ID` and `FORGOT_PASSWORD` challenges are supported when their respective HTTP workflows are enabled. The server applies abuse admission before resolving the persisted purpose and owner. Unsupported purposes and employee login challenges return `400 INVALID_CHALLENGE`.
 
 ```http
 POST /api/v1/auth/challenges/{challengeId}/resend
@@ -1342,7 +1344,7 @@ The registration workflow is available only when all activation conditions are s
 
 Both OTP activation properties default to false.
 
-These operations require no authenticated session when enabled. When disabled, registration routes and generic verification deny access. Shared resend may still accept customer LOGIN challenges when login HTTP is enabled.
+These operations require no authenticated session when enabled. When registration is disabled, registration routes deny access and the shared OTP endpoints reject registration challenges. Shared verification and resend still accept eligible customer recovery challenges when recovery HTTP is enabled. Shared resend also accepts customer LOGIN when login HTTP is enabled.
 
 Production registration remains disabled until the trusted client-IP resolution and ingress security requirements have been implemented and verified.
 

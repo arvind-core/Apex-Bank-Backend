@@ -77,12 +77,10 @@ public class OtpChallengeController {
         String clientIp =
                 clientIpResolver.resolve(request);
 
-        VerificationResponse response =
-                applicationService.verify(
-                        reference,
-                        code,
-                        clientIp
-                );
+        VerificationResponse response = AuthHttpActivation.recovery(environment)
+                ? applicationService.verifyWithRecovery(reference, code, clientIp,
+                        AuthHttpActivation.registration(environment))
+                : applicationService.verify(reference, code, clientIp);
 
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
@@ -103,13 +101,11 @@ public class OtpChallengeController {
         String clientIp =
                 clientIpResolver.resolve(request);
 
-        ResendResponse response =
-                applicationService.resend(
-                        reference,
-                        clientIp,
-                        AuthHttpActivation.registration(environment),
-                        AuthHttpActivation.login(environment)
-                );
+        boolean registrationAllowed = AuthHttpActivation.registration(environment);
+        boolean loginAllowed = AuthHttpActivation.login(environment);
+        ResendResponse response = AuthHttpActivation.recovery(environment)
+                ? applicationService.resendWithRecovery(reference, clientIp, registrationAllowed, loginAllowed)
+                : applicationService.resend(reference, clientIp, registrationAllowed, loginAllowed);
 
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())

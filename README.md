@@ -763,6 +763,15 @@ depends on the client. Public employee login and production HTTP activation
 remain disabled. In the Postman local environment, set `registrationPassword`
 to a synthetic password and update `otpCode` for each challenge.
 
+### Customer recovery
+
+Set `OTP_CRYPTO_ENABLED=true` and `RECOVERY_HTTP_ENABLED=true` in the direct
+`local` profile. Use synthetic identities and retrieve recovery OTPs from
+Mailpit. Submit the code to `POST /api/v1/auth/challenges/{challengeId}/verify`.
+Forgot User ID sends the recovered login ID through Mailpit after verification.
+For Forgot Password, send `challengeId` and `newPassword` to
+`POST /api/v1/auth/reset-password`, then sign in with the replacement password.
+
 ### Refresh and logout
 
 Login issues revision-bound refresh credentials. To enable local session HTTP,

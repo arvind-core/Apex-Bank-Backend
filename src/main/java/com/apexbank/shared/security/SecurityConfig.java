@@ -53,6 +53,7 @@ public class SecurityConfig {
 
         boolean registrationHttpEnabled =
                 AuthHttpActivation.registration(environment);
+        boolean recoveryHttpEnabled = AuthHttpActivation.recovery(environment);
         boolean loginHttpEnabled = AuthHttpActivation.login(environment);
         boolean sessionHttpEnabled = AuthHttpActivation.session(environment);
 
@@ -98,8 +99,7 @@ public class SecurityConfig {
                         auth.requestMatchers(
                                 HttpMethod.POST,
                                 "/api/v1/auth/register",
-                                "/api/v1/auth/verify-registration",
-                                "/api/v1/auth/challenges/{challengeId}/verify"
+                                "/api/v1/auth/verify-registration"
                         ).permitAll();
                     }
 
@@ -108,7 +108,15 @@ public class SecurityConfig {
                                 "/api/v1/auth/login", "/api/v1/auth/verify-second-factor").permitAll();
                         auth.requestMatchers(HttpMethod.GET, "/api/v1/auth/me").authenticated();
                     }
-                    if (loginHttpEnabled || registrationHttpEnabled) {
+                    if (recoveryHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/auth/forgot-user-id",
+                                "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password").permitAll();
+                    }
+                    if (registrationHttpEnabled || recoveryHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST,
+                                "/api/v1/auth/challenges/{challengeId}/verify").permitAll();
+                    }
+                    if (loginHttpEnabled || registrationHttpEnabled || recoveryHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/challenges/{challengeId}/resend").permitAll();
                     }
@@ -130,7 +138,8 @@ public class SecurityConfig {
                     auth.requestMatchers("/api/v1/auth/login", "/api/v1/auth/verify-second-factor",
                             "/api/v1/auth/me", "/api/v1/auth/refresh", "/api/v1/auth/logout").denyAll();
 
-                    auth.requestMatchers("/api/v1/auth/forgot-user-id", "/api/v1/auth/forgot-password").denyAll();
+                    auth.requestMatchers("/api/v1/auth/forgot-user-id", "/api/v1/auth/forgot-password",
+                            "/api/v1/auth/reset-password").denyAll();
 
                     auth.anyRequest().authenticated();
                 });

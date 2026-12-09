@@ -1,12 +1,17 @@
 package com.apexbank.modules.auth.application.otp;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.audit.application.AuditRecorder;
+import com.apexbank.modules.auth.application.recovery.delivery.RecoveredLoginIdDelivery;
+import com.apexbank.modules.auth.application.session.SessionService;
+import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.application.recovery.CustomerRecoveryService;
 import com.apexbank.modules.auth.domain.identity.Employee;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
+import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.EmployeeRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepository;
@@ -42,18 +47,19 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.web.context.WebApplicationContext;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
@@ -64,6 +70,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -71,6 +78,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = {
         "apexbank.auth.otp.enabled=true",
         "apexbank.auth.recovery.http-enabled=true",
+        "apexbank.auth.recovery.worker-enabled=false",
+        "apexbank.auth.jwt.enabled=true",
+        "apexbank.auth.jwt.access-signing-key=AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+        "apexbank.auth.jwt.refresh-signing-key=QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A=",
+        "apexbank.auth.session.enabled=true",
+        "apexbank.auth.session.rate-limit.hmac-key=R0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0c=",
+        "apexbank.auth.session.rate-limit.max-requests=8",
+        "apexbank.auth.session.rate-limit.window=1m",
         "apexbank.auth.otp.hmac-key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 })
 @ActiveProfiles("test")
@@ -86,11 +101,16 @@ class CustomerRecoveryInitiationIntegrationTest {
     @Autowired EmployeeRepository employees;
     @Autowired OtpChallengeRepository challenges;
     @Autowired OtpChallengeVerifier verifier;
+    @Autowired RecoveryOtpIssuer issuer;
     @Autowired JdbcClient jdbc;
     @Autowired PlatformTransactionManager transactions;
     @Autowired MutableClock clock;
     @Autowired MockMvc mvc;
-    @Autowired WebApplicationContext web;
+    @Autowired RecoveredLoginIdDelivery recoveredEmails;
+    @Autowired PasswordEncoder passwords;
+    @Autowired TokenOperations tokens;
+    @Autowired SessionService sessions;
+    @MockitoSpyBean AuditRecorder audit;
     @Autowired JsonMapper json;
     @Autowired @Qualifier("recoveryRedis") GenericContainer<?> redis;
     @MockitoSpyBean EmailSender emailSender;
@@ -118,14 +138,13 @@ class CustomerRecoveryInitiationIntegrationTest {
     @Test
     void normalizedCustomerEmailAndUnknownEmailHaveTheSameContract() throws Exception {
         var customer = customer();
-        MockMvc contract = MockMvcBuilders.webAppContextSetup(web).build();
         String path = "/api/v1/auth/forgot-user-id";
-        var real = contract.perform(post(path).contentType(MediaType.APPLICATION_JSON)
+        var real = mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON)
                 .content(json.createObjectNode().put("email",
                         "  " + customer.email().toUpperCase(java.util.Locale.ROOT) + "  ").toString()))
                 .andExpect(status().isAccepted()).andExpect(jsonPath("$.status").value("VERIFICATION_REQUIRED"))
                 .andExpect(jsonPath("$.expiresAt").isString()).andReturn();
-        var unknown = contract.perform(post(path).contentType(MediaType.APPLICATION_JSON)
+        var unknown = mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"email\":\"unknown-recovery@example.com\"}"))
                 .andExpect(status().isAccepted()).andExpect(jsonPath("$.status").value("VERIFICATION_REQUIRED"))
                 .andExpect(jsonPath("$.expiresAt").isString()).andReturn();
@@ -144,20 +163,16 @@ class CustomerRecoveryInitiationIntegrationTest {
         verifyNoMoreInteractions(emailSender);
         assertMailpitDelivery(customer.email());
 
-        contract.perform(post(path).contentType(MediaType.APPLICATION_JSON).content("{\"email\":123}"))
-                .andExpect(status().isBadRequest());
-        contract.perform(post(path).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"email\":\"unknown-recovery@example.com\",\"role\":\"ADMIN\"}"))
+        mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content("{\"email\":123}"))
                 .andExpect(status().isBadRequest());
         mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"email\":\"unknown-recovery@example.com\"}"))
-                .andExpect(status().isUnauthorized());
+                .content("{\"email\":\"unknown-recovery@example.com\",\"role\":\"ADMIN\"}"))
+                .andExpect(status().isBadRequest());
         mvc.perform(post("/api/v1/auth/forgot-password").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"loginId\":\"unavailable\"}"))
-                .andExpect(status().isUnauthorized());
-        mvc.perform(post(path).with(org.springframework.security.test.web.servlet.request
-                        .SecurityMockMvcRequestPostProcessors.user("fixture").roles("ADMIN"))
-                .contentType(MediaType.APPLICATION_JSON).content("{\"email\":\"unknown-recovery@example.com\"}"))
+                .andExpect(status().isAccepted());
+        mvc.perform(get(path).with(org.springframework.security.test.web.servlet.request
+                        .SecurityMockMvcRequestPostProcessors.user("fixture").roles("ADMIN")))
                 .andExpect(status().isForbidden());
     }
 
@@ -295,6 +310,293 @@ class CustomerRecoveryInitiationIntegrationTest {
         }
         assertThat(jdbc.sql("SELECT count(*) FROM otp_challenge").query(Long.class).single()).isEqualTo(before);
         verifyNoInteractions(emailSender);
+    }
+
+    @Test
+    void verifiedUserIdIsConsumedAndOnlyDeliveredByTheDurableWorker() throws Exception {
+        var customer = customer();
+        UUID reference = startHttp("forgot-user-id", "email", customer.email());
+        String code = otpSentTo(customer.email());
+        clearInvocations(emailSender);
+        var response = verifyHttp(reference, code).andExpect(status().isOk())
+                .andExpect(jsonPath("$.purpose").value("FORGOT_USER_ID"))
+                .andExpect(jsonPath("$.status").value("VERIFIED")).andReturn();
+        assertThat(response.getResponse().getContentAsString()).doesNotContain(customer.loginId(), customer.email());
+        assertThat(challenge(reference).getStatus()).isEqualTo(OtpChallengeStatus.CONSUMED);
+        assertThat(deliveryCount(reference)).isOne();
+        verifyNoInteractions(emailSender);
+        verifyHttp(reference, code).andExpect(status().isBadRequest());
+
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            entered.countDown();
+            assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+            return invocation.callRealMethod();
+        }).when(emailSender).send(eq(customer.email()), eq("Recover your Apex Bank User ID"), anyString());
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var first = executor.submit(recoveredEmails::processBatch);
+            try {
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(recoveredEmails.processBatch()).isZero();
+            } finally {
+                release.countDown();
+            }
+            assertThat(first.get(5, TimeUnit.SECONDS)).isOne();
+        }
+        verify(emailSender).send(eq(customer.email()), anyString(), contains(customer.loginId()));
+        assertThat(latestMail()).contains(customer.email(), customer.loginId());
+    }
+
+    @Test
+    void lostSmtpAcknowledgementsHaveBoundedRetriesAndChangedIdentitySuppressesDelivery() throws Exception {
+        var customer = customer();
+        UUID reference = startHttp("forgot-user-id", "email", customer.email());
+        verifyHttp(reference, otpSentTo(customer.email())).andExpect(status().isOk());
+        clearInvocations(emailSender);
+        doThrow(new EmailDeliveryException()).when(emailSender)
+                .send(eq(customer.email()), eq("Recover your Apex Bank User ID"), anyString());
+        for (int attempt = 0; attempt < 3; attempt++) {
+            assertThat(recoveredEmails.processBatch()).isOne();
+            assertThat(recoveredEmails.processBatch()).isZero();
+            clock.advance(10);
+        }
+        assertThat(recoveredEmails.processBatch()).isZero();
+        verify(emailSender, times(3)).send(eq(customer.email()), anyString(), contains(customer.loginId()));
+
+        var changed = customer();
+        UUID changedReference = startHttp("forgot-user-id", "email", changed.email());
+        verifyHttp(changedReference, otpSentTo(changed.email())).andExpect(status().isOk());
+        jdbc.sql("UPDATE customer SET email = :email WHERE user_account_id = :owner")
+                .param("email", UUID.randomUUID() + "@example.com").param("owner", changed.id()).update();
+        clearInvocations(emailSender);
+        assertThat(recoveredEmails.processBatch()).isOne();
+        verifyNoInteractions(emailSender);
+    }
+
+    @Test
+    void wrongCodesAndSyntheticChallengesNeverAuthorizeAndResendPreservesAttempts() throws Exception {
+        var customer = customer();
+        UUID reference = startHttp("forgot-password", "loginId", customer.loginId());
+        verifyHttp(reference, "0").andExpect(status().isBadRequest());
+        assertThat(challenge(reference).getAttemptCount()).isOne();
+        resetHttp(reference, "Valid replacement password!").andExpect(status().isBadRequest());
+        clock.advance(61);
+        mvc.perform(post("/api/v1/auth/challenges/{id}/resend", reference).with(request -> {
+            request.setRemoteAddr(ip());
+            return request;
+        })).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("RESENT"));
+        assertThat(challenge(reference).getAttemptCount()).isOne();
+
+        UUID synthetic = startHttp("forgot-password", "loginId", "unknown-" + UUID.randomUUID());
+        verifyHttp(synthetic, "0").andExpect(status().isBadRequest());
+        assertThat(challenge(synthetic).getAttemptCount()).isOne();
+        resetHttp(synthetic, "Valid replacement password!").andExpect(status().isBadRequest());
+        assertThat(deliveryCount(synthetic)).isZero();
+
+        UUID syntheticUserId = startHttp("forgot-user-id", "email", UUID.randomUUID() + "@example.com");
+        verifyHttp(syntheticUserId, "0").andExpect(status().isBadRequest());
+        assertThat(challenge(syntheticUserId).getAttemptCount()).isOne();
+        assertThat(deliveryCount(syntheticUserId)).isZero();
+    }
+
+    @Test
+    void passwordResetWinsOnceAndInvalidatesOldRefreshCredentials() throws Exception {
+        var customer = customer();
+        long revision = accounts.findById(customer.id()).orElseThrow().getAuthRevision();
+        String refresh = tokens.issueRefreshToken(customer.id(), revision).tokenValue();
+        UUID reference = startHttp("forgot-password", "loginId", customer.loginId());
+        verifyHttp(reference, otpSentTo(customer.email())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.purpose").value("FORGOT_PASSWORD"));
+        resetHttp(reference, "short").andExpect(status().isBadRequest());
+        assertThat(challenge(reference).getStatus()).isEqualTo(OtpChallengeStatus.VERIFIED);
+
+        String newPassword = "Valid replacement password!";
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            java.util.concurrent.Callable<Integer> reset = () -> {
+                assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
+                var result = resetHttp(reference, newPassword).andReturn().getResponse();
+                assertThat(result.getHeader("Set-Cookie")).isNull();
+                if (result.getStatus() == 204) {
+                    assertThat(result.getContentAsString()).isEmpty();
+                }
+                return result.getStatus();
+            };
+            var first = executor.submit(reset);
+            var second = executor.submit(reset);
+            start.countDown();
+            assertThat(java.util.List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(204, 409);
+        }
+        var account = accounts.findById(customer.id()).orElseThrow();
+        assertThat(passwords.matches(newPassword, account.getPasswordHash())).isTrue();
+        assertThat(account.getAuthRevision()).isGreaterThan(revision);
+        assertThat(challenge(reference).getStatus()).isEqualTo(OtpChallengeStatus.CONSUMED);
+        assertThatThrownBy(() -> sessions.rotate(refresh, null, ip()))
+                .isInstanceOfSatisfying(ApexBankException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo("INVALID_REFRESH_TOKEN"));
+    }
+
+    @Test
+    void staleAndExpiredCredentialsCannotResetPasswords() throws Exception {
+        var customer = customer();
+        UUID pending = startHttp("forgot-password", "loginId", customer.loginId());
+        String oldCode = otpSentTo(customer.email());
+        jdbc.sql("UPDATE customer SET email = :email WHERE user_account_id = :owner")
+                .param("email", UUID.randomUUID() + "@example.com").param("owner", customer.id()).update();
+        verifyHttp(pending, oldCode).andExpect(status().isBadRequest());
+        assertThat(challenge(pending).getAttemptCount()).isOne();
+
+        var expiring = customer();
+        UUID reference = startHttp("forgot-password", "loginId", expiring.loginId());
+        verifyHttp(reference, otpSentTo(expiring.email())).andExpect(status().isOk());
+        clock.advance(120);
+        resetHttp(reference, "Valid replacement password!").andExpect(status().isConflict());
+
+        var staleVerified = customer();
+        UUID staleReference = startHttp("forgot-password", "loginId", staleVerified.loginId());
+        verifyHttp(staleReference, otpSentTo(staleVerified.email())).andExpect(status().isOk());
+        jdbc.sql("UPDATE user_account SET login_id = :login WHERE id = :owner")
+                .param("login", "updated-" + UUID.randomUUID()).param("owner", staleVerified.id()).update();
+        resetHttp(staleReference, "Valid replacement password!").andExpect(status().isBadRequest());
+        assertThat(challenge(staleReference).getStatus()).isEqualTo(OtpChallengeStatus.VERIFIED);
+    }
+
+    @Test
+    void failedAuditRollsBackResetAndRecoveredEmailIntent() throws Exception {
+        var customer = customer();
+        UUID reference = startHttp("forgot-password", "loginId", customer.loginId());
+        verifyHttp(reference, otpSentTo(customer.email())).andExpect(status().isOk());
+        var before = accounts.findById(customer.id()).orElseThrow();
+        AuditRecorder auditTarget = AopTestUtils.getUltimateTargetObject(audit);
+        doThrow(new org.springframework.dao.DataAccessResourceFailureException("fixture"))
+                .when(auditTarget).recordActorEvent(eq(customer.id()), eq("CUSTOMER"), isNull(),
+                        eq("CUSTOMER_PASSWORD_RESET"), eq("USER_ACCOUNT"), eq(customer.id().toString()));
+        resetHttp(reference, "Valid replacement password!").andExpect(status().isServiceUnavailable());
+        assertThat(challenge(reference).getStatus()).isEqualTo(OtpChallengeStatus.VERIFIED);
+        var after = accounts.findById(customer.id()).orElseThrow();
+        assertThat(after.getAuthRevision()).isEqualTo(before.getAuthRevision());
+        assertThat(after.getPasswordHash()).isEqualTo(before.getPasswordHash());
+
+        UUID userId = startHttp("forgot-user-id", "email", customer.email());
+        String code = otpSentTo(customer.email());
+        doThrow(new org.springframework.dao.DataAccessResourceFailureException("fixture"))
+                .when(auditTarget).recordSystemEvent(eq("RECOVERED_LOGIN_ID_EMAIL_REQUESTED"), anyString(), anyString());
+        verifyHttp(userId, code).andExpect(status().isServiceUnavailable());
+        assertThat(challenge(userId).getStatus()).isEqualTo(OtpChallengeStatus.PENDING);
+        assertThat(deliveryCount(userId)).isZero();
+    }
+
+    @Test
+    void unavailableRedisBlocksVerificationResendAndPasswordReset() throws Exception {
+        var customer = customer();
+        UUID reference = startHttp("forgot-password", "loginId", customer.loginId());
+        String code = otpSentTo(customer.email());
+        try {
+            assertThat(redis.execInContainer("redis-cli", "CLIENT", "PAUSE", "20000", "ALL")
+                    .getStdout().trim()).isEqualTo("OK");
+            verifyHttp(reference, code).andExpect(status().isServiceUnavailable());
+            mvc.perform(post("/api/v1/auth/challenges/{id}/resend", reference))
+                    .andExpect(status().isServiceUnavailable());
+            resetHttp(reference, "Valid replacement password!").andExpect(status().isServiceUnavailable());
+        } finally {
+            assertThat(redis.execInContainer("redis-cli", "CLIENT", "UNPAUSE").getExitCode()).isZero();
+        }
+        assertThat(challenge(reference).getAttemptCount()).isZero();
+        assertThat(challenge(reference).getStatus()).isEqualTo(OtpChallengeStatus.PENDING);
+    }
+
+    @Test
+    void publicBoundaryRejectsLegacyUnboundRecoveryChallenges() throws Exception {
+        var customer = customer();
+        var issued = issuer.issueRecovery(customer.id(), OtpPurpose.FORGOT_PASSWORD, customer.email(),
+                customer.loginId(), new OtpRequestContext(ip()));
+        UUID reference = issued.challengeReference();
+        assertThat(RecoveryChallengeState.isBound(challenge(reference))).isFalse();
+        verifyHttp(reference, otpSentTo(customer.email())).andExpect(status().isBadRequest());
+        mvc.perform(post("/api/v1/auth/challenges/{id}/resend", reference)).andExpect(status().isBadRequest());
+        resetHttp(reference, "Valid replacement password!").andExpect(status().isBadRequest());
+        assertThat(challenge(reference).getStatus()).isEqualTo(OtpChallengeStatus.PENDING);
+        assertThat(challenge(reference).getAttemptCount()).isZero();
+    }
+
+    @Test
+    void expiredRecoveryEmailIntentsAreNeverSubmitted() throws Exception {
+        var customer = customer();
+        UUID reference = startHttp("forgot-user-id", "email", customer.email());
+        verifyHttp(reference, otpSentTo(customer.email())).andExpect(status().isOk());
+        clock.advance(120);
+        clearInvocations(emailSender);
+        assertThat(recoveredEmails.processBatch()).isZero();
+        verifyNoInteractions(emailSender);
+        assertThat(deliveryCount(reference)).isOne();
+    }
+
+    @Test
+    void sharedHttpBoundaryChargesEachChallengeQuotaOnce() throws Exception {
+        UUID reference = startHttp("forgot-password", "loginId", "unknown-" + UUID.randomUUID());
+        for (int resend = 0; resend < 3; resend++) {
+            mvc.perform(post("/api/v1/auth/challenges/{id}/resend", reference)).andExpect(status().isOk());
+        }
+        mvc.perform(post("/api/v1/auth/challenges/{id}/resend", reference)).andExpect(status().isTooManyRequests());
+        for (int attempt = 0; attempt < 3; attempt++) {
+            verifyHttp(reference, "0").andExpect(status().isBadRequest());
+        }
+        for (int attempt = 3; attempt < 10; attempt++) {
+            verifyHttp(reference, "0").andExpect(status().isConflict());
+        }
+        verifyHttp(reference, "0").andExpect(status().isTooManyRequests());
+    }
+
+    private UUID startHttp(String operation, String field, String value) throws Exception {
+        var result = recoveryPost("/api/v1/auth/" + operation, json.createObjectNode().put(field, value).toString())
+                .andExpect(status().isAccepted()).andReturn();
+        return UUID.fromString(json.readTree(result.getResponse().getContentAsByteArray())
+                .path("challengeId").stringValue());
+    }
+
+    private ResultActions verifyHttp(UUID reference, String code) throws Exception {
+        return recoveryPost("/api/v1/auth/challenges/" + reference + "/verify",
+                json.createObjectNode().put("code", code).toString());
+    }
+
+    private ResultActions resetHttp(UUID reference, String newPassword) throws Exception {
+        return recoveryPost("/api/v1/auth/reset-password", json.createObjectNode()
+                .put("challengeId", reference.toString()).put("newPassword", newPassword).toString());
+    }
+
+    private ResultActions recoveryPost(String path, String body) throws Exception {
+        return mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body).with(request -> {
+            request.setRemoteAddr(ip());
+            return request;
+        }));
+    }
+
+    private String otpSentTo(String recipient) {
+        var message = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(emailSender, atLeastOnce()).send(eq(recipient), anyString(), message.capture());
+        var matcher = java.util.regex.Pattern.compile("verification code is: ([0-9]{6})")
+                .matcher(message.getValue());
+        if (!matcher.find()) {
+            throw new AssertionError("Expected a recovery OTP in the submitted email");
+        }
+        return matcher.group(1);
+    }
+
+    private long deliveryCount(UUID reference) {
+        return jdbc.sql("SELECT count(*) FROM recovered_login_id_delivery WHERE challenge_id = :id")
+                .param("id", challenge(reference).getId()).query(Long.class).single();
+    }
+
+    private static String latestMail() throws Exception {
+        URI endpoint = new URI("http", null, MAILPIT.getHost(), MAILPIT.getMappedPort(8025),
+                "/api/v1/message/latest/raw", null, null);
+        try (HttpClient http = HttpClient.newHttpClient()) {
+            var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(3)).build();
+            return http.send(request, HttpResponse.BodyHandlers.ofString()).body();
+        }
     }
 
     private Identity customer() {

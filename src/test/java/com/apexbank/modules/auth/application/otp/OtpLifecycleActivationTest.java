@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.recovery.delivery.RecoveredLoginIdDelivery;
+import com.apexbank.modules.auth.infrastructure.persistence.recovery.RecoveredLoginIdDeliveryRepository;
 import com.apexbank.modules.auth.application.registration.RegistrationTestAccess;
 import com.apexbank.modules.auth.application.registration.RegistrationInitiationService;
 import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepository;
@@ -53,6 +55,8 @@ class OtpLifecycleActivationTest {
                             OtpActiveCache.class,
                             OtpChallengeIssuer.class,
                             RegistrationOtpIssuer.class,
+                            RecoveryOtpIssuer.class,
+                            RecoveryPasswordReset.class,
                             OtpChallengeRotator.class,
                             OtpIssuanceDelivery.class,
                             OtpChallengeVerifier.class,
@@ -75,6 +79,8 @@ class OtpLifecycleActivationTest {
                             OtpActiveCache.class,
                             OtpChallengeIssuer.class,
                             RegistrationOtpIssuer.class,
+                            RecoveryOtpIssuer.class,
+                            RecoveryPasswordReset.class,
                             OtpChallengeRotator.class,
                             OtpIssuanceDelivery.class,
                             OtpChallengeVerifier.class,
@@ -101,6 +107,8 @@ class OtpLifecycleActivationTest {
                             .doesNotHaveBean(LoginOtpOperations.class)
                             .doesNotHaveBean(LoginOtpPolicyResolver.class)
                     .doesNotHaveBean(RegistrationOtpIssuer.class)
+                    .doesNotHaveBean(RecoveryOtpIssuer.class)
+                    .doesNotHaveBean(RecoveryPasswordReset.class)
                     .doesNotHaveBean(OtpChallengeRotator.class)
                     .doesNotHaveBean(OtpIssuanceDelivery.class)
                     .doesNotHaveBean(OtpChallengeVerifier.class)
@@ -129,6 +137,8 @@ class OtpLifecycleActivationTest {
                             .doesNotHaveBean(LoginOtpOperations.class)
                             .doesNotHaveBean(LoginOtpPolicyResolver.class)
                             .doesNotHaveBean(RegistrationOtpIssuer.class)
+                            .doesNotHaveBean(RecoveryOtpIssuer.class)
+                            .doesNotHaveBean(RecoveryPasswordReset.class)
                             .doesNotHaveBean(OtpChallengeRotator.class)
                             .doesNotHaveBean(OtpIssuanceDelivery.class)
                             .doesNotHaveBean(OtpChallengeVerifier.class)
@@ -157,6 +167,8 @@ class OtpLifecycleActivationTest {
                             .doesNotHaveBean(LoginOtpOperations.class)
                             .doesNotHaveBean(LoginOtpPolicyResolver.class)
                             .doesNotHaveBean(RegistrationOtpIssuer.class)
+                            .doesNotHaveBean(RecoveryOtpIssuer.class)
+                            .doesNotHaveBean(RecoveryPasswordReset.class)
                             .doesNotHaveBean(OtpChallengeRotator.class)
                             .doesNotHaveBean(OtpIssuanceDelivery.class)
                             .doesNotHaveBean(OtpChallengeVerifier.class)
@@ -185,6 +197,9 @@ class OtpLifecycleActivationTest {
                             .hasSingleBean(LoginOtpOperations.class)
                             .hasSingleBean(LoginOtpPolicyResolver.class)
                             .hasSingleBean(RegistrationOtpIssuer.class)
+                            .hasSingleBean(RecoveryOtpIssuer.class)
+                            .hasSingleBean(RecoveryPasswordReset.class)
+                            .hasSingleBean(RecoveredLoginIdDelivery.class)
                             .hasSingleBean(OtpChallengeRotator.class)
                             .hasSingleBean(OtpIssuanceDelivery.class)
                             .hasSingleBean(OtpChallengeVerifier.class)
@@ -265,6 +280,9 @@ class OtpLifecycleActivationTest {
             WebApplicationContextRunner runner
     ) {
         return runner
+                .withUserConfiguration(RecoveredLoginIdDelivery.class)
+                .withBean(RecoveredLoginIdDeliveryRepository.class,
+                        () -> mock(RecoveredLoginIdDeliveryRepository.class))
                 .withBean(
                         com.apexbank.modules.configuration.application.BankConfigurationService.class,
                         () -> mock(com.apexbank.modules.configuration.application.BankConfigurationService.class)

@@ -1019,7 +1019,7 @@ for client-side clearing only. The renewal decoder continues to enforce expiry.
 
 ---
 
-### Customer recovery initiation
+### Customer recovery
 
 The recovery workflow validates and normalizes the submitted identifier. Redis
 charges IP and identity scopes before any customer lookup. A PostgreSQL advisory
@@ -1033,8 +1033,23 @@ and rotation rules.
 OTP email submission runs after commit, with a pre-dispatch check of the
 generation, account revision and destination. SMTP failures preserve the accepted
 response. Real and synthetic workflows can have different latency because of
-identity reads and SMTP. The public routes remain closed until verification and
-recovery completion are implemented.
+identity reads and SMTP. Recovery HTTP requires its own opt-in in a direct
+local or test environment.
+
+Verification and reset lock the recovery identity, then the account and the
+challenge. They check the persisted purpose and owner, current eligibility,
+authoritative destination, revision and keyed identity binding. Password reset
+hashes the password between two transactions and repeats the locked checks before
+updating the account, consuming the challenge and recording the audit event.
+
+Forgot User ID verification consumes the challenge and inserts one durable email
+intent in the same transaction. The worker claims a bounded batch with PostgreSQL
+leases, rechecks eligibility and revision, then submits SMTP outside the
+transaction. An intent expires with the verified challenge and permits up to
+three submission attempts. A timeout or crash after SMTP accepts the message can
+cause duplicate submission. An identity change after the final database check
+can race with SMTP acceptance. The local/test worker polls only when recovery
+HTTP is activated. Future scheduled jobs can invoke `RecoveredLoginIdDelivery.processBatch()`.
 
 ---
 

@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.api.recovery;
 
+import com.apexbank.modules.auth.api.security.ChallengeReferenceParser;
 import com.apexbank.modules.auth.api.security.OtpClientIpResolver;
 import com.apexbank.modules.auth.application.recovery.CustomerRecoveryService;
 import com.apexbank.modules.auth.application.recovery.CustomerRecoveryService.ChallengeResponse;
@@ -43,6 +44,18 @@ class CustomerRecoveryController {
     ResponseEntity<ChallengeResponse> forgotPassword(@RequestBody LoginIdRequest body, HttpServletRequest request) {
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(
                 recovery.forgotPassword(requiredString(body.loginId()), clientIp.resolve(request)));
+    }
+
+    @PostMapping(path = "/reset-password", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<Void> resetPassword(@RequestBody ResetPasswordRequest body, HttpServletRequest request) {
+        recovery.resetPassword(ChallengeReferenceParser.parse(requiredString(body.challengeId())),
+                requiredString(body.newPassword()), clientIp.resolve(request));
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    }
+
+    record ResetPasswordRequest(JsonNode challengeId, JsonNode newPassword) {
+        @JsonAnySetter void rejectUnknown(String name, JsonNode value) { throw invalidBody(); }
+        @Override public String toString() { return "ResetPasswordRequest[REDACTED]"; }
     }
 
     private static String requiredString(JsonNode node) {

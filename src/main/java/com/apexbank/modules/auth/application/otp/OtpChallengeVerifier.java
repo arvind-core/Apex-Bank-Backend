@@ -1,6 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
 import java.util.concurrent.TimeUnit;
+import com.apexbank.modules.auth.application.recovery.delivery.RecoveredLoginIdDelivery;
 import org.springframework.transaction.support.TransactionSynchronization;
 import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
@@ -53,6 +54,8 @@ class OtpChallengeVerifier {
     private final UserAccountRepository accounts;
     private final AuthenticationEmailResolver emailResolver;
     private final LoginOtpPolicyResolver loginPolicyResolver;
+    private final OtpChallengeConsumer consumer;
+    private final RecoveredLoginIdDelivery recoveryDelivery;
 
     OtpChallengeVerifier(
             OtpChallengeRepository repository,
@@ -65,7 +68,9 @@ class OtpChallengeVerifier {
             OtpAbuseProtection abuseProtection,
             UserAccountRepository accounts,
             AuthenticationEmailResolver emailResolver,
-            LoginOtpPolicyResolver loginPolicyResolver
+            LoginOtpPolicyResolver loginPolicyResolver,
+            OtpChallengeConsumer consumer,
+            RecoveredLoginIdDelivery recoveryDelivery
     ) {
         this.repository = repository;
         this.hasher = hasher;
@@ -77,6 +82,8 @@ class OtpChallengeVerifier {
         this.accounts = accounts;
         this.emailResolver = emailResolver;
         this.loginPolicyResolver = loginPolicyResolver;
+        this.consumer = consumer;
+        this.recoveryDelivery = recoveryDelivery;
 
         this.transaction =
                 new TransactionTemplate(transactionManager);
@@ -195,10 +202,36 @@ class OtpChallengeVerifier {
         abuseProtection.admitVerification(context);
 
         OtpPolicy policy = policyResolver.resolve();
+        var hint = reference == null ? Optional.<OtpChallenge>empty() : repository.findByChallengeReference(reference);
+        return verifyAdmittedRegistration(reference, code, context, hint, policy);
+    }
 
-        String email = reference == null
-                ? null
-                : repository.findByChallengeReference(reference)
+    VerificationResult verifyWithRecovery(UUID reference, String code, OtpRequestContext context,
+                                          boolean registrationAllowed) {
+        requireStandaloneTransaction();
+        abuseProtection.admitVerification(context);
+        OtpPolicy policy = policyResolver.resolve();
+        var hint = repository.findByChallengeReference(reference);
+        if (hint.isPresent() && RecoveryChallengeState.isRecoveryPurpose(hint.get().getPurpose())) {
+            abuseProtection.admitRecoveryIp(context);
+            var challenge = hint.get();
+            var identity = OtpRecoveryIdentity.fromContextPayload(challenge.getContextPayload()).orElse(null);
+            if (identity != null) {
+                abuseProtection.verifyRecovery(identity, reference, context);
+                UUID ownerId = challenge.getUserAccount() == null ? null : challenge.getUserAccount().getId();
+                return verify(ownerId, reference, challenge.getPurpose(), code, policy,
+                        VerificationFlow.BOUND_RECOVERY, identity, null, null);
+            }
+        } else if (registrationAllowed) {
+            return verifyAdmittedRegistration(reference, code, context, hint, policy);
+        }
+        abuseProtection.throttleInvalidVerification(reference, context);
+        return VerificationResult.keep(logEarlyRejection());
+    }
+
+    private VerificationResult verifyAdmittedRegistration(UUID reference, String code, OtpRequestContext context,
+                                                           Optional<OtpChallenge> hint, OtpPolicy policy) {
+        String email = hint
                 .filter(challenge ->
                         challenge.getPurpose()
                                 == OtpPurpose.REGISTER_CUSTOMER)
@@ -301,6 +334,17 @@ class OtpChallengeVerifier {
                 }
                 loginEmail = emailResolver.resolve(loginOwner).orElse(null);
             }
+            UserAccount recoveryOwner = null;
+            String recoveryEmail = null;
+            if (flow == VerificationFlow.BOUND_RECOVERY) {
+                repository.acquireRecoveryIdentityLock(expectedRecoveryIdentity.lockKey());
+                if (ownerId != null) {
+                    recoveryOwner = accounts.findByIdForUpdate(ownerId).orElse(null);
+                    if (recoveryOwner != null && recoveryOwner.getRole() == UserRole.CUSTOMER) {
+                        recoveryEmail = emailResolver.resolve(recoveryOwner).orElse(null);
+                    }
+                }
+            }
             OtpChallenge challenge = repository
                     .findByChallengeReferenceForUpdate(reference)
                     .orElse(null);
@@ -333,6 +377,18 @@ class OtpChallengeVerifier {
                 return VerificationResult.keep(
                         OtpVerificationOutcome.INVALID_CHALLENGE
                 );
+            }
+
+            boolean currentRecovery = false;
+            if (flow == VerificationFlow.BOUND_RECOVERY) {
+                if (OtpRecoveryIdentity.fromContextPayload(challenge.getContextPayload())
+                        .filter(expectedRecoveryIdentity::equals).isEmpty()
+                        || (!challenge.isSynthetic() && !RecoveryChallengeState.isBound(challenge))
+                        || challenge.getIdempotencyKey() != null || challenge.getRequestFingerprint() != null) {
+                    return VerificationResult.keep(OtpVerificationOutcome.INVALID_CHALLENGE);
+                }
+                currentRecovery = !challenge.isSynthetic()
+                        && RecoveryChallengeState.matches(challenge, recoveryOwner, recoveryEmail, abuseProtection);
             }
 
             if (flow == VerificationFlow.REGISTRATION
@@ -395,7 +451,7 @@ class OtpChallengeVerifier {
                     });
 
             // Synthetic challenges can never verify successfully.
-            if (!matches || challenge.isSynthetic()) {
+            if (!matches || challenge.isSynthetic() || (flow == VerificationFlow.BOUND_RECOVERY && !currentRecovery)) {
                 challenge.recordFailedAttempt(now);
 
                 repository.saveAndFlush(challenge);
@@ -456,6 +512,13 @@ class OtpChallengeVerifier {
             if (loginCompletion != null) {
                 loginCompletion.accept(ownerId, loginOwner.getRole());
             }
+            if (flow == VerificationFlow.BOUND_RECOVERY && expectedPurpose == OtpPurpose.FORGOT_USER_ID) {
+                consumer.consumeVerifiedRecovery(challenge, ownerId, OtpPurpose.FORGOT_USER_ID);
+                recoveryDelivery.enqueue(challenge.getId(), recoveryOwner.getId(), recoveryOwner.getAuthRevision(),
+                        now, challenge.getExpiresAt());
+                auditRecorder.recordSystemEvent("RECOVERED_LOGIN_ID_EMAIL_REQUESTED", "OTP_CHALLENGE",
+                        challenge.getId().toString());
+            }
             return VerificationResult.success(challenge);
         });
 
@@ -509,6 +572,11 @@ class OtpChallengeVerifier {
 
             case PUBLIC_RECOVERY ->
                     isRecoveryPurpose(challenge.getPurpose());
+
+            case BOUND_RECOVERY -> ownerId == null
+                    ? challenge.isSynthetic() && challenge.getUserAccount() == null
+                    : !challenge.isSynthetic() && challenge.getUserAccount() != null
+                            && ownerId.equals(challenge.getUserAccount().getId());
 
             case REGISTRATION ->
                     challenge.getPurpose()
@@ -597,6 +665,7 @@ class OtpChallengeVerifier {
     private enum VerificationFlow {
         OWNED,
         PUBLIC_RECOVERY,
+        BOUND_RECOVERY,
         REGISTRATION
     }
 }

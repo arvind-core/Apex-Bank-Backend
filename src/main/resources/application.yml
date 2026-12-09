@@ -83,6 +83,8 @@ apexbank:
       enabled: ${JWT_ENABLED:false}
       access-signing-key: ${JWT_ACCESS_SIGNING_KEY:}
       refresh-signing-key: ${JWT_REFRESH_SIGNING_KEY:}
+    recovery:
+      http-enabled: ${RECOVERY_HTTP_ENABLED:false}
     otp:
       enabled: ${OTP_CRYPTO_ENABLED:false}
       http-enabled: ${OTP_HTTP_ENABLED:false}

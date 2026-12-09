@@ -104,6 +104,12 @@ public class UserAccount {
         return id;
     }
 
+    public void replaceCustomerPasswordHash(String encodedPassword, Instant now) {
+        requireCustomerAccountId();
+        this.passwordHash = requireNonBlank(encodedPassword, "passwordHash");
+        this.updatedAt = Objects.requireNonNull(now, "now must not be null");
+    }
+
     public void recordLogin(Instant loginAt) {
         Instant timestamp = Objects.requireNonNull(loginAt, "loginAt must not be null");
         this.lastLoginAt = timestamp;

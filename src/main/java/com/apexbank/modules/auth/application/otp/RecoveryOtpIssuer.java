@@ -52,13 +52,14 @@ public class RecoveryOtpIssuer {
     private final CustomerIdentityService customers;
     private final AuthenticationEmailResolver emailResolver;
     private final OtpIssuanceDelivery delivery;
+    private final RecoveryPasswordReset passwordReset;
 
     RecoveryOtpIssuer(OtpChallengeRepository repository, UserAccountRepository userAccountRepository,
                       OtpAbuseProtection abuseProtection, OtpPolicyResolver policyResolver,
                       OtpChallengeIssuer factory, OtpChallengeRotator rotator, Validator validator,
                       PlatformTransactionManager transactionManager,
                       CustomerIdentityService customers, AuthenticationEmailResolver emailResolver,
-                      OtpIssuanceDelivery delivery) {
+                      OtpIssuanceDelivery delivery, RecoveryPasswordReset passwordReset) {
         this.repository = repository;
         this.userAccountRepository = userAccountRepository;
         this.abuseProtection = abuseProtection;
@@ -69,6 +70,7 @@ public class RecoveryOtpIssuer {
         this.customers = customers;
         this.emailResolver = emailResolver;
         this.delivery = delivery;
+        this.passwordReset = passwordReset;
         this.transaction = new TransactionTemplate(transactionManager);
         this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
@@ -127,47 +129,56 @@ public class RecoveryOtpIssuer {
             var hint = repository.findByChallengeReference(reference)
                     .filter(challenge -> isRecoveryPurpose(challenge.getPurpose()))
                     .orElse(null);
-            var identity = hint == null ? null : OtpRecoveryIdentity.fromContextPayload(hint.getContextPayload())
-                    .orElse(null);
-            if (identity == null) {
-                abuseProtection.throttleInvalidResend(reference, context);
-                throw invalidChallenge();
-            }
-
-            abuseProtection.resendRecovery(identity, reference, context);
-            var policy = policyResolver.resolve();
-            UUID ownerId = hint.getUserAccount() == null ? null : hint.getUserAccount().getId();
-            Mutation mutation = transaction.execute(status -> {
-                lockRecoveryIdentity(identity);
-                var owner = ownerId == null ? null : userAccountRepository.findByIdForUpdate(ownerId).orElse(null);
-                var email = resolveCustomerEmail(owner);
-                var challenge = repository.findByChallengeReferenceForUpdate(reference)
-                        .orElseThrow(RecoveryOtpIssuer::invalidChallenge);
-                var now = factory.currentTime();
-                if (challenge.getPurpose() != hint.getPurpose() || !hasIdentity(challenge, identity)
-                        || challenge.isSynthetic() != (ownerId == null)
-                        || (ownerId != null && (challenge.getUserAccount() == null
-                        || !ownerId.equals(challenge.getUserAccount().getId())))
-                        || challenge.getStatus() != OtpChallengeStatus.PENDING || challenge.isExpiredAt(now)
-                        || challenge.getAttemptCount() >= policy.maxAttempts()) {
-                    throw invalidChallenge();
-                }
-                // A stale real challenge has no delivery side effect. Its metadata follows the
-                // same public contract as a pending synthetic or cooldown-limited challenge.
-                IssuanceResult result;
-                if (ownerId == null) {
-                    result = rotator.reuseOrRotateSyntheticChallenge(challenge, policy, now, reference);
-                } else if (RecoveryChallengeState.matches(challenge, owner, email)) {
-                    result = rotator.reuseOrRotateRealChallenge(challenge, email, policy, now, reference);
-                } else {
-                    result = IssuanceResult.reused(challenge);
-                }
-                return new Mutation(result, ownerId);
-            });
-            return finishPublic(mutation);
+            return resendAdmittedCustomer(reference, context, hint);
         } catch (DataAccessException | TransactionException unavailable) {
             throw recoveryUnavailable();
         }
+    }
+
+    public void resetCustomerPassword(UUID reference, String newPassword, String trustedIp) {
+        passwordReset.reset(reference, newPassword, publicContext(trustedIp));
+    }
+
+    Challenge resendAdmittedCustomer(UUID reference, OtpRequestContext context, OtpChallenge hint) {
+        var identity = hint == null ? null : OtpRecoveryIdentity.fromContextPayload(hint.getContextPayload())
+                .orElse(null);
+        if (identity == null) {
+            abuseProtection.throttleInvalidResend(reference, context);
+            throw invalidChallenge();
+        }
+
+        abuseProtection.resendRecovery(identity, reference, context);
+        var policy = policyResolver.resolve();
+        UUID ownerId = hint.getUserAccount() == null ? null : hint.getUserAccount().getId();
+        Mutation mutation = transaction.execute(status -> {
+            lockRecoveryIdentity(identity);
+            var owner = ownerId == null ? null : userAccountRepository.findByIdForUpdate(ownerId).orElse(null);
+            var email = resolveCustomerEmail(owner);
+            var challenge = repository.findByChallengeReferenceForUpdate(reference)
+                    .orElseThrow(RecoveryOtpIssuer::invalidChallenge);
+            var now = factory.currentTime();
+            if (challenge.getPurpose() != hint.getPurpose() || !hasIdentity(challenge, identity)
+                    || challenge.isSynthetic() != (ownerId == null)
+                    || (ownerId != null && !RecoveryChallengeState.isBound(challenge))
+                    || (ownerId != null && (challenge.getUserAccount() == null
+                    || !ownerId.equals(challenge.getUserAccount().getId())))
+                    || challenge.getStatus() != OtpChallengeStatus.PENDING || challenge.isExpiredAt(now)
+                    || challenge.getAttemptCount() >= policy.maxAttempts()) {
+                throw invalidChallenge();
+            }
+            // A stale real challenge has no delivery side effect. Its metadata follows the
+            // same public contract as a pending synthetic or cooldown-limited challenge.
+            IssuanceResult result;
+            if (ownerId == null) {
+                result = rotator.reuseOrRotateSyntheticChallenge(challenge, policy, now, reference);
+            } else if (RecoveryChallengeState.matches(challenge, owner, email, abuseProtection)) {
+                result = rotator.reuseOrRotateRealChallenge(challenge, email, policy, now, reference);
+            } else {
+                result = IssuanceResult.reused(challenge);
+            }
+            return new Mutation(result, ownerId);
+        });
+        return finishPublic(mutation);
     }
 
     private UserAccount lockCandidate(OtpPurpose purpose, String identifier) {
@@ -192,7 +203,7 @@ public class RecoveryOtpIssuer {
                     var email = resolveCustomerEmail(owner);
                     var challenge = repository.findByChallengeReferenceForUpdate(issued.challengeReference())
                             .orElse(null);
-                    return challenge != null && RecoveryChallengeState.matches(challenge, owner, email)
+                    return challenge != null && RecoveryChallengeState.matches(challenge, owner, email, abuseProtection)
                             && challenge.getStatus() == OtpChallengeStatus.PENDING
                             && !challenge.isExpiredAt(factory.currentTime())
                             && OtpActiveCache.Snapshot.from(challenge).equals(result.snapshot());
@@ -226,7 +237,7 @@ public class RecoveryOtpIssuer {
         }
     }
 
-    private static ApexBankException recoveryUnavailable() {
+    static ApexBankException recoveryUnavailable() {
         log.atError().addKeyValue("event", "RECOVERY_OTP_UNAVAILABLE")
                 .addKeyValue("outcome", "FAILED").log("Recovery OTP processing temporarily unavailable");
         return new ApexBankException("RECOVERY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
@@ -476,10 +487,7 @@ public class RecoveryOtpIssuer {
     private void lockRecoveryIdentity(
             OtpRecoveryIdentity identity
     ) {
-        long key = Long.parseUnsignedLong(
-                identity.digest().substring(0, 16), 16);
-
-        repository.acquireRecoveryIdentityLock(key);
+        repository.acquireRecoveryIdentityLock(identity.lockKey());
     }
 
     private void requireRecoveryBinding(

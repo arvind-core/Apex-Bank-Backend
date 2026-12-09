@@ -71,6 +71,18 @@ class OtpAbuseProtection {
         }
     }
 
+    void admitRecoveryIp(OtpRequestContext context) {
+        admitIp(Scope.PUBLIC_RECOVERY_IP, context);
+    }
+
+    void admitPasswordReset(UUID reference, OtpRequestContext context) {
+        // Completion has its own budget, including unknown and already-used references.
+        limiter.enforce(List.of(
+                new Counter(Scope.PUBLIC_RECOVERY_IP, "reset:" + clientIp(context)),
+                new Counter(Scope.VERIFY_CHALLENGE, "reset:" + challengeIdentity(reference))
+        ));
+    }
+
     void admitVerification(OtpRequestContext context) {
         admitIp(Scope.VERIFY_IP, context);
     }

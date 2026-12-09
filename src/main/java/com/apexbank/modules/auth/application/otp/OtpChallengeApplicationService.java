@@ -32,19 +32,22 @@ public class OtpChallengeApplicationService {
     private final OtpChallengeIssuer login;
     private final OtpChallengeRepository challenges;
     private final OtpAbuseProtection abuse;
+    private final RecoveryOtpIssuer recovery;
 
     OtpChallengeApplicationService(
             OtpChallengeVerifier verifier,
             RegistrationOtpIssuer registration,
             OtpChallengeIssuer login,
             OtpChallengeRepository challenges,
-            OtpAbuseProtection abuse
+            OtpAbuseProtection abuse,
+            RecoveryOtpIssuer recovery
     ) {
         this.verifier = verifier;
         this.registration = registration;
         this.login = login;
         this.challenges = challenges;
         this.abuse = abuse;
+        this.recovery = recovery;
     }
 
     public VerificationResponse verify(
@@ -58,16 +61,23 @@ public class OtpChallengeApplicationService {
         OtpRequestContext context =
                 requestContext(trustedClientIp);
 
-        // Registration is the only prepared verification flow.
-        // The verifier resolves and revalidates the actual
-        // persisted challenge purpose and registration ownership.
-        var result = verifier.verifyRegistrationWithMetadata(
-                challengeId,
-                code,
-                context
-        );
+        return verified(verifier.verifyRegistrationWithMetadata(challengeId, code, context));
+    }
 
-        // This executes after the verifier's transaction.
+    public VerificationResponse verifyWithRecovery(UUID challengeId, String code, String trustedClientIp,
+                                                   boolean registrationAllowed) {
+        OtpVerificationContract.requireReference(challengeId);
+        OtpVerificationContract.validateCode(code);
+        try {
+            return verified(verifier.verifyWithRecovery(challengeId, code, requestContext(trustedClientIp),
+                    registrationAllowed));
+        } catch (DataAccessException | TransactionException unavailable) {
+            throw RecoveryOtpIssuer.recoveryUnavailable();
+        }
+    }
+
+    private static VerificationResponse verified(OtpChallengeVerifier.VerificationResult result) {
+        // Translate failure after the verifier has committed any failed attempts.
         if (result.outcome()
                 != OtpVerificationOutcome.VERIFIED) {
 
@@ -101,11 +111,18 @@ public class OtpChallengeApplicationService {
         if (!customerLoginAllowed) {
             return resend(challengeId, trustedClientIp);
         }
+        return resendEnabled(challengeId, trustedClientIp, registrationAllowed, true, false);
+    }
+
+    public ResendResponse resendWithRecovery(UUID challengeId, String trustedClientIp,
+                                             boolean registrationAllowed, boolean customerLoginAllowed) {
+        return resendEnabled(challengeId, trustedClientIp, registrationAllowed, customerLoginAllowed, true);
+    }
+
+    private ResendResponse resendEnabled(UUID challengeId, String trustedClientIp, boolean registrationAllowed,
+                                          boolean customerLoginAllowed, boolean recoveryAllowed) {
         OtpVerificationContract.requireReference(challengeId);
-
-        OtpRequestContext context =
-                requestContext(trustedClientIp);
-
+        OtpRequestContext context = requestContext(trustedClientIp);
         OtpChallengeIssuer.IssuedChallenge issued;
         if (TransactionSynchronizationManager.isActualTransactionActive()
                 || TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -113,12 +130,16 @@ public class OtpChallengeApplicationService {
         }
         try {
             abuse.admitResend(false, context);
-            OtpPurpose purpose = challenges.findByChallengeReference(challengeId)
-                    .map(OtpChallenge::getPurpose).orElse(null);
+            OtpChallenge hint = challenges.findByChallengeReference(challengeId).orElse(null);
+            OtpPurpose purpose = hint == null ? null : hint.getPurpose();
             if (purpose == OtpPurpose.REGISTER_CUSTOMER && registrationAllowed) {
                 issued = registration.resendAdmittedRegistration(challengeId, context);
-            } else if (purpose == OtpPurpose.LOGIN) {
+            } else if (purpose == OtpPurpose.LOGIN && customerLoginAllowed) {
                 issued = login.resendAdmittedCustomerLogin(challengeId, context);
+            } else if (recoveryAllowed && RecoveryChallengeState.isRecoveryPurpose(purpose)) {
+                abuse.admitRecoveryIp(context);
+                var result = recovery.resendAdmittedCustomer(challengeId, context, hint);
+                return new ResendResponse(result.challengeId(), "RESENT", result.expiresAt());
             } else {
                 abuse.throttleInvalidResend(challengeId, context);
                 throw OtpVerificationContract.rejected(OtpVerificationOutcome.INVALID_CHALLENGE);

@@ -233,6 +233,9 @@ class OtpChallengeConsumer {
             loginEmail = emailResolver.resolve(loginOwner).orElse(null);
         }
         OtpChallenge challenge = lockAndRefresh(reference);
+        if (expectedPurpose == OtpPurpose.FORGOT_PASSWORD && RecoveryChallengeState.isBound(challenge)) {
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
         if (expectedPurpose == OtpPurpose.LOGIN
                 && !LoginChallengeState.matches(challenge, loginOwner, loginEmail)) {
             throw rejected(Rejection.INVALID_CHALLENGE);
@@ -255,8 +258,22 @@ class OtpChallengeConsumer {
         if (expectedPurpose == OtpPurpose.LOGIN && loginOwner.getRole() != UserRole.CUSTOMER) {
             loginPolicyResolver.resolve(loginOwner.getRole());
         }
-        challenge.markConsumed(now);
+        markConsumed(challenge, now);
+    }
 
+    Instant requireVerifiedRecovery(OtpChallenge lockedChallenge, UUID ownerId, OtpPurpose purpose) {
+        requireWritableTransaction();
+        Instant now = requireConsumable(lockedChallenge, ownerId, purpose, ConsumptionMode.OWNED_UNBOUND);
+        validateBinding(lockedChallenge, null, null, ConsumptionMode.OWNED_UNBOUND);
+        return now;
+    }
+
+    void consumeVerifiedRecovery(OtpChallenge lockedChallenge, UUID ownerId, OtpPurpose purpose) {
+        markConsumed(lockedChallenge, requireVerifiedRecovery(lockedChallenge, ownerId, purpose));
+    }
+
+    private void markConsumed(OtpChallenge challenge, Instant now) {
+        challenge.markConsumed(now);
         repository.saveAndFlush(challenge);
 
         auditRecorder.recordSystemEvent(

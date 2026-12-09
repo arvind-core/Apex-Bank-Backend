@@ -83,6 +83,10 @@ record OtpRecoveryIdentity(String digest, String rateLimitDigest) {
                 .toLowerCase(Locale.ROOT);
     }
 
+    long lockKey() {
+        return Long.parseUnsignedLong(digest.substring(0, 16), 16);
+    }
+
     Map<String, Object> toContextPayload() {
         return Map.of(CONTEXT_KEY, digest,
                 RATE_LIMIT_CONTEXT_KEY, rateLimitDigest);

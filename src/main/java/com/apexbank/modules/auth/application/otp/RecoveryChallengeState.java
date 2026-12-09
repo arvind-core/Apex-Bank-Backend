@@ -3,6 +3,7 @@ package com.apexbank.modules.auth.application.otp;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
+import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -22,6 +23,21 @@ final class RecoveryChallengeState {
     static boolean isBound(OtpChallenge challenge) {
         var context = challenge.getContextPayload();
         return context != null && (context.containsKey(VERSION) || context.containsKey(REVISION));
+    }
+
+    static boolean isRecoveryPurpose(OtpPurpose purpose) {
+        return purpose == OtpPurpose.FORGOT_USER_ID || purpose == OtpPurpose.FORGOT_PASSWORD;
+    }
+
+    static boolean matches(OtpChallenge challenge, UserAccount owner, String destination,
+                           OtpAbuseProtection abuse) {
+        if (!matches(challenge, owner, destination)) {
+            return false;
+        }
+        String identifier = challenge.getPurpose() == OtpPurpose.FORGOT_USER_ID ? destination : owner.getLoginId();
+        return OtpRecoveryIdentity.fromContextPayload(challenge.getContextPayload())
+                .filter(abuse.bindRecovery(challenge.getPurpose(), identifier)::equals)
+                .isPresent();
     }
 
     static boolean matches(OtpChallenge challenge, UserAccount owner, String destination) {

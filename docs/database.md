@@ -1099,6 +1099,13 @@ When a binding changes, fresh initiation can create a new challenge while
 the superseded row remains eligible for ordinary expiry cleanup. V12 indexes
 active recovery lookups by purpose, binding digest and expiry.
 
+V13 adds `recovered_login_id_delivery`. Each intent references the consumed
+Forgot User ID challenge and stores the owning account, expected authentication
+revision, deadline, lease and bounded attempt count. Workers resolve the login
+ID and destination from the current eligible account at submission time. The
+intent stores neither value. Deleting the expired challenge also deletes its
+delivery intent. The due-work index excludes completed and exhausted intents.
+
 
 ---
 

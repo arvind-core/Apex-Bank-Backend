@@ -54,6 +54,10 @@ public class CustomerRecoveryService {
         return new ChallengeResponse("RESENT", challenge.challengeId(), challenge.expiresAt());
     }
 
+    public void resetPassword(UUID challengeId, String newPassword, String trustedIp) {
+        otp.resetCustomerPassword(challengeId, newPassword, trustedIp);
+    }
+
     private ChallengeResponse initiate(OtpPurpose purpose, String identifier, String trustedIp) {
         var challenge = otp.initiateCustomer(purpose, identifier, trustedIp);
         return new ChallengeResponse("VERIFICATION_REQUIRED", challenge.challengeId(), challenge.expiresAt());
