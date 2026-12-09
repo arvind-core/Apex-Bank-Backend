@@ -743,7 +743,7 @@ subsequent increments.
 Do not expose a public token-issuance endpoint solely for
 development or testing.
 
-## 16C. Login initiation design (Increment 9B)
+## 16C. Login initiation design
 
 The approved design uses a dedicated positive PostgreSQL authentication-state
 revision, with versioned LOGIN challenge context containing the revision and
@@ -785,7 +785,7 @@ and green CI; no public login endpoint or second-factor completion is activated.
 
 ---
 
-## 16D. Atomic login second-factor completion (Increment 9C)
+## 16D. Atomic login second-factor completion
 
 The login application completes only a freshly verified PENDING LOGIN challenge.
 The login-only OTP boundary reuses the existing cryptographic and lifecycle

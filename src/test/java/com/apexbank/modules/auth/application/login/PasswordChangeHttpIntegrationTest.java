@@ -152,6 +152,20 @@ class PasswordChangeHttpIntegrationTest extends LoginCompletionFixture {
     }
 
     @Test
+    void sameOriginCheckAppliesToPasswordChangeVerificationWithRecoveryEnabled() throws Exception {
+        var customer = create(UserRole.CUSTOMER);
+        String bearer = access(customer, UserRole.CUSTOMER);
+        UUID change = initiate(bearer);
+        String changeCode = deliveredCode();
+        verifyWithForeignOrigin(bearer, change, changeCode).andExpect(status().isForbidden());
+        assertThat(stored(change).getAttemptCount()).isZero();
+
+        UUID recovery = forgotPassword(customer);
+        verifyWithForeignOrigin(bearer, recovery, deliveredCode()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.purpose").value("FORGOT_PASSWORD"));
+    }
+
+    @Test
     void requiresCurrentRevisionForVerificationAndCompletion() throws Exception {
         var customer = create(UserRole.CUSTOMER);
         String bearer = access(customer, UserRole.CUSTOMER);
@@ -312,6 +326,14 @@ class PasswordChangeHttpIntegrationTest extends LoginCompletionFixture {
     private ResultActions verifyOtp(String bearer, UUID id, String code) throws Exception {
         return request("/api/v1/auth/challenges/" + id + "/verify", bearer,
                 json.createObjectNode().put("code", code).toString());
+    }
+
+    private ResultActions verifyWithForeignOrigin(String bearer, UUID reference, String code) throws Exception {
+        return mvc.perform(post("/api/v1/auth/challenges/{id}/verify", reference)
+                .contentType(MediaType.APPLICATION_JSON)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + bearer)
+                .header(HttpHeaders.ORIGIN, "https://foreign.example")
+                .content(json.createObjectNode().put("code", code).toString()));
     }
 
     private ResultActions request(String path, String bearer, String body) throws Exception {

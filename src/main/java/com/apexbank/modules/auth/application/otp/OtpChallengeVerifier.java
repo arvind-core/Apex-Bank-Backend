@@ -20,6 +20,11 @@ import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BiConsumer;
+import java.util.function.Supplier;
+import com.apexbank.shared.exception.ApexBankException;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
+import org.springframework.transaction.TransactionException;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.stereotype.Service;
@@ -207,16 +212,25 @@ class OtpChallengeVerifier {
     }
 
     VerificationResult verifyEnabled(UUID reference, String code, OtpRequestContext context,
-                                     boolean registrationAllowed, boolean recoveryAllowed, UUID passwordOwner) {
+                                     boolean registrationAllowed, boolean recoveryAllowed,
+                                     Supplier<UUID> passwordOwner) {
         requireStandaloneTransaction();
         abuseProtection.admitVerification(context);
         OtpPolicy policy = policyResolver.resolve();
         var hint = repository.findByChallengeReference(reference);
         OtpPurpose purpose = hint.map(OtpChallenge::getPurpose).orElse(null);
-        if (purpose == OtpPurpose.CHANGE_PASSWORD && passwordOwner != null) {
-            abuseProtection.verifyOwned(passwordOwner, reference, context);
-            return verify(passwordOwner, reference, OtpPurpose.CHANGE_PASSWORD, code, policy,
-                    VerificationFlow.OWNED, null, null, null);
+        if (purpose == OtpPurpose.CHANGE_PASSWORD) {
+            UUID ownerId = passwordOwner.get();
+            if (ownerId != null) {
+                abuseProtection.verifyOwned(ownerId, reference, context);
+                try {
+                    return verify(ownerId, reference, OtpPurpose.CHANGE_PASSWORD, code, policy,
+                            VerificationFlow.OWNED, null, null, null);
+                } catch (DataAccessException | TransactionException unavailable) {
+                    throw new ApexBankException("AUTHENTICATION_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                            "Authentication is temporarily unavailable.");
+                }
+            }
         }
         if (recoveryAllowed && RecoveryChallengeState.isRecoveryPurpose(purpose)) {
             abuseProtection.admitRecoveryIp(context);

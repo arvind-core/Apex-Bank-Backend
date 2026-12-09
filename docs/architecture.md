@@ -763,7 +763,7 @@ The frontend may hide unauthorized controls, but this is only a usability measur
 Session management uses a two-token stateless JWT model:
 
 - **Access Token:** 5-minute JWT kept in frontend memory and sent via `Authorization: Bearer <access-token>`.
-- **Refresh Token:** 2-hour JWT kept in an `HttpOnly` session cookie containing `userId` and a unique `tokenId`. The cookie is host-only (no `Domain` attribute), `Secure`, `HttpOnly`, uses `Path=/api/v1/auth`, and omits `Max-Age` and `Expires`.
+- **Refresh Token:** 2-hour JWT kept in an `HttpOnly` session cookie containing `userId`, a unique `tokenId` and the durable authentication-state revision. The cookie is host-only (no `Domain` attribute), `Secure`, `HttpOnly`, uses `Path=/api/v1/auth`, and omits `Max-Age` and `Expires`.
 - **Refresh enforcement:** The approved session design validates the authoritative account revision and atomically claims refresh token identifiers in Redis for their remaining lifetime. Redis unavailability prevents renewal and prevents logout from reporting revocation.
 
 ## 14.1 JWT Authentication Foundation
@@ -902,7 +902,7 @@ events, including when logger levels are explicitly overridden.
 Existing request trace correlation and centralized error
 handling remain in effect.
 
-### Authentication-state revision foundation (Increment 9B)
+### Authentication-state revision
 
 V11 establishes a positive monotonic PostgreSQL `user_account.auth_revision`.
 The revision is advanced transactionally when authentication-relevant account or
@@ -952,7 +952,7 @@ bootstrap shares this bound while retaining its nonblank requirement. Existing
 credentials created beyond the bound or with malformed Unicode may require an
 approved administrative recovery procedure; do not truncate or normalize them.
 
-### Atomic second-factor completion (Increment 9C)
+### Atomic second-factor completion
 
 `LoginCompletionService` uses the login-only `LoginOtpOperations` boundary.
 Mandatory distributed verification admission and advisory cache lookup precede

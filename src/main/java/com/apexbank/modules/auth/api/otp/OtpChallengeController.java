@@ -17,6 +17,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 
 import java.util.UUID;
+import java.util.function.Supplier;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
@@ -83,11 +84,13 @@ public class OtpChallengeController {
 
         boolean recoveryAllowed = AuthHttpActivation.recovery(environment);
         boolean passwordChangeAllowed = AuthHttpActivation.passwordChange(environment);
-        UUID passwordOwner = null;
-        if (passwordChangeAllowed && actor != null && "CUSTOMER".equals(actor.role())) {
+        Supplier<UUID> passwordOwner = () -> {
+            if (!passwordChangeAllowed || actor == null || !"CUSTOMER".equals(actor.role())) {
+                return null;
+            }
             AuthBrowserOrigin.requireSameOrigin(request);
-            passwordOwner = actor.userId();
-        }
+            return actor.userId();
+        };
         VerificationResponse response = recoveryAllowed || passwordChangeAllowed
                 ? applicationService.verifyEnabled(reference, code, clientIp,
                         AuthHttpActivation.registration(environment), recoveryAllowed, passwordOwner)

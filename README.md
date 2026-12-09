@@ -653,7 +653,8 @@ apexbank:
       idempotency-retention: 10m
 ```
 
-These values are local development examples, not finalized production policy. All rate-limit rules must be configured, including the currently unused public-recovery rules.
+These values apply to disposable local development. Configure all OTP rate-limit
+scopes, including those used for public recovery.
 
 Retain the direct-connection forwarding configuration:
 
@@ -760,8 +761,9 @@ the code from Mailpit, and submit it to `POST /api/v1/auth/verify-second-factor`
 Send the returned bearer token to `GET /api/v1/auth/me`. The refresh credential
 is issued in a Secure session cookie. Browser cookie behavior on HTTP loopback
 depends on the client. Public employee login and production HTTP activation
-remain disabled. In the Postman local environment, set `registrationPassword`
-to a synthetic password and update `otpCode` for each challenge.
+remain disabled. In the Postman local environment, set `currentPassword` to
+the customer's synthetic password and update `otpCode` for each challenge.
+Registration uses its own `registrationPassword` variable.
 
 ### Customer recovery
 
@@ -869,6 +871,7 @@ Before production activation, verify:
 
 MockMvc tests establish application-level HTTP boundary behavior, not network-level request-smuggling resistance.
 
-The production SMTP provider, AWS deployment and scheduled cleanup of expired OTP and idempotency records remain outside Increment 7E.
-
-Login, JWT issuance, authenticated sessions, account recovery and bank-account creation are not implemented by this registration increment.
+Keep public employee authentication and recovery disabled while their policies
+are unresolved. Verify Redis durability, eviction and failover before
+activating session endpoints in production. Production SMTP and scheduled
+cleanup infrastructure require separate deployment.

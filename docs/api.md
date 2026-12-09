@@ -1272,9 +1272,9 @@ Purpose:
 
 Verify an OTP code for a purpose-bound challenge triggered by the backend. For most protected operations, the client then submits the verified `challengeId` as `verificationChallengeId` to the protected operation, which consumes it in the same database transaction as the authorized state change. `FORGOT_USER_ID` is consumed by this verification flow and triggers the asynchronous recovery email; `CUSTOMER_EMAIL_CHANGE_CURRENT` starts the second OTP stage by creating a new challenge for the requested email.
 
-Authentication:
-
-Required for authenticated operations; the challenge must belong to the authenticated user. Public authentication flows continue to use their specific authentication challenge contract.
+Customer password change requires the owning customer's access token and
+same-origin browser requests. Registration and recovery use their public
+challenge contracts. Login completion uses `POST /api/v1/auth/verify-second-factor`.
 
 Request:
 
@@ -1309,7 +1309,7 @@ The protected operation must still validate the challenge owner, purpose, `VERIF
 
 ## 28.11 Resend OTP Challenge
 
-Pending `REGISTER_CUSTOMER`, customer `LOGIN`, `FORGOT_USER_ID` and `FORGOT_PASSWORD` challenges are supported when their respective HTTP workflows are enabled. The server applies abuse admission before resolving the persisted purpose and owner. Unsupported purposes and employee login challenges return `400 INVALID_CHALLENGE`.
+Pending `REGISTER_CUSTOMER`, customer `LOGIN`, `FORGOT_USER_ID` and `FORGOT_PASSWORD` challenges are supported when their respective HTTP workflows are enabled. The server applies abuse admission before resolving the persisted purpose and owner. Unsupported purposes and employee login challenges return `400 INVALID_CHALLENGE`. For password change, repeat initiation with the same passwords to request resend after cooldown.
 
 ```http
 POST /api/v1/auth/challenges/{challengeId}/resend

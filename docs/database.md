@@ -1109,7 +1109,7 @@ delivery intent. The due-work index excludes completed and exhausted intents.
 `CHANGE_PASSWORD` context contains `passwordChangeBindingVersion` (currently 1),
 `authRevision` and `passwordBinding`. The latter is an HMAC over the challenge
 reference, owning account, revision and exact proposed password in a dedicated
-domain. The context is cleared when the challenge is consumed.
+domain. Consumption clears the context while the OTP's audit events remain available.
 
 
 ---

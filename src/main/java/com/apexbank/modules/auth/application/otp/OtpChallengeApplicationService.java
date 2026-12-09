@@ -10,6 +10,7 @@ import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.http.HttpStatus;
@@ -66,14 +67,14 @@ public class OtpChallengeApplicationService {
 
     public VerificationResponse verifyEnabled(UUID challengeId, String code, String trustedClientIp,
                                               boolean registrationAllowed, boolean recoveryAllowed,
-                                              UUID passwordOwner) {
+                                              Supplier<UUID> passwordOwner) {
         OtpVerificationContract.requireReference(challengeId);
         OtpVerificationContract.validateCode(code);
         try {
             return verified(verifier.verifyEnabled(challengeId, code, requestContext(trustedClientIp),
                     registrationAllowed, recoveryAllowed, passwordOwner));
         } catch (DataAccessException | TransactionException unavailable) {
-            if (recoveryAllowed && passwordOwner == null) {
+            if (recoveryAllowed) {
                 throw RecoveryOtpIssuer.recoveryUnavailable();
             }
             throw new ApexBankException("AUTHENTICATION_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
