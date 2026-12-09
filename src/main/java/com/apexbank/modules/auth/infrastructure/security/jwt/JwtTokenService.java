@@ -78,10 +78,15 @@ final class JwtTokenService implements TokenOperations {
 
     @Override
     public IssuedToken issueRefreshToken(
-            UUID userId
+            UUID userId,
+            long authRevision
     ) {
 
         requireUserId(userId);
+
+        if (authRevision <= 0) {
+            throw new IllegalArgumentException("Positive authentication revision is required");
+        }
 
         Instant issuedAt = issuanceTime();
 
@@ -92,6 +97,7 @@ final class JwtTokenService implements TokenOperations {
         )
                 .claim("userId", userId.toString())
                 .claim("tokenId", UUID.randomUUID().toString())
+                .claim("authRevision", authRevision)
                 .build();
 
         return encode(
@@ -114,6 +120,7 @@ final class JwtTokenService implements TokenOperations {
                     UUID.fromString(
                             jwt.getClaimAsString("tokenId")
                     ),
+                    JwtTokenValidator.authenticationRevision(jwt.getClaims().get("authRevision")),
                     jwt.getIssuedAt(),
                     jwt.getExpiresAt()
             );

@@ -223,7 +223,9 @@ final class JwtTokenValidator
                 claims.get("tokenId")
         );
 
-        return subject.equals(userId)
+        return authenticationRevision(claims.get("authRevision"))
+                == authenticationRevision(jwt.getClaims().get("authRevision"))
+                && subject.equals(userId)
                 && userId.toString().equals(
                 jwt.getClaims().get("userId")
         )
@@ -232,6 +234,14 @@ final class JwtTokenValidator
         )
                 && tokenId.version() == 4
                 && tokenId.variant() == 2;
+    }
+
+    static long authenticationRevision(Object value) {
+        if (!(value instanceof Integer || value instanceof Long)
+                || ((Number) value).longValue() <= 0) {
+            throw invalidClaim();
+        }
+        return ((Number) value).longValue();
     }
 
     private static UUID parseCanonicalUuid(Object value) {

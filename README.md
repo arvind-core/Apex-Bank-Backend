@@ -763,6 +763,16 @@ depends on the client. Public employee login and production HTTP activation
 remain disabled. In the Postman local environment, set `registrationPassword`
 to a synthetic password and update `otpCode` for each challenge.
 
+### Session foundation
+
+Login issues revision-bound refresh credentials. Session rotation and revocation
+are currently application operations. The refresh and logout HTTP routes are
+planned. For local integration work, set `SESSION_ENABLED=true` with
+`JWT_ENABLED=true` in the `local` profile. Generate an independent 32-byte Base64
+`SESSION_RATE_LIMIT_HMAC_KEY`. Set `SESSION_RATE_LIMIT_MAX_REQUESTS` and
+`SESSION_RATE_LIMIT_WINDOW` explicitly. For example, use `30` and `1m` for a
+disposable local environment.
+
 ### Registration lifecycle
 
 1. Submit the registration details to `/api/v1/auth/register`.

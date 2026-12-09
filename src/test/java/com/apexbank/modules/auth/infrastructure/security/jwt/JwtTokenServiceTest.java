@@ -125,7 +125,7 @@ class JwtTokenServiceTest {
             throws Exception {
 
         TokenOperations.IssuedToken issued =
-                service.issueRefreshToken(USER_ID);
+                service.issueRefreshToken(USER_ID, 7L);
 
         SignedJWT signed = SignedJWT.parse(
                 issued.tokenValue()
@@ -160,7 +160,8 @@ class JwtTokenServiceTest {
                         "exp",
                         "token_use",
                         "userId",
-                        "tokenId"
+                        "tokenId",
+                        "authRevision"
                 );
 
         assertThat(claims.getIssuer())
@@ -227,7 +228,7 @@ class JwtTokenServiceTest {
                 .mapToObj(ignored -> {
 
                     var issued =
-                            service.issueRefreshToken(USER_ID);
+                            service.issueRefreshToken(USER_ID, 7L);
 
                     return service.verifyRefreshToken(
                             issued.tokenValue()
@@ -260,7 +261,7 @@ class JwtTokenServiceTest {
         );
 
         var refresh =
-                subsecondService.issueRefreshToken(USER_ID);
+                subsecondService.issueRefreshToken(USER_ID, 7L);
 
         Jwt verifiedAccess =
                 accessDecoder(NOW.plusMillis(987))
@@ -295,7 +296,7 @@ class JwtTokenServiceTest {
         ).isInstanceOf(IllegalArgumentException.class);
 
         assertThatThrownBy(() ->
-                service.issueRefreshToken(null)
+                service.issueRefreshToken(null, 7L)
         ).isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -312,7 +313,7 @@ class JwtTokenServiceTest {
         ).isInstanceOf(IllegalArgumentException.class);
 
         assertThatThrownBy(() ->
-                service.issueRefreshToken(nil)
+                service.issueRefreshToken(nil, 7L)
         ).isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -334,7 +335,7 @@ class JwtTokenServiceTest {
         );
 
         var refresh =
-                service.issueRefreshToken(USER_ID);
+                service.issueRefreshToken(USER_ID, 7L);
 
         var verified = service.verifyRefreshToken(
                 refresh.tokenValue()
@@ -410,7 +411,7 @@ class JwtTokenServiceTest {
 
                 case REFRESH ->
                         isolatedService.issueRefreshToken(
-                                USER_ID
+                                USER_ID, 7L
                         );
             }
 

@@ -137,3 +137,9 @@ apexbank:
           max-attempts: ${LOGIN_RL_FAILURE_IDENTITY_MAX:}
           window: ${LOGIN_RL_FAILURE_IDENTITY_WINDOW:}
         block-duration: ${LOGIN_RL_BLOCK_DURATION:}
+    session:
+      enabled: ${SESSION_ENABLED:false}
+      rate-limit:
+        hmac-key: ${SESSION_RATE_LIMIT_HMAC_KEY:}
+        max-requests: ${SESSION_RATE_LIMIT_MAX_REQUESTS:}
+        window: ${SESSION_RATE_LIMIT_WINDOW:}

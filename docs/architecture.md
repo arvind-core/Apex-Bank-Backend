@@ -255,7 +255,7 @@ Primary uses:
 - Caching frequently requested non-financial data.
 - Rate limiting.
 - Active OTP fast path.
-- Tracking rotated (`token:used:{tokenId}`) and revoked (`token:revoked:{tokenId}`) JWT refresh tokens for their 2-hour lifetime.
+- Blocking rotated and revoked refresh token identifiers until each token expires.
 - Storing the 24-hour statement cooldown and Cloudflare R2 file address for generated statements.
 - Short-lived temporary data where appropriate.
 
@@ -782,7 +782,7 @@ signing, verification and bearer authentication.
 | Audience | apexbank-api | apexbank-session-renewal |
 | Subject | Internal user account UUID | Internal user account UUID |
 | Token purpose (`token_use`) | access | refresh |
-| Additional claims | role | userId, tokenId |
+| Additional claims | role | userId, tokenId, authRevision |
 
 Both token types contain `iss`, `aud`, `sub`, `iat`, `exp`
 and `token_use`.
@@ -791,7 +791,8 @@ Access tokens contain exactly one business role:
 `CUSTOMER`, `MANAGER` or `ADMIN`.
 
 Refresh tokens contain a `userId` matching the subject
-and a cryptographically generated UUIDv4 `tokenId`.
+a cryptographically generated UUIDv4 `tokenId`, and a positive integer
+`authRevision` matching the authoritative account revision at issuance.
 They do not contain a business role.
 
 Tokens are signed, not encrypted. Passwords, password hashes,
@@ -984,7 +985,32 @@ admission. Login resend and completion enforce the customer role under the
 account lock before changing OTP state. Only the completion endpoint can turn a
 LOGIN challenge into credentials.
 
-Refresh and logout HTTP, recovery, password changes and deployment integration
+### Session rotation and revocation
+
+`SessionService` enforces Redis-backed admission keyed by HMAC of the trusted
+client address before decoding the refresh JWT. A Redis script atomically claims
+a rotation or revokes the presented identifier. The Redis key holds a single
+state until the signed token expiry. Scripts use the existing Lettuce replay
+filter and reject unexpected Redis state.
+
+A successful Redis claim determines the only rotation attempt allowed for a token.
+After it succeeds, a PostgreSQL transaction locks the account, checks the current
+revision, role, eligibility and token expiry, and signs both credentials locally.
+Account writes protected by the same lock serialize with this validation. A
+credential-state change after validation makes the resulting refresh credential
+stale. Network calls happen outside the transaction, and credentials are released
+after commit. An ambiguous Redis response, later failure, or lost response
+can require fresh login.
+
+Logout blocks only the presented identifier. If revocation wins the Redis race,
+renewal fails. If rotation already claimed the identifier, logout cannot revoke
+its successor. Existing stateless access tokens can remain valid for five minutes.
+
+Redis data loss, eviction, or failover that loses acknowledged writes can remove
+blocks before JWT expiry. Production activation requires verification of
+persistence, eviction policy, failover and clock synchronization. Session
+operations are opt-in for `local` or `test` without the `prod` profile. Refresh
+and logout HTTP, recovery, password changes and deployment integration
 remain planned.
 
 ---

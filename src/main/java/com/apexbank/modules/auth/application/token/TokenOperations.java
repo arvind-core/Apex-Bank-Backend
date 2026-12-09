@@ -13,7 +13,8 @@ public interface TokenOperations {
     );
 
     IssuedToken issueRefreshToken(
-            UUID userId
+            UUID userId,
+            long authRevision
     );
 
     VerifiedRefreshToken verifyRefreshToken(
@@ -34,6 +35,7 @@ public interface TokenOperations {
     record VerifiedRefreshToken(
             UUID userId,
             UUID tokenId,
+            long authRevision,
             Instant issuedAt,
             Instant expiresAt
     ) {

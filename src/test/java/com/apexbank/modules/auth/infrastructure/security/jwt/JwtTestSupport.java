@@ -110,6 +110,7 @@ final class JwtTestSupport {
         claims.put("token_use", "refresh");
         claims.put("userId", USER_ID.toString());
         claims.put("tokenId", TOKEN_ID.toString());
+        claims.put("authRevision", 7L);
 
         return claims;
     }

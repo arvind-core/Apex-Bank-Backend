@@ -363,7 +363,7 @@ class JwtSecurityIntegrationTest {
             throws Exception {
 
         String refresh = tokens
-                .issueRefreshToken(USER_ID)
+                .issueRefreshToken(USER_ID, 7L)
                 .tokenValue();
 
         MvcResult result = assertUnauthorized(
@@ -639,7 +639,7 @@ class JwtSecurityIntegrationTest {
                                         new Cookie(
                                                 "refresh_token",
                                                 tokens.issueRefreshToken(
-                                                        USER_ID
+                                                        USER_ID, 7L
                                                 ).tokenValue()
                                         )
                                 )
@@ -844,7 +844,7 @@ class JwtSecurityIntegrationTest {
             String access = accessToken(UserRole.CUSTOMER);
 
             String refresh = tokens
-                    .issueRefreshToken(USER_ID)
+                    .issueRefreshToken(USER_ID, 7L)
                     .tokenValue();
 
             var verifiedRefresh =

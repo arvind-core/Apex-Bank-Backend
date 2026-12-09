@@ -65,6 +65,7 @@ class JwtTokenValidationTest {
 
         assertThat(verified.tokenId())
                 .isEqualTo(TOKEN_ID);
+        assertThat(verified.authRevision()).isEqualTo(7L);
     }
 
     @Test
@@ -161,7 +162,7 @@ class JwtTokenValidationTest {
     void refreshTokenIsRejectedBeforeIssuance() {
 
         String token = service.issueRefreshToken(
-                USER_ID
+                USER_ID, 7L
         ).tokenValue();
 
         assertThatThrownBy(() ->
@@ -176,7 +177,7 @@ class JwtTokenValidationTest {
     void refreshTokenIsValidImmediatelyBeforeExpiration() {
 
         String token = service.issueRefreshToken(
-                USER_ID
+                USER_ID, 7L
         ).tokenValue();
 
         var verified = tokenOperations(
@@ -190,7 +191,7 @@ class JwtTokenValidationTest {
     void refreshTokenExpiresExactlyAtTwoHours() {
 
         String token = service.issueRefreshToken(
-                USER_ID
+                USER_ID, 7L
         ).tokenValue();
 
         assertThatThrownBy(() ->
@@ -225,7 +226,7 @@ class JwtTokenValidationTest {
     void rejectsTamperedRefreshSignature() {
 
         String token = service.issueRefreshToken(
-                USER_ID
+                USER_ID, 7L
         ).tokenValue();
 
         assertInvalidRefresh(tamperSignature(token));
@@ -390,7 +391,8 @@ class JwtTokenValidationTest {
             "exp",
             "token_use",
             "userId",
-            "tokenId"
+            "tokenId",
+            "authRevision"
     })
     void rejectsMissingRefreshClaim(String claim)
             throws Exception {
@@ -402,6 +404,16 @@ class JwtTokenValidationTest {
         assertInvalidRefresh(
                 signRefresh(claims)
         );
+    }
+
+    @Test
+    void rejectsMalformedRefreshRevisions() throws Exception {
+        for (Object revision : List.of(0, -1, "7", 7.0, 7.5, true,
+                new java.math.BigInteger("9223372036854775808"))) {
+            var claims = refreshClaims();
+            claims.put("authRevision", revision);
+            assertInvalidRefresh(signRefresh(claims));
+        }
     }
 
     // Invalid shared claims
@@ -760,7 +772,7 @@ class JwtTokenValidationTest {
     void refreshTokenCannotAuthenticateAsAccessToken() {
 
         String refresh = service.issueRefreshToken(
-                USER_ID
+                USER_ID, 7L
         ).tokenValue();
 
         assertInvalidAccess(refresh);

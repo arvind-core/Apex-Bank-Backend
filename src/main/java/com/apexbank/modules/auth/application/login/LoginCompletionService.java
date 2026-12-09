@@ -76,7 +76,8 @@ final class LoginCompletionService {
             auditRecorder.recordActorEvent(identity.userId(), identity.role().name(), null,
                     "LOGIN_SUCCEEDED", "USER_ACCOUNT", identity.userId().toString());
             var access = Objects.requireNonNull(tokens.issueAccessToken(identity.userId(), identity.role()));
-            var refresh = Objects.requireNonNull(tokens.issueRefreshToken(identity.userId()));
+            var refresh = Objects.requireNonNull(tokens.issueRefreshToken(
+                    identity.userId(), account.getAuthRevision()));
             return new Result("AUTHENTICATED", requireToken(access.tokenValue()), "Bearer",
                     Objects.requireNonNull(access.expiresAt()),
                     new User(identity.userId(), identity.role()), requireToken(refresh.tokenValue()));

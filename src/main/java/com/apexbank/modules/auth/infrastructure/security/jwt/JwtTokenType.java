@@ -32,7 +32,8 @@ enum JwtTokenType {
                     "exp",
                     "token_use",
                     "userId",
-                    "tokenId"
+                    "tokenId",
+                    "authRevision"
             )
     );
 

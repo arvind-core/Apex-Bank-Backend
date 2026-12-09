@@ -29,7 +29,7 @@ class LoginCompletionFailureIntegrationTest extends LoginCompletionFixture {
     void refreshSigningFailureRollsBackEvenAfterAccessSigning() {
         var started = start(UserRole.CUSTOMER);
         doThrow(new IllegalStateException("test-private-signing-diagnostic"))
-                .when(tokens).issueRefreshToken(started.owner().id());
+                .when(tokens).issueRefreshToken(started.owner().id(), account(started).getAuthRevision());
         assertThatThrownBy(() -> complete(started)).isInstanceOfSatisfying(ApexBankException.class,
                 failure -> {
                     assertThat(failure.getErrorCode()).isEqualTo("AUTHENTICATION_UNAVAILABLE");
@@ -93,7 +93,7 @@ class LoginCompletionFailureIntegrationTest extends LoginCompletionFixture {
             try {
                 assertError("AUTHENTICATION_UNAVAILABLE", () -> complete(started));
                 verify(tokens).issueAccessToken(started.owner().id(), UserRole.CUSTOMER);
-                verify(tokens).issueRefreshToken(started.owner().id());
+                verify(tokens).issueRefreshToken(started.owner().id(), account(started).getAuthRevision());
                 assertRolledBack(started);
                 assertThat(redis.get(cacheKey(started))).isPresent();
             } finally {
@@ -139,7 +139,7 @@ class LoginCompletionFailureIntegrationTest extends LoginCompletionFixture {
         doAnswer(invocation -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
             return invocation.callRealMethod();
-        }).when(tokens).issueRefreshToken(started.owner().id());
+        }).when(tokens).issueRefreshToken(started.owner().id(), account(started).getAuthRevision());
         doAnswer(invocation -> {
             assertOutsideTransaction();
             assertThat(reload(started).getStatus()).isEqualTo(OtpChallengeStatus.CONSUMED);

@@ -128,7 +128,7 @@ Authentication uses stateless JWT tokens for both access and refresh tokens:
 - **Access Token:** Short-lived JWT (5-minute expiry) containing the authenticated user's identity and role, held in frontend memory and sent in the `Authorization: Bearer <access-token>` header.
 - **Refresh Token:** JWT (2-hour expiry) signed by the backend containing `userId` and a unique `tokenId`, stored in the host-only `Secure`, `HttpOnly` session cookie `apexbank_refresh_token` using `Path=/api/v1/auth` and `SameSite=Lax`, without `Domain`, `Max-Age` or `Expires` on issuance. It is never returned in JSON. Clearing uses the matching cookie attributes and `Max-Age=0`.
 - **Normal refresh flow:** When the access token expires, the frontend calls the refresh endpoint using the `HttpOnly` refresh cookie. The backend verifies the JWT signature and claims without requiring a database lookup.
-- **Redis rotation and revocation tracking:** Redis is used as an accelerator to track Refresh Token Rotation (`token:used:{tokenId} = true`) and explicit logouts (`token:revoked:{tokenId} = true`) for the 2-hour token lifetime.
+- **Refresh rotation and revocation:** A refresh credential can be renewed once. Logout blocks the presented refresh credential for its remaining lifetime.
 - **Session enforcement:** If Redis enforcement is unavailable, refresh and logout return temporary unavailability. Refresh issues no replacement credentials, and logout retains the cookie for retry. Refresh also checks current account eligibility and the authoritative authentication-state revision.
 
 The frontend never decides whether a second factor or OTP is required for an operation. The backend enforces all 2FA and OTP rules and informs the frontend when verification is required.

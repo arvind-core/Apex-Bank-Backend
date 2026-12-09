@@ -103,9 +103,9 @@ Protected endpoints use an authenticated user context via a short-lived JWT acce
 Authorization: Bearer <access-token>
 ```
 
-Session renewal uses a 2-hour stateless JWT refresh token (containing `userId` and a unique `tokenId`) stored in an `HttpOnly` session cookie (without `Max-Age` or `Expires`). The cookie is named `apexbank_refresh_token`, is host-only, omits the `Domain` attribute, uses `Path=/api/v1/auth`, and is marked `Secure` and `HttpOnly` with `SameSite=Lax` for the same-origin Vercel rewrite. Clearing uses the same name, path and security attributes with an empty value and `Max-Age=0`.
+Session renewal uses a 2-hour stateless JWT refresh token (containing `userId`, a unique `tokenId`, and a positive integer `authRevision`) stored in an `HttpOnly` session cookie (without `Max-Age` or `Expires`). The cookie is named `apexbank_refresh_token`, is host-only, omits the `Domain` attribute, uses `Path=/api/v1/auth`, and is marked `Secure` and `HttpOnly` with `SameSite=Lax` for the same-origin Vercel rewrite. Clearing uses the same name, path and security attributes with an empty value and `Max-Age=0`.
 
-Redis tracks rotated (`token:used:{tokenId}`) and logged-out (`token:revoked:{tokenId}`) refresh tokens for 2 hours. When implemented, refresh and logout will require Redis enforcement. An outage returns a sanitized `503`; refresh issues no credentials and logout retains the cookie for retry. Client IP rate limits use forwarded headers only when derived from the configured trusted Vercel proxy path; arbitrary client-supplied forwarding headers are not trusted.
+Redis blocks rotated and revoked refresh token identifiers until their original expiry. An enforcement outage returns a sanitized `503`. Refresh issues no credentials and logout retains the cookie for retry. Client IP rate limits use forwarded headers only when derived from the configured trusted Vercel proxy path; arbitrary client-supplied forwarding headers are not trusted.
 
 Authentication establishes the current user. Authorization decides whether that user may perform the requested operation.
 
@@ -1157,6 +1157,8 @@ Possible errors include:
 
 ## 28.8 Refresh Access Token
 
+The application operation is implemented. HTTP activation is pending.
+
 ```http
 POST /api/v1/auth/refresh
 ```
@@ -1171,10 +1173,11 @@ Requires a valid `HttpOnly` refresh token cookie.
 
 Behaviour:
 
-- Decode and verify the refresh token JWT signature and expiration.
-- Check Redis to ensure `tokenId` is neither used nor revoked. If Redis is unreachable, log a warning and proceed using the verified JWT signature.
-- Mark the current `tokenId` as used in Redis (`token:used:{tokenId} = true`) for its remaining TTL.
-- Issue a new 5-minute access token in the response body and set a new 2-hour `HttpOnly` refresh token cookie.
+- Apply distributed session admission before verifying the credential.
+- Verify the refresh JWT, including its required authentication-state revision. Refresh tokens issued before the revision claim was added require fresh login.
+- Atomically claim the presented token identifier in Redis. A used or revoked token yields `401 INVALID_REFRESH_TOKEN`.
+- Check the current account revision and eligibility. Issue a 5-minute access token with the current role and set a new 2-hour `HttpOnly` refresh cookie.
+- If required infrastructure fails, return `503 SESSION_UNAVAILABLE` without credentials. Once a claim succeeds, a later failure or lost response can require fresh login.
 
 Success:
 
@@ -1192,6 +1195,8 @@ Success:
 
 ## 28.9 Logout
 
+The revocation operation is implemented. HTTP activation is pending.
+
 ```http
 POST /api/v1/auth/logout
 ```
@@ -1206,8 +1211,9 @@ Authenticated user or valid refresh cookie.
 
 Behaviour:
 
-- Extract `tokenId` from the refresh token JWT and store `token:revoked:{tokenId} = true` in Redis for its remaining 2-hour lifetime, catching and logging any Redis connectivity error without failing the logout response.
-- Clear the `HttpOnly` refresh token cookie.
+- Apply distributed session admission and verify the presented credential.
+- Block the presented refresh token identifier in Redis until its original expiry. Clear the cookie after confirmed enforcement. If Redis enforcement fails, return `503 SESSION_UNAVAILABLE` and keep the cookie for retry.
+- Logout applies to the presented refresh token. A concurrent renewal that already claimed that token can still issue a replacement. Previously issued access tokens remain valid until expiry.
 
 Success:
 

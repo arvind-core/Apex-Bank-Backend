@@ -213,7 +213,7 @@ class LoginHttpLifecycleIntegrationTest {
         mvc.perform(get(ME).header(HttpHeaders.AUTHORIZATION, "Bearer invalid.invalid.invalid"))
                 .andExpect(status().isUnauthorized());
         mvc.perform(get(ME).header(HttpHeaders.AUTHORIZATION, "Bearer "
-                + tokens.issueRefreshToken(UUID.randomUUID()).tokenValue())).andExpect(status().isUnauthorized());
+                + tokens.issueRefreshToken(UUID.randomUUID(), 7L).tokenValue())).andExpect(status().isUnauthorized());
     }
 
     private String latestCode() throws Exception {

@@ -8,7 +8,7 @@ import org.springframework.context.annotation.Bean;
 /**
  * Shared Redis script replay protection.
  *
- * Imported explicitly by authentication rate-limit
+ * Imported explicitly by authentication rate-limit and session
  * configurations rather than discovered independently.
  */
 public class AuthRateLimitRedisConfig {
