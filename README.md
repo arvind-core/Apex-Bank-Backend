@@ -772,6 +772,16 @@ Forgot User ID sends the recovered login ID through Mailpit after verification.
 For Forgot Password, send `challengeId` and `newPassword` to
 `POST /api/v1/auth/reset-password`, then sign in with the replacement password.
 
+### Authenticated password change
+
+Set `OTP_CRYPTO_ENABLED=true`, `JWT_ENABLED=true` and
+`PASSWORD_CHANGE_HTTP_ENABLED=true` in the direct `local` profile. Use the
+customer's access token on both submissions to `POST /api/v1/auth/change-password`
+and on shared OTP verification. Start with the current and proposed passwords,
+verify the Mailpit code, then repeat the password fields with
+`verificationChallengeId`. Completion returns `204` and invalidates earlier
+refresh credentials.
+
 ### Refresh and logout
 
 Login issues revision-bound refresh credentials. To enable local session HTTP,

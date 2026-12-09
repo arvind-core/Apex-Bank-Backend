@@ -233,7 +233,8 @@ class OtpChallengeConsumer {
             loginEmail = emailResolver.resolve(loginOwner).orElse(null);
         }
         OtpChallenge challenge = lockAndRefresh(reference);
-        if (expectedPurpose == OtpPurpose.FORGOT_PASSWORD && RecoveryChallengeState.isBound(challenge)) {
+        if ((expectedPurpose == OtpPurpose.FORGOT_PASSWORD && RecoveryChallengeState.isBound(challenge))
+                || (expectedPurpose == OtpPurpose.CHANGE_PASSWORD && PasswordChangeChallengeState.isVersioned(challenge))) {
             throw rejected(Rejection.INVALID_CHALLENGE);
         }
         if (expectedPurpose == OtpPurpose.LOGIN
@@ -270,6 +271,17 @@ class OtpChallengeConsumer {
 
     void consumeVerifiedRecovery(OtpChallenge lockedChallenge, UUID ownerId, OtpPurpose purpose) {
         markConsumed(lockedChallenge, requireVerifiedRecovery(lockedChallenge, ownerId, purpose));
+    }
+
+    Instant requireVerifiedPasswordChange(OtpChallenge lockedChallenge, UUID ownerId) {
+        requireWritableTransaction();
+        Instant now = requireConsumable(lockedChallenge, ownerId, OtpPurpose.CHANGE_PASSWORD, ConsumptionMode.OWNED_UNBOUND);
+        validateBinding(lockedChallenge, null, null, ConsumptionMode.OWNED_UNBOUND);
+        return now;
+    }
+
+    void consumeVerifiedPasswordChange(OtpChallenge lockedChallenge, UUID ownerId) {
+        markConsumed(lockedChallenge, requireVerifiedPasswordChange(lockedChallenge, ownerId));
     }
 
     private void markConsumed(OtpChallenge challenge, Instant now) {

@@ -506,13 +506,14 @@ class ArchitectureTest {
 				"OtpChallengeVerifier", "OtpIssuanceDelivery", "OtpPolicyResolver",
 				"OtpRecoveryIdentity", "OtpRequestContext", "OtpVerificationOutcome", "OtpVerificationContract",
 				"RegistrationOtpIssuer", "LoginChallengeState", "LoginOtpPolicyResolver", "EmployeeLoginOtpProperties",
-				"RecoveryChallengeState")) {
+				"RecoveryChallengeState", "PasswordChangeChallengeState")) {
 			assertOwnedType(OTP_APPLICATION, name, false);
 		}
 		assertOwnedType(OTP_APPLICATION, "OtpChallengeApplicationService", true);
 		assertOwnedType(OTP_APPLICATION, "RegistrationOtpOperations", true);
 		assertOwnedType(OTP_APPLICATION, "LoginOtpOperations", true);
 		assertOwnedType(OTP_APPLICATION, "RecoveryOtpIssuer", true);
+		assertOwnedType(OTP_APPLICATION, "PasswordChangeOperations", true);
 		var allowed = java.util.Set.of(
 				OTP_APPLICATION + ".OtpChallengeApplicationService",
 				OTP_APPLICATION + ".OtpChallengeApplicationService$VerificationResponse",
@@ -524,7 +525,9 @@ class ArchitectureTest {
 				OTP_APPLICATION + ".LoginOtpOperations$Challenge",
 				OTP_APPLICATION + ".LoginOtpOperations$CompletionIdentity",
 				OTP_APPLICATION + ".RecoveryOtpIssuer",
-				OTP_APPLICATION + ".RecoveryOtpIssuer$Challenge"
+				OTP_APPLICATION + ".RecoveryOtpIssuer$Challenge",
+				OTP_APPLICATION + ".PasswordChangeOperations",
+				OTP_APPLICATION + ".PasswordChangeOperations$Challenge"
 		);
 		for (JavaClass type : PRODUCTION_CLASSES) {
 			if (inPackageTree(type, OTP_APPLICATION) && type.getModifiers().contains(JavaModifier.PUBLIC)) {

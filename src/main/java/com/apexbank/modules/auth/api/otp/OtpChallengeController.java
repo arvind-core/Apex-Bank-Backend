@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.api.otp;
 
+import com.apexbank.modules.auth.api.security.AuthBrowserOrigin;
 import com.apexbank.modules.auth.api.security.ChallengeReferenceParser;
 import com.apexbank.modules.auth.api.security.OtpClientIpResolver;
 import com.apexbank.modules.auth.application.otp.OtpChallengeApplicationService;
@@ -7,6 +8,8 @@ import com.apexbank.modules.auth.application.otp.OtpChallengeApplicationService.
 import com.apexbank.modules.auth.application.otp.OtpChallengeApplicationService.VerificationResponse;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthHttpActivation;
+import com.apexbank.shared.security.AuthenticatedIdentity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.core.env.Environment;
 import java.io.IOException;
 import org.springframework.http.HttpStatus;
@@ -66,6 +69,7 @@ public class OtpChallengeController {
     public ResponseEntity<VerificationResponse> verify(
             @PathVariable("challengeId") String challengeId,
             @Valid @RequestBody VerifyChallengeRequest body,
+            @AuthenticationPrincipal AuthenticatedIdentity actor,
             HttpServletRequest request
     ) {
 
@@ -77,9 +81,16 @@ public class OtpChallengeController {
         String clientIp =
                 clientIpResolver.resolve(request);
 
-        VerificationResponse response = AuthHttpActivation.recovery(environment)
-                ? applicationService.verifyWithRecovery(reference, code, clientIp,
-                        AuthHttpActivation.registration(environment))
+        boolean recoveryAllowed = AuthHttpActivation.recovery(environment);
+        boolean passwordChangeAllowed = AuthHttpActivation.passwordChange(environment);
+        UUID passwordOwner = null;
+        if (passwordChangeAllowed && actor != null && "CUSTOMER".equals(actor.role())) {
+            AuthBrowserOrigin.requireSameOrigin(request);
+            passwordOwner = actor.userId();
+        }
+        VerificationResponse response = recoveryAllowed || passwordChangeAllowed
+                ? applicationService.verifyEnabled(reference, code, clientIp,
+                        AuthHttpActivation.registration(environment), recoveryAllowed, passwordOwner)
                 : applicationService.verify(reference, code, clientIp);
 
         return ResponseEntity.ok()

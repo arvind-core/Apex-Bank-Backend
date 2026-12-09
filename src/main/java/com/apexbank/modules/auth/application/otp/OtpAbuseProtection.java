@@ -83,6 +83,17 @@ class OtpAbuseProtection {
         ));
     }
 
+    void admitPasswordChange(UUID ownerId, UUID reference, OtpRequestContext context) {
+        String prefix = "password-change:";
+        List<Counter> counters = new ArrayList<>(List.of(
+                new Counter(Scope.VERIFY_IP, prefix + clientIp(context)),
+                new Counter(Scope.VERIFY_IDENTITY, prefix + accountIdentity(ownerId))));
+        if (reference != null) {
+            counters.add(new Counter(Scope.VERIFY_CHALLENGE, prefix + challengeIdentity(reference)));
+        }
+        limiter.enforce(counters);
+    }
+
     void admitVerification(OtpRequestContext context) {
         admitIp(Scope.VERIFY_IP, context);
     }

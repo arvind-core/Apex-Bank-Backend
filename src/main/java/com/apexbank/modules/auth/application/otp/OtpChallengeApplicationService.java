@@ -64,15 +64,20 @@ public class OtpChallengeApplicationService {
         return verified(verifier.verifyRegistrationWithMetadata(challengeId, code, context));
     }
 
-    public VerificationResponse verifyWithRecovery(UUID challengeId, String code, String trustedClientIp,
-                                                   boolean registrationAllowed) {
+    public VerificationResponse verifyEnabled(UUID challengeId, String code, String trustedClientIp,
+                                              boolean registrationAllowed, boolean recoveryAllowed,
+                                              UUID passwordOwner) {
         OtpVerificationContract.requireReference(challengeId);
         OtpVerificationContract.validateCode(code);
         try {
-            return verified(verifier.verifyWithRecovery(challengeId, code, requestContext(trustedClientIp),
-                    registrationAllowed));
+            return verified(verifier.verifyEnabled(challengeId, code, requestContext(trustedClientIp),
+                    registrationAllowed, recoveryAllowed, passwordOwner));
         } catch (DataAccessException | TransactionException unavailable) {
-            throw RecoveryOtpIssuer.recoveryUnavailable();
+            if (recoveryAllowed && passwordOwner == null) {
+                throw RecoveryOtpIssuer.recoveryUnavailable();
+            }
+            throw new ApexBankException("AUTHENTICATION_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                    "Authentication is temporarily unavailable.");
         }
     }
 
@@ -162,7 +167,7 @@ public class OtpChallengeApplicationService {
         );
     }
 
-    private static OtpRequestContext requestContext(
+    static OtpRequestContext requestContext(
             String trustedClientIp
     ) {
         try {

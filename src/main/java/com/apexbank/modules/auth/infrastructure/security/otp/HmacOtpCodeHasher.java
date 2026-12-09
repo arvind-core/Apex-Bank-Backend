@@ -115,6 +115,21 @@ public final class HmacOtpCodeHasher {
         );
     }
 
+    public String bindPasswordChange(UUID challenge, UUID owner, long revision, String newPassword) {
+        return HEX.formatHex(passwordChangeDigest(challenge, owner, revision, newPassword));
+    }
+
+    public boolean matchesPasswordChange(UUID challenge, UUID owner, long revision, String newPassword,
+                                         String binding) {
+        return isValidVerifier(binding) && MessageDigest.isEqual(HEX.parseHex(binding),
+                passwordChangeDigest(challenge, owner, revision, newPassword));
+    }
+
+    private byte[] passwordChangeDigest(UUID challenge, UUID owner, long revision, String newPassword) {
+        return computeMac("apexbank:password-change:v1\0" + challenge + "\0" + owner
+                + "\0" + revision + "\0" + newPassword);
+    }
+
     public String generateSyntheticVerifier() {
         byte[] randomBytes = new byte[VERIFIER_LENGTH_BYTES];
 
@@ -132,7 +147,10 @@ public final class HmacOtpCodeHasher {
                 + "\0" + challengeReference
                 + "\0" + purpose.name()
                 + "\0" + code;
+        return computeMac(message);
+    }
 
+    private byte[] computeMac(String message) {
         try {
             Mac mac = Mac.getInstance(ALGORITHM);
 

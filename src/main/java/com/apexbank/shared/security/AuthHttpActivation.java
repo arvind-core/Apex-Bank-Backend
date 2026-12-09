@@ -16,6 +16,11 @@ public final class AuthHttpActivation {
         return directOtp(environment) && enabled(environment, "recovery.http-enabled");
     }
 
+    public static boolean passwordChange(Environment environment) {
+        return directOtp(environment) && enabled(environment, "jwt.enabled")
+                && enabled(environment, "password-change.http-enabled");
+    }
+
     public static boolean login(Environment environment) {
         return directOtp(environment) && enabled(environment, "login.http-enabled")
                 && enabled(environment, "login.enabled") && enabled(environment, "jwt.enabled");

@@ -53,6 +53,7 @@ public class SecurityConfig {
 
         boolean registrationHttpEnabled =
                 AuthHttpActivation.registration(environment);
+        boolean passwordChangeHttpEnabled = AuthHttpActivation.passwordChange(environment);
         boolean recoveryHttpEnabled = AuthHttpActivation.recovery(environment);
         boolean loginHttpEnabled = AuthHttpActivation.login(environment);
         boolean sessionHttpEnabled = AuthHttpActivation.session(environment);
@@ -112,9 +113,15 @@ public class SecurityConfig {
                         auth.requestMatchers(HttpMethod.POST, "/api/v1/auth/forgot-user-id",
                                 "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password").permitAll();
                     }
+                    if (passwordChangeHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/auth/change-password").hasRole("CUSTOMER");
+                    }
                     if (registrationHttpEnabled || recoveryHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/challenges/{challengeId}/verify").permitAll();
+                    } else if (passwordChangeHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST,
+                                "/api/v1/auth/challenges/{challengeId}/verify").hasRole("CUSTOMER");
                     }
                     if (loginHttpEnabled || registrationHttpEnabled || recoveryHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST,
@@ -139,7 +146,7 @@ public class SecurityConfig {
                             "/api/v1/auth/me", "/api/v1/auth/refresh", "/api/v1/auth/logout").denyAll();
 
                     auth.requestMatchers("/api/v1/auth/forgot-user-id", "/api/v1/auth/forgot-password",
-                            "/api/v1/auth/reset-password").denyAll();
+                            "/api/v1/auth/reset-password", "/api/v1/auth/change-password").denyAll();
 
                     auth.anyRequest().authenticated();
                 });

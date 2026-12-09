@@ -347,7 +347,7 @@ public class OtpChallenge {
         consumedAt = now;
         updatedAt = now;
 
-        if (purpose == OtpPurpose.REGISTER_CUSTOMER) {
+        if (purpose == OtpPurpose.REGISTER_CUSTOMER || purpose == OtpPurpose.CHANGE_PASSWORD) {
             contextPayload = null;
         }
     }

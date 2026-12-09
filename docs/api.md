@@ -1138,11 +1138,27 @@ Purpose:
 
 Change the password for an already authenticated user.
 
-Authentication:
+Authentication requires a valid customer access token. The endpoint requires
+`apexbank.auth.otp.enabled=true`, `apexbank.auth.jwt.enabled=true`, and
+`apexbank.auth.password-change.http-enabled=true`. It is available with the
+`local` or `test` profile without `prod` and `server.forward-headers-strategy=none`.
+Browser requests must use the same origin.
 
-Required.
+Start with `currentPassword` and `newPassword`. The backend validates both and
+sends an OTP to the eligible customer's authoritative email. The response is
+`202 Accepted` with the challenge reference and expiry.
 
-Request:
+```json
+{
+  "status": "SECOND_FACTOR_REQUIRED",
+  "challengeId": "...",
+  "expiresAt": "..."
+}
+```
+
+Submit the OTP to `POST /api/v1/auth/challenges/{challengeId}/verify` using the
+customer's access token. Complete the operation with the same passwords and
+the verified challenge reference.
 
 ```json
 {
@@ -1152,7 +1168,11 @@ Request:
 }
 ```
 
-The second-factor requirement must use a purpose-bound challenge according to the active security policy. The API must not treat the presence of a client-supplied challenge ID as proof of successful verification.
+Repeating initiation with the same passwords can resend a pending code after
+cooldown. It preserves the challenge reference, expiry and attempt count.
+A different proposed password requires a new challenge after the active challenge
+expires. The backend rechecks account eligibility, the current password,
+the requested replacement and the challenge under authoritative state.
 
 Success:
 
@@ -1160,13 +1180,12 @@ Success:
 204 No Content
 ```
 
-Possible errors include:
+The password update consumes the verified challenge and invalidates earlier
+refresh credentials. Access tokens retain their existing expiration.
 
-- `CURRENT_PASSWORD_INVALID`
-- `SECOND_FACTOR_REQUIRED`
-- `INVALID_CHALLENGE`
-- `PASSWORD_POLICY_VIOLATION`
-- `RATE_LIMIT_EXCEEDED`
+Possible errors include `CURRENT_PASSWORD_INVALID`, `INVALID_CHALLENGE`,
+`CHALLENGE_EXPIRED`, `PASSWORD_POLICY_VIOLATION`, `RATE_LIMIT_EXCEEDED` and
+`OTP_ATTEMPTS_EXCEEDED`.
 
 ## 28.8 Refresh Access Token
 
@@ -1245,8 +1264,6 @@ Success:
 
 ## 28.10 Verify Purpose-Bound OTP Challenge
 
-**Implementation status — Increment 7E:** The currently implemented HTTP endpoint supports only public `REGISTER_CUSTOMER` challenges. When explicitly enabled in a supported local or test environment, it requires no authenticated session. Every other OTP purpose is rejected with `400 INVALID_CHALLENGE`. The authenticated and recovery behaviors described below are planned contracts and are not activated by this increment.
-
 ```http
 POST /api/v1/auth/challenges/{challengeId}/verify
 ```
@@ -1282,7 +1299,7 @@ Success:
 }
 ```
 
-Public verification accepts `REGISTER_CUSTOMER`, `FORGOT_USER_ID` and `FORGOT_PASSWORD` when the corresponding workflow is enabled. The returned `expiresAt` is the verified consumption deadline. For `FORGOT_USER_ID`, verification already consumes the challenge and queues email delivery.
+Public verification accepts `REGISTER_CUSTOMER`, `FORGOT_USER_ID` and `FORGOT_PASSWORD` when the corresponding workflow is enabled. `CHANGE_PASSWORD` verification requires the authenticated customer who owns the enabled challenge. The returned `expiresAt` is the verified consumption deadline. For `FORGOT_USER_ID`, verification already consumes the challenge and queues email delivery.
 
 The `challengeId` path parameter must be a canonical hyphenated UUID. The `code` field must be a JSON string containing between 1 and 12 ASCII digits. Leading zeroes are significant. Structurally invalid codes return `400 VALIDATION_FAILED`. A structurally valid but incorrect code, including an incorrect number of digits for the issued OTP, returns `400 INVALID_OTP` and counts toward the configured verification-attempt limit.
 

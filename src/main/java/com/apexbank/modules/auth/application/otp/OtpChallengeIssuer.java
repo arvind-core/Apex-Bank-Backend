@@ -328,7 +328,11 @@ class OtpChallengeIssuer {
 
     IssuanceResult createRealChallengeWithContext(UserAccount owner, OtpPurpose purpose,
             String email, Map<String, Object> context, OtpPolicy policy, Instant now) {
-        UUID reference = UUID.randomUUID();
+        return createRealChallengeWithContext(UUID.randomUUID(), owner, purpose, email, context, policy, now);
+    }
+
+    IssuanceResult createRealChallengeWithContext(UUID reference, UserAccount owner, OtpPurpose purpose,
+            String email, Map<String, Object> context, OtpPolicy policy, Instant now) {
         String code = generator.generate(policy.length());
 
         OtpChallenge challenge = OtpChallenge.create(

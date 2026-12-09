@@ -206,13 +206,19 @@ class OtpChallengeVerifier {
         return verifyAdmittedRegistration(reference, code, context, hint, policy);
     }
 
-    VerificationResult verifyWithRecovery(UUID reference, String code, OtpRequestContext context,
-                                          boolean registrationAllowed) {
+    VerificationResult verifyEnabled(UUID reference, String code, OtpRequestContext context,
+                                     boolean registrationAllowed, boolean recoveryAllowed, UUID passwordOwner) {
         requireStandaloneTransaction();
         abuseProtection.admitVerification(context);
         OtpPolicy policy = policyResolver.resolve();
         var hint = repository.findByChallengeReference(reference);
-        if (hint.isPresent() && RecoveryChallengeState.isRecoveryPurpose(hint.get().getPurpose())) {
+        OtpPurpose purpose = hint.map(OtpChallenge::getPurpose).orElse(null);
+        if (purpose == OtpPurpose.CHANGE_PASSWORD && passwordOwner != null) {
+            abuseProtection.verifyOwned(passwordOwner, reference, context);
+            return verify(passwordOwner, reference, OtpPurpose.CHANGE_PASSWORD, code, policy,
+                    VerificationFlow.OWNED, null, null, null);
+        }
+        if (recoveryAllowed && RecoveryChallengeState.isRecoveryPurpose(purpose)) {
             abuseProtection.admitRecoveryIp(context);
             var challenge = hint.get();
             var identity = OtpRecoveryIdentity.fromContextPayload(challenge.getContextPayload()).orElse(null);
@@ -324,15 +330,15 @@ class OtpChallengeVerifier {
                 activeCache.evaluate(reference, expectedPurpose, code);
 
         VerificationResult result = transaction.execute(status -> {
-            UserAccount loginOwner = null;
-            String loginEmail = null;
-            if (expectedPurpose == OtpPurpose.LOGIN) {
-                loginOwner = accounts.findByIdForUpdate(ownerId).orElse(null);
-                if (loginOwner == null || (loginRole != null
-                        && loginOwner.getRole() != loginRole)) {
+            UserAccount lockedOwner = null;
+            String ownerEmail = null;
+            if (expectedPurpose == OtpPurpose.LOGIN || expectedPurpose == OtpPurpose.CHANGE_PASSWORD) {
+                lockedOwner = accounts.findByIdForUpdate(ownerId).orElse(null);
+                if (lockedOwner == null || (loginRole != null && lockedOwner.getRole() != loginRole)
+                        || (expectedPurpose == OtpPurpose.CHANGE_PASSWORD && lockedOwner.getRole() != UserRole.CUSTOMER)) {
                     return VerificationResult.keep(OtpVerificationOutcome.INVALID_CHALLENGE);
                 }
-                loginEmail = emailResolver.resolve(loginOwner).orElse(null);
+                ownerEmail = emailResolver.resolve(lockedOwner).orElse(null);
             }
             UserAccount recoveryOwner = null;
             String recoveryEmail = null;
@@ -363,8 +369,13 @@ class OtpChallengeVerifier {
             }
 
             if (expectedPurpose == OtpPurpose.LOGIN
-                    && !LoginChallengeState.matches(challenge, loginOwner, loginEmail)) {
+                    && !LoginChallengeState.matches(challenge, lockedOwner, ownerEmail)) {
                 return VerificationResult.remove(OtpVerificationOutcome.INVALID_CHALLENGE);
+            }
+
+            if (expectedPurpose == OtpPurpose.CHANGE_PASSWORD
+                    && !PasswordChangeChallengeState.matches(challenge, lockedOwner, ownerEmail)) {
+                return VerificationResult.keep(OtpVerificationOutcome.INVALID_CHALLENGE);
             }
 
             // The identity charged by the limiter must agree
@@ -413,7 +424,7 @@ class OtpChallengeVerifier {
 
             // For completion, select current policy only from the locked owner.
             OtpPolicy effectivePolicy = loginCompletion == null ? policy
-                    : loginPolicyResolver.resolve(loginOwner.getRole());
+                    : loginPolicyResolver.resolve(lockedOwner.getRole());
 
             // Read the clock only after acquiring the row lock.
             Instant now = clock.instant()
@@ -510,7 +521,7 @@ class OtpChallengeVerifier {
             // It consumes the challenge and performs login work in THIS transaction.
             // An exception rolls back verification, consumption, login and audit.
             if (loginCompletion != null) {
-                loginCompletion.accept(ownerId, loginOwner.getRole());
+                loginCompletion.accept(ownerId, lockedOwner.getRole());
             }
             if (flow == VerificationFlow.BOUND_RECOVERY && expectedPurpose == OtpPurpose.FORGOT_USER_ID) {
                 consumer.consumeVerifiedRecovery(challenge, ownerId, OtpPurpose.FORGOT_USER_ID);

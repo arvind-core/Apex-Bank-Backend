@@ -1051,6 +1051,18 @@ cause duplicate submission. An identity change after the final database check
 can race with SMTP acceptance. The local/test worker polls only when recovery
 HTTP is activated. Future scheduled jobs can invoke `RecoveredLoginIdDelivery.processBatch()`.
 
+### Authenticated password change
+
+Before Argon2id work, the service admits the request through distributed IP and
+account scopes. The eligible customer and current password are checked on both
+submissions. The challenge binds the proposed password to the account, revision,
+authoritative email and a versioned HMAC domain scoped to its unique reference.
+Verification holds the account lock before the challenge lock. Completion
+rechecks the credential evidence and challenge after hashing the replacement
+outside the transaction. Challenge consumption, password mutation and the
+audit event commit together. The existing database trigger advances the
+authentication revision.
+
 ---
 
 # 15. OTP Architecture
