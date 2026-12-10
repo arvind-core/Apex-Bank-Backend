@@ -77,6 +77,17 @@ public class Branch {
         return code.toUpperCase(Locale.ROOT);
     }
 
+    public void replaceManager(UUID managerId, Instant now) {
+        if (status != Status.ACTIVE) {
+            throw new IllegalStateException("Branch must be active for Manager replacement");
+        }
+        if (Objects.requireNonNull(now).isBefore(updatedAt)) {
+            throw new IllegalArgumentException("Branch update cannot precede its last update");
+        }
+        currentManagerId = Objects.requireNonNull(managerId);
+        updatedAt = now;
+    }
+
     private static String requiredText(String value, int maxLength, String field) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(field + " is required");

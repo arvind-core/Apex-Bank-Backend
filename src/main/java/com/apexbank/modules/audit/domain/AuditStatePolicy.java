@@ -1,5 +1,7 @@
 package com.apexbank.modules.audit.domain;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -26,6 +28,28 @@ public final class AuditStatePolicy {
     ) {
         if (state == null) {
             return null;
+        }
+
+        if (state.keySet().equals(Set.of("managerId", "assignmentId"))) {
+            if (!matches(state.get("managerId"), UUID_TEXT) || !matches(state.get("assignmentId"), UUID_TEXT)) {
+                throw new IllegalArgumentException("Invalid Manager assignment audit state");
+            }
+            return Map.copyOf(state);
+        }
+        if (state.keySet().equals(Set.of("status", "scheduleId", "deactivationDeadline"))) {
+            if (!"DEACTIVATION_SCHEDULED".equals(state.get("status")) || !matches(state.get("scheduleId"), UUID_TEXT)
+                    || !isInstant(state.get("deactivationDeadline"))) {
+                throw new IllegalArgumentException("Invalid Manager schedule audit state");
+            }
+            return Map.copyOf(state);
+        }
+        if (state.keySet().equals(Set.of("status", "accountStatus"))) {
+            String accountStatus = state.get("accountStatus");
+            if (!"INACTIVE".equals(state.get("status"))
+                    || (!"INACTIVE".equals(accountStatus) && !"LOCKED".equals(accountStatus))) {
+                throw new IllegalArgumentException("Invalid Manager deactivation audit state");
+            }
+            return Map.copyOf(state);
         }
 
         if (state.keySet().equals(BRANCH_CREATION_FIELDS)) {
@@ -63,5 +87,16 @@ public final class AuditStatePolicy {
 
     private static boolean matches(String value, String pattern) {
         return value != null && value.matches(pattern);
+    }
+
+    private static boolean isInstant(String value) {
+        if (value == null) {
+            return false;
+        }
+        try {
+            return Instant.parse(value).toString().equals(value);
+        } catch (DateTimeParseException e) {
+            return false;
+        }
     }
 }

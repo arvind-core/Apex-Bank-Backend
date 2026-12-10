@@ -193,6 +193,7 @@ Key fields:
 - `email` — required employee communication email, normalized consistently and unique case-insensitively
 - `status` — `ACTIVE`, `DEACTIVATION_SCHEDULED`, `INACTIVE`
 - `deactivation_scheduled_at` — nullable timestamp for scheduled employee deactivation deadline
+- `deactivation_schedule_id` — V24 UUID for the current schedule, present only while deactivation is scheduled
 - `created_at`
 - `updated_at`
 
@@ -203,6 +204,7 @@ Constraints:
 - `email` is unique case-insensitively using a unique index on `LOWER(email)`.
 - Only a Manager can have status `DEACTIVATION_SCHEDULED`, which requires a finite deadline. Active and inactive employee rows have a null deadline.
 - Authentication-account status is stored separately. An account security lock can be applied independently of employee lifecycle status.
+- V24 backfills UUIDs for existing schedules without changing the deadlines or authentication revisions. PostgreSQL generates a new UUID when a schedule starts or its deadline changes and clears it when the schedule ends.
 - Managers and Admins do not have a phone-number field.
 
 ---

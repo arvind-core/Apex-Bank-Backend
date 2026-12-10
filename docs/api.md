@@ -8680,7 +8680,28 @@ Business rules:
 - Historical assignment remains available.
 - The operation is audited.
 
-This endpoint is an administrative workflow operation, not a generic foreign-key update.
+The endpoint uses the same Admin bearer, same-origin and direct local/test
+activation as branch creation. The body accepts exactly `managerId` and
+`reason`. The reason is trimmed and must be nonblank, at most 500 characters,
+and free of control characters. The target is the Manager's employee UUID.
+
+Returns `200 OK` with `Cache-Control: no-store` and the fields `branchId`,
+`managerId`, `assignmentId`, `assignedAt`, and `changed`. Repeating the
+assignment for the currently eligible Manager returns the current assignment
+with `changed: false`. No new history, audit event or deadline is created for
+that repeat. Successful replacement schedules the outgoing Manager only if
+they lose their final active branch. It cancels an unexpired deadline for the
+incoming Manager as part of the same transaction.
+
+| Status | Code |
+| --- | --- |
+| 400 | `VALIDATION_FAILED` |
+| 401 | `AUTHENTICATION_REQUIRED` or `AUTHENTICATION_FAILED` |
+| 403 | `ACCESS_DENIED` |
+| 404 | `BRANCH_NOT_FOUND` |
+| 409 | `BRANCH_NOT_ACTIVE` or `BRANCH_ASSIGNMENT_CHANGED` |
+| 422 | `MANAGER_NOT_ELIGIBLE` |
+| 503 | `MANAGER_DEACTIVATION_POLICY_UNAVAILABLE` or `MANAGER_REPLACEMENT_UNAVAILABLE` |
 
 ---
 
@@ -8840,17 +8861,30 @@ Example request:
 }
 ```
 
-The API must not deactivate an employee who still has an active branch assignment.
+The endpoint uses the same Admin bearer, same-origin and direct local/test
+activation as branch creation. It accepts exactly `action: "SCHEDULE"` and
+a nonblank `reason` of at most 500 characters. The server calculates the deadline
+using the current grace-period setting.
 
-The scheduled deadline is stored as authoritative application state.
+Returns `200 OK` with `Cache-Control: no-store` and the fields `managerId`,
+`status: "DEACTIVATION_SCHEDULED"`, and `deactivationDeadline` as a UTC timestamp.
+Repeated scheduling returns the stored deadline. PostgreSQL retains the deadline
+and its schedule UUID until cancellation or completion. Reassignment before
+expiry cancels the schedule.
 
-A one-time scheduled operation may be created for the deadline.
+| Status | Code |
+| --- | --- |
+| 400 | `VALIDATION_FAILED` |
+| 401 | `AUTHENTICATION_REQUIRED` or `AUTHENTICATION_FAILED` |
+| 403 | `ACCESS_DENIED` |
+| 404 | `MANAGER_NOT_FOUND` |
+| 409 | `MANAGER_HAS_ACTIVE_BRANCHES` or `MANAGER_ALREADY_INACTIVE` |
+| 503 | `MANAGER_DEACTIVATION_POLICY_UNAVAILABLE` |
 
-If the Manager is assigned to an active branch again before the deadline, the old scheduled operation becomes harmless.
-
-If the deadline is reached while there is still no active branch assignment, the employee/user account becomes inactive.
-
-Historical employee and branch assignment records remain.
+The internal due-processing use case checks the stored schedule and assignments
+before making the employee inactive. It sets an active authentication account
+to inactive and preserves an existing security lock. Production scheduling
+integration remains pending.
 
 ---
 

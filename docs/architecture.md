@@ -667,7 +667,33 @@ assignment, current Manager and employee lifecycle at commit. The immediate uniq
 index means replacement must end the previous assignment before inserting its successor.
 Account security locks are independent of assignment consistency.
 
-The current branch manager and corresponding assignment history are updated atomically.
+Replacement locks the Admin account and employee first. It then locks the
+affected Manager account/employee pairs in ascending canonical account UUID
+order, followed by the branch and its active assignment. The initial assignment
+observation is rechecked under those locks. A changed assignment forces a fresh
+transaction and observation, with up to five attempts. Branch creation follows
+the same order for its single Manager. Manager branch operations lock the
+authenticated Manager before the branch and assignment.
+
+Replacement ends the old assignment and inserts its successor atomically.
+The transaction applies the unexpired cancellation for the incoming Manager
+and checks how many active assignments the outgoing Manager retains while
+holding their identity locks. It schedules a deadline only after their final loss.
+
+### Manager deactivation
+
+Explicit scheduling locks the Admin and target Manager before checking current
+assignments. Due processing takes the target Manager's account lock followed by
+the employee lock. The internal application entry point accepts the employee
+ID, schedule UUID and deadline. It rechecks the schedule and absence of active
+assignments in PostgreSQL, and Auth checks the deadline against the application
+clock before changing identity state. Identity changes and the system audit
+commit together. V11 authentication revisions invalidate earlier refresh
+credentials and challenge evidence. Existing account security locks are
+preserved while the employee becomes inactive.
+
+This entry point is available for a future scheduler integration. It has no
+public HTTP operation or production scheduler registration.
 
 ### Loan disbursement
 

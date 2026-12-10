@@ -31,6 +31,9 @@ public interface EmployeeRepository extends JpaRepository<Employee, UUID> {
     Optional<Employee> findWithAccountByEmployeeIdAndRole(@Param("employeeId") UUID employeeId,
                                                           @Param("role") UserRole role);
 
+    @Query(value = "SELECT deactivation_schedule_id FROM employee WHERE id = :employeeId", nativeQuery = true)
+    Optional<UUID> findDeactivationScheduleId(@Param("employeeId") UUID employeeId);
+
     Optional<Employee> findByEmployeeNumber(String employeeNumber);
 
     Optional<Employee> findByEmailIgnoreCase(String email);

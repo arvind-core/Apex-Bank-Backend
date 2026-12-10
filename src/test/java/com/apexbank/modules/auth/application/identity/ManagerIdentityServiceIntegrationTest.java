@@ -87,11 +87,12 @@ class ManagerIdentityServiceIntegrationTest {
         var scheduled = managers.scheduleDeactivation(employeeId, deadline).orElseThrow();
         assertThat(scheduled.employeeStatus()).isEqualTo(EmployeeStatus.DEACTIVATION_SCHEDULED);
         assertThat(scheduled.deactivationDeadline()).isEqualTo(deadline);
+        assertThat(scheduled.deactivationScheduleId()).isNotNull();
         entityManager.flush();
         assertThat(revision(manager)).isEqualTo(previousRevision + 1);
         assertThat(managers.scheduleDeactivation(employeeId, deadline.plusSeconds(1)).orElseThrow()
                 .deactivationDeadline()).isEqualTo(deadline);
-        assertThat(managers.deactivateDueManager(employeeId, deadline)).isFalse();
+        assertThat(managers.deactivateDueManager(employeeId, scheduled.deactivationScheduleId(), deadline)).isFalse();
         assertThat(managers.lockAssignmentEligibleManager(employeeId)).isPresent();
 
         var assigned = managers.cancelDeactivationForAssignment(employeeId).orElseThrow();
@@ -110,12 +111,13 @@ class ManagerIdentityServiceIntegrationTest {
         Instant due = clock.instant().minusSeconds(1).truncatedTo(ChronoUnit.MICROS);
         manager.scheduleDeactivation(due, clock.instant());
         setAccountStatus(manager, status);
+        UUID scheduleId = managers.lockManager(employeeId).orElseThrow().deactivationScheduleId();
 
         assertThat(managers.lockAssignmentEligibleManager(employeeId)).isEmpty();
         assertThat(managers.cancelDeactivationForAssignment(employeeId)).isEmpty();
-        assertThat(managers.deactivateDueManager(employeeId, due.minusSeconds(1))).isFalse();
-        assertThat(managers.deactivateDueManager(employeeId, due)).isTrue();
-        assertThat(managers.deactivateDueManager(employeeId, due)).isFalse();
+        assertThat(managers.deactivateDueManager(employeeId, scheduleId, due.minusSeconds(1))).isFalse();
+        assertThat(managers.deactivateDueManager(employeeId, scheduleId, due)).isTrue();
+        assertThat(managers.deactivateDueManager(employeeId, scheduleId, due)).isFalse();
 
         entityManager.flush();
         entityManager.clear();

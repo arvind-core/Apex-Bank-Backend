@@ -253,6 +253,16 @@ class ArchitectureTest {
                 .check(PRODUCTION_CLASSES);
     }
 
+    @Test
+    void managerManagementUsesOnlyTheApprovedApplicationEntrypoints() {
+        String management = "com.apexbank.modules.organization.application.management.";
+        String controller = "com.apexbank.modules.organization.api.management.AdminManagerManagementController";
+        assertExclusiveCaller(management + "ReplaceBranchManager", "replace", controller);
+        assertExclusiveCaller(management + "ManagerDeactivation", "schedule", controller);
+        assertExclusiveCaller(AUTH + "application.identity.ManagerIdentityService",
+                "deactivateDueManager", management + "ProcessManagerDeactivation");
+    }
+
 	@Test
 	void sharedCodeDoesNotDependOnFeatureModules() {
 		SHARED_MUST_NOT_DEPEND_ON_MODULES.check(PRODUCTION_CLASSES);

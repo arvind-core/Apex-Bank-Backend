@@ -11,6 +11,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -21,6 +23,35 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class EmployeeIdentityMigrationUpgradeTest {
     @Autowired private DataSource dataSource;
     @Autowired private JdbcClient jdbc;
+    @Autowired private PlatformTransactionManager transactions;
+
+    @Test
+    void backfillsScheduledManagerGenerationWithoutChangingDeadlineOrAuthenticationRevision() {
+        String schema = createV18Schema();
+        try {
+            UUID manager = insertLegacyEmployee(schema, "MANAGER");
+            var configuration = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema);
+            configuration.target("23").load().migrate();
+            new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                jdbc.sql("SET LOCAL search_path TO " + schema).update();
+                jdbc.sql("""
+                        UPDATE employee SET status = 'DEACTIVATION_SCHEDULED',
+                            deactivation_scheduled_at = now() + interval '15 days'
+                        WHERE user_account_id = :id
+                        """).param("id", manager).update();
+            });
+            var beforeEmployees = employees(schema);
+            var beforeAccounts = accounts(schema);
+            assertThat(configuration.target("24").load().migrate().migrationsExecuted).isEqualTo(1);
+            assertThat(employees(schema)).isEqualTo(beforeEmployees);
+            assertThat(accounts(schema)).isEqualTo(beforeAccounts);
+            assertThat(jdbc.sql("SELECT deactivation_schedule_id FROM " + schema
+                            + ".employee WHERE user_account_id = :id")
+                    .param("id", manager).query(UUID.class).single()).isNotNull();
+        } finally {
+            dropSchema(schema);
+        }
+    }
 
     @Test
     void upgradesBothEmployeeRolesWithoutChangingIdentityOrAuthenticationRevision() {

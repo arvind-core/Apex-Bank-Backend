@@ -2,6 +2,7 @@ package com.apexbank.modules.audit.application;
 
 import com.apexbank.modules.audit.domain.AuditStatePolicy;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import com.apexbank.shared.money.Money;
@@ -37,6 +38,19 @@ public final class AuditState {
                 "transactionReference", transactionReference, "initialBranchFunding",
                 Money.positive(initialFunding.value()).value().toPlainString(),
                 "centralLedgerBalance", Money.nonnegative(centralBalance.value()).value().toPlainString()));
+    }
+
+    public static AuditState branchManagerAssignment(UUID managerId, UUID assignmentId) {
+        return new AuditState(Map.of("managerId", managerId.toString(), "assignmentId", assignmentId.toString()));
+    }
+
+    public static AuditState managerDeactivationSchedule(UUID scheduleId, Instant deadline) {
+        return new AuditState(Map.of("status", "DEACTIVATION_SCHEDULED", "scheduleId", scheduleId.toString(),
+                "deactivationDeadline", deadline.toString()));
+    }
+
+    public static AuditState managerDeactivated(String accountStatus) {
+        return new AuditState(Map.of("status", "INACTIVE", "accountStatus", accountStatus));
     }
 
     Map<String, String> asMap() {

@@ -7,13 +7,17 @@ import com.apexbank.modules.auth.domain.identity.UserAccountStatus;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.EmployeeRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
+import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.security.AuthenticatedIdentity;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,10 +29,10 @@ public class ManagerIdentityService {
     private final IdentityEligibilityService eligibility;
     private final Clock clock;
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Optional<ManagerSummary> findManager(UUID employeeId) {
         return employees.findWithAccountByEmployeeIdAndRole(employeeId, UserRole.MANAGER)
-                .map(employee -> new ManagerIdentity(employee, employee.getUserAccount()).summary());
+                .map(employee -> summary(new ManagerIdentity(employee, employee.getUserAccount())));
     }
 
     @Transactional(readOnly = true)
@@ -38,14 +42,30 @@ public class ManagerIdentityService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<ManagerSummary> lockManager(UUID employeeId) {
-        return lockIdentity(employeeId).map(ManagerIdentity::summary);
+        return lockIdentity(employeeId).map(this::summary);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<ManagerSummary> lockAssignmentEligibleManager(UUID employeeId) {
         return lockIdentity(employeeId)
                 .filter(manager -> eligibility.isEligibleManager(manager.account(), manager.employee(), clock.instant()))
-                .map(ManagerIdentity::summary);
+                .map(this::summary);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public UUID lockEligibleCurrentManager(AuthenticatedIdentity identity) {
+        if (identity == null) {
+            throw new ApexBankException("AUTHENTICATION_REQUIRED", HttpStatus.UNAUTHORIZED,
+                    "Authentication is required.");
+        }
+        if (!UserRole.MANAGER.name().equals(identity.role())) {
+            throw new ApexBankException("ACCESS_DENIED", HttpStatus.FORBIDDEN, "Access denied.");
+        }
+        return Optional.ofNullable(identity.userId()).flatMap(this::lockManagerAccount)
+                .filter(manager -> eligibility.isEligibleManager(manager.account(), manager.employee(), clock.instant()))
+                .map(manager -> manager.employee().getId())
+                .orElseThrow(() -> new ApexBankException("AUTHENTICATION_FAILED", HttpStatus.UNAUTHORIZED,
+                        "Authentication failed."));
     }
 
     /** The caller verifies there are no active assignments in the same transaction. */
@@ -61,8 +81,9 @@ public class ManagerIdentityService {
                             throw new IllegalArgumentException("Manager deactivation deadline must be in the future");
                         }
                         manager.employee().scheduleDeactivation(storedDeadline, now);
+                        employees.flush();
                     }
-                    return manager.summary();
+                    return summary(manager);
                 });
     }
 
@@ -76,8 +97,9 @@ public class ManagerIdentityService {
             }
             if (manager.employee().getStatus() == EmployeeStatus.DEACTIVATION_SCHEDULED) {
                 manager.employee().activate(now);
+                employees.flush();
             }
-            return Optional.of(manager.summary());
+            return Optional.of(summary(manager));
         });
     }
 
@@ -86,10 +108,11 @@ public class ManagerIdentityService {
      * instance in the same transaction before applying the identity transition.
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public boolean deactivateDueManager(UUID employeeId, Instant expectedDeadline) {
+    public boolean deactivateDueManager(UUID employeeId, UUID scheduleId, Instant expectedDeadline) {
         var manager = lockIdentity(employeeId).orElse(null);
-        if (manager == null || expectedDeadline == null
+        if (manager == null || scheduleId == null || expectedDeadline == null
                 || manager.employee().getStatus() != EmployeeStatus.DEACTIVATION_SCHEDULED
+                || employees.findDeactivationScheduleId(employeeId).filter(scheduleId::equals).isEmpty()
                 || !expectedDeadline.equals(manager.employee().getDeactivationScheduledAt())) {
             return false;
         }
@@ -106,22 +129,31 @@ public class ManagerIdentityService {
 
     private Optional<ManagerIdentity> lockIdentity(UUID employeeId) {
         return findManagerAccountId(employeeId)
-                .flatMap(accounts::findByIdForUpdate)
+                .flatMap(this::lockManagerAccount)
+                .filter(manager -> employeeId.equals(manager.employee().getId()));
+    }
+
+    private Optional<ManagerIdentity> lockManagerAccount(UUID accountId) {
+        return accounts.findByIdForUpdate(accountId)
                 .filter(account -> account.getRole() == UserRole.MANAGER)
                 .flatMap(account -> employees.findLockedByUserAccountId(account.getId())
-                        .filter(employee -> employeeId.equals(employee.getId())
-                                && employee.getUserAccountRole() == UserRole.MANAGER)
+                        .filter(employee -> employee.getUserAccountRole() == UserRole.MANAGER)
                         .map(employee -> new ManagerIdentity(employee, account)));
     }
 
-    private record ManagerIdentity(Employee employee, UserAccount account) {
-        ManagerSummary summary() {
-            return new ManagerSummary(employee.getId(), account.getId(), account.getLoginId(),
-                    employee.getEmployeeNumber(), employee.getFullName(), employee.getEmail(),
-                    employee.getStatus(), account.getStatus(), employee.getDeactivationScheduledAt(),
-                    employee.getCreatedAt(), employee.getUpdatedAt());
-        }
+    private ManagerSummary summary(ManagerIdentity manager) {
+        var employee = manager.employee();
+        var account = manager.account();
+        UUID scheduleId = employee.getStatus() == EmployeeStatus.DEACTIVATION_SCHEDULED
+                ? employees.findDeactivationScheduleId(employee.getId()).orElseThrow()
+                : null;
+        return new ManagerSummary(employee.getId(), account.getId(), account.getLoginId(),
+                employee.getEmployeeNumber(), employee.getFullName(), employee.getEmail(),
+                employee.getStatus(), account.getStatus(), employee.getDeactivationScheduledAt(), scheduleId,
+                employee.getCreatedAt(), employee.getUpdatedAt());
     }
+
+    private record ManagerIdentity(Employee employee, UserAccount account) {}
 
     public record ManagerSummary(
             UUID employeeId,
@@ -133,6 +165,7 @@ public class ManagerIdentityService {
             EmployeeStatus employeeStatus,
             UserAccountStatus accountStatus,
             Instant deactivationDeadline,
+            UUID deactivationScheduleId,
             Instant createdAt,
             Instant updatedAt
     ) {

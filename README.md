@@ -599,6 +599,21 @@ original creation response is replayed. Public employee login and initial
 credential delivery still require their separately approved workflows.
 See [the API contract](docs/api.md#1303-create-branch).
 
+## Manager Replacement and Deactivation
+
+The organization HTTP activation also enables Admin Manager replacement and
+deactivation scheduling. Assigning a new Manager preserves branch assignment
+history. If the outgoing Manager loses their final active branch, the same
+transaction applies the configured grace period. Configure
+`bank_configuration.manager_deactivation_grace_days` from 15 to 90 days.
+Repeated scheduling returns the original deadline.
+
+The internal due processor checks the stored schedule UUID and deadline before
+deactivating a Manager. Production scheduler integration and standalone
+Manager reactivation remain pending. Use the Admin group in Postman with local
+test credentials. See the [replacement contract](docs/api.md#1306-assign-or-replace-manager)
+and [deactivation contract](docs/api.md#1315-manager-deactivation).
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

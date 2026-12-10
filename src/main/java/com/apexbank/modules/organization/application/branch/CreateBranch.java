@@ -95,13 +95,18 @@ public class CreateBranch {
 
     private UUID createAndFund(UUID actor, Branch.Details details, UUID managerId) {
         var amount = configuration.getInitialBranchFunding();
-        managers.lockAssignmentEligibleManager(managerId).orElseThrow(CreateBranch::ineligibleManager);
+        var manager = managers.lockAssignmentEligibleManager(managerId).orElseThrow(CreateBranch::ineligibleManager);
         var now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         var branch = Branch.open(details, managerId, now);
         UUID branchId = branches.insertBranch(branch);
         UUID assignmentId = branches.insertAssignment(BranchManagerAssignment.start(branchId, managerId, now));
         var allocation = funding.allocate(branchId, branch.getName(), amount, now);
         managers.cancelDeactivationForAssignment(managerId).orElseThrow(CreateBranch::ineligibleManager);
+        if (manager.deactivationScheduleId() != null) {
+            audit.recordActorEvent(actor, "ADMIN", branchId, "MANAGER_DEACTIVATION_CANCELLED", "EMPLOYEE",
+                    managerId.toString(), AuditState.managerDeactivationSchedule(manager.deactivationScheduleId(),
+                            manager.deactivationDeadline()), AuditState.status("ACTIVE"), "Manager assigned to a new branch.");
+        }
         branches.saveFundingSnapshot(branch, assignmentId, allocation.eventId());
         audit.recordActorEvent(actor, "ADMIN", branchId, OPERATION, "BRANCH", branchId.toString(),
                 null, AuditState.branchCreated(managerId, assignmentId, allocation.transactionReference(),
