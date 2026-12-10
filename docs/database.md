@@ -1111,6 +1111,15 @@ delivery intent. The due-work index excludes completed and exhausted intents.
 reference, owning account, revision and exact proposed password in a dedicated
 domain. Consumption clears the context while the OTP's audit events remain available.
 
+V14 adds a partial unique index on the owning user account for the
+`CUSTOMER_EMAIL_CHANGE_CURRENT` and `CUSTOMER_EMAIL_CHANGE_NEW` purposes
+in `PENDING` or `VERIFIED` state. An expired or stale binding can be
+replaced under the account lock. A successful first-stage verification consumes
+the current-email challenge and inserts the new-email challenge in one
+transaction. The new challenge's JSON context signs the consumed reference,
+owner, customer association, role, revision, and exact email addresses.
+Completion updates the customer email and consumes the verified challenge in
+the same transaction as the audit. V11 advances the authentication revision.
 
 ---
 
