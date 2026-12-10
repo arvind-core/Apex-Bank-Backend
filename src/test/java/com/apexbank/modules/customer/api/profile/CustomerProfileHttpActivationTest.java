@@ -1,10 +1,12 @@
 package com.apexbank.modules.customer.api.profile;
 
 import com.apexbank.modules.customer.application.profile.CurrentCustomerProfile;
+import com.apexbank.modules.customer.application.profile.UpdateCustomerNickname;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -12,6 +14,8 @@ import static org.mockito.Mockito.mock;
 class CustomerProfileHttpActivationTest {
     private final WebApplicationContextRunner direct = new WebApplicationContextRunner()
             .withBean(CurrentCustomerProfile.class, () -> mock(CurrentCustomerProfile.class))
+            .withBean(UpdateCustomerNickname.class, () -> mock(UpdateCustomerNickname.class))
+            .withBean(JsonMapper.class, () -> JsonMapper.builder().build())
             .withUserConfiguration(CustomerProfileController.class)
             .withPropertyValues("server.forward-headers-strategy=none", "apexbank.auth.jwt.enabled=true");
 

@@ -103,9 +103,7 @@ public class CustomerIdentityService {
                 "userAccountId must not be null"
         );
 
-        return customerRepository
-                .findByUserAccountId(userAccountId)
-                .map(Customer::getId);
+        return customerRepository.findCustomerIdByUserAccountId(userAccountId);
     }
 
     /** Caller must hold the authoritative user-account lock before authentication use. */

@@ -256,6 +256,34 @@ class CustomerDomainTest {
     }
 
     @Test
+    void nicknameChangeUpdatesTheTimestampAndEquivalentChangesLeaveItAlone() {
+        Customer customer = customer();
+        Instant changedAt = NOW.plusSeconds(1);
+
+        customer.changeNickname("  Display Name  ", changedAt);
+        assertThat(customer.getNickname()).isEqualTo("Display Name");
+        assertThat(customer.getUpdatedAt()).isEqualTo(changedAt);
+
+        customer.changeNickname("Display Name", changedAt.plusSeconds(1));
+        assertThat(customer.getUpdatedAt()).isEqualTo(changedAt);
+
+        customer.changeNickname(null, changedAt.plusSeconds(2));
+        assertThat(customer.getNickname()).isNull();
+        assertThat(customer.getUpdatedAt()).isEqualTo(changedAt.plusSeconds(2));
+    }
+
+    @Test
+    void invalidNicknameLeavesTheValueAndTimestampIntact() {
+        Customer customer = customer();
+        customer.changeNickname("Existing", NOW);
+
+        assertThatThrownBy(() -> customer.changeNickname("A".repeat(151), NOW.plusSeconds(1)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(customer.getNickname()).isEqualTo("Existing");
+        assertThat(customer.getUpdatedAt()).isEqualTo(NOW);
+    }
+
+    @Test
     void preferencesPreserveExplicitValues() {
         Customer customer = customer();
 

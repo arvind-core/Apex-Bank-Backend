@@ -26,25 +26,36 @@ public class CurrentIdentityService implements CustomerProfileIdentity {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Identity current(AuthenticatedIdentity identity) {
-        var account = requireEligibleAccount(identity);
+        var account = requireEligibleAccount(identity, false);
         return new Identity(account.getId(), account.getRole(), account.getStatus());
     }
 
     @Override
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
     public String requireLoginId(AuthenticatedIdentity identity) {
-        var account = requireEligibleAccount(identity);
+        return requireCustomer(identity, false).getLoginId();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockEligibleCustomer(AuthenticatedIdentity identity) {
+        requireCustomer(identity, true);
+    }
+
+    private UserAccount requireCustomer(AuthenticatedIdentity identity, boolean lock) {
+        var account = requireEligibleAccount(identity, lock);
         if (account.getRole() != UserRole.CUSTOMER) {
             throw new ApexBankException("ACCESS_DENIED", HttpStatus.FORBIDDEN, "Access denied.");
         }
-        return account.getLoginId();
+        return account;
     }
 
-    private UserAccount requireEligibleAccount(AuthenticatedIdentity identity) {
+    private UserAccount requireEligibleAccount(AuthenticatedIdentity identity, boolean lock) {
         if (identity == null || identity.userId() == null) {
             throw rejected();
         }
-        var account = accounts.findById(identity.userId()).orElseThrow(CurrentIdentityService::rejected);
+        var account = (lock ? accounts.findByIdForUpdate(identity.userId()) : accounts.findById(identity.userId()))
+                .orElseThrow(CurrentIdentityService::rejected);
         if (!account.getRole().name().equals(identity.role()) || !eligibility.isEligible(account)) {
             throw rejected();
         }

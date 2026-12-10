@@ -57,6 +57,7 @@ import static com.apexbank.modules.auth.infrastructure.security.jwt.JwtTestSuppo
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -110,8 +111,12 @@ class JwtSecurityIntegrationTest {
 
     @Test
     void validCustomerBearerCannotAccessTheDisabledProfileRoute() throws Exception {
+        String bearer = bearer(accessToken(UserRole.CUSTOMER));
         assertForbidden(mockMvc.perform(get("/api/v1/customers/me")
-                .header(HttpHeaders.AUTHORIZATION, bearer(accessToken(UserRole.CUSTOMER)))));
+                .header(HttpHeaders.AUTHORIZATION, bearer)));
+        assertForbidden(mockMvc.perform(patch("/api/v1/customers/me")
+                .header(HttpHeaders.AUTHORIZATION, bearer)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"nickname\":\"Test\"}")));
     }
 
     // Security-chain activation

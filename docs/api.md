@@ -1805,27 +1805,16 @@ The simulated mobile number is returned because it is part of the customer's UPI
 
 ```http
 PATCH /api/v1/customers/me
+Content-Type: application/json
 ```
 
-Purpose:
+A customer bearer token and the same local/test activation as the profile read
+in §33.1 are required. The backend resolves the owner from the token and
+revalidates the current account before making the change.
 
-Update profile fields that the current requirements permit the customer to change directly without Manager approval.
-
-Authentication:
-
-Required.
-
-Authorization:
-
-`CUSTOMER` only.
-
-Important rule:
-
-This endpoint must not become a general-purpose customer-profile editor. Fields classified as legal, KYC or otherwise sensitive must use the profile-change approval workflow instead.
-
-At the current baseline, `nickname` is explicitly a customer-controlled display preference and is a direct-update candidate.
-
-Example request:
+Send exactly one property. A nonblank string sets the nickname after trimming
+leading and trailing spaces. The normalized value is limited to 150 UTF-16
+code units. An explicit JSON null clears the nickname.
 
 ```json
 {
@@ -1833,13 +1822,10 @@ Example request:
 }
 ```
 
-Success:
-
 ```http
 200 OK
+Cache-Control: no-store
 ```
-
-Example response:
 
 ```json
 {
@@ -1848,17 +1834,16 @@ Example response:
 }
 ```
 
-Validation:
+Clearing returns the same response with a null nickname. Repeating an equivalent
+update leaves the stored nickname and its timestamp unchanged. Changes require
+neither OTP nor an idempotency key and leave the authentication revision intact.
 
-- Unknown fields must not be silently accepted.
-- Read-only fields such as `customerId` and `userId` must be rejected.
-- Sensitive fields must be rejected from this endpoint rather than silently applying a different workflow.
-
-Possible errors:
-
-- `VALIDATION_FAILED`
-- `FIELD_NOT_EDITABLE_DIRECTLY`
-- `FORBIDDEN`
+- `400 VALIDATION_FAILED` covers an empty update, blank nickname, invalid value
+  type, malformed Unicode or JSON, duplicate keys, trailing JSON, and unknown properties.
+- `400 FIELD_NOT_EDITABLE_DIRECTLY` covers recognized protected fields such as
+  customer and user IDs, legal name, email, mobile number, address, linkage,
+  photos, and account or role fields. The entire request is rejected.
+- Authentication and authorization errors follow §33.1.
 
 ---
 

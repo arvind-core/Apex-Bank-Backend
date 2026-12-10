@@ -777,6 +777,10 @@ and includes `Cache-Control: no-store`. The Postman profile request uses
 `customerAccessToken` from the login flow. Registration-created profiles report
 the default avatar state. Custom photo display URLs are deferred.
 
+Use `PATCH /api/v1/customers/me` with `{"nickname":"Arvind"}` to set a
+nickname, or `{"nickname":null}` to clear it. The same profile switch and
+customer bearer token apply. The Postman profile folder includes both requests.
+
 ### Customer recovery
 
 Set `OTP_CRYPTO_ENABLED=true` and `RECOVERY_HTTP_ENABLED=true` in the direct
