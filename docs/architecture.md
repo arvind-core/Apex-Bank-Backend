@@ -543,6 +543,13 @@ Notifications, cache updates and other non-critical side effects must not be all
 
 Financial accounting is represented separately from customer-facing transaction effects.
 
+The `finance` module owns permanent financial transactions, their party snapshots
+and accounting. Its monetary domain value represents exact INR amounts at two
+decimal places and rejects fractional rounding and unsupported precision. It
+checks positive amounts and nonnegative balances independently. Financial
+transaction types describe business events. Payment methods identify payment
+rails when the event uses one.
+
 The main concepts are:
 
 ```text

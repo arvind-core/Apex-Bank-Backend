@@ -207,6 +207,13 @@ class ArchitectureTest {
 		PRODUCTION_CLASSES_MUST_RESIDE_IN_APPROVED_PACKAGES.check(PRODUCTION_CLASSES);
 	}
 
+    @Test
+    void financePersistenceModelsStayWithinFinance() {
+        noClasses().that().resideOutsideOfPackage("com.apexbank.modules.finance..")
+                .should().dependOnClassesThat().resideInAPackage("com.apexbank.modules.finance.domain.transaction..")
+                .check(PRODUCTION_CLASSES);
+    }
+
 	@Test
 	void sharedCodeDoesNotDependOnFeatureModules() {
 		SHARED_MUST_NOT_DEPEND_ON_MODULES.check(PRODUCTION_CLASSES);

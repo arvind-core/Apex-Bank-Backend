@@ -544,6 +544,18 @@ The table does not contain one overall customer-facing `DEBIT/CREDIT` direction 
 
 A finalized financial transaction is immutable.
 
+Migration V15 introduces the permanent event and party tables. The initial
+financial transaction type is `CENTRAL_FUND_INJECTION`. It represents an
+administrative event and has a null payment method. V15 stores the final
+`SUCCESS` and `FAILED` statuses and requires a reason for a recorded failure.
+Card-specific and other resource-dependent fields are introduced with their
+own workflows.
+
+Database triggers reject updates, deletes and truncation of financial history.
+A party snapshot must be inserted within the same PostgreSQL transaction as its
+parent financial event. PostgreSQL stamps the creating transaction's full ID
+on the event for this purpose.
+
 ---
 
 ## 7.2 `transaction_party`
