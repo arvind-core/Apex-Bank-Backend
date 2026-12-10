@@ -7,6 +7,7 @@ import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.finance.domain.ledger.BranchFinancialPosition;
 import com.apexbank.modules.finance.domain.ledger.LedgerAccount;
+import com.apexbank.modules.idempotency.application.cleanup.IdempotencyRetentionCleanup;
 import com.apexbank.modules.organization.domain.branch.Branch;
 import com.apexbank.modules.organization.domain.branch.BranchManagerAssignment;
 import jakarta.persistence.EntityManager;
@@ -70,6 +71,7 @@ class AdminBranchCreationIntegrationTest {
     @Autowired private JdbcClient jdbc;
     @Autowired private EntityManager entities;
     @Autowired private TokenOperations tokens;
+    @Autowired private IdempotencyRetentionCleanup cleanup;
     @Autowired private PlatformTransactionManager transactions;
     @Autowired private JsonMapper json;
 
@@ -208,8 +210,35 @@ class AdminBranchCreationIntegrationTest {
             LedgerAccount account = LedgerAccount.openBranchFunds(branch.getId(), now);
             entities.persist(account);
             entities.persist(BranchFinancialPosition.open(account, now));
-        })).hasStackTraceContaining("An active branch requires initial Central Ledger funding");
+        })).hasStackTraceContaining("fk_active_branch_initial_funding");
         assertThat(jdbc.sql("SELECT id FROM branch WHERE branch_code = :code").param("code", code)
+                .query(UUID.class).optional()).isEmpty();
+    }
+
+    @Test
+    void databaseRejectsAStatusTransitionToActiveWithoutInitialFunding() {
+        var manager = identity(UserRole.MANAGER);
+        UUID branch = UUID.randomUUID();
+        var transaction = new TransactionTemplate(transactions);
+        transaction.executeWithoutResult(tx -> {
+            jdbc.sql("""
+                    INSERT INTO branch (id, branch_code, name, address, status, created_at, updated_at)
+                    VALUES (:branch, :code, 'Inactive fixture', 'Test Road', 'INACTIVE', now(), now())
+                    """).param("branch", branch).param("code", code()).update();
+            Instant now = Instant.now();
+            LedgerAccount account = LedgerAccount.openBranchFunds(branch, now);
+            entities.persist(account);
+            entities.persist(BranchFinancialPosition.open(account, now));
+        });
+
+        assertThatThrownBy(() -> transaction.executeWithoutResult(tx -> {
+            jdbc.sql("UPDATE branch SET status = 'ACTIVE', current_manager_id = :manager WHERE id = :id")
+                    .param("id", branch).param("manager", manager.employeeId()).update();
+            entities.persist(BranchManagerAssignment.start(branch, manager.employeeId(), Instant.now()));
+        })).hasStackTraceContaining("fk_active_branch_initial_funding");
+        assertThat(jdbc.sql("SELECT status FROM branch WHERE id = :id").param("id", branch)
+                .query(String.class).single()).isEqualTo("INACTIVE");
+        assertThat(jdbc.sql("SELECT id FROM branch_manager_assignment WHERE branch_id = :id").param("id", branch)
                 .query(UUID.class).optional()).isEmpty();
     }
 
@@ -322,6 +351,93 @@ class AdminBranchCreationIntegrationTest {
         assertThat(results.second()).isEqualTo(201);
         assertThat(centralBalance()).isEqualByComparingTo(before.add(new BigDecimal("7.51")).subtract(DEFAULT_FUNDING));
         assertThat(balance("SYSTEM_CAPITAL")).isEqualByComparingTo(capitalBefore.add(new BigDecimal("7.51")));
+    }
+
+    @Test
+    void independentlyReconcilesLedgerPositionsAfterInterleavedPostingReplayAndRollback() throws Exception {
+        var allocator = identity(UserRole.ADMIN);
+        var injector = identity(UserRole.ADMIN);
+        var manager = identity(UserRole.MANAGER);
+        inject(injector, "40.00").andExpect(status().isCreated());
+        String firstBody = body(code(), manager.employeeId());
+        String originalKey = key();
+        policy(new BigDecimal("12.34"));
+        var original = response(allocator, originalKey, firstBody);
+        assertThat(original.status()).isEqualTo(201);
+
+        policy(new BigDecimal("5.67"));
+        String secondBody = body(code(), manager.employeeId());
+        var pair = concurrently(() -> statusOf(inject(injector, "7.89")),
+                () -> response(allocator, key(), secondBody).status());
+        assertThat(pair).isEqualTo(new Pair<>(201, 201));
+        assertThat(response(allocator, originalKey, firstBody)).isEqualTo(original);
+        String originalReference = json.readTree(original.body()).path("fundingTransactionReference").stringValue();
+        jdbc.sql("""
+                UPDATE idempotency_record SET created_at = now() - interval '2 hours',
+                    updated_at = now() - interval '1 hour', expires_at = now() - interval '1 minute'
+                WHERE result_reference = (SELECT id FROM financial_transaction WHERE transaction_reference = :reference)
+                """).param("reference", originalReference).update();
+        int removed = new TransactionTemplate(transactions).execute(tx -> cleanup.deleteExpiredBatch(Instant.now(), 100));
+        assertThat(removed).isEqualTo(1);
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM branch_initial_funding i JOIN financial_transaction f
+                    ON f.id = i.financial_transaction_id WHERE f.transaction_reference = :reference
+                """).param("reference", originalReference).query(Long.class).single()).isEqualTo(1);
+
+        BigDecimal beforeFailure = centralBalance();
+        policy(beforeFailure.add(new BigDecimal("0.01")));
+        String unfulfilledCode = code();
+        create(allocator, key(), body(unfulfilledCode, manager.employeeId())).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INSUFFICIENT_CENTRAL_LEDGER_FUNDS"));
+        assertThat(jdbc.sql("SELECT id FROM branch WHERE branch_code = :code").param("code", unfulfilledCode)
+                .query(UUID.class).optional()).isEmpty();
+
+        var balances = jdbc.sql("""
+                SELECT a.account_code, a.balance, coalesce(sum(CASE
+                    WHEN e.entry_type = 'DEBIT' THEN e.amount ELSE -e.amount END), 0)
+                    * CASE WHEN a.account_type IN ('ASSET', 'EXPENSE') THEN 1 ELSE -1 END AS entry_balance
+                FROM ledger_account a LEFT JOIN ledger_entry e ON e.ledger_account_id = a.id
+                GROUP BY a.id
+                """).query().listOfRows();
+        assertThat(balances).isNotEmpty().allSatisfy(row ->
+                assertThat((BigDecimal) row.get("balance")).as((String) row.get("account_code"))
+                        .isEqualByComparingTo((BigDecimal) row.get("entry_balance")));
+        assertThat(jdbc.sql("""
+                SELECT sum(balance) FILTER (WHERE account_type = 'ASSET')
+                    - sum(balance) FILTER (WHERE account_code = 'SYSTEM_CAPITAL') FROM ledger_account
+                """).query(BigDecimal.class).single()).isEqualByComparingTo(BigDecimal.ZERO);
+
+        assertThat(jdbc.sql("""
+                SELECT f.id FROM financial_transaction f LEFT JOIN ledger_entry e ON e.financial_transaction_id = f.id
+                WHERE f.status = 'SUCCESS'
+                GROUP BY f.id HAVING count(e.id) <> 2 OR sum(CASE
+                    WHEN e.entry_type = 'DEBIT' THEN e.amount ELSE -e.amount END) <> 0
+                """).query(UUID.class).list()).isEmpty();
+        assertThat(jdbc.sql("""
+                SELECT m.financial_transaction_id FROM central_ledger_movement m
+                LEFT JOIN (
+                    SELECT e.financial_transaction_id, sum(CASE
+                        WHEN e.entry_type = 'DEBIT' THEN e.amount ELSE -e.amount END) AS delta
+                    FROM ledger_entry e JOIN ledger_account a ON a.id = e.ledger_account_id
+                    WHERE a.account_code = 'CENTRAL_FUNDING' GROUP BY e.financial_transaction_id
+                ) l ON l.financial_transaction_id = m.financial_transaction_id
+                WHERE l.delta IS DISTINCT FROM m.resulting_balance - m.previous_balance
+                """).query(UUID.class).list()).isEmpty();
+        assertThat(jdbc.sql("""
+                SELECT i.branch_id FROM branch_initial_funding i
+                JOIN branch_financial_position p ON p.branch_id = i.branch_id
+                JOIN ledger_account a ON a.id = p.funding_account_id
+                LEFT JOIN ledger_entry e ON e.financial_transaction_id = i.financial_transaction_id
+                    AND e.ledger_account_id = a.id AND e.entry_type = 'DEBIT'
+                LEFT JOIN branch_financial_movement m ON m.financial_transaction_id = i.financial_transaction_id
+                    AND m.branch_id = i.branch_id AND m.position_type = 'BRANCH_FUNDS'
+                WHERE m.resulting_position IS DISTINCT FROM e.amount OR m.previous_position <> 0
+                    OR a.balance IS DISTINCT FROM e.amount OR p.customer_deposit_position <> 0
+                """).query(UUID.class).list()).isEmpty();
+    }
+
+    private static int statusOf(ResultActions result) {
+        return result.andReturn().getResponse().getStatus();
     }
 
     @ParameterizedTest

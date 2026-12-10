@@ -279,7 +279,7 @@ This is current state. Historical changes belong to `branch_financial_movement` 
 
 A branch has one current financial-position record, required at commit by V22. It stores the exact Customer Deposit Position and references the branch's own debit-normal Branch Funds ledger account. The account balance is the authoritative Branch Funds value. There is no duplicated funding balance. The position and its linked account track their own timestamps.
 
-The ledger account uses code `BRANCH_FUNDS:<branch UUID>`. Its ownership is immutable. Both positions use `NUMERIC(19,2)` and start at zero before posting. V23 requires every newly inserted active branch to have an initial Central Ledger allocation in its creation transaction.
+The ledger account uses code `BRANCH_FUNDS:<branch UUID>`. Its ownership is immutable. Both positions use `NUMERIC(19,2)` and start at zero before posting. V23 validates the allocation in the branch creation transaction. V26 requires every active branch, including a row transitioning to active, to reference its initial Central Ledger allocation through a deferred foreign key.
 
 V25 adds indexes for branch status and code, branch and Manager assignment
 timelines, current Manager assignments, and Manager employee-status filtering.

@@ -7515,12 +7515,15 @@ This avoids relying on hidden application state for authorization and makes the 
 
 The backend must verify that:
 
-- The authenticated user has the `MANAGER` role.
-- The Manager is currently assigned to the requested branch.
+- The authenticated user has the `MANAGER` role and an eligible current account and employee association.
+- The branch's current Manager and active assignment both identify the authenticated employee.
 - The branch is active for normal branch operations.
 - The requested customer/account/request belongs to the selected branch context where the operation requires branch ownership.
 
 A Manager's historical access to a branch does not remain valid after the assignment ends.
+Manager branch reads use one authorization and data snapshot. State-changing
+branch operations acquire the Manager, branch, and assignment locks before
+doing protected work.
 
 If a Manager changes the selected branch in the frontend, no new authentication is required, but subsequent requests use the new branch ID and are authorized again by the backend.
 

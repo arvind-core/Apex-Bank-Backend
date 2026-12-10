@@ -64,6 +64,8 @@ A shared authentication/identity mechanism may be used internally, but customer 
 The shared authentication record uses an internal database ID and a separate user-facing `login_id`. Customer and employee records reference the shared authentication record rather than storing duplicate login identities.
 
 Employee records also have a separate immutable `employee_number`.
+PostgreSQL enforces employee account ownership for `MANAGER` and `ADMIN`.
+Employee communication email is unique case-insensitively.
 
 Passwords are stored as strong adaptive password hashes and are never stored in reversible form. Argon2id is the preferred password hashing approach.
 
@@ -1473,7 +1475,12 @@ When Admin creates a branch:
 - Central Ledger decreases.
 - Branch Funds increase.
 - The operation is recorded financially.
-- Branch creation, Manager assignment and initial funding should not leave a half-created branch if one part fails.
+- Branch creation, Manager assignment and initial funding commit together.
+- A branch must have its recorded initial allocation to enter or remain in the active state.
+
+Initial funding credits the Central Ledger funding asset and debits the branch
+funding asset by the same positive amount. System Capital remains unchanged and
+the Customer Deposit Position starts at zero.
 
 The initial branch-funding setting applies to new branches only.
 
@@ -1619,7 +1626,11 @@ The deactivation grace period is Admin-defined, with a minimum of 15 days and a 
 
 A one-time scheduled task can be created for the deactivation deadline. If the Manager is assigned to an active branch again before the deadline, the old scheduled task must become harmless.
 
-If the deadline is reached while the Manager still has no active branch assignment, the employee/user account becomes inactive. Historical employee and branch-assignment records remain.
+When due processing confirms the current schedule has reached its deadline
+and there are no active assignments, it makes the employee inactive. An active
+authentication account becomes inactive, and an existing security lock is
+preserved. The audit and both identity states commit together. Historical
+employee and branch-assignment records remain.
 
 If a Manager still has another active branch assignment, the employee account remains active.
 

@@ -1,6 +1,7 @@
 package com.apexbank.modules.auth.infrastructure.persistence.identity;
 
 import com.apexbank.TestcontainersConfiguration;
+import java.math.BigDecimal;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
@@ -24,6 +25,51 @@ class EmployeeIdentityMigrationUpgradeTest {
     @Autowired private DataSource dataSource;
     @Autowired private JdbcClient jdbc;
     @Autowired private PlatformTransactionManager transactions;
+
+    @Test
+    void upgradesV18ToCurrentSchemaWithExistingAdminAndCustomer() {
+        String schema = createV18Schema();
+        try {
+            insertLegacyEmployee(schema, "ADMIN");
+            UUID customerAccount = UUID.randomUUID();
+            UUID customerId = UUID.randomUUID();
+            new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                jdbc.sql("SET LOCAL search_path TO " + schema).update();
+                jdbc.sql("""
+                        INSERT INTO user_account (id, login_id, password_hash, role, status, created_at, updated_at)
+                        VALUES (:id, 'customer-upgrade', 'test-only-hash', 'CUSTOMER', 'ACTIVE', now(), now())
+                        """).param("id", customerAccount).update();
+                jdbc.sql("""
+                        INSERT INTO customer (id, user_account_id, full_name, date_of_birth, email, phone_number,
+                            address_line1, city, state, postal_code, country, created_at, updated_at)
+                        VALUES (:id, :account, 'Upgrade Customer', DATE '1990-01-01', 'upgrade@example.test', '9876543000',
+                            'Fixture Address', 'Pune', 'Maharashtra', '411001', 'IN', now(), now())
+                        """).param("id", customerId).param("account", customerAccount).update();
+            });
+            var originalEmployees = employees(schema);
+            var originalAccounts = accounts(schema);
+            var originalCustomers = jdbc.sql("SELECT * FROM " + schema + ".customer").query().listOfRows();
+            var originalChecksums = checksums(schema);
+
+            var current = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema)
+                    .target("26").load();
+            assertThat(current.migrate().migrationsExecuted).isEqualTo(8);
+            current.validate();
+            assertThat(current.info().current().getVersion().getVersion()).isEqualTo("26");
+            assertThat(checksums(schema).subList(0, 18)).isEqualTo(originalChecksums);
+            assertThat(employees(schema)).isEqualTo(originalEmployees);
+            assertThat(accounts(schema)).isEqualTo(originalAccounts);
+            assertThat(jdbc.sql("SELECT * FROM " + schema + ".customer").query().listOfRows())
+                    .isEqualTo(originalCustomers);
+            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".branch").query(Long.class).single()).isZero();
+            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".bank_configuration").query(Long.class).single())
+                    .isZero();
+            assertThat(jdbc.sql("SELECT sum(balance) FROM " + schema + ".ledger_account")
+                    .query(BigDecimal.class).single()).isEqualByComparingTo(BigDecimal.ZERO);
+        } finally {
+            dropSchema(schema);
+        }
+    }
 
     @Test
     void backfillsScheduledManagerGenerationWithoutChangingDeadlineOrAuthenticationRevision() {

@@ -628,6 +628,11 @@ the [Admin Branch API](docs/api.md#130-admin-branch-apis),
 [Admin Manager API](docs/api.md#131-admin-manager--employee-apis), and
 [Manager assigned branches API](docs/api.md#1091-list-assigned-branches).
 
+The organization integration tests run against PostgreSQL Testcontainers and
+reconcile Central Ledger, System Capital, and Branch Funds against ledger
+entries. They also verify that the database rejects an unfunded active branch
+whether the branch is inserted as active or transitions to active.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

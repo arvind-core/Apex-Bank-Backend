@@ -325,6 +325,23 @@ class ManagerManagementIntegrationTest {
     }
 
     @Test
+    void concurrentReplacementAndExplicitDeactivationScheduleOneFinalLossDeadline() throws Exception {
+        var replacer = identity(UserRole.ADMIN);
+        var scheduler = identity(UserRole.ADMIN);
+        var outgoing = identity(UserRole.MANAGER);
+        var incoming = identity(UserRole.MANAGER);
+        UUID branch = createBranch(replacer, outgoing);
+        var result = concurrently(() -> statusOf(replaced(replacer, branch, incoming)),
+                () -> statusOf(scheduled(scheduler, outgoing)));
+        assertThat(result.first()).isEqualTo(200);
+        assertThat(result.second()).isIn(200, 409);
+        assertThat(currentManager(branch)).isEqualTo(incoming.employeeId());
+        assertThat(manager(outgoing).deactivationDeadline()).isEqualTo(NOW.plus(Duration.ofDays(15)));
+        assertThat(manager(outgoing).deactivationScheduleId()).isNotNull();
+        assertThat(auditCount(outgoing.employeeId(), "MANAGER_DEACTIVATION_SCHEDULED")).isEqualTo(1);
+    }
+
+    @Test
     void branchAuthorizationLockSerializesWithReplacement() throws Exception {
         var admin = identity(UserRole.ADMIN);
         var previous = identity(UserRole.MANAGER);

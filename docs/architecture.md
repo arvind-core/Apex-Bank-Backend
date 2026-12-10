@@ -643,7 +643,8 @@ the configured amount. System Capital and customer deposits are outside the
 posting. In the same transaction, Organization cancels any applicable Manager
 deadline and writes the immutable creation snapshot and Admin audit. Idempotency
 completes with the permanent financial event ID. Deferred constraints verify
-the initial allocation at commit. A replay requires current Admin eligibility
+the allocation at commit and require an allocation for the final active state.
+A replay requires current Admin eligibility
 and returns the original result without reapplying policy, eligibility or
 financial effects to the original Manager or branch.
 
