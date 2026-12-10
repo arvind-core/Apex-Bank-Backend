@@ -18,7 +18,7 @@ import org.hibernate.annotations.Immutable;
 @Immutable
 @Table(name = "financial_transaction")
 public class FinancialTransaction {
-    public enum Type { CENTRAL_FUND_INJECTION }
+    public enum Type { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING }
 
     public enum Status { SUCCESS, FAILED }
 

@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 215 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer login, refresh, logout, current customer profile read, nickname updates, customer preferences, primary email change, and Admin Central Ledger position, movement history, and fund injection. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 215 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer login, refresh, logout, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, and funded Admin branch creation. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -4030,7 +4030,7 @@
           "response": []
         },
         {
-          "name": "Create Branch (With Manager & Initial Funding) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Create Branch (With Manager & Initial Funding)",
           "event": [
             {
               "listen": "prerequest",
@@ -4051,15 +4051,16 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 201) {",
-                  "    pm.test(\"Contract 201 Created: branch created with Manager and initial Branch Funds\", function () {",
-                  "        pm.response.to.have.status(201);",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/403/404 until Admin Branches module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.test(\"Branch created with initial Central Ledger funding\", function () {",
+                  "    pm.response.to.have.status(201);",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.status).to.equal(\"ACTIVE\");",
+                  "    pm.expect(result.managerId).to.equal(pm.variables.get(\"managerId\"));",
+                  "    pm.expect(result.initialBranchFunds).to.be.above(0);",
+                  "    pm.expect(result.customerDepositPosition).to.equal(0);",
+                  "    pm.expect(result.fundingTransactionReference).to.match(/^FT-/);",
+                  "});",
+                  "if (pm.response.code === 201) pm.environment.set(\"branchCreationLastKey\", pm.environment.get(\"idempotencyKey\"));"
                 ]
               }
             }
@@ -4097,7 +4098,7 @@
                 "branches"
               ]
             },
-            "description": "`docs/api.md` Section 130.3 — Atomically creates an active branch, assigns its Manager, and transfers initial Branch Funds from the Central Ledger. Requires `Idempotency-Key`."
+            "description": "`docs/api.md` §130.3 — Requires direct local/test organization HTTP activation, an eligible Admin bearer, and an eligible Manager employee UUID. Initial Branch Funds come from bank configuration. To replay the original response, copy `branchCreationLastKey` to `pinnedIdempotencyKey` and resend the same body within retention."
           },
           "response": []
         },

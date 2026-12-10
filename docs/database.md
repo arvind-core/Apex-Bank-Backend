@@ -277,7 +277,19 @@ This is current state. Historical changes belong to `branch_financial_movement` 
 
 A branch has one current financial-position record, required at commit by V22. It stores the exact Customer Deposit Position and references the branch's own debit-normal Branch Funds ledger account. The account balance is the authoritative Branch Funds value. There is no duplicated funding balance. The position and its linked account track their own timestamps.
 
-The ledger account uses code `BRANCH_FUNDS:<branch UUID>`. Its ownership is immutable. Both positions use `NUMERIC(19,2)` and start at zero before any applicable posting. This schema establishes the positions. The funded-creation workflow will add the required Central Ledger allocation in the same transaction.
+The ledger account uses code `BRANCH_FUNDS:<branch UUID>`. Its ownership is immutable. Both positions use `NUMERIC(19,2)` and start at zero before posting. V23 requires every newly inserted active branch to have an initial Central Ledger allocation in its creation transaction.
+
+## 4.4 `branch_initial_funding`
+
+V23 gives each funded branch one immutable record linking the original active
+assignment, branch name and address to a unique successful
+`BRANCH_INITIAL_FUNDING` event. The original record and its event are the
+source for idempotent creation replay.
+
+Deferred constraints check that the branch and event share a recording
+transaction, that the new deposit position is zero, and that the allocation has
+the matching Central Ledger credit, Branch Funds debit, both movement snapshots
+and both parties. A failed allocation has no entries or movements.
 
 ---
 

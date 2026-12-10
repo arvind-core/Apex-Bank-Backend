@@ -214,11 +214,17 @@ class ArchitectureTest {
     }
 
     @Test
-    void centralFundInjectionIsTheOnlyFinancialPostingCaller() {
+    void financialPostingIsRestrictedToTheApprovedUseCases() {
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.InjectCentralFunds", "inject",
                 "com.apexbank.modules.finance.api.central.CentralLedgerController");
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "post",
                 "com.apexbank.modules.finance.application.central.InjectCentralFunds");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "allocate",
+                "com.apexbank.modules.finance.application.central.AllocateInitialBranchFunds");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.AllocateInitialBranchFunds", "allocate",
+                "com.apexbank.modules.organization.application.branch.CreateBranch");
+        assertExclusiveCaller("com.apexbank.modules.organization.application.branch.CreateBranch", "create",
+                "com.apexbank.modules.organization.api.branch.AdminBranchController");
         assertExclusiveCaller("com.apexbank.modules.finance.infrastructure.persistence.LedgerAccountRepository",
                 "lockAccounts", "com.apexbank.modules.finance.application.central.CentralLedgerPosting");
     }

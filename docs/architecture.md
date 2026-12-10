@@ -628,6 +628,25 @@ history uses a parameterized JDBC join, a stable UUID tie-break and a single
 repeatable-read snapshot for authorization, total count and page data. The
 asset balance is read without rebuilding the history.
 
+### Funded branch creation
+
+Organization owns this transaction. The use case locks the Admin account and
+employee, claims the Admin-scoped idempotency key, then resolves and locks the
+Manager account and employee in that order. Admin actor locks precede Manager
+locks. These roles are disjoint. Per Manager the account lock always precedes
+the employee lock. The new branch and assignment are inserted before Finance
+creates the opening position and locks both ledger accounts in ascending UUID
+order. Central Ledger injection follows the same ledger lock order.
+
+Finance credits the Central Ledger asset and debits the Branch Funds asset by
+the configured amount. System Capital and customer deposits are outside the
+posting. In the same transaction, Organization cancels any applicable Manager
+deadline and writes the immutable creation snapshot and Admin audit. Idempotency
+completes with the permanent financial event ID. Deferred constraints verify
+the initial allocation at commit. A replay requires current Admin eligibility
+and returns the original result without reapplying policy, eligibility or
+financial effects to the original Manager or branch.
+
 ### Account creation
 
 Account creation and all records that must exist for the newly created account are committed together.

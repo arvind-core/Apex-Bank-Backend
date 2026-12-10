@@ -578,6 +578,27 @@ Postman values and follow this sequence in the Admin group.
 6. Check that the original response is returned and the position and history
    total are unchanged. Clear the pinned key before sending a new injection.
 
+## Funded Branch Creation
+
+`POST /api/v1/admin/branches` assigns an eligible Manager and transfers the
+configured initial Branch Funds from Central Ledger in one transaction.
+Customer deposits start at zero. Central Ledger movement history exposes
+branch allocations as `BRANCH_INITIAL_FUNDING`.
+
+The route is disabled by default. For a direct local or test run, configure JWT,
+set `ORGANIZATION_HTTP_ENABLED=true`, set
+`ORGANIZATION_BRANCH_CREATION_RETENTION` to an explicit positive duration, and
+use `server.forward-headers-strategy=none`. Configure
+`bank_configuration.initial_branch_funding` with the exact positive INR
+allocation for new branches and ensure Central Ledger can cover it.
+
+In Postman, use **Create Branch (With Manager & Initial Funding)** with your
+local Admin test bearer and an eligible Manager's employee UUID. Keep the same
+body and set `pinnedIdempotencyKey` to the original key to verify that the
+original creation response is replayed. Public employee login and initial
+credential delivery still require their separately approved workflows.
+See [the API contract](docs/api.md#1303-create-branch).
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

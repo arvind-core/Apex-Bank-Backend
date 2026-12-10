@@ -8546,8 +8546,15 @@ Historical Manager assignment remains available through the dedicated assignment
 
 ## 130.3 Create branch
 
+Implemented for direct `local` and `test` profiles with JWT,
+`apexbank.organization.http-enabled=true`, and
+`server.forward-headers-strategy=none`. An eligible Admin bearer and exactly
+one valid `Idempotency-Key` are required. Browser requests must be same-origin.
+
 ```http
 POST /api/v1/admin/branches
+Content-Type: application/json
+Idempotency-Key: <unique-key>
 ```
 
 Example request:
@@ -8563,7 +8570,13 @@ Example request:
 }
 ```
 
-The exact branch profile fields are finalized with the implementation model, but the API must require the information necessary to create an active branch.
+The body accepts exactly the four fields shown, with `address` as the only
+field in `location`. The server strips outer whitespace from the branch code,
+name, and address, and uppercases the branch code. Codes contain 1–32 ASCII
+letters, digits, hyphens, or underscores and begin with a letter or digit.
+The name and address must be nonblank and at most 150 and 255 characters,
+respectively. The Manager ID is an employee UUID. Query parameters, duplicate
+or unknown fields, and JSON bodies over 8,192 bytes are rejected.
 
 Business rules:
 
@@ -8578,11 +8591,37 @@ Business rules:
 
 Because branch creation includes financial movement, the entire business operation must be atomic from the application's point of view.
 
-Recommended response:
+Returns `201 Created` and `Cache-Control: no-store` after commit.
 
-```http
-201 Created
+```json
+{
+  "branchId": "6f289b24-b450-48f0-bd1c-bc71b55381f4",
+  "branchCode": "BR001",
+  "name": "Central Branch",
+  "location": { "address": "100 Main Road" },
+  "managerId": "d55861c2-6cd9-4cdf-8b6d-81858ccf2ab2",
+  "status": "ACTIVE",
+  "initialBranchFunds": 2500.00,
+  "customerDepositPosition": 0.00,
+  "fundingTransactionReference": "FT-9b5d9bdd-7bdd-4d7c-9b4e-3272270716db",
+  "createdAt": "2026-12-10T12:00:00Z"
+}
 ```
+
+Retention is configured explicitly through
+`apexbank.organization.branch-creation-retention`. The key is scoped to the
+Admin and branch creation. A matching retained request returns the original
+`201` response, including its initial Manager, profile and funding amount,
+even after changes to the funding policy, branch or ledger.
+
+| Status | Code |
+| --- | --- |
+| 400 | `VALIDATION_FAILED` for invalid input or idempotency header |
+| 401 | `AUTHENTICATION_REQUIRED` or `AUTHENTICATION_FAILED` |
+| 403 | `ACCESS_DENIED` for an unauthorized role, disabled route, or cross-origin request |
+| 409 | `BRANCH_CODE_CONFLICT`, `IDEMPOTENCY_CONFLICT`, or `INSUFFICIENT_CENTRAL_LEDGER_FUNDS` |
+| 422 | `MANAGER_NOT_ELIGIBLE` |
+| 503 | `BRANCH_FUNDING_POLICY_UNAVAILABLE` or `BRANCH_CREATION_UNAVAILABLE` |
 
 ---
 
@@ -8900,7 +8939,7 @@ activation as fund injection. Returns `200 OK` with `Cache-Control: no-store`.
 | --- | --- |
 | `page` | Zero-based integer, default `0` |
 | `pageSize` | Integer `1`–`100`, default `20` |
-| `type` | Optional `CENTRAL_FUND_INJECTION` |
+| `type` | Optional `CENTRAL_FUND_INJECTION` or `BRANCH_INITIAL_FUNDING` |
 | `from`, `to` | Optional inclusive dates (`YYYY-MM-DD`) in the configured business time zone, `Asia/Kolkata` by default |
 | `sort` | `transactionAt,desc` (default) or `transactionAt,asc` |
 
@@ -8929,8 +8968,10 @@ An out-of-range page returns an empty `items` array and unchanged totals.
 }
 ```
 
-Movement history contains committed financial events and their original balance
-snapshots. Replayed injections leave the count unchanged. Both reads use the
+Movement history contains committed injections and initial branch funding
+allocations, with their original balance snapshots. An allocation has type
+`BRANCH_INITIAL_FUNDING` and direction `DECREASE`. Replays of either workflow
+leave the count unchanged. Both reads use the
 standard `401` authentication and `403` authorization responses.
 
 ---

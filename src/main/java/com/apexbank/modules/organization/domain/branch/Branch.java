@@ -54,10 +54,14 @@ public class Branch {
     private Instant updatedAt;
 
     public static Branch open(String branchCode, String name, String address, UUID managerId, Instant now) {
+        return open(new Details(branchCode, name, address), managerId, now);
+    }
+
+    public static Branch open(Details details, UUID managerId, Instant now) {
         Branch branch = new Branch();
-        branch.branchCode = normalizeCode(branchCode);
-        branch.name = requiredText(name, 150, "Branch name");
-        branch.address = requiredText(address, 255, "Branch address");
+        branch.branchCode = details.branchCode();
+        branch.name = details.name();
+        branch.address = details.address();
         branch.currentManagerId = Objects.requireNonNull(managerId, "Manager is required");
         branch.status = Status.ACTIVE;
         branch.createdAt = Objects.requireNonNull(now, "Creation time is required");
@@ -78,9 +82,18 @@ public class Branch {
             throw new IllegalArgumentException(field + " is required");
         }
         String text = value.strip();
-        if (text.length() > maxLength || text.indexOf(0) >= 0) {
+        if (text.length() > maxLength || text.codePoints().anyMatch(point -> Character.isISOControl(point)
+                || point >= Character.MIN_SURROGATE && point <= Character.MAX_SURROGATE)) {
             throw new IllegalArgumentException(field + " is invalid");
         }
         return text;
+    }
+
+    public record Details(String branchCode, String name, String address) {
+        public Details {
+            branchCode = normalizeCode(branchCode);
+            name = requiredText(name, 150, "Branch name");
+            address = requiredText(address, 255, "Branch address");
+        }
     }
 }

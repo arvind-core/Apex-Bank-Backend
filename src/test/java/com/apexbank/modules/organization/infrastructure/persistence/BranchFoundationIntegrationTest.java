@@ -28,7 +28,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@SpringBootTest(properties = "spring.datasource.hikari.pool-name=branch-foundation-tests")
+@SpringBootTest(properties = {
+        "spring.datasource.hikari.pool-name=branch-foundation-tests",
+        "spring.flyway.target=22"
+})
 @ActiveProfiles("test")
 @Import(TestcontainersConfiguration.class)
 class BranchFoundationIntegrationTest {

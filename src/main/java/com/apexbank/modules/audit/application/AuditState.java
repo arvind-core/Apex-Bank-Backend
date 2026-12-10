@@ -3,6 +3,8 @@ package com.apexbank.modules.audit.application;
 import com.apexbank.modules.audit.domain.AuditStatePolicy;
 import java.math.BigDecimal;
 import java.util.Map;
+import java.util.UUID;
+import com.apexbank.shared.money.Money;
 
 public final class AuditState {
 
@@ -27,6 +29,14 @@ public final class AuditState {
             throw new IllegalArgumentException("Invalid Central Ledger audit balance");
         }
         return new AuditState(Map.of("centralLedgerBalance", balance.toPlainString()));
+    }
+
+    public static AuditState branchCreated(UUID managerId, UUID assignmentId, String transactionReference,
+                                          Money initialFunding, Money centralBalance) {
+        return new AuditState(Map.of("managerId", managerId.toString(), "assignmentId", assignmentId.toString(),
+                "transactionReference", transactionReference, "initialBranchFunding",
+                Money.positive(initialFunding.value()).value().toPlainString(),
+                "centralLedgerBalance", Money.nonnegative(centralBalance.value()).value().toPlainString()));
     }
 
     Map<String, String> asMap() {

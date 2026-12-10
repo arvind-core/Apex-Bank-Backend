@@ -17,7 +17,8 @@ public class CentralLedgerHistory {
     private static final String HISTORY = """
             FROM financial_transaction f
             JOIN central_ledger_movement m ON m.financial_transaction_id = f.id
-            WHERE f.status = 'SUCCESS' AND f.transaction_type = 'CENTRAL_FUND_INJECTION'
+            WHERE f.status = 'SUCCESS'
+                AND f.transaction_type IN ('CENTRAL_FUND_INJECTION', 'BRANCH_INITIAL_FUNDING')
             """;
 
     private final JdbcClient jdbc;
@@ -37,9 +38,13 @@ public class CentralLedgerHistory {
                 row.getObject("transaction_at", OffsetDateTime.class).toInstant())).optional();
     }
 
-    public MovementPage findMovements(Instant start, Instant end, boolean ascending, long offset, int limit) {
+    public MovementPage findMovements(Instant start, Instant end, String type, boolean ascending, long offset, int limit) {
         StringBuilder filter = new StringBuilder(HISTORY);
         var parameters = new MapSqlParameterSource();
+        if (type != null) {
+            filter.append(" AND f.transaction_type = :type");
+            parameters.addValue("type", type);
+        }
         if (start != null) {
             filter.append(" AND f.transaction_at >= :start");
             parameters.addValue("start", start.atOffset(ZoneOffset.UTC));
