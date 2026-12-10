@@ -210,7 +210,8 @@ class ArchitectureTest {
     @Test
     void financePersistenceModelsStayWithinFinance() {
         noClasses().that().resideOutsideOfPackage("com.apexbank.modules.finance..")
-                .should().dependOnClassesThat().resideInAPackage("com.apexbank.modules.finance.domain.transaction..")
+                .should().dependOnClassesThat().resideInAnyPackage("com.apexbank.modules.finance.domain.transaction..",
+                        "com.apexbank.modules.finance.domain.ledger..")
                 .check(PRODUCTION_CLASSES);
     }
 

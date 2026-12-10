@@ -639,6 +639,18 @@ Examples include:
 
 The exact chart of accounts can grow without changing the transaction model.
 
+V16 initializes these two system positions. Both opening balances are `0.00`
+INR and the migration creates no financial event or entry.
+
+| Code | Type | Normal balance | Position |
+| --- | --- | --- | --- |
+| `CENTRAL_FUNDING` | Asset | Debit | Spendable Central Ledger funding |
+| `SYSTEM_CAPITAL` | Equity | Credit | Capital source accounting counter-position |
+
+A debit increases the funding asset and a credit increases equity. The reverse
+side decreases the corresponding position. The database protects account codes
+and IDs from edits and enforces a nonnegative `CENTRAL_FUNDING` balance.
+
 Key fields:
 
 - `id`
@@ -665,6 +677,12 @@ Key fields:
 - entry timestamp
 
 ### Double-entry rule
+
+V16 rejects successful events without equal, positive debit and credit totals
+and failed events with any accounting entries. PostgreSQL checks totals in
+commit-time constraint triggers. Ledger entries can be added only by the
+transaction that created the parent event. Updates, deletes and truncation
+of ledger entries are rejected.
 
 Every completed financial movement must balance:
 

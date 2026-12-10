@@ -581,6 +581,12 @@ Operational account balances are maintained for efficient reads. The application
 
 Corrections are performed using compensating/reversal financial events rather than editing finalized financial history.
 
+The initial ledger contains a debit-normal Central Ledger funding asset and a
+credit-normal system capital equity account. Both begin at zero. The asset is
+the spendable position. Equity tracks the source of the simulated capital.
+PostgreSQL checks that successful events have positive, balanced accounting
+entries before commit and prevents changes to committed history.
+
 ---
 
 # 9. Transaction Boundaries
