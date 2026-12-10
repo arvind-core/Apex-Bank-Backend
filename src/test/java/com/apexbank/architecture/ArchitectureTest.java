@@ -208,6 +208,12 @@ class ArchitectureTest {
 	}
 
     @Test
+    void ledgerBalanceMutationIsOwnedByTheCentralPostingBoundary() {
+        assertExclusiveCaller("com.apexbank.modules.finance.domain.ledger.LedgerAccount", "applyPosting",
+                "com.apexbank.modules.finance.application.central.CentralLedgerPosting");
+    }
+
+    @Test
     void financePersistenceModelsStayWithinFinance() {
         noClasses().that().resideOutsideOfPackage("com.apexbank.modules.finance..")
                 .should().dependOnClassesThat().resideInAnyPackage("com.apexbank.modules.finance.domain.transaction..",

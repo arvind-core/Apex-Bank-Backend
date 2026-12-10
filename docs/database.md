@@ -574,6 +574,20 @@ The snapshot keeps historical transaction details understandable even if an oper
 
 ---
 
+## 7.2A `central_ledger_movement`
+
+V17 stores one immutable Central Ledger balance effect per applicable financial
+event. The transaction foreign key is also the primary key. The row contains
+the previous and resulting authoritative INR balances. The event provides the
+amount, type, reason and timestamp.
+
+For a successful injection PostgreSQL checks for the Central Ledger party, a
+movement whose increase equals the event amount, and exactly one funding-asset
+debit and one capital-equity credit for that amount. A failed outcome cannot
+have a movement. The checks run before commit.
+
+---
+
 ## 7.3 `transaction_account_effect`
 
 Purpose: record the effect of one transaction on one customer account.

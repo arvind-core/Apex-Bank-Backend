@@ -2,6 +2,7 @@ package com.apexbank.modules.finance.domain.ledger;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Objects;
 import java.util.UUID;
 
 import com.apexbank.modules.finance.domain.money.Money;
@@ -29,6 +30,7 @@ public class LedgerAccount {
         }
 
         public Money apply(Money balance, EntrySide side, Money amount) {
+            Objects.requireNonNull(side);
             Money positive = Money.positive(amount.value());
             return side == normalSide ? balance.add(positive) : balance.subtract(positive);
         }
@@ -63,5 +65,35 @@ public class LedgerAccount {
     private Instant updatedAt;
 
     protected LedgerAccount() {
+    }
+
+    public UUID id() {
+        return id;
+    }
+
+    public String code() {
+        return accountCode;
+    }
+
+    public String name() {
+        return accountName;
+    }
+
+    public Instant updatedAt() {
+        return updatedAt;
+    }
+
+    public boolean canPost(Type expectedType) {
+        return status == Status.ACTIVE && accountType == expectedType;
+    }
+
+    public Money balance() {
+        return CENTRAL_FUNDING.equals(accountCode) ? Money.nonnegative(balance) : new Money(balance);
+    }
+
+    public void applyPosting(EntrySide side, Money amount, Instant timestamp) {
+        Money result = accountType.apply(balance(), side, amount);
+        this.balance = CENTRAL_FUNDING.equals(accountCode) ? Money.nonnegative(result.value()).value() : result.value();
+        this.updatedAt = timestamp;
     }
 }

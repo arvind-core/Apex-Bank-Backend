@@ -595,6 +595,22 @@ Database transactions are used where multiple records must change together to pr
 
 Important examples include:
 
+### Central Ledger posting
+
+The internal `CentralLedgerPosting` service accepts a typed capital injection
+in an existing writable transaction. It locks both accounts in ascending UUID
+order and checks their eligibility under lock. It validates positive balanced
+entries and checks the new positions for precision and Central Ledger underflow.
+It persists the event, party, entries and historical movement and updates the
+operational balances within that same transaction. The calling use case owns
+commit and can include idempotency and audit effects in its unit of work.
+
+PostgreSQL verifies positive equal debit and credit totals and the required
+injection accounts and movement before commit. The event, party, movement and
+entries are finalized together at commit, and subsequent database transactions
+cannot append effects. A rollback leaves no financial event or balance change.
+A genuine finalized failed outcome can be recorded without entries or a movement.
+
 ### Account creation
 
 Account creation and all records that must exist for the newly created account are committed together.
