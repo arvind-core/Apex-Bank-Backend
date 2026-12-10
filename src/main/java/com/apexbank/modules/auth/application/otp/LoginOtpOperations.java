@@ -39,10 +39,10 @@ public class LoginOtpOperations {
         }
     }
 
-    public Challenge resend(UUID reference, String trustedClientIp) {
+    public Challenge resend(UUID reference, String trustedClientIp, boolean employee) {
         OtpRequestContext context = requestContext(trustedClientIp);
         try {
-            var issued = issuer.resendLogin(reference, context);
+            var issued = employee ? issuer.resendEmployeeLogin(reference, context) : issuer.resendLogin(reference, context);
             return new Challenge(issued.challengeReference(), issued.expiresAt());
         } catch (OtpChallengeIssuer.LoginChallengeRejected rejected) {
             throw rejection(rejected);
@@ -56,7 +56,7 @@ public class LoginOtpOperations {
      * The result is returned exclusively after the verifier transaction commits.
      */
     public <T> T complete(UUID reference, String code, String trustedClientIp,
-                          UserRole requiredRole, Function<CompletionIdentity, T> authenticatedAction) {
+                          boolean employee, Function<CompletionIdentity, T> authenticatedAction) {
         OtpVerificationContract.requireReference(reference);
         OtpVerificationContract.validateCode(code);
         OtpRequestContext context = requestContext(trustedClientIp);
@@ -65,7 +65,7 @@ public class LoginOtpOperations {
         AtomicReference<T> completed = new AtomicReference<>();
         OtpVerificationOutcome outcome;
         try {
-            outcome = verifier.verifyLoginForCompletion(reference, code, context, requiredRole,
+            outcome = verifier.verifyLoginForCompletion(reference, code, context, employee,
                     (ownerId, role) -> {
                         consumer.consumeLogin(ownerId, reference);
                         completed.set(Objects.requireNonNull(authenticatedAction.apply(

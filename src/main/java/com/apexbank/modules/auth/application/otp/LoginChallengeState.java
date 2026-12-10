@@ -1,8 +1,10 @@
 package com.apexbank.modules.auth.application.otp;
 
 import com.apexbank.modules.auth.application.identity.VerifiedLoginState;
+import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver.Destination;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserAccountStatus;
+import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import java.util.Map;
@@ -11,34 +13,51 @@ import java.util.Map;
 final class LoginChallengeState {
     private LoginChallengeState() { }
 
-    static Map<String, Object> context(UserAccount owner) {
-        long revision = owner.getAuthRevision();
-        Number jsonRevision;
-        if (revision <= Integer.MAX_VALUE) jsonRevision = Integer.valueOf((int) revision);
-        else jsonRevision = Long.valueOf(revision);
-        return Map.of("version", 1, "authRevision", jsonRevision, "role", owner.getRole().name());
+    static Map<String, Object> context(UserAccount owner, Destination destination) {
+        if (owner.getRole().isEmployee()) {
+            return Map.of("version", 2, "authRevision", jsonRevision(owner.getAuthRevision()), "role", owner.getRole().name(),
+                    "employeeId", destination.employeeId().toString());
+        }
+        return context(owner);
     }
 
-    static boolean matches(OtpChallenge challenge, UserAccount owner, String email) {
+    static Map<String, Object> context(UserAccount owner) {
+        if (owner.getRole() != UserRole.CUSTOMER) {
+            throw new IllegalArgumentException("Employee login requires an employee binding");
+        }
+        return Map.of("version", 1, "authRevision", jsonRevision(owner.getAuthRevision()), "role", owner.getRole().name());
+    }
+
+    private static Number jsonRevision(long revision) {
+        if (revision <= Integer.MAX_VALUE) return Integer.valueOf((int) revision);
+        return Long.valueOf(revision);
+    }
+
+    static boolean matches(OtpChallenge challenge, UserAccount owner, Destination destination) {
         return owner != null && owner.getStatus() == UserAccountStatus.ACTIVE
-                && owner.getAuthRevision() > 0 && email != null
+                && owner.getAuthRevision() > 0 && destination != null
                 && challenge.getPurpose() == OtpPurpose.LOGIN
                 && challenge.getUserAccount() != null
                 && owner.getId().equals(challenge.getUserAccount().getId())
-                && email.equals(challenge.getTargetEmail())
-                && matchesContext(challenge, owner.getAuthRevision(), owner.getRole().name());
+                && matches(challenge, owner.getAuthRevision(), owner.getRole(), destination);
     }
 
-    static boolean matches(OtpChallenge challenge, VerifiedLoginState state) {
-        return matchesContext(challenge, state.revision(), state.role().name());
+    static boolean matches(OtpChallenge challenge, VerifiedLoginState state, Destination destination) {
+        return matches(challenge, state.revision(), state.role(), destination);
     }
 
-    private static boolean matchesContext(OtpChallenge challenge, long revision, String role) {
+    private static boolean matches(OtpChallenge challenge, long revision, UserRole role, Destination destination) {
         Map<String, Object> context = challenge.getContextPayload();
-        return context != null && context.size() == 3
-                && integerEquals(context.get("version"), 1)
-                && integerEquals(context.get("authRevision"), revision)
-                && role.equals(context.get("role"));
+        if (context == null || !destination.email().equals(challenge.getTargetEmail())
+                || !integerEquals(context.get("authRevision"), revision) || !role.name().equals(context.get("role"))) {
+            return false;
+        }
+        if (role.isEmployee()) {
+            return context.size() == 4 && integerEquals(context.get("version"), 2)
+                    && destination.employeeId() != null
+                    && destination.employeeId().toString().equals(context.get("employeeId"));
+        }
+        return context.size() == 3 && integerEquals(context.get("version"), 1);
     }
 
     private static boolean integerEquals(Object value, long expected) {

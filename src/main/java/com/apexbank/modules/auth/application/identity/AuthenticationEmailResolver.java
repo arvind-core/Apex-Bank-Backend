@@ -1,6 +1,5 @@
 package com.apexbank.modules.auth.application.identity;
 
-import com.apexbank.modules.auth.domain.identity.Employee;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.EmployeeRepository;
 import com.apexbank.modules.customer.application.identity.CustomerIdentityService;
@@ -8,6 +7,7 @@ import jakarta.validation.Validator;
 import jakarta.validation.constraints.Email;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -30,15 +30,26 @@ public class AuthenticationEmailResolver {
      */
     @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
     public Optional<String> resolve(UserAccount account) {
+        return resolveDestination(account).map(Destination::email);
+    }
+
+    /** Resolves the authoritative destination and employee binding under the account lock. */
+    @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
+    public Optional<Destination> resolveDestination(UserAccount account) {
         if (!eligibilityService.isEligible(account)) {
             return Optional.empty();
         }
-        Optional<String> email = switch (account.getRole()) {
-            case CUSTOMER -> customerIdentityService.findPrimaryEmailByUserAccountId(account.getId());
+        return switch (account.getRole()) {
+            case CUSTOMER -> customerIdentityService.findPrimaryEmailByUserAccountId(account.getId())
+                    .flatMap(this::validateDestination).map(email -> new Destination(email, null));
             case MANAGER, ADMIN -> employeeRepository.findByUserAccountId(account.getId())
-                    .map(Employee::getEmail);
+                    .flatMap(employee -> validateDestination(employee.getEmail())
+                            .map(email -> new Destination(email, employee.getId())));
         };
-        return email.flatMap(this::validateDestination);
+    }
+
+    public record Destination(String email, UUID employeeId) {
+        @Override public String toString() { return "AuthenticationDestination[REDACTED]"; }
     }
 
     private Optional<String> validateDestination(String email) {

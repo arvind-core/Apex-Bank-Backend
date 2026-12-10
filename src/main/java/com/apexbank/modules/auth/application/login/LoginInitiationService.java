@@ -47,9 +47,9 @@ final class LoginInitiationService {
         return new Result("SECOND_FACTOR_REQUIRED", challenge.challengeId(), challenge.expiresAt());
     }
 
-    Result resend(UUID challengeId, String trustedClientIp) {
+    Result resend(UUID challengeId, String trustedClientIp, boolean employee) {
         try {
-            var challenge = otp.resend(challengeId, trustedClientIp);
+            var challenge = otp.resend(challengeId, trustedClientIp, employee);
             return new Result("SECOND_FACTOR_REQUIRED", challenge.challengeId(), challenge.expiresAt());
         } catch (DataAccessException | TransactionException failure) {
             throw unavailable("LOGIN_RESEND");

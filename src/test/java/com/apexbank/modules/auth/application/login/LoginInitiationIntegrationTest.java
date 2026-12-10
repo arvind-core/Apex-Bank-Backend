@@ -139,8 +139,14 @@ class LoginInitiationIntegrationTest {
         assertThat(stored.getStatus()).isEqualTo(OtpChallengeStatus.PENDING);
         assertThat(stored.getTargetEmail()).isEqualTo(fixture.email());
         assertThat(stored.getExpiresAt()).isEqualTo(response.expiresAt());
-        assertThat(stored.getContextPayload()).containsOnlyKeys("version", "authRevision", "role");
-        assertThat(stored.getContextPayload().get("version")).isEqualTo(1);
+        if (role.isEmployee()) {
+            assertThat(stored.getContextPayload()).containsOnlyKeys("version", "authRevision", "role", "employeeId");
+            assertThat(stored.getContextPayload().get("employeeId"))
+                    .isEqualTo(employees.findByUserAccountId(fixture.id()).orElseThrow().getId().toString());
+        } else {
+            assertThat(stored.getContextPayload()).containsOnlyKeys("version", "authRevision", "role");
+        }
+        assertThat(stored.getContextPayload().get("version")).isEqualTo(role.isEmployee() ? 2 : 1);
         assertThat(((Number) stored.getContextPayload().get("authRevision")).longValue())
                 .isEqualTo(before.getAuthRevision());
         assertThat(stored.getContextPayload().get("role")).isEqualTo(role.name());
@@ -207,7 +213,7 @@ class LoginInitiationIntegrationTest {
             jdbc.sql("UPDATE " + table + " SET email = :email WHERE user_account_id = :id")
                     .param("email", next).param("id", fixture.id()).update();
         });
-        assertError("INVALID_CHALLENGE", () -> login.resend(first.challengeId(), ip()));
+        assertError("INVALID_CHALLENGE", () -> login.resend(first.challengeId(), ip(), role.isEmployee()));
         verify(email, times(1)).send(anyString(), anyString(), anyString());
         var replacement = initiate(role, fixture);
         assertThat(replacement.challengeId()).isNotEqualTo(first.challengeId());
@@ -225,7 +231,7 @@ class LoginInitiationIntegrationTest {
         var initial = login.initiateCustomer(fixture.loginId(), PASSWORD, ip());
         rejected(() -> login.initiateCustomer(fixture.loginId(), "wrong-password", ip()));
         assertThat(login.initiateCustomer(fixture.loginId(), PASSWORD, ip())).isEqualTo(initial);
-        assertThat(login.resend(initial.challengeId(), ip())).isEqualTo(initial);
+        assertThat(login.resend(initial.challengeId(), ip(), false)).isEqualTo(initial);
         assertThat(count(fixture)).isEqualTo(1L);
         assertThat(audit("LOGIN_CREDENTIALS_ACCEPTED", fixture.id())).isEqualTo(2L);
         verify(email, times(1)).send(anyString(), anyString(), anyString());
@@ -242,7 +248,7 @@ class LoginInitiationIntegrationTest {
             var result = first.get(30, TimeUnit.SECONDS);
             assertThat(second.get(30, TimeUnit.SECONDS)).isEqualTo(result);
             var initiate = executor.submit(() -> login.initiateCustomer(fixture.loginId(), PASSWORD, ip()));
-            var resend = executor.submit(() -> login.resend(result.challengeId(), ip()));
+            var resend = executor.submit(() -> login.resend(result.challengeId(), ip(), false));
             assertThat(initiate.get(30, TimeUnit.SECONDS)).isEqualTo(result);
             assertThat(resend.get(30, TimeUnit.SECONDS)).isEqualTo(result);
         }

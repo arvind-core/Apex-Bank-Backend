@@ -35,6 +35,42 @@ class LoginHttpActivationTest {
         assertThat(AuthHttpActivation.registration(environment)).isTrue();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"otp.enabled", "jwt.enabled", "login.enabled", "session.enabled",
+            "login.employee-otp.enabled", "employee-security.enabled", "employee-security.http-enabled"})
+    void eachEmployeeFoundationAndExplicitOptInIsRequired(String property) {
+        var environment = employeeConfigured("test");
+        assertThat(AuthHttpActivation.employee(environment)).isTrue();
+        environment.setProperty("apexbank.auth." + property, "false");
+        assertThat(AuthHttpActivation.employee(environment)).isFalse();
+    }
+
+    @Test
+    void onlyDirectLocalAndTestProfilesMayExposeEmployeeRoutes() {
+        assertThat(AuthHttpActivation.employee(employeeConfigured("local"))).isTrue();
+        assertThat(AuthHttpActivation.employee(employeeConfigured("prod"))).isFalse();
+        assertThat(AuthHttpActivation.employee(employeeConfigured("test", "prod"))).isFalse();
+        assertThat(AuthHttpActivation.employee(employeeConfigured("local")
+                .withProperty("server.forward-headers-strategy", "framework"))).isFalse();
+    }
+
+    @Test
+    void employeeOptInDoesNotDependOnCustomerHttpFeatures() {
+        var environment = employeeConfigured("test")
+                .withProperty("apexbank.auth.login.http-enabled", "false");
+        assertThat(AuthHttpActivation.employee(environment)).isTrue();
+        assertThat(AuthHttpActivation.login(environment)).isFalse();
+        assertThat(AuthHttpActivation.session(environment)).isFalse();
+    }
+
+    private static MockEnvironment employeeConfigured(String... profiles) {
+        return configured(profiles)
+                .withProperty("apexbank.auth.session.enabled", "true")
+                .withProperty("apexbank.auth.login.employee-otp.enabled", "true")
+                .withProperty("apexbank.auth.employee-security.enabled", "true")
+                .withProperty("apexbank.auth.employee-security.http-enabled", "true");
+    }
+
     private static MockEnvironment configured(String... profiles) {
         var environment = new MockEnvironment()
                 .withProperty("apexbank.auth.login.enabled", "true")

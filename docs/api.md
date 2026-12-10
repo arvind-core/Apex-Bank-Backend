@@ -876,10 +876,9 @@ reused within cooldown; rotation preserves expiry and attempts. Stale bindings
 are rejected; a fresh credential-verified initiation may replace a stale row.
 The customer login route uses dummy password verification for employee
 identities and returns the same generic authentication rejection. Employee
-OTP and abuse policies use separate deployment settings. Increment 16A exposes
-no employee authentication HTTP routes. Approved employee HTTP activation is
-limited to direct local and test environments once the employee workflows are
-implemented.
+OTP and abuse policies use separate deployment settings. Section 28.13 defines
+the explicitly enabled employee login and session routes for direct local and
+test environments.
 
 ## 28.2 Verify Second Factor
 
@@ -988,6 +987,9 @@ Example:
 ```
 
 The API reads current account status and rejects missing or ineligible accounts and access tokens with a stale role.
+Customer login HTTP activation preserves the existing identity route. With only
+employee HTTP authentication enabled, the route requires a Manager or Admin
+bearer token.
 
 ## 28.4 Forgot User ID
 
@@ -1604,6 +1606,66 @@ cleanup runs.
 ### Current scope restrictions
 
 Production activation requires separate verification of the trusted ingress chain, client-IP extraction, HTTP framing and request-size controls.
+
+## 28.13 Employee login, OTP and sessions
+
+Explicitly enable `apexbank.auth.employee-security.http-enabled` in a direct
+`local` or `test` servlet environment with `server.forward-headers-strategy=none`.
+The `prod` profile disables these routes. JWT, login, OTP, the protected employee
+OTP policy, the employee security policy and session enforcement must be
+enabled and fully configured. The customer login and session HTTP switches are
+independent. Mandatory Redis admission is enforced at request time.
+
+| Method and path | Request | Success |
+|---|---|---|
+| `POST /api/v1/auth/employee/login` | JSON strings `loginId` and `password` | `200 SECOND_FACTOR_REQUIRED` with `challengeId` and `expiresAt` |
+| `POST /api/v1/auth/employee/verify-second-factor` | JSON strings `challengeId` and `code` | `200 AUTHENTICATED` with bearer token, expiry and employee identity, plus the refresh cookie |
+| `POST /api/v1/auth/employee/challenges/{challengeId}/resend` | Empty body | `200 SECOND_FACTOR_REQUIRED` with the same reference and expiry |
+| `POST /api/v1/auth/employee/refresh` | Empty body, refresh cookie and `X-ApexBank-Session: 1` | `200` with `accessToken`, `tokenType` and `expiresAt`, plus the rotated cookie |
+| `POST /api/v1/auth/employee/logout` | Empty body and `X-ApexBank-Session: 1`, with cookie when present | `204` and cookie clearing after enforcement |
+
+The credential route rejects unknown accounts, wrong passwords and accounts
+outside the eligible employee audience with the same `401 AUTHENTICATION_FAILED`.
+Only an eligible Manager or Admin can initiate an employee challenge. The
+backend selects the role and destination. A Manager remains eligible during
+an unexpired deactivation grace period. Password verification alone returns
+challenge metadata. The OTP and challenge reference are JSON strings,
+preserving leading zeroes and requiring a canonical UUID reference.
+
+Only the employee completion route authenticates an employee LOGIN
+challenge. It rechecks purpose, user account, employee record, role,
+authoritative email and authentication revision. Verification, consumption,
+login timestamp, audit and signing commit before credentials are returned.
+An invalid OTP consumes a durable attempt and returns `400 INVALID_OTP`.
+A stale or cross-audience challenge returns `400 INVALID_CHALLENGE` and an
+expired challenge returns `409 CHALLENGE_EXPIRED`. The attempt ceiling can
+return `409 OTP_ATTEMPTS_EXCEEDED`. When the rate limit is reached first,
+the request returns `429 RATE_LIMIT_EXCEEDED`.
+
+Resend uses the existing pending challenge while it is within cooldown.
+After cooldown, a permitted resend rotates the code and preserves the original
+attempt count and expiry. A successful response within cooldown does not
+indicate a fresh email. Stale, exhausted, verified and expired challenges
+cannot be rotated. Redis and email delivery errors return service
+unavailability. The employee challenge remains subject to expiry and
+admission rules after a committed challenge encounters email failure.
+
+Employee refresh and logout follow the browser origin, cookie and
+`no-store` contracts in Sections 28.8 and 28.9. A supplied bearer must identify
+the same account. Refresh rejects a wrong audience before consuming rotation
+capacity for the token, then checks current eligibility, expiry and the
+durable revision under lock before issuing replacements. Employee logout
+requires the employee audience and checks current eligibility and revision
+for an unexpired credential. A missing cookie or a correctly signed, expired
+employee cookie may be cleared after admission. Redis failure returns
+`503 SESSION_UNAVAILABLE` and leaves the cookie available for retry.
+
+The access token lasts five minutes and the refresh token lasts two hours.
+The `Secure`, `HttpOnly`, host-only `apexbank_refresh_token` cookie uses
+`Path=/api/v1/auth` and `SameSite=Lax`. Refresh credentials stay out of JSON.
+A successful login as another identity may replace the existing refresh cookie
+in the same browser. Use `GET /api/v1/auth/me` with the access token to query
+the current eligible identity.
 
 # 29. Authentication Authorization Rules
 

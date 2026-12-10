@@ -1,6 +1,7 @@
 package com.apexbank.modules.auth.api.login;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.auth.application.bootstrap.FirstAdminProvisioningService;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import java.net.URI;
@@ -32,6 +33,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -56,6 +58,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.auth.otp.enabled=true",
         "apexbank.auth.otp.http-enabled=true",
         "apexbank.auth.jwt.enabled=true",
+        "apexbank.auth.employee-security.http-enabled=true",
+        "apexbank.organization.http-enabled=true",
+        "apexbank.organization.branch-creation-retention=24h",
+        "apexbank.auth.session.enabled=true",
+        "apexbank.auth.session.rate-limit.hmac-key=R0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0c=",
+        "apexbank.auth.session.rate-limit.max-requests=30",
+        "apexbank.auth.session.rate-limit.window=1m",
         "apexbank.auth.otp.hmac-key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
         "apexbank.auth.jwt.access-signing-key=AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
         "apexbank.auth.jwt.refresh-signing-key=QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A=",
@@ -75,8 +84,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.upi.bank-suffix=upi-test"
 })
 @ActiveProfiles("test")
+@TestPropertySource("/employee-security-test.properties")
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
-@Import({TestcontainersConfiguration.class, LoginHttpLifecycleIntegrationTest.Infrastructure.class})
+@Import({TestcontainersConfiguration.class, LoginHttpLifecycleIntegrationTest.Infrastructure.class,
+        FirstAdminProvisioningService.class})
 @DirtiesContext
 class LoginHttpLifecycleIntegrationTest {
     private static final String AUTH = "/api/v1/auth";
@@ -222,7 +233,58 @@ class LoginHttpLifecycleIntegrationTest {
                 + tokens.issueRefreshToken(UUID.randomUUID(), 7L).tokenValue())).andExpect(status().isUnauthorized());
     }
 
+    @Test
+    void bootstrappedAdminSignsInWithMailpitOtpAndUsesEmployeeSession(
+            @Autowired FirstAdminProvisioningService bootstrap) throws Exception {
+        var adminId = bootstrap.provision("http-first-admin", "local fixture", "Synthetic Administrator",
+                "HTTP-FIRST-ADMIN", "admin-http@example.com");
+        String employee = AUTH + "/employee";
+        var pending = response(mvc.perform(jsonPost(employee + "/login", """
+                        {"loginId":"http-first-admin","password":"local fixture"}
+                        """))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SECOND_FACTOR_REQUIRED"))
+                .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE))
+                .andExpect(jsonPath("$.accessToken").doesNotExist()).andReturn());
+        String id = pending.path("challengeId").stringValue();
+        String code = latestCode(8);
+        mvc.perform(jsonPost(COMPLETE, challengeBody(id, code)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_CHALLENGE"));
+        mvc.perform(post(CHALLENGES + id + "/resend"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_CHALLENGE"));
+
+        var signedIn = mvc.perform(jsonPost(employee + "/verify-second-factor", challengeBody(id, code)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.user.role").value("ADMIN"))
+                .andExpect(jsonPath("$.user.userId").value(adminId.toString()))
+                .andExpect(jsonPath("$.refreshToken").doesNotExist()).andReturn();
+        String bearer = "Bearer " + response(signedIn).path("accessToken").stringValue();
+        mvc.perform(get(ME).header(HttpHeaders.AUTHORIZATION, bearer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.role").value("ADMIN"));
+        mvc.perform(get("/api/v1/admin/branches").header(HttpHeaders.AUTHORIZATION, bearer))
+                .andExpect(status().isOk());
+        var refreshed = mvc.perform(employeeSession(employee + "/refresh", refreshCookie(signedIn)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.refreshToken").doesNotExist()).andReturn();
+        mvc.perform(employeeSession(employee + "/refresh", refreshCookie(signedIn)))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(employeeSession(employee + "/logout", refreshCookie(refreshed)))
+                .andExpect(status().isNoContent()).andExpect(header().string(HttpHeaders.SET_COOKIE,
+                        org.hamcrest.Matchers.containsString("Max-Age=0")));
+        mvc.perform(employeeSession(employee + "/refresh", refreshCookie(refreshed)))
+                .andExpect(status().isUnauthorized());
+    }
+
+    private static String refreshCookie(MvcResult result) {
+        return result.getResponse().getHeader(HttpHeaders.SET_COOKIE).split(";", 2)[0];
+    }
+
+    private static MockHttpServletRequestBuilder employeeSession(String path, String cookie) {
+        return post(path).header("X-ApexBank-Session", "1").header(HttpHeaders.COOKIE, cookie);
+    }
+
     private String latestCode() throws Exception {
+        return latestCode(6);
+    }
+
+    private String latestCode(int length) throws Exception {
         URI endpoint = new URI("http", null, MAILPIT.getHost(), MAILPIT.getMappedPort(8025),
                 "/api/v1/message/latest/raw", null, null);
         try (var client = HttpClient.newHttpClient()) {
@@ -230,7 +292,7 @@ class LoginHttpLifecycleIntegrationTest {
             long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
             do {
                 var result = client.send(request, HttpResponse.BodyHandlers.ofString());
-                var code = Pattern.compile("verification code is: ([0-9]{6})").matcher(result.body());
+                var code = Pattern.compile("verification code is: ([0-9]{" + length + "})(?![0-9])").matcher(result.body());
                 if (result.statusCode() == 200 && code.find()) {
                     return code.group(1);
                 }

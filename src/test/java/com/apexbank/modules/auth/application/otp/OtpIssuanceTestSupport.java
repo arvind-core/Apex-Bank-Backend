@@ -3,6 +3,8 @@ package com.apexbank.modules.auth.application.otp;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.domain.identity.UserAccountStatus;
+import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
+import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver.Destination;
 import com.apexbank.modules.auth.application.identity.VerifiedLoginState;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
@@ -12,11 +14,20 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 
 final class OtpIssuanceTestSupport {
 
     private OtpIssuanceTestSupport() {
+    }
+
+    static void customerDestination(AuthenticationEmailResolver resolver, Optional<String> email) {
+        when(resolver.resolve(any())).thenReturn(email);
+        when(resolver.resolveDestination(any())).thenReturn(email.map(address -> new Destination(address, null)));
     }
 
     // OTP-layer fixtures deliberately isolate password verification. Full login

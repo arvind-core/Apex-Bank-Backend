@@ -37,6 +37,7 @@ apexbank:
         resend-cooldown: 60s
     employee-security:
       enabled: false
+      http-enabled: ${EMPLOYEE_AUTH_HTTP_ENABLED:false}
       invitation-validity: 24h
       invitation-hmac-key: ${EMPLOYEE_INVITATION_HMAC_KEY:}
       login:

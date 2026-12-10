@@ -71,6 +71,41 @@ class OtpAbuseProtection {
         }
     }
 
+    void admitEmployeeIssue(OtpRequestContext context) {
+        limiter.enforceEmployee(List.of(new Counter(Scope.ISSUE_IP, clientIp(context))));
+    }
+
+    void issueEmployee(UUID ownerId, UUID rotationReference, OtpRequestContext context) {
+        var counters = new ArrayList<Counter>();
+        String identity = accountIdentity(ownerId);
+        counters.add(new Counter(Scope.ISSUE_IDENTITY, identity));
+        if (rotationReference != null) {
+            counters.add(new Counter(Scope.RESEND_IP, clientIp(context)));
+            addResendCounters(counters, identity, rotationReference);
+        }
+        limiter.enforceEmployee(counters);
+    }
+
+    void admitEmployeeVerification(UUID reference, OtpRequestContext context) {
+        limiter.enforceEmployee(List.of(
+                new Counter(Scope.VERIFY_IP, clientIp(context)),
+                new Counter(Scope.VERIFY_CHALLENGE, challengeIdentity(reference))));
+    }
+
+    void verifyEmployee(UUID ownerId) {
+        limiter.enforceEmployee(List.of(new Counter(Scope.VERIFY_IDENTITY, accountIdentity(ownerId))));
+    }
+
+    void admitEmployeeResend(UUID reference, OtpRequestContext context) {
+        limiter.enforceEmployee(List.of(
+                new Counter(Scope.RESEND_IP, clientIp(context)),
+                new Counter(Scope.RESEND_CHALLENGE, challengeIdentity(reference))));
+    }
+
+    void resendEmployee(UUID ownerId) {
+        limiter.enforceEmployee(List.of(new Counter(Scope.RESEND_IDENTITY, accountIdentity(ownerId))));
+    }
+
     void admitRecoveryIp(OtpRequestContext context) {
         admitIp(Scope.PUBLIC_RECOVERY_IP, context);
     }

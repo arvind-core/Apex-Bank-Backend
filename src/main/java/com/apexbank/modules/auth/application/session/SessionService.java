@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
@@ -47,24 +48,31 @@ public class SessionService {
     }
 
     public Rotation rotate(String credential, UUID expectedUserId, String trustedClientIp) {
-        return rotate(credential, expectedUserId, trustedClientIp, null);
+        return rotate(credential, expectedUserId, trustedClientIp, role -> true, false);
     }
 
     public Rotation rotateCustomer(String credential, UUID expectedUserId, String trustedClientIp) {
-        return rotate(credential, expectedUserId, trustedClientIp, UserRole.CUSTOMER);
+        return rotate(credential, expectedUserId, trustedClientIp, role -> role == UserRole.CUSTOMER, true);
     }
 
-    private Rotation rotate(String credential, UUID expectedUserId, String trustedClientIp, UserRole requiredRole) {
+    public Rotation rotateEmployee(String credential, UUID expectedUserId, String trustedClientIp) {
+        return rotate(credential, expectedUserId, trustedClientIp, UserRole::isEmployee, true);
+    }
+
+    private Rotation rotate(String credential, UUID expectedUserId, String trustedClientIp,
+                            Predicate<UserRole> allowedRole, boolean scoped) {
         requireStandaloneExecution();
         store.admit(trustedClientIp);
         var presented = verify(credential, expectedUserId, tokens::verifyRefreshToken);
-        if (!store.claimRotation(presented.tokenId(), presented.expiresAt())) {
-            throw rejected();
-        }
-
         Rotation rotation;
         try {
-            rotation = Objects.requireNonNull(transaction.execute(status -> issue(presented, requiredRole)));
+            if (scoped && !hasRole(presented.userId(), allowedRole)) {
+                throw rejected();
+            }
+            if (!store.claimRotation(presented.tokenId(), presented.expiresAt())) {
+                throw rejected();
+            }
+            rotation = Objects.requireNonNull(transaction.execute(status -> issue(presented, allowedRole)));
         } catch (ApexBankException rejected) {
             throw rejected;
         } catch (RuntimeException failure) {
@@ -78,13 +86,25 @@ public class SessionService {
     }
 
     public void revoke(String credential, UUID expectedUserId, String trustedClientIp) {
+        revoke(credential, expectedUserId, trustedClientIp, false);
+    }
+
+    public void revokeEmployee(String credential, UUID expectedUserId, String trustedClientIp) {
+        revoke(credential, expectedUserId, trustedClientIp, true);
+    }
+
+    private void revoke(String credential, UUID expectedUserId, String trustedClientIp, boolean employee) {
         requireStandaloneExecution();
         store.admit(trustedClientIp);
         if (credential == null) {
             return;
         }
         var presented = verify(credential, expectedUserId, tokens::verifyRefreshTokenForLogout);
-        if (!presented.expiresAt().isAfter(clock.instant())) {
+        boolean expired = !presented.expiresAt().isAfter(clock.instant());
+        if (employee) {
+            requireEmployeeLogout(presented, expired);
+        }
+        if (expired) {
             return;
         }
         if (!store.revoke(presented.tokenId(), presented.expiresAt())) {
@@ -94,11 +114,31 @@ public class SessionService {
                 .addKeyValue("outcome", "SUCCEEDED").log("Presented session credential is blocked");
     }
 
-    private Rotation issue(VerifiedRefreshToken token, UserRole requiredRole) {
+    private boolean hasRole(UUID userId, Predicate<UserRole> allowedRole) {
+        return accounts.findById(userId).map(account -> allowedRole.test(account.getRole())).orElse(false);
+    }
+
+    private void requireEmployeeLogout(VerifiedRefreshToken token, boolean expired) {
+        try {
+            transaction.executeWithoutResult(status -> {
+                var account = accounts.findByIdForUpdate(token.userId()).orElseThrow(SessionService::rejected);
+                if (!account.getRole().isEmployee() || (!expired
+                        && (account.getAuthRevision() != token.authRevision() || !eligibility.isEligible(account)))) {
+                    throw rejected();
+                }
+            });
+        } catch (ApexBankException rejected) {
+            throw rejected;
+        } catch (RuntimeException failure) {
+            throw unavailable();
+        }
+    }
+
+    private Rotation issue(VerifiedRefreshToken token, Predicate<UserRole> allowedRole) {
         // The Redis claim is already final. Identity mutations serialize with this account lock.
         var account = accounts.findByIdForUpdate(token.userId()).orElseThrow(SessionService::rejected);
         if (account.getAuthRevision() != token.authRevision()
-                || (requiredRole != null && account.getRole() != requiredRole)
+                || !allowedRole.test(account.getRole())
                 || !token.expiresAt().isAfter(clock.instant()) || !eligibility.isEligible(account)) {
             throw rejected();
         }

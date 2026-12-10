@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 215 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer login, refresh, logout, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, and Manager branch selection. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 220 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, and Manager branch selection. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -700,6 +700,400 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Employee Authentication",
+          "description": "Enable the direct local/test employee HTTP workflow and use a genuine First Admin or Manager login. Refresh and logout use the Secure cookie from OTP completion.",
+          "item": [
+            {
+              "name": "Start Employee Login",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.variables.set(\"employeeLoginBody\", JSON.stringify({",
+                      "    loginId: pm.environment.get(\"employeeLoginId\") || \"\",",
+                      "    password: pm.environment.get(\"employeePassword\") || \"\"",
+                      "}));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "",
+                      "if (pm.response.code === 200) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Contract 200 OK: returns SECOND_FACTOR_REQUIRED and challengeId\", function () {",
+                      "        pm.expect(body).to.have.property(\"status\", \"SECOND_FACTOR_REQUIRED\");",
+                      "        pm.expect(body).to.have.property(\"challengeId\").that.is.a(\"string\");",
+                      "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
+                      "    });",
+                      "    pm.environment.set(\"employeeChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{employeeLoginBody}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/login",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "login"
+                  ]
+                },
+                "description": "Verifies local Manager or Admin credentials and saves employeeChallengeId."
+              },
+              "response": []
+            },
+            {
+              "name": "Verify Employee Login OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "",
+                      "if (pm.response.code === 200) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Contract 200 OK: returns AUTHENTICATED, Bearer accessToken, and user summary\", function () {",
+                      "        pm.expect(body).to.have.property(\"status\", \"AUTHENTICATED\");",
+                      "        pm.expect(body).to.have.property(\"accessToken\").that.is.a(\"string\").and.not.empty;",
+                      "        pm.expect(body).to.have.property(\"tokenType\", \"Bearer\");",
+                      "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
+                      "        pm.expect(body).to.have.property(\"user\").that.is.an(\"object\");",
+                      "        pm.expect(body.user).to.have.property(\"userId\").that.is.a(\"string\");",
+                      "        pm.expect(body.user.role).to.be.oneOf([\"MANAGER\", \"ADMIN\"]);",
+                      "    });",
+                      "    pm.environment.set(\"employeeAccessToken\", body.accessToken);",
+                      "    pm.environment.set(\"employeeSessionRole\", body.user.role);",
+                      "    if (body.user.role === \"ADMIN\") pm.environment.set(\"adminAccessToken\", body.accessToken);",
+                      "    if (body.user.role === \"MANAGER\") pm.environment.set(\"managerAccessToken\", body.accessToken);",
+                      "    const cookie = pm.response.headers.get(\"Set-Cookie\") || \"\";",
+                      "    pm.test(\"Refresh cookie is host-only, Secure, HttpOnly and SameSite=Lax\", function () {",
+                      "        pm.expect(cookie.startsWith(\"apexbank_refresh_token=\")).to.equal(true);",
+                      "        pm.expect(cookie).to.include(\"Path=/api/v1/auth\");",
+                      "        pm.expect(cookie).to.include(\"Secure\");",
+                      "        pm.expect(cookie).to.include(\"HttpOnly\");",
+                      "        pm.expect(cookie).to.include(\"SameSite=Lax\");",
+                      "        pm.expect(cookie.toLowerCase()).not.to.include(\"domain=\");",
+                      "    });",
+                      "    pm.test(\"Refresh credential stays in the session cookie\", function () {",
+                      "        pm.expect(body).not.to.have.property(\"refreshToken\");",
+                      "        pm.expect(cookie).not.to.include(\"Max-Age\");",
+                      "        pm.expect(cookie).not.to.include(\"Expires=\");",
+                      "    });",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"challengeId\": \"{{employeeChallengeId}}\",\n  \"code\": \"{{employeeOtpCode}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/verify-second-factor",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "verify-second-factor"
+                  ]
+                },
+                "description": "Completes employee login with the code from Mailpit and sets the Secure refresh cookie."
+              },
+              "response": []
+            },
+            {
+              "name": "Get Current Employee Identity",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "",
+                      "if (pm.response.code === 200) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Contract 200 OK: returns userId, role, and status\", function () {",
+                      "        pm.expect(body).to.have.property(\"userId\").that.is.a(\"string\");",
+                      "        pm.expect(body).to.have.property(\"role\").that.is.oneOf([\"MANAGER\", \"ADMIN\"]);",
+                      "        pm.expect(body).to.have.property(\"status\").that.is.a(\"string\");",
+                      "    });",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/me",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "me"
+                  ]
+                },
+                "description": "Returns the currently eligible employee identified by employeeAccessToken.",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{employeeAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Resend Employee Login OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "if (pm.response.code === 200) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Returns retained challenge metadata\", function () {",
+                      "        pm.expect(body.status).to.equal(\"SECOND_FACTOR_REQUIRED\");",
+                      "        pm.expect(body.challengeId).to.equal(pm.environment.get(\"employeeChallengeId\"));",
+                      "        pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "    });",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/challenges/{{employeeChallengeId}}/resend",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "challenges",
+                    "{{employeeChallengeId}}",
+                    "resend"
+                  ]
+                },
+                "description": "Uses the dedicated employee resend boundary and preserves expiry and attempts. Mailpit receives a new email only after cooldown."
+              },
+              "response": []
+            },
+            {
+              "name": "Refresh Employee Access Token",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Cache-Control includes no-store\", function () { pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"); });",
+                      "if (pm.response.code === 200) {",
+                      "    const cookie = pm.response.headers.get(\"Set-Cookie\") || \"\";",
+                      "    pm.test(\"Refresh cookie is host-only, Secure, HttpOnly and SameSite=Lax\", function () {",
+                      "        pm.expect(cookie.startsWith(\"apexbank_refresh_token=\")).to.equal(true);",
+                      "        pm.expect(cookie).to.include(\"Path=/api/v1/auth\");",
+                      "        pm.expect(cookie).to.include(\"Secure\");",
+                      "        pm.expect(cookie).to.include(\"HttpOnly\");",
+                      "        pm.expect(cookie).to.include(\"SameSite=Lax\");",
+                      "        pm.expect(cookie.toLowerCase()).not.to.include(\"domain=\");",
+                      "    });",
+                      "    pm.test(\"Rotation sets a session cookie\", function () {",
+                      "        pm.expect(cookie).not.to.include(\"Max-Age\");",
+                      "        pm.expect(cookie).not.to.include(\"Expires=\");",
+                      "    });",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Returns the renewed access credential\", function () {",
+                      "        pm.expect(body).to.have.property(\"accessToken\").that.is.a(\"string\").and.not.empty;",
+                      "        pm.expect(body).to.have.property(\"tokenType\", \"Bearer\");",
+                      "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
+                      "        pm.expect(body).not.to.have.property(\"refreshToken\");",
+                      "    });",
+                      "    pm.environment.set(\"employeeAccessToken\", body.accessToken);",
+                      "    const role = pm.environment.get(\"employeeSessionRole\");",
+                      "    if (role === \"ADMIN\") pm.environment.set(\"adminAccessToken\", body.accessToken);",
+                      "    if (role === \"MANAGER\") pm.environment.set(\"managerAccessToken\", body.accessToken);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "X-ApexBank-Session",
+                    "value": "1",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/refresh",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "refresh"
+                  ]
+                },
+                "description": "Uses the cookie jar with the required session header. Send without Authorization."
+              },
+              "response": []
+            },
+            {
+              "name": "Logout Employee",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 204\", function () { pm.response.to.have.status(204); });",
+                      "pm.test(\"Cache-Control includes no-store\", function () { pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"); });",
+                      "if (pm.response.code === 204) {",
+                      "    const cookie = pm.response.headers.get(\"Set-Cookie\") || \"\";",
+                      "    pm.test(\"Refresh cookie is host-only, Secure, HttpOnly and SameSite=Lax\", function () {",
+                      "        pm.expect(cookie.startsWith(\"apexbank_refresh_token=\")).to.equal(true);",
+                      "        pm.expect(cookie).to.include(\"Path=/api/v1/auth\");",
+                      "        pm.expect(cookie).to.include(\"Secure\");",
+                      "        pm.expect(cookie).to.include(\"HttpOnly\");",
+                      "        pm.expect(cookie).to.include(\"SameSite=Lax\");",
+                      "        pm.expect(cookie.toLowerCase()).not.to.include(\"domain=\");",
+                      "    });",
+                      "    pm.test(\"Clears the refresh cookie\", function () { pm.expect(cookie.includes(\"Max-Age=0\")).to.equal(true); });",
+                      "    pm.environment.unset(\"employeeAccessToken\");",
+                      "    const role = pm.environment.get(\"employeeSessionRole\");",
+                      "    if (role === \"ADMIN\") pm.environment.unset(\"adminAccessToken\");",
+                      "    if (role === \"MANAGER\") pm.environment.unset(\"managerAccessToken\");",
+                      "    pm.environment.unset(\"employeeSessionRole\");",
+                      "    pm.test(\"Logout returns an empty body\", function () {",
+                      "        pm.expect(pm.response.text()).to.equal(\"\");",
+                      "    });",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "X-ApexBank-Session",
+                    "value": "1",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/logout",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "logout"
+                  ]
+                },
+                "description": "Revokes the current employee refresh cookie and clears the employee bearer variables.",
+                "auth": {
+                  "type": "noauth"
+                }
+              },
+              "response": []
+            }
+          ]
         },
         {
           "name": "Start Forgot User ID",

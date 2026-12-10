@@ -854,10 +854,33 @@ secrets. The example supplies the approved local/test values and leaves both
 policy groups disabled. The working configuration belongs in the ignored
 `application-local.yml`.
 
-Increment 16A prepares the protected password and credential-check policies.
-Employee HTTP login, provisioning, invitation acceptance and employee password
-change arrive in subsequent increments. First Admin bootstrap uses the
-bootstrap instructions above.
+### Employee login and sessions
+
+In your ignored `application-local.yml`, set `enabled: true` in both employee
+policy groups and keep `server.forward-headers-strategy: none`. Supply the
+existing JWT, login, OTP and Redis settings described above. Enable
+`JWT_ENABLED`, `OTP_CRYPTO_ENABLED`, `LOGIN_ENABLED`, `SESSION_ENABLED` and
+`EMPLOYEE_AUTH_HTTP_ENABLED` and configure the independent session HMAC key and
+limits described below. Customer HTTP switches are independent.
+
+1. Bootstrap the First Admin using the bootstrap instructions above. Keep the
+   credentials in local configuration or a local Postman environment.
+2. Send the Admin login ID and password to `POST /api/v1/auth/employee/login`.
+   Read the eight-digit code from the local Mailpit inbox.
+3. Submit the returned challenge ID and code as JSON strings to
+   `POST /api/v1/auth/employee/verify-second-factor`. Send the access token to
+   `GET /api/v1/auth/me` to check the role before using Admin requests.
+4. Send the refresh cookie with `X-ApexBank-Session: 1` to
+   `POST /api/v1/auth/employee/refresh` or `POST /api/v1/auth/employee/logout`.
+   Use the cookie jar over HTTPS loopback if the client withholds
+   `Secure` cookies over HTTP. Signing into another account may replace the
+   browser's current refresh cookie.
+
+The Postman **Employee Authentication** folder saves the current employee
+bearer and the Admin or Manager bearer for the matching portal requests.
+To resend a pending OTP, use **Resend Employee Login OTP**, which preserves
+the challenge expiry and attempts. Employee provisioning and invitation
+acceptance arrive in subsequent increments.
 
 ### Customer login
 
@@ -1013,7 +1036,8 @@ Before production activation, verify:
 
 MockMvc tests establish application-level HTTP boundary behavior, not network-level request-smuggling resistance.
 
-Keep public employee authentication and recovery disabled while their policies
-are unresolved. Verify Redis durability, eviction and failover before
-activating session endpoints in production. Production SMTP and scheduled
+Employee HTTP authentication is available with explicit direct local or test
+opt-in. Production activation and employee recovery require separate approval.
+Verify Redis durability, eviction and failover before activating session
+endpoints in production. Production SMTP and scheduled
 cleanup infrastructure require separate deployment.

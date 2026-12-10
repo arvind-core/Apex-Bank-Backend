@@ -1055,7 +1055,8 @@ The `LoginInitiationService` orchestration remains in `application.login` and
 uses the narrow `LoginOtpOperations` boundary. Its credential evidence interface
 has only one production implementation, the verifier's privately constructed
 `VerifiedIdentity`; ArchUnit enforces the dependency direction and implementation
-ownership. PostgreSQL JSON context stores only version, revision and role.
+ownership. Customer PostgreSQL JSON context stores version, revision and role.
+Employee LOGIN version 2 adds the employee UUID resolved under the account lock.
 
 Customer login uses the existing effective customer OTP settings. Manager/Admin
 login OTP policy is disabled unless explicitly configured through trusted
@@ -1077,8 +1078,11 @@ use distinct HMAC key domains. Redis validates both groups before writing
 either, including validating that both reservations belong to the current
 failure windows. Admission and settlement occur outside the database
 transactions. As with global admission, a technical failure leaves reserved
-capacity charged until the relevant windows expire. Increment 16A exposes
-these controls only to internal employee login.
+capacity charged until the relevant windows expire. Employee OTP issue,
+verification and resend also enforce their dedicated limits together with the
+corresponding global counters, in a separate HMAC key domain. Verification and
+resend apply trusted-IP and reference admission before challenge lookup and
+charge account-level limits before acquiring database locks.
 
 Challenge creation and audit are atomic; valid reuse/rotation is serialized by
 the account and challenge locks. Invalidated stale challenges are removed with
@@ -1124,9 +1128,12 @@ revocation of already-issued stateless JWTs.
 `Path=/api/v1/auth`, no Domain, Max-Age or Expires on issuance. Clearing uses the
 same attributes and Max-Age=0. Public customer login and current identity use a
 separate disabled-by-default switch with local/test and direct-connection guards.
-Shared resend checks the persisted challenge purpose after applying early IP
-admission. Login resend and completion enforce the customer role under the
-account lock before changing OTP state. Only the completion endpoint can turn a
+Shared customer resend checks the persisted purpose after early IP admission.
+Customer and employee completion and resend enforce their respective audiences
+under the account lock before changing OTP state. Employee HTTP activation
+requires the employee security and OTP policies alongside JWT, login, OTP and
+sessions in a direct local or test environment. The authentication filter chain
+opens only the explicit employee routes. Only the completion endpoint can turn a
 LOGIN challenge into credentials.
 
 ### Session rotation and revocation

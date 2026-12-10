@@ -6,6 +6,7 @@ import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
+import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver.Destination;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
@@ -225,12 +226,12 @@ class OtpChallengeConsumer {
         }
 
         UserAccount loginOwner = null;
-        String loginEmail = null;
+        Destination loginDestination = null;
         if (expectedPurpose == OtpPurpose.LOGIN) {
             loginOwner = accounts.findByIdForUpdate(ownerId)
                     .orElseThrow(() -> rejected(Rejection.INVALID_CHALLENGE));
             entityManager.refresh(loginOwner, LockModeType.PESSIMISTIC_WRITE);
-            loginEmail = emailResolver.resolve(loginOwner).orElse(null);
+            loginDestination = emailResolver.resolveDestination(loginOwner).orElse(null);
         }
         OtpChallenge challenge = lockAndRefresh(reference);
         if ((expectedPurpose == OtpPurpose.FORGOT_PASSWORD && RecoveryChallengeState.isBound(challenge))
@@ -238,7 +239,7 @@ class OtpChallengeConsumer {
             throw rejected(Rejection.INVALID_CHALLENGE);
         }
         if (expectedPurpose == OtpPurpose.LOGIN
-                && !LoginChallengeState.matches(challenge, loginOwner, loginEmail)) {
+                && !LoginChallengeState.matches(challenge, loginOwner, loginDestination)) {
             throw rejected(Rejection.INVALID_CHALLENGE);
         }
 

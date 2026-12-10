@@ -55,8 +55,7 @@ class OtpLifecycleAuditIntegrationTest {
 
     @org.junit.jupiter.api.BeforeEach
     void configureLoginDestinationFixture() {
-        org.mockito.Mockito.when(loginEmailResolver.resolve(org.mockito.ArgumentMatchers.any()))
-                .thenReturn(java.util.Optional.of(EMAIL));
+        OtpIssuanceTestSupport.customerDestination(loginEmailResolver, java.util.Optional.of(EMAIL));
     }
 
 

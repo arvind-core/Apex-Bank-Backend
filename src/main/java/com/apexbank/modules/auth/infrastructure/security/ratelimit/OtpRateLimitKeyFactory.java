@@ -41,7 +41,10 @@ final class OtpRateLimitKeyFactory {
             OtpRateLimiter.Scope scope,
             String canonicalIdentifier
     ) {
+        return key(scope, canonicalIdentifier, false);
+    }
 
+    String key(OtpRateLimiter.Scope scope, String canonicalIdentifier, boolean employee) {
         if (scope == null) {
             throw invalidInput();
         }
@@ -50,10 +53,11 @@ final class OtpRateLimitKeyFactory {
                 .toLowerCase(Locale.ROOT)
                 .replace('_', ':');
 
+        String namespace = employee ? "employee:" + scopeName : scopeName;
         return PREFIX
-                + scopeName
+                + namespace
                 + ":"
-                + digest(scopeName, canonicalIdentifier);
+                + digest(namespace, canonicalIdentifier);
     }
 
     String recoveryIdentityDigest(

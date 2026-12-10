@@ -10,7 +10,7 @@ enum LoginAudience {
     boolean permits(UserRole role) {
         return switch (this) {
             case CUSTOMER -> role == UserRole.CUSTOMER;
-            case EMPLOYEE -> role == UserRole.MANAGER || role == UserRole.ADMIN;
+            case EMPLOYEE -> role != null && role.isEmployee();
         };
     }
 }

@@ -909,9 +909,13 @@ rotation and revalidate durable state under the account lock before issuance.
 Refresh rotation and revocation continue to require Redis.
 
 Increment 16A implements the configuration, password policy and internal
-credential admission boundary. Later increments wire the approved action
-limits into their respective workflows and deliver the HTTP routes,
-provisioning, invitation and password-change lifecycle.
+credential admission boundary. Increment 16B exposes the explicitly enabled
+employee login, resend, completion and session routes and applies the protected
+employee OTP limits. Employee LOGIN version 2 binds the employee UUID alongside
+the original account, revision, role and email binding. Version 1 employee
+challenges require fresh login. The single browser cookie represents the most
+recent successful login on that origin. Later increments implement privileged
+step-up, provisioning, invitations and password change.
 
 # Part IV — Phase 11: Implementation and development workflow decisions
 

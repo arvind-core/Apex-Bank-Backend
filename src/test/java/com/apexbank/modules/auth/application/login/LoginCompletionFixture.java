@@ -156,7 +156,9 @@ abstract class LoginCompletionFixture {
     }
     String deliveredCode() { return Objects.requireNonNull(delivered.get()); }
     LoginCompletionService.Result complete(Started started) {
-        return completion.complete(started.reference(), started.code(), ip());
+        return started.owner().role().isEmployee()
+                ? completion.completeEmployee(started.reference(), started.code(), ip())
+                : completion.completeCustomer(started.reference(), started.code(), ip());
     }
     OtpChallenge reload(Started started) {
         return challenges.findByChallengeReference(started.reference()).orElseThrow();

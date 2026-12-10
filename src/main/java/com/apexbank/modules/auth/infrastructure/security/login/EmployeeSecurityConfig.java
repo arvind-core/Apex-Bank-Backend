@@ -1,9 +1,13 @@
 package com.apexbank.modules.auth.infrastructure.security.login;
 
+import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.EmployeeRules;
+import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.Scope;
+import java.util.Map;
 import java.util.stream.Stream;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
@@ -30,5 +34,18 @@ class EmployeeSecurityConfig {
         if (reusedKey) {
             throw new IllegalArgumentException("Employee invitation HMAC key must be dedicated");
         }
+    }
+
+    @Bean
+    EmployeeRules employeeOtpRules(EmployeeSecurityProperties policy) {
+        return new EmployeeRules(Map.of(
+                Scope.ISSUE_IP, policy.otpIssue().ip(),
+                Scope.ISSUE_IDENTITY, policy.otpIssue().identity(),
+                Scope.VERIFY_IP, policy.otpVerify().ip(),
+                Scope.VERIFY_IDENTITY, policy.otpVerify().identity(),
+                Scope.VERIFY_CHALLENGE, policy.otpVerify().reference(),
+                Scope.RESEND_IP, policy.otpResend().ip(),
+                Scope.RESEND_IDENTITY, policy.otpResend().identity(),
+                Scope.RESEND_CHALLENGE, policy.otpResend().reference()));
     }
 }
