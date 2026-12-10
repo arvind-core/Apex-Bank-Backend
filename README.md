@@ -614,6 +614,20 @@ Manager reactivation remain pending. Use the Admin group in Postman with local
 test credentials. See the [replacement contract](docs/api.md#1306-assign-or-replace-manager)
 and [deactivation contract](docs/api.md#1315-manager-deactivation).
 
+## Organization Reads and Branch Details
+
+The organization HTTP activation also enables the Admin branch and Manager
+read APIs, Admin branch profile PATCH, and Manager assigned-branch selection.
+Admin views support paginated search, current Manager lookup, and assignment
+history. PATCH accepts a name, a location address, or both, and audits material
+changes. Manager branch selection returns the active branches assigned to the
+authenticated Manager.
+
+Use the Admin and Manager groups in Postman with local test bearer values. See
+the [Admin Branch API](docs/api.md#130-admin-branch-apis),
+[Admin Manager API](docs/api.md#131-admin-manager--employee-apis), and
+[Manager assigned branches API](docs/api.md#1091-list-assigned-branches).
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

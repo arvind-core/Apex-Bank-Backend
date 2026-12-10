@@ -88,6 +88,18 @@ public class Branch {
         updatedAt = now;
     }
 
+    public boolean updateOperationalDetails(OperationalPatch patch, Instant now) {
+        String nameValue = patch.name() == null ? name : patch.name();
+        String addressValue = patch.address() == null ? address : patch.address();
+        if (name.equals(nameValue) && address.equals(addressValue)) {
+            return false;
+        }
+        name = nameValue;
+        address = addressValue;
+        updatedAt = now.isAfter(updatedAt) ? now : updatedAt;
+        return true;
+    }
+
     private static String requiredText(String value, int maxLength, String field) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(field + " is required");
@@ -98,6 +110,27 @@ public class Branch {
             throw new IllegalArgumentException(field + " is invalid");
         }
         return text;
+    }
+
+    private static String operationalText(String value, int maxLength, String field) {
+        if (value == null) {
+            return null;
+        }
+        String text = requiredText(value, maxLength, field);
+        if (text.codePoints().allMatch(Character::isSpaceChar)) {
+            throw new IllegalArgumentException(field + " is required");
+        }
+        return text;
+    }
+
+    public record OperationalPatch(String name, String address) {
+        public OperationalPatch {
+            if (name == null && address == null) {
+                throw new IllegalArgumentException("At least one operational detail is required");
+            }
+            name = operationalText(name, 150, "Branch name");
+            address = operationalText(address, 255, "Branch address");
+        }
     }
 
     public record Details(String branchCode, String name, String address) {

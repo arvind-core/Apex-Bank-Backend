@@ -7548,10 +7548,16 @@ Where a request belongs to the branch rather than to a specific Manager, reassig
 GET /api/v1/manager/branches
 ```
 
-Authentication:
-- MANAGER
+Requires a currently eligible Manager bearer and direct organization HTTP
+activation. The endpoint accepts no query parameters. It returns `200 OK` and
+`Cache-Control: no-store` with active, currently assigned branches sorted by
+branch code and branch ID. An eligible Manager with no assignments receives
+`{"branches":[]}`. Each subsequent branch operation checks current account,
+employee, branch and assignment state.
 
-Returns the active branches currently assigned to the authenticated Manager. This endpoint exists so a multi-branch Manager can select a branch context after login. The response contains only selectable branch summaries. Selecting one in the frontend does not itself grant authorization; every branch-scoped API request is authorized again by the backend.
+Anonymous or ineligible identities return `401 AUTHENTICATION_REQUIRED` or
+`401 AUTHENTICATION_FAILED`, respectively. Wrong-role, disabled, and
+cross-origin requests return `403 ACCESS_DENIED`.
 
 Example:
 ```json
@@ -8494,31 +8500,31 @@ Sensitive Admin state-changing operations must create an audit record.
 
 Admin owns the bank-wide branch lifecycle.
 
+The implemented organization reads and branch PATCH use the same eligible Admin
+bearer, same-origin and direct local/test activation as branch creation. They
+return `200 OK` with `Cache-Control: no-store`. Paginated reads use `items`,
+`page`, `pageSize`, `totalElements`, and `totalPages`. Pagination is zero-based,
+with a default page size of 20 and a maximum of 100. Responses include the total
+for the applied filters. An out-of-range page returns an empty `items` array.
+
+Invalid identifiers and unknown, repeated, or malformed parameters produce
+`400 VALIDATION_FAILED`. A missing resource returns `404 BRANCH_NOT_FOUND` or
+`404 MANAGER_NOT_FOUND` as applicable. Anonymous and ineligible Admin
+credentials return `401`. Wrong-role, disabled, and cross-origin requests
+return `403 ACCESS_DENIED`.
+
 ## 130.1 List branches
 
 ```http
 GET /api/v1/admin/branches
 ```
 
-Supports:
-
-- Pagination
-- Active/inactive filtering
-- Search by branch code/name where supported
-- Sorting by supported operational fields
-
-Response contains branch-level operational information, including where applicable:
-
-- Branch ID
-- Branch code
-- Branch name
-- Location details
-- Active/inactive state
-- Current Manager summary
-- Branch Funds summary
-- Customer Deposit Position summary
-
-The endpoint does not expose unrestricted individual customer data.
+In addition to pagination, accepts `status` (`ACTIVE`, `INACTIVE`, `CLOSED`),
+`q` (a case-insensitive literal substring of the branch code or name, up to
+100 characters after trimming), and `sort=field,asc|desc`. Allowed sort
+fields are `branchCode`, `name`, `status`, `createdAt`, and `updatedAt`.
+The default is `branchCode,asc`. Branch ID breaks ties in the chosen direction.
+Entries use the detail response shape below.
 
 ---
 
@@ -8528,19 +8534,31 @@ The endpoint does not expose unrestricted individual customer data.
 GET /api/v1/admin/branches/{branchId}
 ```
 
-Returns the bank-wide administrative view of the selected branch.
+Returns the branch object below. The endpoint accepts no query parameters.
+`currentManager` can be null. Monetary values are exact INR amounts.
+`financialPositionAt` is the more recent of the funding asset and deposit
+position update timestamps.
 
-It may include:
-
-- Branch identity
-- Current Manager
-- Branch status
-- Financial position summaries
-- Assignment information
-- Operational indicators
-- Pending branch-level work counts
-
-Historical Manager assignment remains available through the dedicated assignment/history endpoint.
+```json
+{
+  "branchId": "6f289b24-b450-48f0-bd1c-bc71b55381f4",
+  "branchCode": "BR001",
+  "name": "Central Branch",
+  "location": { "address": "100 Main Road" },
+  "status": "ACTIVE",
+  "currentManager": {
+    "managerId": "d55861c2-6cd9-4cdf-8b6d-81858ccf2ab2",
+    "employeeNumber": "E100",
+    "fullName": "Branch Manager",
+    "employeeStatus": "ACTIVE"
+  },
+  "branchFunds": 2500.00,
+  "customerDepositPosition": 0.00,
+  "createdAt": "2026-12-10T12:00:00Z",
+  "updatedAt": "2026-12-10T12:00:00Z",
+  "financialPositionAt": "2026-12-10T12:00:00Z"
+}
+```
 
 ---
 
@@ -8631,13 +8649,24 @@ even after changes to the funding policy, branch or ledger.
 PATCH /api/v1/admin/branches/{branchId}
 ```
 
-Only mutable non-financial branch attributes may be changed through this endpoint.
+Send `Content-Type: application/json` and one or both of `name` and
+`location`. The only accepted member of `location` is `address`.
+Omitted fields retain their values. Supplied values must be nonblank strings,
+with no control characters, up to 150 characters for the name and 255 for the
+address after trimming. Empty objects, explicit nulls, protected or duplicate
+fields, query parameters, and bodies over 8,192 bytes return `400 VALIDATION_FAILED`.
 
-Branch code is immutable.
+```json
+{
+  "name": "Central Branch",
+  "location": { "address": "102 Main Road" }
+}
+```
 
-Changing Manager assignment is handled through a dedicated assignment endpoint rather than silently changing a branch's Manager through a generic PATCH.
-
-Financial values such as Branch Funds are not directly editable through this endpoint.
+Returns the branch detail object. A material change records one
+`BRANCH_DETAILS_UPDATED` audit event containing the previous and updated
+operational details. An equivalent normalized patch returns the current object
+without a new event or timestamp change.
 
 ---
 
@@ -8647,11 +8676,9 @@ Financial values such as Branch Funds are not directly editable through this end
 GET /api/v1/admin/branches/{branchId}/manager
 ```
 
-Returns the branch's current Manager.
-
-For an active branch, the response must identify exactly one current Manager.
-
-A closed/inactive branch may have no current Manager.
+Returns `{"currentManager": ...}` with the Manager summary from the branch
+detail contract. The value can be null for a closed or inactive branch.
+The endpoint accepts no query parameters.
 
 ---
 
@@ -8711,15 +8738,18 @@ incoming Manager as part of the same transaction.
 GET /api/v1/admin/branches/{branchId}/manager-assignments
 ```
 
-Returns historical Manager assignments for the branch.
-
-Supports pagination where required.
-
-Historical entries are not modified merely because a later assignment occurs.
+Returns a page of assignments with `assignmentId`, `manager` (the Manager
+summary from branch detail), `status`, `assignedAt`, and nullable `endedAt`.
+The optional `status` filter accepts `ACTIVE` or `ENDED`. The `sort`
+parameter accepts `assignedAt,asc|desc` or `endedAt,asc|desc`.
+The default is `assignedAt,desc`. Null dates sort last, and assignment ID
+breaks ties in the chosen direction.
 
 ---
 
 ## 130.8 Branch decommissioning
+
+Planned endpoint.
 
 ```http
 POST /api/v1/admin/branches/{branchId}/decommission
@@ -8776,25 +8806,16 @@ Admin manages the employee lifecycle relevant to Manager administration.
 GET /api/v1/admin/managers
 ```
 
-Supports:
+Accepts the organization pagination parameters and optional `status`
+(`ACTIVE`, `DEACTIVATION_SCHEDULED`, `INACTIVE`), `assignment`
+(`ASSIGNED`, `UNASSIGNED`, based on active branch assignments), and `q`
+(a case-insensitive literal substring of the employee number, full name, or
+public login ID, up to 100 characters after trimming). The `sort` parameter
+uses `field,asc|desc`. Allowed fields are `employeeNumber`, `fullName`,
+`userId`, and `createdAt`. The default is `employeeNumber,asc`. Employee ID
+breaks ties in the chosen direction.
 
-- Pagination
-- Active/inactive filtering
-- Assignment filtering
-- Search by supported employee fields
-
-Response may include:
-
-- Employee ID
-- User ID
-- Name
-- Role
-- Employee status
-- Assigned branch summaries
-- Assignment count
-- Relevant lifecycle dates
-
-No customer phone-number field exists for Manager accounts.
+Each row uses the Manager detail fields below with the email omitted.
 
 ---
 
@@ -8804,13 +8825,19 @@ No customer phone-number field exists for Manager accounts.
 GET /api/v1/admin/managers/{managerId}
 ```
 
-Returns the administrative employee view, including current branch assignments and employee status.
-
-It does not turn the Manager into a customer-domain object.
+Returns `managerId` (employee UUID), `userId` (public login ID),
+`employeeNumber`, `fullName`, `email`, `employeeStatus`, `accountStatus`,
+`createdAt`, `updatedAt`, nullable `deactivationDeadline`, `currentBranches`,
+and `assignmentCount`. The count and summaries cover current active
+assignments. Branch summaries contain `branchId`, `branchCode`, `name` and
+`status`, sorted by code then ID. Status fields describe employee lifecycle
+and account security separately. The endpoint accepts no query parameters.
 
 ---
 
 ## 131.3 Create Manager
+
+Planned endpoint.
 
 ```http
 POST /api/v1/admin/managers
@@ -8836,9 +8863,11 @@ The exact employee fields and initial credential-delivery mechanism are finalize
 GET /api/v1/admin/managers/{managerId}/branches
 ```
 
-Returns the Manager's active branch assignments and relevant assignment history where requested.
-
-A Manager may manage multiple branches.
+Returns a page of current and historical assignments for this Manager. Rows
+contain `assignmentId`, `branch` (the selectable branch summary),
+`status`, `assignedAt`, and nullable `endedAt`. The status filter and
+date sorting follow §130.7. A Manager with no assignment history has an empty
+page. Each row's branch summary reflects the branch's current profile and status.
 
 ---
 
@@ -8890,6 +8919,8 @@ integration remains pending.
 
 ## 131.6 Manager activation/reactivation
 
+Planned endpoint.
+
 ```http
 POST /api/v1/admin/managers/{managerId}/activation
 ```
@@ -8903,6 +8934,8 @@ The operation is audited.
 ---
 
 ## 131.7 Create Admin
+
+Planned endpoint.
 
 ```http
 POST /api/v1/admin/admins

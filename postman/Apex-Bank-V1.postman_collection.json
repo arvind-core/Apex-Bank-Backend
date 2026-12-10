@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 215 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer login, refresh, logout, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement and Manager deactivation scheduling. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 215 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer login, refresh, logout, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, and Manager branch selection. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -3577,25 +3577,19 @@
       },
       "item": [
         {
-          "name": "List Manager Assigned Branches [CONTRACT - UNIMPLEMENTED]",
+          "name": "List Manager Assigned Branches",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: returns assigned branches list\", function () {",
-                  "        pm.expect(body).to.have.property(\"branches\").that.is.an(\"array\");",
-                  "    });",
-                  "    if (body.branches && body.branches.length > 0) {",
-                  "        pm.environment.set(\"branchId\", body.branches[0].branchId);",
-                  "    }",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/403/404 until Manager module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
+                  "pm.test(\"Returns selectable branches\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().branches).to.be.an(\"array\");",
+                  "});",
+                  "if (pm.response.code === 200 && pm.response.json().branches.length > 0) {",
+                  "    pm.environment.set(\"branchId\", pm.response.json().branches[0].branchId);",
                   "}"
                 ]
               }
@@ -3620,7 +3614,7 @@
                 "branches"
               ]
             },
-            "description": "`docs/api.md` Section 109.1 — Lists active branches currently assigned to the authenticated Manager."
+            "description": "`docs/api.md` §109.1 — Returns selectable active branches for the eligible Manager bearer. Requires direct local/test organization activation."
           },
           "response": []
         },
@@ -3824,7 +3818,7 @@
     },
     {
       "name": "13 - Admin Portal (Bank-Wide)",
-      "description": "**Domain Group:** Bank-Wide Administration: Branches, Managers, Central Ledger, Funding Decisions, Loan Products, Dashboards, Configuration & Audit (`docs/api.md` Sections 128–143)\n**Planning Group Total:** 36 endpoints.\n**Required Role:** `ADMIN` (uses `{{adminAccessToken}}`)\n\n### Documented V1 Endpoints (36)\n1. `GET /api/v1/admin/branches` (130.1 — Paginated)\n2. `GET /api/v1/admin/branches/{branchId}` (130.2)\n3. `POST /api/v1/admin/branches` (130.3 — `Idempotency-Key` required)\n4. `PATCH /api/v1/admin/branches/{branchId}` (130.4)\n5. `GET /api/v1/admin/branches/{branchId}/manager` (130.5)\n6. `POST /api/v1/admin/branches/{branchId}/manager` (130.6)\n7. `GET /api/v1/admin/branches/{branchId}/manager-assignments` (130.7 — Paginated)\n8. `POST /api/v1/admin/branches/{branchId}/decommission` (130.8 — returns `202 Accepted`)\n9. `GET /api/v1/admin/managers` (131.1 — Paginated)\n10. `GET /api/v1/admin/managers/{managerId}` (131.2)\n11. `POST /api/v1/admin/managers` (131.3)\n12. `GET /api/v1/admin/managers/{managerId}/branches` (131.4)\n13. `POST /api/v1/admin/managers/{managerId}/deactivation` (131.5)\n14. `POST /api/v1/admin/managers/{managerId}/activation` (131.6)\n15. `POST /api/v1/admin/admins` (131.7 — `Idempotency-Key` required)\n16. `GET /api/v1/admin/ledger/central/position` (132.1)\n17. `GET /api/v1/admin/ledger/central/movements` (132.2 — Paginated)\n18. `POST /api/v1/admin/ledger/central/injections` (132.3 — `Idempotency-Key` required)\n19. `GET /api/v1/admin/funding-requests` (133.1 — Paginated)\n20. `GET /api/v1/admin/funding-requests/{requestId}` (133.2)\n21. `POST /api/v1/admin/funding-requests/{requestId}/decision` (133.3 — `Idempotency-Key` required)\n22. `GET /api/v1/admin/loan-products` (134.1)\n23. `GET /api/v1/admin/loan-products/{productId}` (134.2)\n24. `POST /api/v1/admin/loan-products` (134.3 — `Idempotency-Key` required)\n25. `PATCH /api/v1/admin/loan-products/{productId}` (134.4)\n26. `GET /api/v1/admin/dashboard/financial-summary` (135.1)\n27. `GET /api/v1/admin/dashboard/branches/{branchId}/financial` (135.2)\n28. `GET /api/v1/admin/dashboard/financial-activity` (135.3 — Paginated)\n29. `GET /api/v1/admin/configuration/categories` (136.1)\n30. `GET /api/v1/admin/configuration/categories/{category}/settings` (136.2)\n31. `GET /api/v1/admin/configuration/settings/{settingKey}` (136.3)\n32. `PATCH /api/v1/admin/configuration/settings/{settingKey}` (136.4 — optimistic `expectedVersion`)\n33. `GET /api/v1/admin/configuration/history` (136.5 — Paginated)\n34. `GET /api/v1/admin/audit-logs` (137.1 — Paginated)\n35. `GET /api/v1/admin/audit-logs/{auditLogId}` (137.2)\n36. `POST /api/v1/admin/audit-logs/export` (137.3 — returns `202 Accepted`)",
+      "description": "**Domain Group:** Bank-Wide Administration: Branches, Managers, Central Ledger, Funding Decisions, Loan Products, Dashboards, Configuration & Audit (`docs/api.md` Sections 128–143)\n**Planning Group Total:** 36 endpoints.\n**Required Role:** `ADMIN` (uses `{{adminAccessToken}}`)\n\n[CONTRACT - UNIMPLEMENTED] Branch decommissioning, Create Manager, standalone Manager reactivation, and Create Admin.\n\n### Documented V1 Endpoints (36)\n1. `GET /api/v1/admin/branches` (130.1 — Paginated)\n2. `GET /api/v1/admin/branches/{branchId}` (130.2)\n3. `POST /api/v1/admin/branches` (130.3 — `Idempotency-Key` required)\n4. `PATCH /api/v1/admin/branches/{branchId}` (130.4)\n5. `GET /api/v1/admin/branches/{branchId}/manager` (130.5)\n6. `POST /api/v1/admin/branches/{branchId}/manager` (130.6)\n7. `GET /api/v1/admin/branches/{branchId}/manager-assignments` (130.7 — Paginated)\n8. `POST /api/v1/admin/branches/{branchId}/decommission` (130.8 — returns `202 Accepted`)\n9. `GET /api/v1/admin/managers` (131.1 — Paginated)\n10. `GET /api/v1/admin/managers/{managerId}` (131.2)\n11. `POST /api/v1/admin/managers` (131.3)\n12. `GET /api/v1/admin/managers/{managerId}/branches` (131.4)\n13. `POST /api/v1/admin/managers/{managerId}/deactivation` (131.5)\n14. `POST /api/v1/admin/managers/{managerId}/activation` (131.6)\n15. `POST /api/v1/admin/admins` (131.7 — `Idempotency-Key` required)\n16. `GET /api/v1/admin/ledger/central/position` (132.1)\n17. `GET /api/v1/admin/ledger/central/movements` (132.2 — Paginated)\n18. `POST /api/v1/admin/ledger/central/injections` (132.3 — `Idempotency-Key` required)\n19. `GET /api/v1/admin/funding-requests` (133.1 — Paginated)\n20. `GET /api/v1/admin/funding-requests/{requestId}` (133.2)\n21. `POST /api/v1/admin/funding-requests/{requestId}/decision` (133.3 — `Idempotency-Key` required)\n22. `GET /api/v1/admin/loan-products` (134.1)\n23. `GET /api/v1/admin/loan-products/{productId}` (134.2)\n24. `POST /api/v1/admin/loan-products` (134.3 — `Idempotency-Key` required)\n25. `PATCH /api/v1/admin/loan-products/{productId}` (134.4)\n26. `GET /api/v1/admin/dashboard/financial-summary` (135.1)\n27. `GET /api/v1/admin/dashboard/branches/{branchId}/financial` (135.2)\n28. `GET /api/v1/admin/dashboard/financial-activity` (135.3 — Paginated)\n29. `GET /api/v1/admin/configuration/categories` (136.1)\n30. `GET /api/v1/admin/configuration/categories/{category}/settings` (136.2)\n31. `GET /api/v1/admin/configuration/settings/{settingKey}` (136.3)\n32. `PATCH /api/v1/admin/configuration/settings/{settingKey}` (136.4 — optimistic `expectedVersion`)\n33. `GET /api/v1/admin/configuration/history` (136.5 — Paginated)\n34. `GET /api/v1/admin/audit-logs` (137.1 — Paginated)\n35. `GET /api/v1/admin/audit-logs/{auditLogId}` (137.2)\n36. `POST /api/v1/admin/audit-logs/export` (137.3 — returns `202 Accepted`)",
       "auth": {
         "type": "bearer",
         "bearer": [
@@ -4193,6 +4187,372 @@
               ]
             },
             "description": "`docs/api.md` §131.5 — Use a Manager employee UUID with no active assignments. A repeat returns the original deadline."
+          },
+          "response": []
+        },
+        {
+          "name": "List Branches",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the organization response\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/branches?page=0&pageSize=20&sort=branchCode,asc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "branches"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                },
+                {
+                  "key": "sort",
+                  "value": "branchCode,asc"
+                }
+              ]
+            },
+            "description": "`docs/api.md` §130.1 — Paged branch and current financial summaries. Supports status, q and sort."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Branch Details",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the organization response\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/branches/{{branchId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "branches",
+                "{{branchId}}"
+              ]
+            },
+            "description": "`docs/api.md` §130.2 — Returns current operational and financial details."
+          },
+          "response": []
+        },
+        {
+          "name": "Update Branch Operational Details",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the organization response\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/branches/{{branchId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "branches",
+                "{{branchId}}"
+              ]
+            },
+            "description": "`docs/api.md` §130.4 — Update name and/or location address. A material change is audited.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Updated Branch Name\",\n  \"location\": {\n    \"address\": \"100 Main Road\"\n  }\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Current Branch Manager",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the organization response\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/branches/{{branchId}}/manager",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "branches",
+                "{{branchId}}",
+                "manager"
+              ]
+            },
+            "description": "`docs/api.md` §130.5 — Returns the current Manager summary, nullable for closed branches."
+          },
+          "response": []
+        },
+        {
+          "name": "List Branch Manager Assignments",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the organization response\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/branches/{{branchId}}/manager-assignments?page=0&pageSize=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "branches",
+                "{{branchId}}",
+                "manager-assignments"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "`docs/api.md` §130.7 — Paged current and historical assignments. Optional status ACTIVE or ENDED."
+          },
+          "response": []
+        },
+        {
+          "name": "List Managers",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the organization response\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/managers?page=0&pageSize=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "managers"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "`docs/api.md` §131.1 — Paged Managers with current branches. Supports status, assignment, q and sort."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Manager Details",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the organization response\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/managers/{{managerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "managers",
+                "{{managerId}}"
+              ]
+            },
+            "description": "`docs/api.md` §131.2 — Manager details including communication email and current branches."
+          },
+          "response": []
+        },
+        {
+          "name": "List Manager Branch Assignments",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the organization response\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/managers/{{managerId}}/branches?page=0&pageSize=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "managers",
+                "{{managerId}}",
+                "branches"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "`docs/api.md` §131.4 — Paged current and ended assignments for the requested Manager."
           },
           "response": []
         },

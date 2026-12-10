@@ -30,6 +30,13 @@ public final class AuditStatePolicy {
             return null;
         }
 
+        if (state.keySet().equals(Set.of("branchName", "branchAddress"))) {
+            if (!isOperationalText(state.get("branchName"), 150) || !isOperationalText(state.get("branchAddress"), 255)) {
+                throw new IllegalArgumentException("Invalid branch operational audit state");
+            }
+            return Map.copyOf(state);
+        }
+
         if (state.keySet().equals(Set.of("managerId", "assignmentId"))) {
             if (!matches(state.get("managerId"), UUID_TEXT) || !matches(state.get("assignmentId"), UUID_TEXT)) {
                 throw new IllegalArgumentException("Invalid Manager assignment audit state");
@@ -98,5 +105,11 @@ public final class AuditStatePolicy {
         } catch (DateTimeParseException e) {
             return false;
         }
+    }
+
+    private static boolean isOperationalText(String value, int limit) {
+        return value != null && !value.isBlank() && value.length() <= limit
+                && value.codePoints().noneMatch(point -> Character.isISOControl(point)
+                || point >= Character.MIN_SURROGATE && point <= Character.MAX_SURROGATE);
     }
 }

@@ -54,6 +54,19 @@ public class ManagerIdentityService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public UUID lockEligibleCurrentManager(AuthenticatedIdentity identity) {
+        return requireEligibleManager(requireManagerUserId(identity).flatMap(this::lockManagerAccount));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
+    public UUID requireEligibleCurrentManager(AuthenticatedIdentity identity) {
+        return requireEligibleManager(requireManagerUserId(identity).flatMap(accounts::findById)
+                .filter(account -> account.getRole() == UserRole.MANAGER)
+                .flatMap(account -> employees.findByUserAccountId(account.getId())
+                        .filter(employee -> employee.getUserAccountRole() == UserRole.MANAGER)
+                        .map(employee -> new ManagerIdentity(employee, account))));
+    }
+
+    private static Optional<UUID> requireManagerUserId(AuthenticatedIdentity identity) {
         if (identity == null) {
             throw new ApexBankException("AUTHENTICATION_REQUIRED", HttpStatus.UNAUTHORIZED,
                     "Authentication is required.");
@@ -61,7 +74,11 @@ public class ManagerIdentityService {
         if (!UserRole.MANAGER.name().equals(identity.role())) {
             throw new ApexBankException("ACCESS_DENIED", HttpStatus.FORBIDDEN, "Access denied.");
         }
-        return Optional.ofNullable(identity.userId()).flatMap(this::lockManagerAccount)
+        return Optional.ofNullable(identity.userId());
+    }
+
+    private UUID requireEligibleManager(Optional<ManagerIdentity> identity) {
+        return identity
                 .filter(manager -> eligibility.isEligibleManager(manager.account(), manager.employee(), clock.instant()))
                 .map(manager -> manager.employee().getId())
                 .orElseThrow(() -> new ApexBankException("AUTHENTICATION_FAILED", HttpStatus.UNAUTHORIZED,

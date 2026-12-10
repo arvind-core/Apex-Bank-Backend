@@ -44,6 +44,10 @@ public final class AuditState {
         return new AuditState(Map.of("managerId", managerId.toString(), "assignmentId", assignmentId.toString()));
     }
 
+    public static AuditState branchOperationalDetails(String name, String address) {
+        return new AuditState(Map.of("branchName", name, "branchAddress", address));
+    }
+
     public static AuditState managerDeactivationSchedule(UUID scheduleId, Instant deadline) {
         return new AuditState(Map.of("status", "DEACTIVATION_SCHEDULED", "scheduleId", scheduleId.toString(),
                 "deactivationDeadline", deadline.toString()));

@@ -281,6 +281,11 @@ A branch has one current financial-position record, required at commit by V22. I
 
 The ledger account uses code `BRANCH_FUNDS:<branch UUID>`. Its ownership is immutable. Both positions use `NUMERIC(19,2)` and start at zero before posting. V23 requires every newly inserted active branch to have an initial Central Ledger allocation in its creation transaction.
 
+V25 adds indexes for branch status and code, branch and Manager assignment
+timelines, current Manager assignments, and Manager employee-status filtering.
+Branch read models use the branch-owned ledger asset for Branch Funds and
+`branch_financial_position.customer_deposit_position` for customer deposits.
+
 ## 4.4 `branch_initial_funding`
 
 V23 gives each funded branch one immutable record linking the original active

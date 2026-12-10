@@ -35,6 +35,10 @@ public class BranchLifecycleStore {
         return Optional.ofNullable(entities.find(Branch.class, branchId, LockModeType.PESSIMISTIC_WRITE));
     }
 
+    public boolean branchExists(UUID branchId) {
+        return entities.find(Branch.class, branchId) != null;
+    }
+
     public Optional<BranchManagerAssignment> lockCurrentAssignment(UUID branchId) {
         var assignment = entities.createQuery("""
                 SELECT a FROM BranchManagerAssignment a WHERE a.branchId = :branchId AND a.status = :status
@@ -52,6 +56,14 @@ public class BranchLifecycleStore {
         branch.replaceManager(managerId, now);
         entities.flush();
         return incoming.getId();
+    }
+
+    public boolean updateOperationalDetails(Branch branch, Branch.OperationalPatch patch, Instant now) {
+        boolean changed = branch.updateOperationalDetails(patch, now);
+        if (changed) {
+            entities.flush();
+        }
+        return changed;
     }
 
     public boolean hasActiveAssignments(UUID managerId) {

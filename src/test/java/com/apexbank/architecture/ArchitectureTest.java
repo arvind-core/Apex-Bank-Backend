@@ -263,6 +263,15 @@ class ArchitectureTest {
                 "deactivateDueManager", management + "ProcessManagerDeactivation");
     }
 
+    @Test
+    void organizationProfileUpdatesAndBranchSelectionUseTheApprovedControllers() {
+        String organization = "com.apexbank.modules.organization.";
+        assertExclusiveCaller(organization + "application.branch.UpdateBranchDetails", "update",
+                organization + "api.query.AdminOrganizationQueryController");
+        assertExclusiveCaller(organization + "application.management.ManagerBranchAccess", "assignedBranches",
+                organization + "api.query.ManagerAssignedBranchesController");
+    }
+
 	@Test
 	void sharedCodeDoesNotDependOnFeatureModules() {
 		SHARED_MUST_NOT_DEPEND_ON_MODULES.check(PRODUCTION_CLASSES);

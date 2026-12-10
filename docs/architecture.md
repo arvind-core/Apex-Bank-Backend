@@ -695,6 +695,20 @@ preserved while the employee becomes inactive.
 This entry point is available for a future scheduler integration. It has no
 public HTTP operation or production scheduler registration.
 
+### Organization queries and branch details
+
+Admin organization queries authorize the Admin and use one repeatable-read
+snapshot for the count, page, and any current branch summaries. JDBC
+projections bind filter values and select sorting from an allowlist, with
+stable ID tie-breakers. Manager pages load their current assignments in one
+batch. Branch financial amounts come directly from the Finance-owned positions.
+
+Branch profile updates lock the Admin identity and branch in that order and
+commit material name or address changes with the audit event. Manager scoped
+reads authorize against the same repeatable-read snapshot as the protected
+read. Manager scoped writes hold the Manager, branch, and assignment locks
+through the protected operation, serializing with Manager replacement.
+
 ### Loan disbursement
 
 Loan disbursement records and associated financial movements are committed together according to the loan workflow.
