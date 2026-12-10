@@ -668,6 +668,7 @@ class OtpChallengeVerifier {
         return purpose != null
                 && purpose != OtpPurpose.REGISTER_CUSTOMER
                 && !isRecoveryPurpose(purpose)
+                && !purpose.isProvisioningStepUp()
                 && purpose != OtpPurpose.CUSTOMER_EMAIL_CHANGE_CURRENT
                 && purpose != OtpPurpose.CUSTOMER_EMAIL_CHANGE_NEW;
     }

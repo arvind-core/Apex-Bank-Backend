@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 220 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, and Manager branch selection. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 223 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, and Manager branch selection. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -4224,6 +4224,341 @@
         ]
       },
       "item": [
+        {
+          "name": "Admin Provisioning Step-Up",
+          "description": "Authorize an exact employee operation using the current Admin password and Mailpit OTP. Provisioning business endpoints are separate.",
+          "item": [
+            {
+              "name": "Start Create Manager Step-Up",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.variables.set(\"provisioningStartBody\", JSON.stringify({",
+                      "    operation: \"CREATE_MANAGER\",",
+                      "    currentPassword: pm.environment.get(\"employeePassword\") || \"\",",
+                      "    loginId: pm.environment.get(\"provisioningLoginId\") || \"\",",
+                      "    employeeNumber: pm.environment.get(\"provisioningEmployeeNumber\") || \"\",",
+                      "    fullName: pm.environment.get(\"provisioningFullName\") || \"\",",
+                      "    email: pm.environment.get(\"provisioningEmail\") || \"\"",
+                      "}));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 202\", function () { pm.response.to.have.status(202); });",
+                      "if (pm.response.code === 202) {",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body.status).to.be.oneOf([\"SECOND_FACTOR_REQUIRED\", \"VERIFIED\"]);",
+                      "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "    pm.environment.set(\"provisioningChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{provisioningIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{provisioningStartBody}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/employee-provisioning/step-up",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "employee-provisioning",
+                    "step-up"
+                  ]
+                },
+                "description": "Starts authorization for the normalized employee target. Reuse the same Idempotency-Key for a matching retry."
+              },
+              "response": []
+            },
+            {
+              "name": "Start Create Admin Step-Up",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.variables.set(\"provisioningStartBody\", JSON.stringify({",
+                      "    operation: \"CREATE_ADMIN\",",
+                      "    currentPassword: pm.environment.get(\"employeePassword\") || \"\",",
+                      "    loginId: pm.environment.get(\"provisioningLoginId\") || \"\",",
+                      "    employeeNumber: pm.environment.get(\"provisioningEmployeeNumber\") || \"\",",
+                      "    fullName: pm.environment.get(\"provisioningFullName\") || \"\",",
+                      "    email: pm.environment.get(\"provisioningEmail\") || \"\"",
+                      "}));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 202\", function () { pm.response.to.have.status(202); });",
+                      "if (pm.response.code === 202) {",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body.status).to.be.oneOf([\"SECOND_FACTOR_REQUIRED\", \"VERIFIED\"]);",
+                      "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "    pm.environment.set(\"provisioningChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{provisioningIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{provisioningStartBody}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/employee-provisioning/step-up",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "employee-provisioning",
+                    "step-up"
+                  ]
+                },
+                "description": "Starts authorization for the normalized employee target. Reuse the same Idempotency-Key for a matching retry."
+              },
+              "response": []
+            },
+            {
+              "name": "Start Invitation Reissue Step-Up",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.variables.set(\"provisioningStartBody\", JSON.stringify({",
+                      "    operation: \"REISSUE_INVITATION\",",
+                      "    currentPassword: pm.environment.get(\"employeePassword\") || \"\",",
+                      "    employeeId: pm.environment.get(\"provisioningEmployeeId\") || \"\"",
+                      "}));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 202\", function () { pm.response.to.have.status(202); });",
+                      "if (pm.response.code === 202) {",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body.status).to.be.oneOf([\"SECOND_FACTOR_REQUIRED\", \"VERIFIED\"]);",
+                      "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "    pm.environment.set(\"provisioningChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{provisioningIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{provisioningStartBody}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/employee-provisioning/step-up",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "employee-provisioning",
+                    "step-up"
+                  ]
+                },
+                "description": "Starts authorization for an existing pending employee."
+              },
+              "response": []
+            },
+            {
+              "name": "Verify Admin Provisioning OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "if (pm.response.code === 200) pm.expect(pm.response.json().status).to.equal(\"VERIFIED\");"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"code\": \"{{provisioningOtpCode}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/employee-provisioning/step-up/{{provisioningChallengeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "employee-provisioning",
+                    "step-up",
+                    "{{provisioningChallengeId}}",
+                    "verify"
+                  ]
+                },
+                "description": "Verifies the OTP sent to the Admin. The returned expiry is the proof consumption deadline."
+              },
+              "response": []
+            },
+            {
+              "name": "Resend Admin Provisioning OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "if (pm.response.code === 200) pm.expect(pm.response.json().status).to.equal(\"SECOND_FACTOR_REQUIRED\");"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/employee-provisioning/step-up/{{provisioningChallengeId}}/resend",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "employee-provisioning",
+                    "step-up",
+                    "{{provisioningChallengeId}}",
+                    "resend"
+                  ]
+                },
+                "description": "Applies the cooldown and preserves the reference, expiry and failed attempts."
+              },
+              "response": []
+            }
+          ]
+        },
         {
           "name": "Get Central Ledger Position",
           "event": [

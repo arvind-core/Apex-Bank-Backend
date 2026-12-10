@@ -102,9 +102,14 @@ public class SecurityConfig {
                                 "/api/v1/manager/branches").denyAll();
                         auth.requestMatchers(HttpMethod.PATCH, "/api/v1/admin/branches/{branchId}").denyAll();
                     }
-                    auth.requestMatchers(
-                            "/api/v1/admin/**"
-                    ).hasRole("ADMIN");
+                    if (employeeHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/employee-provisioning/step-up",
+                                "/api/v1/admin/employee-provisioning/step-up/{challengeId}/verify",
+                                "/api/v1/admin/employee-provisioning/step-up/{challengeId}/resend").hasRole("ADMIN");
+                    }
+                    auth.requestMatchers("/api/v1/admin/employee-provisioning/step-up",
+                            "/api/v1/admin/employee-provisioning/step-up/**").denyAll();
+                    auth.requestMatchers("/api/v1/admin/**").hasRole("ADMIN");
 
                     auth.requestMatchers(
                             "/api/v1/manager/**"

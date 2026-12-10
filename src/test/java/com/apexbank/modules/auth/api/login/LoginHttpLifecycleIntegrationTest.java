@@ -261,6 +261,16 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.role").value("ADMIN"));
         mvc.perform(get("/api/v1/admin/branches").header(HttpHeaders.AUTHORIZATION, bearer))
                 .andExpect(status().isOk());
+        String stepUp = "/api/v1/admin/employee-provisioning/step-up";
+        var authorization = response(mvc.perform(jsonPost(stepUp, """
+                {"operation":"CREATE_MANAGER","currentPassword":"local fixture","loginId":"mailpit-manager",
+                 "employeeNumber":"MAILPIT-MANAGER","fullName":"Mailpit Manager","email":"target-manager@example.com"}
+                """).header(HttpHeaders.AUTHORIZATION, bearer).header("Idempotency-Key", UUID.randomUUID().toString()))
+                .andExpect(status().isAccepted()).andReturn());
+        mvc.perform(jsonPost(stepUp + "/" + authorization.path("challengeId").stringValue() + "/verify", codeBody(latestCode(8)))
+                        .header(HttpHeaders.AUTHORIZATION, bearer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("VERIFIED"))
+                .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
         var refreshed = mvc.perform(employeeSession(employee + "/refresh", refreshCookie(signedIn)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.refreshToken").doesNotExist()).andReturn();
         mvc.perform(employeeSession(employee + "/refresh", refreshCookie(signedIn)))

@@ -1667,6 +1667,66 @@ A successful login as another identity may replace the existing refresh cookie
 in the same browser. Use `GET /api/v1/auth/me` with the access token to query
 the current eligible identity.
 
+## 28.14 Admin provisioning step-up
+
+These routes use the same explicit direct local/test activation as the employee
+authentication routes in Section 28.13. Each requires a bearer for a currently
+eligible Admin and same-origin checks for browser requests. Responses use
+`Cache-Control: no-store`.
+
+| Method and path | Request | Success |
+|---|---|---|
+| `POST /api/v1/admin/employee-provisioning/step-up` | Operation and current Admin password, with `Idempotency-Key` | `202` with `status`, `challengeId` and `expiresAt` |
+| `POST /api/v1/admin/employee-provisioning/step-up/{challengeId}/verify` | JSON string `code` | `200 VERIFIED` with the same challenge and its consumption deadline |
+| `POST /api/v1/admin/employee-provisioning/step-up/{challengeId}/resend` | Empty body | `200 SECOND_FACTOR_REQUIRED` with the same challenge and expiry |
+
+Start accepts one of these bodies. Values shown are placeholders.
+
+```json
+{
+  "operation": "CREATE_MANAGER",
+  "currentPassword": "<current Admin password>",
+  "loginId": "<employee login ID>",
+  "employeeNumber": "<employee number>",
+  "fullName": "<employee full name>",
+  "email": "<employee email>"
+}
+```
+
+Use the same shape with `CREATE_ADMIN` for an additional Admin. The operation
+sets the target role. Login ID, employee number and name are trimmed and
+bounded. Email is trimmed, lowercased and validated. For reissue use only
+`operation: "REISSUE_INVITATION"`, `currentPassword` and `employeeId` as a
+canonical UUID. Reissue requires a still-inactive identity with a durable
+pending provisioning instance. The HTTP request supplies neither an employee
+role nor the pending generation.
+
+A start normally returns `SECOND_FACTOR_REQUIRED`. A matching retained
+verified challenge returns `VERIFIED` until its consumption deadline. Starting
+again requires the current password and the same operation payload and key to
+reuse the challenge. A competing active request for the same purpose returns
+`409 PROVISIONING_CHALLENGE_IN_PROGRESS`. Resend works only on a pending
+challenge and preserves its original expiry and attempts. It can return
+metadata during cooldown without emailing again. The OTP goes to the Admin's
+authoritative email. Delivery failure returns service unavailability after
+the challenge commits. A matching retry can recover its metadata.
+
+Wrong passwords return `400 CURRENT_PASSWORD_INVALID`. Unowned, mismatched
+or stale proof returns `400 INVALID_CHALLENGE`. An incorrect code returns
+`400 INVALID_OTP` and counts as an attempt. Expiry and exhaustion can return
+`409 CHALLENGE_EXPIRED` or `409 OTP_ATTEMPTS_EXCEEDED`. Mandatory admission
+can return `429` for a reached limit or `503` for unavailable Redis.
+An Admin who loses eligibility cannot use an earlier challenge.
+
+The verified reference authorizes only the corresponding provisioning request
+using the same normalized fields and key. Employee and customer login OTPs
+cannot authorize provisioning. These requests issue step-up proof. Manager
+creation, Admin creation, and invitation reissue business endpoints are
+introduced in later increments. Their transaction consumes proof for a new
+operation. A retained matching idempotent replay rechecks current Admin
+authorization and returns the original committed result without another
+consumption. A new operation always requires usable proof.
+
 # 29. Authentication Authorization Rules
 
 Authentication identifies the caller. Authorization applies additional checks.
@@ -8906,7 +8966,7 @@ and account security separately. The endpoint accepts no query parameters.
 
 ## 131.3 Create Manager
 
-Planned endpoint.
+Planned provisioning endpoint. Obtain its dedicated Admin proof using Section 28.14.
 
 ```http
 POST /api/v1/admin/managers
@@ -9004,7 +9064,7 @@ The operation is audited.
 
 ## 131.7 Create Admin
 
-Planned endpoint.
+Planned provisioning endpoint. Obtain its dedicated Admin proof using Section 28.14.
 
 ```http
 POST /api/v1/admin/admins

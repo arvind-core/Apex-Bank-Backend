@@ -1212,6 +1212,25 @@ owner, customer association, role, revision, and exact email addresses.
 Completion updates the customer email and consumes the verified challenge in
 the same transaction as the audit. V11 advances the authentication revision.
 
+### Admin provisioning step-up
+
+V27 adds `ADMIN_CREATE_MANAGER`, `ADMIN_CREATE_ADMIN` and
+`ADMIN_REISSUE_INVITATION` OTP purposes. Each requires an account owner,
+a request fingerprint and an idempotency-key digest. The active challenge
+context stores a binding version, current Admin authentication revision,
+target role and HMAC. A reissue challenge also stores the target employee UUID.
+The HMAC binds the challenge, Admin account and employee identity,
+authoritative Admin email, purpose, request fingerprint and key digest.
+For reissue it also binds the current pending instance, generation and target
+identity state. Consumption clears the context and retains the digests.
+
+V27 creates `pending_employee_provisioning` with a UUID instance, one unique
+employee reference, and a positive generation. The instance is the durable
+marker for initial credential establishment. The employee and owning account
+must both be inactive to authorize reissue. Later provisioning creates the
+instance and later credential establishment removes it. The employee identity
+and its history survive invitation expiry and pending-record removal.
+
 ---
 
 ## 14.2 `telegram_link_challenge`

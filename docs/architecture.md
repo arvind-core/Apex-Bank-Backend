@@ -1100,6 +1100,29 @@ bootstrap shares this bound while retaining its nonblank requirement. Existing
 credentials created beyond the bound or with malformed Unicode may require an
 approved administrative recovery procedure; do not truncate or normalize them.
 
+### Admin provisioning step-up
+
+A dedicated Admin boundary requires a current employee bearer and re-verifies
+the Admin password under both global and employee credential limits before
+issuing a purpose-specific challenge. Password matching and mandatory Redis
+admission run outside PostgreSQL transactions. Locked account and authoritative
+destination state are checked again before issue. The post-commit delivery
+guard rechecks the durable binding and current OTP generation before SMTP.
+
+The binding protects the Admin, normalized request fingerprint, intended role,
+idempotency-key digest, and current pending generation for a reissue. Only the
+dedicated Admin OTP routes may verify or resend these purposes. Account locks
+precede pending and OTP locks. When the Admin and target account both exist,
+account locks are acquired in canonical UUID order.
+
+The final provisioning workflow calls the transaction-mandatory authorization
+boundary inside its PostgreSQL transaction. The boundary checks current Admin
+eligibility before the scoped idempotency check. A matching replay skips the
+business callback. A new request verifies and consumes its exact bound proof,
+applies the business callback, and completes idempotency in the same transaction.
+The boundary handles proof and durable effects without contacting Redis or SMTP
+inside that transaction.
+
 ### Atomic second-factor completion
 
 `LoginCompletionService` uses the login-only `LoginOtpOperations` boundary.

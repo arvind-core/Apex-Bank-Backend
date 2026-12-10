@@ -351,6 +351,11 @@ class OtpChallengeIssuer {
 
     IssuanceResult createRealChallengeWithContext(UUID reference, UserAccount owner, OtpPurpose purpose,
             String email, Map<String, Object> context, OtpPolicy policy, Instant now) {
+        return createBoundRealChallenge(reference, owner, purpose, email, context, null, null, policy, now);
+    }
+
+    IssuanceResult createBoundRealChallenge(UUID reference, UserAccount owner, OtpPurpose purpose,
+            String email, Map<String, Object> context, String fingerprint, String keyDigest, OtpPolicy policy, Instant now) {
         String code = generator.generate(policy.length());
 
         OtpChallenge challenge = OtpChallenge.create(
@@ -360,8 +365,8 @@ class OtpChallengeIssuer {
                 email,
                 context,
                 hasher.hash(reference, purpose, code),
-                null,
-                null,
+                fingerprint,
+                keyDigest,
                 expiry(now, policy),
                 now
         );

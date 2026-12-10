@@ -914,8 +914,11 @@ employee login, resend, completion and session routes and applies the protected
 employee OTP limits. Employee LOGIN version 2 binds the employee UUID alongside
 the original account, revision, role and email binding. Version 1 employee
 challenges require fresh login. The single browser cookie represents the most
-recent successful login on that origin. Later increments implement privileged
-step-up, provisioning, invitations and password change.
+recent successful login on that origin. Increment 16C adds three dedicated
+Admin provisioning step-up purposes, operation-bound authorization, and the
+pending-instance lookup needed for reissue. Proof consumption runs with the
+idempotency claim and business effect. Later increments connect the boundary
+to employee creation and invitation reissue and acceptance.
 
 # Part IV — Phase 11: Implementation and development workflow decisions
 

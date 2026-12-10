@@ -879,8 +879,18 @@ limits described below. Customer HTTP switches are independent.
 The Postman **Employee Authentication** folder saves the current employee
 bearer and the Admin or Manager bearer for the matching portal requests.
 To resend a pending OTP, use **Resend Employee Login OTP**, which preserves
-the challenge expiry and attempts. Employee provisioning and invitation
-acceptance arrive in subsequent increments.
+the challenge expiry and attempts.
+
+### Admin provisioning authorization
+
+Use the **Admin Provisioning Step-Up** Postman folder after genuine First Admin
+login. Enter the current Admin password and target fields locally. Choose a fresh
+`provisioningIdempotencyKey` per intended operation and keep it for matching
+retries. Use the Admin email OTP from Mailpit to verify the returned
+`provisioningChallengeId`. The verified proof has the configured consumption
+window. Step-up issues authorization for the later business transaction.
+The creation and reissue business endpoints and invitation acceptance arrive in
+subsequent increments.
 
 ### Customer login
 

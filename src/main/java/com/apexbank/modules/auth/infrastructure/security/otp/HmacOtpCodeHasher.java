@@ -139,6 +139,18 @@ public final class HmacOtpCodeHasher {
                 HEX.parseHex(binding), computeMac("apexbank:customer-email-change:v1\0" + authorization));
     }
 
+    public String bindProvisioningStepUp(String authorization) {
+        return HEX.formatHex(provisioningDigest(authorization));
+    }
+
+    public boolean matchesProvisioningStepUp(String authorization, String binding) {
+        return isValidVerifier(binding) && MessageDigest.isEqual(HEX.parseHex(binding), provisioningDigest(authorization));
+    }
+
+    private byte[] provisioningDigest(String authorization) {
+        return computeMac("apexbank:admin-provisioning-step-up:v1\0" + authorization);
+    }
+
     public String generateSyntheticVerifier() {
         byte[] randomBytes = new byte[VERIFIER_LENGTH_BYTES];
 

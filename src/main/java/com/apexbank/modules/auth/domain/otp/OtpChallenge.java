@@ -349,7 +349,7 @@ public class OtpChallenge {
 
         if (purpose == OtpPurpose.REGISTER_CUSTOMER || purpose == OtpPurpose.CHANGE_PASSWORD
                 || purpose == OtpPurpose.CUSTOMER_EMAIL_CHANGE_CURRENT
-                || purpose == OtpPurpose.CUSTOMER_EMAIL_CHANGE_NEW) {
+                || purpose == OtpPurpose.CUSTOMER_EMAIL_CHANGE_NEW || purpose.isProvisioningStepUp()) {
             contextPayload = null;
         }
     }
