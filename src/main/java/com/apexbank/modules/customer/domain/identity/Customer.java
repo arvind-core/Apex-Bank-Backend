@@ -14,10 +14,12 @@ import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.UuidGenerator;
 
 @Entity
 @Table(name = "customer")
+@DynamicUpdate
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Customer {
@@ -148,12 +150,35 @@ public class Customer {
     }
 
     public static String normalizeNickname(String nickname) {
+        String normalized = CustomerProfileValues.optionalText(nickname, 150, "nickname");
+        if (normalized != null && (normalized.codePoints().allMatch(
+                codePoint -> Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint))
+                || normalized.codePoints().anyMatch(
+                        codePoint -> codePoint >= Character.MIN_SURROGATE && codePoint <= Character.MAX_SURROGATE))) {
+            throw new IllegalArgumentException("Invalid customer profile field: nickname");
+        }
+        return normalized;
+    }
 
-        return CustomerProfileValues.optionalText(
-                nickname,
-                150,
-                "nickname"
-        );
+    public void changeNickname(String nickname, Instant now) {
+        String normalized = normalizeNickname(nickname);
+        if (Objects.equals(this.nickname, normalized)) {
+            return;
+        }
+
+        Instant timestamp = Objects.requireNonNull(now, "now must not be null");
+        this.updatedAt = timestamp.isAfter(updatedAt) ? timestamp : updatedAt;
+        this.nickname = normalized;
+    }
+
+    public void replacePrimaryEmail(String email, Instant now) {
+        String normalized = normalizeEmail(email);
+        if (this.email.equals(normalized)) {
+            return;
+        }
+        Instant timestamp = Objects.requireNonNull(now, "now must not be null");
+        this.updatedAt = timestamp.isAfter(updatedAt) ? timestamp : updatedAt;
+        this.email = normalized;
     }
 
     public static String normalizeEmail(String email) {

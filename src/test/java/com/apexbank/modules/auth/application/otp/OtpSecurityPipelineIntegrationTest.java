@@ -1159,14 +1159,13 @@ class OtpSecurityPipelineIntegrationTest {
     void genericChallengeApiRejectsEveryNonRegistrationPurpose()
             throws Exception {
 
-        UserAccount owner = owner("isolation-" + UUID.randomUUID());
-
         for (OtpPurpose purpose : OtpPurpose.values()) {
 
             if (purpose == OtpPurpose.REGISTER_CUSTOMER) {
                 continue;
             }
 
+            UserAccount owner = owner("isolation-" + UUID.randomUUID());
             UUID reference = UUID.randomUUID();
 
             OtpChallenge challenge = OtpChallenge.create(

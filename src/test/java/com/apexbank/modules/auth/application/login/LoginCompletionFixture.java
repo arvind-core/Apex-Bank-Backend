@@ -25,6 +25,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -194,6 +195,23 @@ abstract class LoginCompletionFixture {
     static void await(CountDownLatch latch) throws InterruptedException {
         assertThat(latch.await(15, TimeUnit.SECONDS)).isTrue();
     }
+    void assertBlockedByThisTransaction() {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        do {
+            boolean blocked = jdbc.sql("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM pg_locks
+                        WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                    )
+                    """).query(Boolean.class).single();
+            if (blocked) {
+                return;
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("The HTTP request did not wait for the locked account.");
+    }
+
     static void assertOutsideTransaction() {
         assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
         assertThat(TransactionSynchronizationManager.isSynchronizationActive()).isFalse();

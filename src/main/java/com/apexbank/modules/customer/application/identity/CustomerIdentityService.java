@@ -103,16 +103,32 @@ public class CustomerIdentityService {
                 "userAccountId must not be null"
         );
 
-        return customerRepository
-                .findByUserAccountId(userAccountId)
-                .map(Customer::getId);
+        return customerRepository.findCustomerIdByUserAccountId(userAccountId);
     }
 
     /** Caller must hold the authoritative user-account lock before authentication use. */
     @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
     public Optional<String> findPrimaryEmailByUserAccountId(UUID userAccountId) {
         Objects.requireNonNull(userAccountId, "userAccountId must not be null");
-        return customerRepository.findByUserAccountId(userAccountId).map(Customer::getEmail);
+        return customerRepository.findPrimaryEmailByUserAccountId(userAccountId);
+    }
+
+    /** The caller must first lock the owning user account. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<String> lockPrimaryEmailForUpdate(UUID userAccountId, UUID customerId) {
+        return customerRepository.findByUserAccountIdForUpdate(userAccountId)
+                .filter(customer -> customer.getId().equals(customerId))
+                .map(Customer::getEmail);
+    }
+
+    /** Updates the customer already locked in the caller's account-before-customer transaction. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void replaceLockedPrimaryEmail(UUID userAccountId, UUID customerId, String email) {
+        var customer = customerRepository.findById(customerId)
+                .filter(row -> row.getUserAccountId().equals(userAccountId))
+                .orElseThrow(() -> new IllegalTransactionStateException("Locked customer association is missing"));
+        customer.replacePrimaryEmail(normalizeAndValidateEmail(email), clock.instant().truncatedTo(ChronoUnit.MICROS));
+        customerRepository.flush();
     }
 
     @Transactional(readOnly = true)
@@ -228,7 +244,7 @@ public class CustomerIdentityService {
         );
     }
 
-    private String normalizeAndValidateEmail(String email) {
+    public String normalizeAndValidateEmail(String email) {
 
         String normalizedEmail =
                 Customer.normalizeEmail(email);

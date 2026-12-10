@@ -130,6 +130,15 @@ public final class HmacOtpCodeHasher {
                 + "\0" + revision + "\0" + newPassword);
     }
 
+    public String bindEmailChange(String authorization) {
+        return HEX.formatHex(computeMac("apexbank:customer-email-change:v1\0" + authorization));
+    }
+
+    public boolean matchesEmailChange(String authorization, String binding) {
+        return isValidVerifier(binding) && MessageDigest.isEqual(
+                HEX.parseHex(binding), computeMac("apexbank:customer-email-change:v1\0" + authorization));
+    }
+
     public String generateSyntheticVerifier() {
         byte[] randomBytes = new byte[VERIFIER_LENGTH_BYTES];
 

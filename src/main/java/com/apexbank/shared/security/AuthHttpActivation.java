@@ -21,6 +21,11 @@ public final class AuthHttpActivation {
                 && enabled(environment, "password-change.http-enabled");
     }
 
+    public static boolean customerEmailChange(Environment environment) {
+        return directOtp(environment) && enabled(environment, "jwt.enabled")
+                && enabled(environment, "email-change.http-enabled");
+    }
+
     public static boolean login(Environment environment) {
         return directOtp(environment) && enabled(environment, "login.http-enabled")
                 && enabled(environment, "login.enabled") && enabled(environment, "jwt.enabled");
@@ -29,6 +34,11 @@ public final class AuthHttpActivation {
     public static boolean session(Environment environment) {
         return directConnection(environment) && enabled(environment, "jwt.enabled")
                 && enabled(environment, "session.enabled") && enabled(environment, "session.http-enabled");
+    }
+
+    public static boolean customerProfile(Environment environment) {
+        return directConnection(environment) && enabled(environment, "jwt.enabled")
+                && "true".equalsIgnoreCase(environment.getProperty("apexbank.customer.profile.http-enabled"));
     }
 
     private static boolean directOtp(Environment environment) {

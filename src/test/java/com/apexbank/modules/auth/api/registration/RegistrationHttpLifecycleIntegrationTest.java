@@ -2,6 +2,7 @@ package com.apexbank.modules.auth.api.registration;
 
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.auth.application.cleanup.AuthenticationDataCleanup;
+import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
@@ -97,11 +98,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @Testcontainers
 @SpringBootTest(properties = {
+        "apexbank.customer.profile.http-enabled=true",
+        "apexbank.auth.jwt.enabled=true",
+        "apexbank.auth.jwt.access-signing-key=AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+        "apexbank.auth.jwt.refresh-signing-key=QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A=",
         "apexbank.auth.otp.enabled=true",
         "apexbank.auth.otp.http-enabled=true",
         "apexbank.auth.otp.hmac-key="
@@ -295,7 +301,7 @@ class RegistrationHttpLifecycleIntegrationTest {
 
     @Test
     void completesRegistrationThroughRealInfrastructureAndReplays(
-            CapturedOutput output
+            CapturedOutput output, @Autowired TokenOperations tokens
     ) throws Exception {
 
         CustomerFixture customer = customer();
@@ -604,6 +610,8 @@ class RegistrationHttpLifecycleIntegrationTest {
                 reference,
                 storedHash
         );
+
+        assertCurrentProfileAndPreferences(customer, tokens);
 
         OtpChallenge consumed = reload(reference);
 
@@ -2174,6 +2182,47 @@ class RegistrationHttpLifecycleIntegrationTest {
     // Customer identity persistence assertions
     // -------------------------------------------------------
 
+    private void assertCurrentProfileAndPreferences(CustomerFixture customer, TokenOperations tokens)
+            throws Exception {
+        UUID accountId = jdbc.sql("SELECT id FROM user_account WHERE login_id = :login")
+                .param("login", customer.loginId()).query(UUID.class).single();
+        UUID customerId = jdbc.sql("SELECT id FROM customer WHERE user_account_id = :account")
+                .param("account", accountId).query(UUID.class).single();
+        var access = tokens.issueAccessToken(accountId, UserRole.CUSTOMER);
+        var result = mvc.perform(get("/api/v1/customers/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + access.tokenValue()))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsString("no-store")))
+                .andReturn();
+
+        assertThat(responseJson(result)).isEqualTo(jsonMapper.readTree("""
+                {
+                    "customerId": "%s",
+                    "userId": "%s",
+                    "fullName": "Lifecycle Customer",
+                    "dateOfBirth": "2000-01-15",
+                    "email": "%s",
+                    "mobileNumber": "%s",
+                    "address": {
+                        "line1": "12 Lifecycle Street", "line2": null,
+                        "city": "Bengaluru", "state": "Karnataka", "postalCode": "560001", "country": "IN"
+                    },
+                    "nickname": null,
+                    "telegram": {"linked": false},
+                    "profilePhoto": {"available": false}
+                }
+                """.formatted(customerId, customer.loginId(), customer.email(), customer.phoneNumber())));
+
+        var preferences = mvc.perform(get("/api/v1/customers/me/preferences")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + access.tokenValue()))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsString("no-store")))
+                .andReturn();
+        assertThat(responseJson(preferences)).isEqualTo(jsonMapper.readTree("""
+                {"marketingEmailEnabled":false,"nonCriticalTelegramEnabled":true}
+                """));
+    }
+
     private void assertProvisionedIdentity(
             CustomerFixture customer,
             UUID reference,
@@ -2863,34 +2912,15 @@ class RegistrationHttpLifecycleIntegrationTest {
         // Even an already verified challenge for another
         // purpose must never authorize customer registration.
 
-        UUID verifiedReference = UUID.randomUUID();
-
-        OtpChallenge verified = OtpChallenge.create(
-                verifiedReference,
-                owner,
-                purpose,
-                customer.email(),
-                isolationContext(purpose),
-                codeHasher.hash(
-                        verifiedReference,
-                        purpose,
-                        CODE
-                ),
-                null,
-                null,
-                clock.instant().plusSeconds(300),
-                clock.instant().minusSeconds(60)
-        );
-
-        verified.markVerified(
+        pending.markVerified(
                 clock.instant(),
                 clock.instant().plusSeconds(120)
         );
 
-        challenges.saveAndFlush(verified);
+        challenges.saveAndFlush(pending);
 
         assertNonRegistrationChallengeRejected(
-                verifiedReference
+                pendingReference
         );
     }
 

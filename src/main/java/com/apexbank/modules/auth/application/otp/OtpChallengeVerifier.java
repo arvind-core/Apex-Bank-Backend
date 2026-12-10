@@ -218,6 +218,20 @@ class OtpChallengeVerifier {
         abuseProtection.admitVerification(context);
         OtpPolicy policy = policyResolver.resolve();
         var hint = repository.findByChallengeReference(reference);
+        return verifyAdmittedEnabled(reference, code, context, registrationAllowed, recoveryAllowed,
+                passwordOwner, hint, policy);
+    }
+
+    VerificationResult verifyAdmittedEnabled(UUID reference, String code, OtpRequestContext context,
+            boolean registrationAllowed, boolean recoveryAllowed, Supplier<UUID> passwordOwner,
+            Optional<OtpChallenge> hint) {
+        return verifyAdmittedEnabled(reference, code, context, registrationAllowed, recoveryAllowed,
+                passwordOwner, hint, policyResolver.resolve());
+    }
+
+    private VerificationResult verifyAdmittedEnabled(UUID reference, String code, OtpRequestContext context,
+            boolean registrationAllowed, boolean recoveryAllowed, Supplier<UUID> passwordOwner,
+            Optional<OtpChallenge> hint, OtpPolicy policy) {
         OtpPurpose purpose = hint.map(OtpChallenge::getPurpose).orElse(null);
         if (purpose == OtpPurpose.CHANGE_PASSWORD) {
             UUID ownerId = passwordOwner.get();
@@ -440,95 +454,10 @@ class OtpChallengeVerifier {
             OtpPolicy effectivePolicy = loginCompletion == null ? policy
                     : loginPolicyResolver.resolve(lockedOwner.getRole());
 
-            // Read the clock only after acquiring the row lock.
-            Instant now = clock.instant()
-                    .truncatedTo(ChronoUnit.MICROS);
-
-            if (challenge.isExpiredAt(now)) {
-                return VerificationResult.remove(
-                        OtpVerificationOutcome.CHALLENGE_EXPIRED
-                );
-            }
-
-            if (challenge.getAttemptCount() >= effectivePolicy.maxAttempts()) {
-                return VerificationResult.remove(
-                        OtpVerificationOutcome.OTP_ATTEMPTS_EXCEEDED
-                );
-            }
-
-            // Cached results are advisory until both generation
-            // and verifier agree with the locked database row.
-            boolean matches = cachedMatch
-                    .filter(candidate -> candidate.appliesTo(challenge))
-                    .map(OtpActiveCache.CachedMatch::matches)
-                    .orElseGet(() -> {
-                        log.atDebug()
-                                .addKeyValue("event", "OTP_VERIFIER_FALLBACK")
-                                .addKeyValue("operation", "OTP_VERIFICATION")
-                                .addKeyValue("outcome", "FALLBACK")
-                                .log("Using authoritative database verifier");
-                        return hasher.matches(
-                                challenge.getChallengeReference(),
-                                challenge.getPurpose(),
-                                code,
-                                challenge.getCodeHash()
-                        );
-                    });
-
-            // Synthetic challenges can never verify successfully.
-            if (!matches || challenge.isSynthetic() || (flow == VerificationFlow.BOUND_RECOVERY && !currentRecovery)) {
-                challenge.recordFailedAttempt(now);
-
-                repository.saveAndFlush(challenge);
-
-                auditRecorder.recordSystemEvent(
-                        "OTP_VERIFICATION_FAILED",
-                        "OTP_CHALLENGE",
-                        challenge.getId().toString()
-                );
-
-                if (TransactionSynchronizationManager.isActualTransactionActive()
-                        && TransactionSynchronizationManager.isSynchronizationActive()) {
-                    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                        @Override
-                        public void afterCommit() {
-                            logOutcome(OtpVerificationOutcome.INVALID_OTP, started);
-                        }
-                    });
-                }
-
-                boolean exhausted = challenge.getAttemptCount()
-                        >= effectivePolicy.maxAttempts();
-
-                return new VerificationResult(
-                        OtpVerificationOutcome.INVALID_OTP,
-                        exhausted,
-                        null
-                );
-            }
-
-            Instant consumptionDeadline = now
-                    .plus(effectivePolicy.consumptionDuration())
-                    .truncatedTo(ChronoUnit.MICROS);
-
-            challenge.markVerified(now, consumptionDeadline);
-
-            repository.saveAndFlush(challenge);
-
-            auditRecorder.recordSystemEvent(
-                    "OTP_CHALLENGE_VERIFIED",
-                    "OTP_CHALLENGE",
-                    challenge.getId().toString()
-            );
-
-            if (TransactionSynchronizationManager.isActualTransactionActive()
-                    && TransactionSynchronizationManager.isSynchronizationActive()) {
-                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                    @Override
-                    public void afterCommit() {
-                        logOutcome(OtpVerificationOutcome.VERIFIED, started);
-                    }
-                });
+            VerificationResult verification = verifyLockedPending(challenge, code, effectivePolicy, cachedMatch,
+                    flow != VerificationFlow.BOUND_RECOVERY || currentRecovery, started);
+            if (verification.outcome() != OtpVerificationOutcome.VERIFIED) {
+                return verification;
             }
 
             // Only a fresh PENDING -> VERIFIED transition reaches this callback.
@@ -540,13 +469,115 @@ class OtpChallengeVerifier {
             if (flow == VerificationFlow.BOUND_RECOVERY && expectedPurpose == OtpPurpose.FORGOT_USER_ID) {
                 consumer.consumeVerifiedRecovery(challenge, ownerId, OtpPurpose.FORGOT_USER_ID);
                 recoveryDelivery.enqueue(challenge.getId(), recoveryOwner.getId(), recoveryOwner.getAuthRevision(),
-                        now, challenge.getExpiresAt());
+                        challenge.getVerifiedAt(), challenge.getExpiresAt());
                 auditRecorder.recordSystemEvent("RECOVERED_LOGIN_ID_EMAIL_REQUESTED", "OTP_CHALLENGE",
                         challenge.getId().toString());
             }
             return VerificationResult.success(challenge);
         });
 
+        afterVerification(result, reference, started);
+        return result;
+    }
+
+    /** Evaluates a PENDING row whose owner, purpose and workflow binding are already locked and validated. */
+    VerificationResult verifyLockedPending(OtpChallenge challenge, String code, OtpPolicy policy,
+            Optional<OtpActiveCache.CachedMatch> cachedMatch, boolean eligibleToVerify, long started) {
+        // Read the clock only after acquiring the row lock.
+        Instant now = clock.instant()
+                .truncatedTo(ChronoUnit.MICROS);
+
+        if (challenge.isExpiredAt(now)) {
+            return VerificationResult.remove(
+                    OtpVerificationOutcome.CHALLENGE_EXPIRED
+            );
+        }
+
+        if (challenge.getAttemptCount() >= policy.maxAttempts()) {
+            return VerificationResult.remove(
+                    OtpVerificationOutcome.OTP_ATTEMPTS_EXCEEDED
+            );
+        }
+
+        // Cached results are advisory until both generation
+        // and verifier agree with the locked database row.
+        boolean matches = cachedMatch
+                .filter(candidate -> candidate.appliesTo(challenge))
+                .map(OtpActiveCache.CachedMatch::matches)
+                .orElseGet(() -> {
+                    log.atDebug()
+                            .addKeyValue("event", "OTP_VERIFIER_FALLBACK")
+                            .addKeyValue("operation", "OTP_VERIFICATION")
+                            .addKeyValue("outcome", "FALLBACK")
+                            .log("Using authoritative database verifier");
+                    return hasher.matches(
+                            challenge.getChallengeReference(),
+                            challenge.getPurpose(),
+                            code,
+                            challenge.getCodeHash()
+                    );
+                });
+
+        // Synthetic challenges can never verify successfully.
+        if (!matches || challenge.isSynthetic() || !eligibleToVerify) {
+            challenge.recordFailedAttempt(now);
+
+            repository.saveAndFlush(challenge);
+
+            auditRecorder.recordSystemEvent(
+                    "OTP_VERIFICATION_FAILED",
+                    "OTP_CHALLENGE",
+                    challenge.getId().toString()
+            );
+
+            if (TransactionSynchronizationManager.isActualTransactionActive()
+                    && TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        logOutcome(OtpVerificationOutcome.INVALID_OTP, started);
+                    }
+                });
+            }
+
+            boolean exhausted = challenge.getAttemptCount()
+                    >= policy.maxAttempts();
+
+            return new VerificationResult(
+                    OtpVerificationOutcome.INVALID_OTP,
+                    exhausted,
+                    null
+            );
+        }
+
+        Instant consumptionDeadline = now
+                .plus(policy.consumptionDuration())
+                .truncatedTo(ChronoUnit.MICROS);
+
+        challenge.markVerified(now, consumptionDeadline);
+
+        repository.saveAndFlush(challenge);
+
+        auditRecorder.recordSystemEvent(
+                "OTP_CHALLENGE_VERIFIED",
+                "OTP_CHALLENGE",
+                challenge.getId().toString()
+        );
+
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    logOutcome(OtpVerificationOutcome.VERIFIED, started);
+                }
+            });
+        }
+
+        return VerificationResult.success(challenge);
+    }
+
+    void afterVerification(VerificationResult result, UUID reference, long started) {
         if (result.outcome() != OtpVerificationOutcome.VERIFIED
                 && result.outcome() != OtpVerificationOutcome.INVALID_OTP) {
             logOutcome(result.outcome(), started);
@@ -556,8 +587,6 @@ class OtpChallengeVerifier {
         if (result.invalidateCache()) {
             activeCache.invalidate(reference);
         }
-
-        return result;
     }
 
     private static OtpVerificationOutcome logEarlyRejection() {
@@ -623,7 +652,9 @@ class OtpChallengeVerifier {
     ) {
         return purpose != null
                 && purpose != OtpPurpose.REGISTER_CUSTOMER
-                && !isRecoveryPurpose(purpose);
+                && !isRecoveryPurpose(purpose)
+                && purpose != OtpPurpose.CUSTOMER_EMAIL_CHANGE_CURRENT
+                && purpose != OtpPurpose.CUSTOMER_EMAIL_CHANGE_NEW;
     }
 
     // Transaction and policy validation

@@ -765,6 +765,43 @@ remain disabled. In the Postman local environment, set `currentPassword` to
 the customer's synthetic password and update `otpCode` for each challenge.
 Registration uses its own `registrationPassword` variable.
 
+### Current customer profile
+
+Set `CUSTOMER_PROFILE_HTTP_ENABLED=true` and `JWT_ENABLED=true` in the direct
+`local` profile with `server.forward-headers-strategy=none`. The profile route
+is disabled by default and blocked when `prod` is active.
+
+Send the customer access token to `GET /api/v1/customers/me` to read the
+customer's own profile. The response uses the immutable login ID as `userId`
+and includes `Cache-Control: no-store`. The Postman profile request uses
+`customerAccessToken` from the login flow. Registration-created profiles report
+the default avatar state. Custom photo display URLs are deferred.
+
+Use `PATCH /api/v1/customers/me` with `{"nickname":"Arvind"}` to set a
+nickname, or `{"nickname":null}` to clear it. The same profile switch and
+customer bearer token apply. The Postman profile folder includes both requests.
+
+Use `GET /api/v1/customers/me/preferences` to read the current communication
+preferences. Use `PATCH /api/v1/customers/me/preferences` with one or both JSON
+boolean fields, `marketingEmailEnabled` and `nonCriticalTelegramEnabled`.
+Both routes use the same profile switch and customer bearer token. The Telegram
+preference applies independently of account linkage. Critical notifications
+remain mandatory.
+
+### Primary email change
+
+Set `CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED=true` with `JWT_ENABLED=true` and
+`OTP_CRYPTO_ENABLED=true` in the direct `local` profile with
+`server.forward-headers-strategy=none`. Use a customer bearer token for
+initiation, both challenge verifications, resend, and completion.
+
+The Postman **Primary Email Change** folder contains the sequence. Set
+`emailChangeNewEmail` to a disposable address, then enter
+`emailChangeCurrentOtp` and `emailChangeNewOtp` as they arrive in Mailpit.
+Completion returns `204`, releases the former address, and invalidates
+refresh credentials from the earlier revision. Sign in again with the same
+login ID when a new session is needed.
+
 ### Customer recovery
 
 Set `OTP_CRYPTO_ENABLED=true` and `RECOVERY_HTTP_ENABLED=true` in the direct

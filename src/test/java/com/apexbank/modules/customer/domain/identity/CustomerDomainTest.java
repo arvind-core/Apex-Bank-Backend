@@ -256,6 +256,34 @@ class CustomerDomainTest {
     }
 
     @Test
+    void nicknameChangeUpdatesTheTimestampAndEquivalentChangesLeaveItAlone() {
+        Customer customer = customer();
+        Instant changedAt = NOW.plusSeconds(1);
+
+        customer.changeNickname("  Display Name  ", changedAt);
+        assertThat(customer.getNickname()).isEqualTo("Display Name");
+        assertThat(customer.getUpdatedAt()).isEqualTo(changedAt);
+
+        customer.changeNickname("Display Name", changedAt.plusSeconds(1));
+        assertThat(customer.getUpdatedAt()).isEqualTo(changedAt);
+
+        customer.changeNickname(null, changedAt.plusSeconds(2));
+        assertThat(customer.getNickname()).isNull();
+        assertThat(customer.getUpdatedAt()).isEqualTo(changedAt.plusSeconds(2));
+    }
+
+    @Test
+    void invalidNicknameLeavesTheValueAndTimestampIntact() {
+        Customer customer = customer();
+        customer.changeNickname("Existing", NOW);
+
+        assertThatThrownBy(() -> customer.changeNickname("A".repeat(151), NOW.plusSeconds(1)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(customer.getNickname()).isEqualTo("Existing");
+        assertThat(customer.getUpdatedAt()).isEqualTo(NOW);
+    }
+
+    @Test
     void preferencesPreserveExplicitValues() {
         Customer customer = customer();
 
@@ -280,6 +308,21 @@ class CustomerDomainTest {
 
         assertThat(first.getCreatedAt()).isEqualTo(NOW);
         assertThat(first.getUpdatedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    void preferenceUpdatesAdvanceTimestampOnlyWhenValuesChange() {
+        var preferences = CustomerPreferences.create(customer(), false, true, NOW);
+        Instant changedAt = NOW.plusSeconds(1);
+
+        preferences.update(true, false, changedAt);
+        assertThat(preferences.isMarketingEmailEnabled()).isTrue();
+        assertThat(preferences.isNonCriticalTelegramEnabled()).isFalse();
+        assertThat(preferences.getCreatedAt()).isEqualTo(NOW);
+        assertThat(preferences.getUpdatedAt()).isEqualTo(changedAt);
+
+        preferences.update(true, false, changedAt.plusSeconds(1));
+        assertThat(preferences.getUpdatedAt()).isEqualTo(changedAt);
     }
 
     @Test

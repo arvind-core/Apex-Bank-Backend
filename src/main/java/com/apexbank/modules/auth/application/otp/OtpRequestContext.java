@@ -1,6 +1,8 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.shared.exception.ApexBankException;
 import java.net.InetAddress;
+import org.springframework.http.HttpStatus;
 
 record OtpRequestContext(String clientIp) {
 
@@ -26,6 +28,15 @@ record OtpRequestContext(String clientIp) {
 
         } catch (IllegalArgumentException exception) {
             throw invalidAddress();
+        }
+    }
+
+    static OtpRequestContext fromTrustedIp(String trustedClientIp) {
+        try {
+            return new OtpRequestContext(trustedClientIp);
+        } catch (IllegalArgumentException exception) {
+            throw new ApexBankException("OTP_CLIENT_IP_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                    "OTP functionality is temporarily unavailable.");
         }
     }
 

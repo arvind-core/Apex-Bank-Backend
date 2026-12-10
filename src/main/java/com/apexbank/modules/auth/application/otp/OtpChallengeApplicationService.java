@@ -4,6 +4,7 @@ import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepository;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.security.AuthenticatedIdentity;
 import org.springframework.dao.DataAccessException;
 import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.IllegalTransactionStateException;
@@ -34,6 +35,8 @@ public class OtpChallengeApplicationService {
     private final OtpChallengeRepository challenges;
     private final OtpAbuseProtection abuse;
     private final RecoveryOtpIssuer recovery;
+    private final CustomerEmailChangeOperations emailChange;
+    private final CustomerEmailChangeCompletion emailChangeCompletion;
 
     OtpChallengeApplicationService(
             OtpChallengeVerifier verifier,
@@ -41,7 +44,9 @@ public class OtpChallengeApplicationService {
             OtpChallengeIssuer login,
             OtpChallengeRepository challenges,
             OtpAbuseProtection abuse,
-            RecoveryOtpIssuer recovery
+            RecoveryOtpIssuer recovery,
+            CustomerEmailChangeOperations emailChange,
+            CustomerEmailChangeCompletion emailChangeCompletion
     ) {
         this.verifier = verifier;
         this.registration = registration;
@@ -49,6 +54,8 @@ public class OtpChallengeApplicationService {
         this.challenges = challenges;
         this.abuse = abuse;
         this.recovery = recovery;
+        this.emailChange = emailChange;
+        this.emailChangeCompletion = emailChangeCompletion;
     }
 
     public VerificationResponse verify(
@@ -79,6 +86,50 @@ public class OtpChallengeApplicationService {
             }
             throw new ApexBankException("AUTHENTICATION_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
                     "Authentication is temporarily unavailable.");
+        }
+    }
+
+    public VerificationResponse startEmailChange(AuthenticatedIdentity actor, String proposedEmail, String trustedClientIp) {
+        return emailChange.start(actor, proposedEmail, trustedClientIp);
+    }
+
+    public void completeEmailChange(AuthenticatedIdentity actor, String email, UUID challengeId, String trustedClientIp) {
+        emailChangeCompletion.complete(actor, email, challengeId, trustedClientIp);
+    }
+
+    public VerificationResponse verifyWithEmailChange(UUID challengeId, String code, String trustedClientIp,
+            boolean registrationAllowed, boolean recoveryAllowed, Supplier<UUID> passwordOwner,
+            Supplier<AuthenticatedIdentity> emailChangeActor) {
+        OtpChallengeIssuer.requireStandaloneTransaction();
+        OtpVerificationContract.requireReference(challengeId);
+        OtpVerificationContract.validateCode(code);
+        var context = requestContext(trustedClientIp);
+        try {
+            abuse.admitVerification(context);
+            var hint = challenges.findByChallengeReference(challengeId);
+            OtpPurpose purpose = hint.map(OtpChallenge::getPurpose).orElse(null);
+            if (EmailChangeChallengeState.isEmailChangePurpose(purpose)) {
+                return verifyEmailChange(emailChangeActor.get(), hint.orElseThrow(), code, context);
+            }
+            return verified(verifier.verifyAdmittedEnabled(challengeId, code, context, registrationAllowed,
+                    recoveryAllowed, passwordOwner, hint));
+        } catch (DataAccessException | TransactionException unavailable) {
+            if (recoveryAllowed) {
+                throw RecoveryOtpIssuer.recoveryUnavailable();
+            }
+            throw EmailChangeAccountAccess.authenticationUnavailable();
+        }
+    }
+
+    private VerificationResponse verifyEmailChange(AuthenticatedIdentity actor, OtpChallenge hint, String code,
+            OtpRequestContext context) {
+        try {
+            return emailChange.verifyAdmitted(actor, hint, code, context);
+        } catch (DataAccessException | TransactionException unavailable) {
+            throw EmailChangeAccountAccess.authenticationUnavailable();
+        } catch (OtpChallengeConsumer.ConsumptionRejectedException rejected) {
+            throw OtpVerificationContract.rejected(rejected.reason() == OtpChallengeConsumer.Rejection.CHALLENGE_EXPIRED
+                    ? OtpVerificationOutcome.CHALLENGE_EXPIRED : OtpVerificationOutcome.INVALID_CHALLENGE);
         }
     }
 
@@ -117,16 +168,22 @@ public class OtpChallengeApplicationService {
         if (!customerLoginAllowed) {
             return resend(challengeId, trustedClientIp);
         }
-        return resendEnabled(challengeId, trustedClientIp, registrationAllowed, true, false);
+        return resendEnabled(challengeId, trustedClientIp, registrationAllowed, true, false, null);
     }
 
     public ResendResponse resendWithRecovery(UUID challengeId, String trustedClientIp,
                                              boolean registrationAllowed, boolean customerLoginAllowed) {
-        return resendEnabled(challengeId, trustedClientIp, registrationAllowed, customerLoginAllowed, true);
+        return resendEnabled(challengeId, trustedClientIp, registrationAllowed, customerLoginAllowed, true, null);
+    }
+
+    public ResendResponse resendWithEmailChange(UUID challengeId, String trustedClientIp, boolean registrationAllowed,
+            boolean customerLoginAllowed, boolean recoveryAllowed, Supplier<AuthenticatedIdentity> emailChangeActor) {
+        return resendEnabled(challengeId, trustedClientIp, registrationAllowed, customerLoginAllowed,
+                recoveryAllowed, emailChangeActor);
     }
 
     private ResendResponse resendEnabled(UUID challengeId, String trustedClientIp, boolean registrationAllowed,
-                                          boolean customerLoginAllowed, boolean recoveryAllowed) {
+            boolean customerLoginAllowed, boolean recoveryAllowed, Supplier<AuthenticatedIdentity> emailChangeActor) {
         OtpVerificationContract.requireReference(challengeId);
         OtpRequestContext context = requestContext(trustedClientIp);
         OtpChallengeIssuer.IssuedChallenge issued;
@@ -146,6 +203,8 @@ public class OtpChallengeApplicationService {
                 abuse.admitRecoveryIp(context);
                 var result = recovery.resendAdmittedCustomer(challengeId, context, hint);
                 return new ResendResponse(result.challengeId(), "RESENT", result.expiresAt());
+            } else if (emailChangeActor != null && EmailChangeChallengeState.isEmailChangePurpose(purpose)) {
+                issued = emailChange.resendAdmitted(emailChangeActor.get(), hint, context);
             } else {
                 abuse.throttleInvalidResend(challengeId, context);
                 throw OtpVerificationContract.rejected(OtpVerificationOutcome.INVALID_CHALLENGE);
@@ -171,17 +230,7 @@ public class OtpChallengeApplicationService {
     static OtpRequestContext requestContext(
             String trustedClientIp
     ) {
-        try {
-            return new OtpRequestContext(trustedClientIp);
-
-        } catch (IllegalArgumentException exception) {
-
-            throw new ApexBankException(
-                    "OTP_CLIENT_IP_UNAVAILABLE",
-                    HttpStatus.SERVICE_UNAVAILABLE,
-                    "OTP functionality is temporarily unavailable."
-            );
-        }
+        return OtpRequestContext.fromTrustedIp(trustedClientIp);
     }
 
     public record VerificationResponse(

@@ -506,7 +506,9 @@ class ArchitectureTest {
 				"OtpChallengeVerifier", "OtpIssuanceDelivery", "OtpPolicyResolver",
 				"OtpRecoveryIdentity", "OtpRequestContext", "OtpVerificationOutcome", "OtpVerificationContract",
 				"RegistrationOtpIssuer", "LoginChallengeState", "LoginOtpPolicyResolver", "EmployeeLoginOtpProperties",
-				"RecoveryChallengeState", "PasswordChangeChallengeState")) {
+				"RecoveryChallengeState", "PasswordChangeChallengeState",
+				"CustomerEmailChangeOperations", "CustomerEmailChangeCompletion",
+				"EmailChangeAccountAccess", "EmailChangeChallengeState")) {
 			assertOwnedType(OTP_APPLICATION, name, false);
 		}
 		assertOwnedType(OTP_APPLICATION, "OtpChallengeApplicationService", true);
@@ -864,6 +866,32 @@ class ArchitectureTest {
                 }
             }
         }
+    }
+
+    @Test
+    void customerEmailChangesUseOnlyTheGuardedEntryPoints() {
+        String application = OTP_APPLICATION + ".OtpChallengeApplicationService";
+        String completion = OTP_APPLICATION + ".CustomerEmailChangeCompletion";
+        String emailController = AUTH + "api.email.CustomerEmailChangeController";
+        String challengeController = AUTH + "api.otp.OtpChallengeController";
+        String customerIdentities = "com.apexbank.modules.customer.application.identity.CustomerIdentityService";
+
+        assertExclusiveCaller(application, "startEmailChange", emailController);
+        assertExclusiveCaller(application, "completeEmailChange", emailController);
+        assertExclusiveCaller(application, "verifyWithEmailChange", challengeController);
+        assertExclusiveCaller(application, "resendWithEmailChange", challengeController);
+        assertExclusiveCaller(customerIdentities, "replaceLockedPrimaryEmail", completion);
+        assertExclusiveCaller(OTP_APPLICATION + ".OtpChallengeConsumer", "consumeVerifiedNewEmail", completion);
+    }
+
+    private static void assertExclusiveCaller(String target, String method, String expectedCaller) {
+        var callers = PRODUCTION_CLASSES.stream()
+                .filter(origin -> origin.getMethodCallsFromSelf().stream().anyMatch(call ->
+                        call.getTargetOwner().getName().equals(target) && call.getTarget().getName().equals(method)))
+                .map(JavaClass::getName)
+                .toList();
+
+        assertThat(callers).as("Callers of %s.%s", target, method).containsExactly(expectedCaller);
     }
 
     private static boolean isLoginOtpBoundary(JavaClass type) {

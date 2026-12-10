@@ -1730,7 +1730,11 @@ Customer resources are always resolved from the authenticated user. The client m
 
 ## 33.1 Current Customer Profile
 
-The response includes profile-photo availability and a short-lived display URL when a custom profile photo exists.
+The profile read is implemented for direct connections in the `local` and
+`test` profiles. It requires `JWT_ENABLED=true`,
+`CUSTOMER_PROFILE_HTTP_ENABLED=true`, and `server.forward-headers-strategy=none`.
+The profile switch defaults to disabled, and activation is blocked whenever
+`prod` is active.
 
 ```http
 GET /api/v1/customers/me
@@ -1748,13 +1752,17 @@ Authorization:
 
 `CUSTOMER` only.
 
+A missing, invalid or expired access token returns `401 AUTHENTICATION_REQUIRED`.
+A bearer token whose account, role or customer association fails current
+eligibility checks returns `401 AUTHENTICATION_FAILED`. Valid Manager and Admin
+bearers receive `403 ACCESS_DENIED`.
+
 Success:
 
 ```http
 200 OK
+Cache-Control: no-store
 ```
-
-Baseline response:
 
 ```json
 {
@@ -1772,17 +1780,22 @@ Baseline response:
     "postalCode": "...",
     "country": "IN"
   },
-  "nickname": "...",
+  "nickname": null,
   "telegram": {
-    "linked": true
+    "linked": false
   },
   "profilePhoto": {
-    "available": true
+    "available": false
   }
 }
 ```
 
-The response may be extended with other customer-owned display information later, but it must not expose sensitive internal authentication fields.
+`userId` is the immutable login ID. An unset `nickname` or `address.line2`
+is returned as JSON null. `telegram.linked` reflects the persisted association.
+
+`profilePhoto.available: false` means the client should use its default avatar.
+Custom photo storage and short-lived display URLs remain deferred. If a stored
+custom photo reference exists, the read returns a sanitized `500 INTERNAL_SERVER_ERROR`.
 
 The simulated mobile number is returned because it is part of the customer's UPI addressing information. It must not be reused by the frontend for login, authentication or security communication.
 
@@ -1792,27 +1805,16 @@ The simulated mobile number is returned because it is part of the customer's UPI
 
 ```http
 PATCH /api/v1/customers/me
+Content-Type: application/json
 ```
 
-Purpose:
+A customer bearer token and the same local/test activation as the profile read
+in §33.1 are required. The backend resolves the owner from the token and
+revalidates the current account before making the change.
 
-Update profile fields that the current requirements permit the customer to change directly without Manager approval.
-
-Authentication:
-
-Required.
-
-Authorization:
-
-`CUSTOMER` only.
-
-Important rule:
-
-This endpoint must not become a general-purpose customer-profile editor. Fields classified as legal, KYC or otherwise sensitive must use the profile-change approval workflow instead.
-
-At the current baseline, `nickname` is explicitly a customer-controlled display preference and is a direct-update candidate.
-
-Example request:
+Send exactly one property. A nonblank string sets the nickname after trimming
+leading and trailing spaces. The normalized value is limited to 150 UTF-16
+code units. An explicit JSON null clears the nickname.
 
 ```json
 {
@@ -1820,13 +1822,10 @@ Example request:
 }
 ```
 
-Success:
-
 ```http
 200 OK
+Cache-Control: no-store
 ```
-
-Example response:
 
 ```json
 {
@@ -1835,17 +1834,16 @@ Example response:
 }
 ```
 
-Validation:
+Clearing returns the same response with a null nickname. Repeating an equivalent
+update leaves the stored nickname and its timestamp unchanged. Changes require
+neither OTP nor an idempotency key and leave the authentication revision intact.
 
-- Unknown fields must not be silently accepted.
-- Read-only fields such as `customerId` and `userId` must be rejected.
-- Sensitive fields must be rejected from this endpoint rather than silently applying a different workflow.
-
-Possible errors:
-
-- `VALIDATION_FAILED`
-- `FIELD_NOT_EDITABLE_DIRECTLY`
-- `FORBIDDEN`
+- `400 VALIDATION_FAILED` covers an empty update, blank nickname, invalid value
+  type, malformed Unicode or JSON, duplicate keys, trailing JSON, and unknown properties.
+- `400 FIELD_NOT_EDITABLE_DIRECTLY` covers recognized protected fields such as
+  customer and user IDs, legal name, email, mobile number, address, linkage,
+  photos, and account or role fields. The entire request is rejected.
+- Authentication and authorization errors follow §33.1.
 
 ---
 
@@ -2029,44 +2027,119 @@ The mobile number is never used as a login identifier or OTP-delivery address. I
 
 ## 33.5 Primary Email Change
 
+The flow is disabled by default. To enable it for a direct connection in
+`local` or `test`, set `CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED=true`,
+`JWT_ENABLED=true`, and `OTP_CRYPTO_ENABLED=true` with
+`server.forward-headers-strategy=none`. An active `prod` profile blocks
+activation. All stages require the customer's access bearer token. Browser
+requests must use the same backend origin. The shared challenge routes
+continue to handle public registration and recovery by challenge purpose.
+
 ### Start primary email change
 
 ```http
 POST /api/v1/customers/me/email/change
+Content-Type: application/json
 ```
 
-Request:
+```json
+{"newEmail":"new-address@example.com"}
+```
+
+The backend normalizes the target and checks case-insensitive uniqueness. A
+fresh request sends a `CUSTOMER_EMAIL_CHANGE_CURRENT` OTP to the current
+primary email and returns `202 Accepted`:
+
+```json
+{"status":"VERIFICATION_REQUIRED","challengeId":"...","expiresAt":"..."}
+```
+
+An unexpired request for the same target returns the existing challenge and
+expiry. An active new-email challenge returns
+`NEW_EMAIL_VERIFICATION_REQUIRED` while pending or `VERIFIED` after
+verification. Starting a different target while an applicable challenge is
+active returns `409 CONCURRENT_PROFILE_CHANGE`.
+
+### Verify both email addresses
+
+Submit `{"code":"<OTP>"}` to
+`POST /api/v1/auth/challenges/{challengeId}/verify` using the current-email
+challenge ID. The backend consumes it and creates the new-email challenge in
+one transaction. The code for that challenge is sent to the exact authorized
+target email. The `200 OK` response identifies the new challenge:
 
 ```json
 {
-  "newEmail": "new-address@example.com"
+  "challengeId":"...",
+  "purpose":"CUSTOMER_EMAIL_CHANGE_NEW",
+  "status":"NEW_EMAIL_VERIFICATION_REQUIRED",
+  "expiresAt":"..."
 }
 ```
 
-The backend normalizes the new email and checks case-insensitive uniqueness before starting the flow. It sends a purpose-bound `CUSTOMER_EMAIL_CHANGE_CURRENT` OTP to the current verified email and stores the normalized new email in the short-lived challenge context. The current profile email does not change at this stage.
+Submit the new email's code to the same verification route using the new
+challenge ID. Its `200 OK` response uses the same fields with
+`status: "VERIFIED"` and an expiry for the short completion window. Both
+stages preserve the stored primary email. Each challenge is bound to the
+authenticated account, customer association, role, original email, normalized
+target, and authentication revision. The new challenge is also bound to the
+consumed current-email challenge.
 
-The public/current-user response returns `202 Accepted`, `status = "VERIFICATION_REQUIRED"`, `challengeId` and `expiresAt`.
+### Resend or recover a pending code
 
-When the customer verifies this first challenge through `POST /api/v1/auth/challenges/{challengeId}/verify`, the backend consumes the current-email challenge and creates a second purpose-bound challenge sent to the new email. The verification response identifies the new challenge and states that verification of the new email is required. The second challenge is marked `VERIFIED` through the same challenge verification endpoint.
+Call `POST /api/v1/auth/challenges/{challengeId}/resend` with the bearer
+token and an empty body. The `200 OK` response contains `challengeId`,
+`status: "RESENT"`, and `expiresAt`. During cooldown it returns existing
+metadata. After cooldown it rotates a pending code without extending expiry
+or resetting attempts. The destination stays bound to the stage. Verified
+challenges cannot be rotated.
+
+After a delivery error or a lost first-stage response, start again with the
+same target to retrieve the active challenge ID. If a code was undelivered,
+resend it after the applicable cooldown.
 
 ### Complete primary email change
 
 ```http
 PUT /api/v1/customers/me/email
+Content-Type: application/json
 ```
-
-Request:
 
 ```json
-{
-  "email": "new-address@example.com",
-  "verificationChallengeId": "..."
-}
+{"email":"new-address@example.com","verificationChallengeId":"..."}
 ```
 
-The backend verifies the authenticated customer, purpose `CUSTOMER_EMAIL_CHANGE_NEW`, verified state, short consumption window and exact normalized target email. It rechecks case-insensitive uniqueness and atomically updates the primary email and consumes the challenge. The email is not changed if any check fails. The new email is used for subsequent OTP and critical communication; the old email is released after the transaction commits.
+Submit the verified new-email challenge and its exact normalized target before
+the returned completion expiry. A successful commit returns
+`204 No Content` with `Cache-Control: no-store`. The email replacement,
+challenge consumption, and security audit commit together. PostgreSQL enforces
+case-insensitive uniqueness even when customers compete for the same address.
+A repeated completion after success returns `409 CHALLENGE_ALREADY_CONSUMED`.
+After a lost completion response, read the profile with GET under §33.1.
 
-Possible errors include `EMAIL_ALREADY_IN_USE`, `INVALID_CHALLENGE`, `CHALLENGE_EXPIRED`, `CHALLENGE_ALREADY_CONSUMED`, `EMAIL_VERIFICATION_REQUIRED` and `CONCURRENT_PROFILE_CHANGE`.
+The successful write advances the account's authentication revision once.
+Refresh credentials and authentication evidence bound to the earlier revision
+become stale. Previously issued stateless access tokens can remain
+cryptographically valid until their five-minute expiry. Protected operations
+continue to check current eligibility. Completion issues no credentials.
+The immutable login ID continues to work, subsequent OTPs use the new email,
+and the former address is released after commit.
+
+| HTTP status | Error | Applies when |
+|---|---|---|
+| 400 | `VALIDATION_FAILED` | The JSON shape, value types, challenge ID, or proposed email are invalid |
+| 400 | `INVALID_CHALLENGE` | The purpose, owner, target, or signed binding does not match |
+| 400 | `INVALID_OTP` | A submitted OTP is incorrect |
+| 401 / 403 | `AUTHENTICATION_REQUIRED` / `ACCESS_DENIED` | The caller lacks eligible customer access or fails the browser-origin check |
+| 409 | `EMAIL_ALREADY_IN_USE` | The target is unavailable, including a concurrent database uniqueness conflict |
+| 409 | `EMAIL_VERIFICATION_REQUIRED` | The new-email challenge is still pending |
+| 409 | `CHALLENGE_EXPIRED` / `CHALLENGE_ALREADY_CONSUMED` | The code or completion window expired, or the challenge was consumed |
+| 409 | `CONCURRENT_PROFILE_CHANGE` | A different live target exists or authoritative identity has changed |
+| 409 / 429 | `OTP_ATTEMPTS_EXCEEDED` / `RATE_LIMIT_EXCEEDED` | The attempt or request budget is exhausted |
+| 503 | `OTP_POLICY_UNAVAILABLE` / `OTP_RATE_LIMIT_UNAVAILABLE` / `EMAIL_DELIVERY_UNAVAILABLE` / `AUTHENTICATION_UNAVAILABLE` | Required policy, abuse protection, SMTP submission, or persistence is unavailable |
+
+When a shared route allows public OTP purposes, anonymous and wrong-role
+email-change verification and resend requests receive `INVALID_CHALLENGE`.
 
 ---
 
@@ -2194,37 +2267,29 @@ Unlinking Telegram must not disable or break critical security communication bec
 
 ```http
 GET /api/v1/customers/me/preferences
-```
-
-```http
 PATCH /api/v1/customers/me/preferences
 ```
 
-Purpose:
+Both endpoints require a customer bearer token and the local/test activation
+described in §33.1. GET returns the current preferences created during
+registration.
 
-Read or update non-critical customer notification and display preferences.
+PATCH accepts either or both of `marketingEmailEnabled` and
+`nonCriticalTelegramEnabled` as JSON booleans. Omitted fields keep their
+current values. For example, to update email alone:
 
-Authentication:
+```json
+{
+  "marketingEmailEnabled": false
+}
+```
 
-Required.
-
-Authorization:
-
-`CUSTOMER` only.
-
-`GET` success:
+Both endpoints return the full persisted preferences:
 
 ```http
 200 OK
+Cache-Control: no-store
 ```
-
-`PATCH` success:
-
-```http
-200 OK
-```
-
-Example:
 
 ```json
 {
@@ -2233,12 +2298,18 @@ Example:
 }
 ```
 
-Critical security and financial notifications are not customer-disableable and must not be accepted as writable fields.
+Changes apply atomically. An update that sets the current values leaves the
+timestamp intact. Preference updates preserve the authentication revision.
+The Telegram flag is independent of the customer's Telegram linkage.
 
-Possible errors:
-
-- `VALIDATION_FAILED`
-- `PREFERENCE_NOT_EDITABLE`
+- `400 VALIDATION_FAILED` covers empty updates, null values, non-boolean values,
+  unknown properties, duplicate keys, and malformed or trailing JSON.
+- `400 PREFERENCE_NOT_EDITABLE` covers attempts to set critical, security, or
+  financial notification flags such as `criticalNotificationsEnabled`,
+  `securityNotificationsEnabled`, and `financialNotificationsEnabled`.
+  Critical notification categories are mandatory.
+- Authentication and authorization errors follow §33.1.
+- A missing preferences record returns a sanitized `500 INTERNAL_SERVER_ERROR`.
 
 ---
 

@@ -1,18 +1,21 @@
 package com.apexbank.modules.auth.application.identity;
 
+import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserAccountStatus;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
+import com.apexbank.modules.customer.application.profile.CustomerProfileIdentity;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
-public class CurrentIdentityService {
+public class CurrentIdentityService implements CustomerProfileIdentity {
     private final UserAccountRepository accounts;
     private final IdentityEligibilityService eligibility;
 
@@ -23,14 +26,40 @@ public class CurrentIdentityService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Identity current(AuthenticatedIdentity identity) {
+        var account = requireEligibleAccount(identity, false);
+        return new Identity(account.getId(), account.getRole(), account.getStatus());
+    }
+
+    @Override
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public String requireEligibleCustomer(AuthenticatedIdentity identity) {
+        return requireCustomer(identity, false).getLoginId();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockEligibleCustomer(AuthenticatedIdentity identity) {
+        requireCustomer(identity, true);
+    }
+
+    private UserAccount requireCustomer(AuthenticatedIdentity identity, boolean lock) {
+        var account = requireEligibleAccount(identity, lock);
+        if (account.getRole() != UserRole.CUSTOMER) {
+            throw new ApexBankException("ACCESS_DENIED", HttpStatus.FORBIDDEN, "Access denied.");
+        }
+        return account;
+    }
+
+    private UserAccount requireEligibleAccount(AuthenticatedIdentity identity, boolean lock) {
         if (identity == null || identity.userId() == null) {
             throw rejected();
         }
-        var account = accounts.findById(identity.userId()).orElseThrow(CurrentIdentityService::rejected);
+        var account = (lock ? accounts.findByIdForUpdate(identity.userId()) : accounts.findById(identity.userId()))
+                .orElseThrow(CurrentIdentityService::rejected);
         if (!account.getRole().name().equals(identity.role()) || !eligibility.isEligible(account)) {
             throw rejected();
         }
-        return new Identity(account.getId(), account.getRole(), account.getStatus());
+        return account;
     }
 
     private static ApexBankException rejected() {

@@ -57,6 +57,7 @@ import static com.apexbank.modules.auth.infrastructure.security.jwt.JwtTestSuppo
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -68,6 +69,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @SpringBootTest(properties = {
         "apexbank.auth.jwt.enabled=true",
+        "apexbank.customer.profile.http-enabled=false",
         "apexbank.auth.otp.enabled=false",
         "apexbank.auth.otp.http-enabled=false"
 })
@@ -105,6 +107,26 @@ class JwtSecurityIntegrationTest {
                 "apexbank.auth.jwt.refresh-signing-key",
                 () -> REFRESH_KEY
         );
+    }
+
+    @Test
+    void validCustomerBearerCannotAccessTheDisabledProfileRoute() throws Exception {
+        String bearer = bearer(accessToken(UserRole.CUSTOMER));
+        assertForbidden(mockMvc.perform(get("/api/v1/customers/me")
+                .header(HttpHeaders.AUTHORIZATION, bearer)));
+        assertForbidden(mockMvc.perform(patch("/api/v1/customers/me")
+                .header(HttpHeaders.AUTHORIZATION, bearer)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"nickname\":\"Test\"}")));
+    }
+
+    @Test
+    void validCustomerBearerCannotAccessDisabledPreferencesRoutes() throws Exception {
+        String bearer = bearer(accessToken(UserRole.CUSTOMER));
+        assertForbidden(mockMvc.perform(get("/api/v1/customers/me/preferences")
+                .header(HttpHeaders.AUTHORIZATION, bearer)));
+        assertForbidden(mockMvc.perform(patch("/api/v1/customers/me/preferences")
+                .header(HttpHeaders.AUTHORIZATION, bearer)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"marketingEmailEnabled\":true}")));
     }
 
     // Security-chain activation

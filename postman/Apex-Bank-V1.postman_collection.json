@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 215 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer login, refresh and logout. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 215 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer login, refresh, logout, current customer profile read, nickname updates, customer preferences, and primary email change. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -1232,36 +1232,50 @@
       "description": "**Domain Group:** Customer Profile, Preferences, Photo, Telegram Link & Pending Requests (`docs/api.md` Section 33 & Section 63)\n**Part of Planning Group:** Authentication / Customer / Accounts (52 total endpoints in `api.md` Section 164.15; 18 concrete Customer endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (18)\n1. `GET /api/v1/customers/me` (33.1)\n2. `PATCH /api/v1/customers/me` (33.2)\n3. `POST /api/v1/customer-profile-change-requests` (33.3 — `Idempotency-Key` required)\n4. `GET /api/v1/customer-profile-change-requests/{requestId}` (33.3)\n5. `DELETE /api/v1/customer-profile-change-requests/{requestId}` (33.3)\n6. `POST /api/v1/customers/me/mobile-number/change` (33.4 — `Idempotency-Key` required)\n7. `POST /api/v1/customers/me/email/change` (33.5)\n8. `PUT /api/v1/customers/me/email` (33.5)\n9. `POST /api/v1/customers/me/telegram-link` (33.6)\n10. `POST /api/v1/customers/me/telegram-link/verify` (33.6.1)\n11. `POST /api/v1/customers/me/telegram-link/unlink` (33.7)\n12. `GET /api/v1/customers/me/preferences` (33.8)\n13. `PATCH /api/v1/customers/me/preferences` (33.8)\n14. `GET /api/v1/customers/me/pending-requests` (33.8.1 — Paginated)\n15. `POST /api/v1/customers/me/profile-photo` (33.9.1 — `multipart/form-data`, max 2 MB)\n16. `PUT /api/v1/customers/me/profile-photo` (33.9.2 — `multipart/form-data`, max 2 MB)\n17. `DELETE /api/v1/customers/me/profile-photo` (33.9.3)\n18. `PATCH /api/v1/customers/me/default-upi` (63)",
       "item": [
         {
-          "name": "Get Current Customer Profile (/customers/me) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Get Current Customer Profile (/customers/me)",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"Returns a non-cacheable customer profile\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "});",
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Contract 200 OK: returns customer profile DTO\", function () {",
                   "        pm.expect(body).to.have.property(\"customerId\").that.is.a(\"string\");",
                   "        pm.expect(body).to.have.property(\"userId\").that.is.a(\"string\");",
                   "        pm.expect(body).to.have.property(\"fullName\").that.is.a(\"string\");",
+                  "        pm.expect(body).to.have.property(\"dateOfBirth\").that.matches(/^\\d{4}-\\d{2}-\\d{2}$/);",
+                  "        pm.expect(body).to.have.property(\"nickname\");",
                   "        pm.expect(body).to.have.property(\"email\").that.is.a(\"string\");",
                   "        pm.expect(body).to.have.property(\"mobileNumber\").that.is.a(\"string\");",
                   "        pm.expect(body).to.have.property(\"address\").that.is.an(\"object\");",
-                  "        pm.expect(body).to.have.property(\"telegram\").that.is.an(\"object\");",
-                  "        pm.expect(body).to.have.property(\"profilePhoto\").that.is.an(\"object\");",
+                  "        pm.expect(body.address).to.have.all.keys(\"line1\", \"line2\", \"city\", \"state\", \"postalCode\", \"country\");",
+                  "        pm.expect(body.telegram).to.have.all.keys(\"linked\");",
+                  "        pm.expect(body.telegram.linked).to.be.a(\"boolean\");",
+                  "        pm.expect(body.profilePhoto).to.deep.equal({ available: false });",
                   "    });",
                   "    pm.environment.set(\"customerId\", body.customerId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Customer module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
                   "}"
                 ]
               }
             }
           ],
           "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
             "method": "GET",
             "header": [
               {
@@ -1280,9 +1294,716 @@
                 "me"
               ]
             },
-            "description": "`docs/api.md` Section 33.1 — Returns the authenticated customer's profile, simulated mobile number, Telegram linkage status, and profile photo metadata."
+            "description": "`docs/api.md` Section 33.1 — Returns the authenticated customer's profile, simulated mobile number, Telegram linkage status, and default profile-photo state. Requires CUSTOMER_PROFILE_HTTP_ENABLED=true and the customer access token saved by login."
           },
           "response": []
+        },
+        {
+          "name": "Update Customer Nickname",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the stored nickname\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body).to.have.all.keys(\"customerId\", \"nickname\");",
+                  "    pm.expect(body.customerId).to.be.a(\"string\");",
+                  "    pm.expect(body.nickname).to.equal(\"Arvind\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nickname\": \"Arvind\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/customers/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "customers",
+                "me"
+              ]
+            },
+            "description": "API §33.2. Requires the customer access token and local profile activation."
+          },
+          "response": []
+        },
+        {
+          "name": "Clear Customer Nickname",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the stored nickname\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body).to.have.all.keys(\"customerId\", \"nickname\");",
+                  "    pm.expect(body.customerId).to.be.a(\"string\");",
+                  "    pm.expect(body.nickname).to.equal(null);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nickname\": null\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/customers/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "customers",
+                "me"
+              ]
+            },
+            "description": "API §33.2. Requires the customer access token and local profile activation."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Customer Preferences",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the stored communication preferences\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body).to.have.all.keys(\"marketingEmailEnabled\", \"nonCriticalTelegramEnabled\");",
+                  "    pm.expect(body.marketingEmailEnabled).to.be.a(\"boolean\");",
+                  "    pm.expect(body.nonCriticalTelegramEnabled).to.be.a(\"boolean\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/customers/me/preferences",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "customers",
+                "me",
+                "preferences"
+              ]
+            },
+            "description": "API §33.8. Requires the customer access token and local profile activation."
+          },
+          "response": []
+        },
+        {
+          "name": "Update Customer Preferences",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the stored communication preferences\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body).to.have.all.keys(\"marketingEmailEnabled\", \"nonCriticalTelegramEnabled\");",
+                  "    pm.expect(body.marketingEmailEnabled).to.be.a(\"boolean\");",
+                  "    pm.expect(body.nonCriticalTelegramEnabled).to.be.a(\"boolean\");",
+                  "    pm.expect(body.marketingEmailEnabled).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"marketingEmailEnabled\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/customers/me/preferences",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "customers",
+                "me",
+                "preferences"
+              ]
+            },
+            "description": "API §33.8. Requires the customer access token and local profile activation."
+          },
+          "response": []
+        },
+        {
+          "name": "Primary Email Change",
+          "description": "API §33.5. Requires the local email-change switch, JWT, OTP, and the customer access token from login. Enter each OTP from Mailpit before running its verification request.",
+          "item": [
+            {
+              "name": "Start or Resume Primary Email Change",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const target = pm.environment.get(\"emailChangeNewEmail\");",
+                      "if (!target || !target.trim()) throw new Error(\"Set emailChangeNewEmail to a disposable address.\");",
+                      "pm.variables.set(\"emailChangeTargetJson\", JSON.stringify(target));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the active email challenge\", function () {",
+                      "    pm.response.to.have.status(202);",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body.status).to.be.oneOf([\"VERIFICATION_REQUIRED\", \"NEW_EMAIL_VERIFICATION_REQUIRED\", \"VERIFIED\"]);",
+                      "    pm.expect(body.challengeId).to.be.a(\"string\");",
+                      "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "});",
+                      "if (pm.response.code === 202) {",
+                      "    const body = pm.response.json();",
+                      "    if (body.status === \"VERIFICATION_REQUIRED\") {",
+                      "        pm.environment.set(\"emailChangeCurrentChallengeId\", body.challengeId);",
+                      "        pm.environment.unset(\"emailChangeNewChallengeId\");",
+                      "    } else {",
+                      "        pm.environment.set(\"emailChangeNewChallengeId\", body.challengeId);",
+                      "    }",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/email/change",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "email",
+                    "change"
+                  ]
+                },
+                "description": "Fresh requests send the first code to the current email. Repeating the same target can recover an active stage.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"newEmail\":{{emailChangeTargetJson}}}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Verify Current Email",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const code = pm.environment.get(\"emailChangeCurrentOtp\");",
+                      "if (typeof code !== \"string\" || !/^[0-9]{1,12}$/.test(code)) throw new Error(\"Set emailChangeCurrentOtp to the code from Mailpit.\");",
+                      "pm.variables.set(\"emailChangeCodeJson\", JSON.stringify(code));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the expected email challenge state\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body.purpose).to.equal(\"CUSTOMER_EMAIL_CHANGE_NEW\");",
+                      "    pm.expect(body.status).to.equal(\"NEW_EMAIL_VERIFICATION_REQUIRED\");",
+                      "    pm.expect(body.challengeId).to.be.a(\"string\");",
+                      "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "});",
+                      "if (pm.response.code === 200 && pm.response.json().status === \"NEW_EMAIL_VERIFICATION_REQUIRED\") {",
+                      "    pm.environment.set(\"emailChangeNewChallengeId\", pm.response.json().challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/challenges/{{emailChangeCurrentChallengeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "challenges",
+                    "{{emailChangeCurrentChallengeId}}",
+                    "verify"
+                  ]
+                },
+                "description": "Use the OTP from the current inbox. Success saves the new challenge ID.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"code\":{{emailChangeCodeJson}}}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Verify New Email",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const code = pm.environment.get(\"emailChangeNewOtp\");",
+                      "if (typeof code !== \"string\" || !/^[0-9]{1,12}$/.test(code)) throw new Error(\"Set emailChangeNewOtp to the code from Mailpit.\");",
+                      "pm.variables.set(\"emailChangeCodeJson\", JSON.stringify(code));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the expected email challenge state\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body.purpose).to.equal(\"CUSTOMER_EMAIL_CHANGE_NEW\");",
+                      "    pm.expect(body.status).to.equal(\"VERIFIED\");",
+                      "    pm.expect(body.challengeId).to.be.a(\"string\");",
+                      "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/challenges/{{emailChangeNewChallengeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "challenges",
+                    "{{emailChangeNewChallengeId}}",
+                    "verify"
+                  ]
+                },
+                "description": "Use the OTP sent to the new inbox. Complete before the returned expiry.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"code\":{{emailChangeCodeJson}}}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Complete Primary Email Change",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const target = pm.environment.get(\"emailChangeNewEmail\");",
+                      "if (!target || !target.trim()) throw new Error(\"Set emailChangeNewEmail to a disposable address.\");",
+                      "pm.variables.set(\"emailChangeTargetJson\", JSON.stringify(target));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Commits primary email replacement\", function () {",
+                      "    pm.response.to.have.status(204);",
+                      "    pm.expect(pm.response.text()).to.equal(\"\");",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/email",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "email"
+                  ]
+                },
+                "description": "Submits the verified new-email challenge. After 204, use the profile GET request to confirm the stored email.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"email\":{{emailChangeTargetJson}},\"verificationChallengeId\":\"{{emailChangeNewChallengeId}}\"}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Optional Resends",
+              "description": "Run only for a pending challenge. A new code is sent after the resend cooldown.",
+              "item": [
+                {
+                  "name": "Resend Current Email OTP",
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test(\"Returns pending challenge metadata\", function () {",
+                          "    pm.response.to.have.status(200);",
+                          "    const body = pm.response.json();",
+                          "    pm.expect(body.status).to.equal(\"RESENT\");",
+                          "    pm.expect(body.challengeId).to.equal(pm.environment.get(\"emailChangeCurrentChallengeId\"));",
+                          "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                          "});"
+                        ]
+                      }
+                    }
+                  ],
+                  "request": {
+                    "auth": {
+                      "type": "bearer",
+                      "bearer": [
+                        {
+                          "key": "token",
+                          "value": "{{customerAccessToken}}",
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Accept",
+                        "value": "application/json",
+                        "type": "text"
+                      }
+                    ],
+                    "url": {
+                      "raw": "{{baseUrl}}/auth/challenges/{{emailChangeCurrentChallengeId}}/resend",
+                      "host": [
+                        "{{baseUrl}}"
+                      ],
+                      "path": [
+                        "auth",
+                        "challenges",
+                        "{{emailChangeCurrentChallengeId}}",
+                        "resend"
+                      ]
+                    },
+                    "description": "Uses the challenge-bound destination and preserves its original expiry."
+                  },
+                  "response": []
+                },
+                {
+                  "name": "Resend New Email OTP",
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test(\"Returns pending challenge metadata\", function () {",
+                          "    pm.response.to.have.status(200);",
+                          "    const body = pm.response.json();",
+                          "    pm.expect(body.status).to.equal(\"RESENT\");",
+                          "    pm.expect(body.challengeId).to.equal(pm.environment.get(\"emailChangeNewChallengeId\"));",
+                          "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                          "});"
+                        ]
+                      }
+                    }
+                  ],
+                  "request": {
+                    "auth": {
+                      "type": "bearer",
+                      "bearer": [
+                        {
+                          "key": "token",
+                          "value": "{{customerAccessToken}}",
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Accept",
+                        "value": "application/json",
+                        "type": "text"
+                      }
+                    ],
+                    "url": {
+                      "raw": "{{baseUrl}}/auth/challenges/{{emailChangeNewChallengeId}}/resend",
+                      "host": [
+                        "{{baseUrl}}"
+                      ],
+                      "path": [
+                        "auth",
+                        "challenges",
+                        "{{emailChangeNewChallengeId}}",
+                        "resend"
+                      ]
+                    },
+                    "description": "Uses the challenge-bound destination and preserves its original expiry."
+                  },
+                  "response": []
+                }
+              ]
+            }
+          ]
         },
         {
           "name": "Create Customer Profile Change Request [CONTRACT - UNIMPLEMENTED]",
