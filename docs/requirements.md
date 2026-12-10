@@ -119,9 +119,26 @@ OTP rules include:
 
 Customer security policies may be configurable by Admin where explicitly provided. Employee/Admin authentication has a stricter protected policy.
 
-LOGIN challenges are bound to the current authentication-state revision, role, owner and authoritative email. Authentication-relevant mutations invalidate earlier challenges even if the prior values are later restored. Fresh initiation must verify credentials again; resend cannot change the destination or restore a stale challenge. Employee login OTP policy must be explicitly configured outside the Admin Control Center, and public employee login remains disabled until its stricter production policy is finalized.
+LOGIN challenges are bound to the current authentication-state revision, role, owner and authoritative email. Authentication-relevant mutations invalidate earlier challenges even if the prior values are later restored. Fresh initiation must verify credentials again; resend cannot change the destination or restore a stale challenge. Employee login OTP policy must be explicitly configured outside the Admin Control Center, and employee HTTP authentication requires separate direct local or test opt-in. Production activation requires separate approval.
 
 Login input accepts nonempty passwords within a defensive limit of 4096 UTF-16 code units and requires valid Unicode. Passwords are never trimmed, normalized or truncated. This defensive input bound is not the customer password creation policy. Newly bootstrapped First Admin passwords also must fit this boundary and retain the existing nonblank requirement; the customer creation length policy is not applied to employee bootstrap. Previously provisioned credentials outside this bound require an approved recovery procedure.
+
+### Employee security
+
+An eligible Admin provisions a new Manager or Admin using current-password
+verification, purpose-bound email OTP and an idempotency key. The provisioned
+employee establishes their own password by accepting a single-use email
+invitation. Pending employees are ineligible for login and assignment.
+Invitation acceptance requires subsequent ordinary login. An eligible
+unassigned Manager then has the configured 15–90-day grace period to receive
+an assignment.
+
+New employee credentials and password changes require a nonblank valid Unicode
+password of 16–128 code points, preserved exactly. First Admin bootstrap
+continues to use its bootstrap policy. Protected employee OTP and mandatory
+abuse limits are set by the deployment, including the additional admission
+layer before any employee credential lookup. See the approved Increment 16A
+policy in the decisions document.
 
 ### Session and JWT token architecture
 

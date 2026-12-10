@@ -151,6 +151,13 @@ The authentication-state revision advances on changes to login ID, password hash
 
 All application writers must lock the owning `user_account` before updating the related identity; when multiple owners are involved, lock them in UUID order. The triggers are a persistence integrity guard, not a replacement for lock ordering. Authentication readers use fresh authoritative state under the account lock; an already managed JPA entity must be refreshed after related-identity writes. LOGIN challenge issuance, resend, internal verification and consumption compare the durable revision, role, eligibility and authoritative email under the account lock before locking the challenge. No password-derived value is persisted in LOGIN context. Second-factor completion updates `last_login_at` and `updated_at` only in the transaction that freshly verifies and consumes the LOGIN challenge, records successful authentication and generates the token pair. These timestamp updates do not advance `auth_revision`. No new migration or token storage is required.
 
+The approved employee provisioning design keeps the account and employee inactive
+while a distinct pending provisioning record exists. The mandatory hash column
+uses a supported Argon2id hash of a freshly generated random value discarded
+at creation. Invitation acceptance establishes the employee-chosen credential and
+consumes the invitation in the same transaction as eligibility changes and audit.
+Increment 16A adds no persistence objects and retains migrations V1–V26.
+
 ---
 
 ## 3.2 `customer`
@@ -1161,7 +1168,8 @@ Key fields:
 
 A check constraint enforces the permitted nullable-user purposes. Registration snapshots do not create identity rows before OTP verification and are deleted during successful consumption or expiry cleanup.
 
-`max_attempts` is intentionally not stored here. The current Admin configuration is the source of truth.
+The applicable policy supplies `max_attempts`. Customer rules come from bank
+configuration and employee rules come from protected deployment configuration.
 
 Redis contains the active fast-path OTP; PostgreSQL remains the durable record for status, expiry, consumption and fallback verification.
 

@@ -15,6 +15,9 @@ record EmployeeLoginOtpProperties(boolean enabled, Integer length,
                 throw new IllegalArgumentException("Employee OTP policy is incomplete");
             }
             new OtpPolicy(length, validityDuration, maxAttempts, consumptionDuration, resendCooldown);
+            if (consumptionDuration.compareTo(validityDuration) > 0) {
+                throw new IllegalArgumentException("Employee OTP consumption window exceeds validity");
+            }
         }
     }
 

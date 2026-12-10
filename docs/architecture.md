@@ -1062,12 +1062,23 @@ login OTP policy is disabled unless explicitly configured through trusted
 `apexbank.auth.login.employee-otp` properties: `enabled`, `length`,
 `validity-duration`, `max-attempts`, `consumption-duration` and `resend-cooldown`.
 When enabled, all values are required and validated through `OtpPolicy`. Missing
-employee policy fails closed, with no fallback to customer settings. Existing
-Redis login/OTP rate-limit settings are deployment-owned rather than customer
-Admin settings. Exact production employee policy and additional role-specific
-abuse thresholds remain unresolved; public employee login must stay disabled
-until those decisions are finalized. No public login endpoint or token issuance
-is activated by 9B.
+employee policy fails closed, with no fallback to customer settings.
+Increment 16A adds `apexbank.auth.employee-security` for deployment-owned
+settings, including employee login admission, invitation validity
+and digest key, and the limits for subsequent protected employee actions.
+The policy requires the local or test profile, login and protected OTP settings.
+Production employee HTTP activation requires a separate decision.
+
+Login entry points fix the allowed audience before consulting account state.
+They use dummy verification for unknown or out-of-audience identities. Employee
+credential checks reserve and settle both global and employee capacity in a
+single Redis script call per phase. Both scopes share a Redis hash slot and
+use distinct HMAC key domains. Redis validates both groups before writing
+either, including validating that both reservations belong to the current
+failure windows. Admission and settlement occur outside the database
+transactions. As with global admission, a technical failure leaves reserved
+capacity charged until the relevant windows expire. Increment 16A exposes
+these controls only to internal employee login.
 
 Challenge creation and audit are atomic; valid reuse/rotation is serialized by
 the account and challenge locks. Invalidated stale challenges are removed with

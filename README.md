@@ -843,6 +843,24 @@ The following synthetic settings are suitable for a disposable local environment
 | `LOGIN_RL_FAILURE_IDENTITY_MAX` / `LOGIN_RL_FAILURE_IDENTITY_WINDOW` | `5` / `8m` |
 | `LOGIN_RL_BLOCK_DURATION` | `20m` |
 
+### Protected employee security foundation
+
+The local configuration example lists the approved employee settings under
+`apexbank.auth.login.employee-otp` and `apexbank.auth.employee-security`.
+For an internal local or test run, enable both policy groups alongside login
+and OTP and provide a dedicated Base64-encoded 32-byte
+`EMPLOYEE_INVITATION_HMAC_KEY`. Keep it independent of the existing authentication
+secrets. The example supplies the approved local/test values and leaves both
+policy groups disabled. The working configuration belongs in the ignored
+`application-local.yml`.
+
+Increment 16A prepares the protected password and credential-check policies.
+Employee HTTP login, provisioning, invitation acceptance and employee password
+change arrive in subsequent increments. First Admin bootstrap uses the
+bootstrap instructions above.
+
+### Customer login
+
 Use `POST /api/v1/auth/login` with the registered customer credentials, retrieve
 the code from Mailpit, and submit it to `POST /api/v1/auth/verify-second-factor`.
 Send the returned bearer token to `GET /api/v1/auth/me`. The refresh credential

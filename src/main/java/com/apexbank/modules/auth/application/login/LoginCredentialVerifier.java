@@ -78,7 +78,7 @@ final class LoginCredentialVerifier {
      * A successful result does not establish authentication.
      */
     Optional<VerifiedIdentity> verify(
-            LoginCredentials credentials
+            LoginCredentials credentials, LoginAudience audience
     ) {
 
         requireStandaloneExecution();
@@ -91,17 +91,11 @@ final class LoginCredentialVerifier {
         CredentialSnapshot snapshot =
                 loadSnapshot(credentials.loginId());
 
-        boolean matches = passwordVerifier.matches(
-
-                credentials,
-
-                snapshot == null
-                        ? null
-                        : snapshot.passwordHash()
-        );
+        boolean permitted = snapshot != null && audience.permits(snapshot.role());
+        boolean matches = passwordVerifier.matches(credentials, permitted ? snapshot.passwordHash() : null);
 
         if (!matches
-                || snapshot == null
+                || !permitted
                 || snapshot.accountId() == null
                 || snapshot.role() == null
                 || snapshot.status() != UserAccountStatus.ACTIVE

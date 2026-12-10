@@ -64,6 +64,14 @@ class LoginRateLimiterTest {
             );
 
     @Test
+    void disabledEmployeePolicyCannotFallBackToGlobalAdmission() {
+        assertThatThrownBy(() -> limiter.admitEmployee(IDENTITY, IP))
+                .isInstanceOfSatisfying(ApexBankException.class, failure ->
+                        assertThat(failure.getErrorCode()).isEqualTo("LOGIN_RATE_LIMIT_UNAVAILABLE"));
+        verifyNoInteractions(redisTemplate);
+    }
+
+    @Test
     void logsAndExceptionsNeverExposeSensitiveInputs() {
 
         Logger logger = (Logger)

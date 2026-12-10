@@ -40,6 +40,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -79,6 +80,7 @@ import static org.mockito.Mockito.doAnswer;
         "spring.datasource.hikari.maximum-pool-size=4"
 })
 @ActiveProfiles("test")
+@TestPropertySource("/employee-security-test.properties")
 @Import({TestcontainersConfiguration.class, LoginCompletionFixture.Infrastructure.class})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 abstract class LoginCompletionFixture {
@@ -141,13 +143,15 @@ abstract class LoginCompletionFixture {
                 employees.saveAndFlush(Employee.create(account, "E" + suffix.substring(0, 20),
                         "Completion Test Employee", address, now));
             }
-            return new Fixture(account.getId(), account.getLoginId(), address);
+            return new Fixture(account.getId(), account.getLoginId(), address, role);
         }));
     }
 
     Started start(UserRole role) { return start(create(role)); }
     Started start(Fixture fixture) {
-        var response = login.initiate(fixture.loginId(), PASSWORD, ip());
+        var response = fixture.role() == UserRole.CUSTOMER
+                ? login.initiateCustomer(fixture.loginId(), PASSWORD, ip())
+                : login.initiateEmployee(fixture.loginId(), PASSWORD, ip());
         return new Started(fixture, response.challengeId(), Objects.requireNonNull(delivered.get()));
     }
     String deliveredCode() { return Objects.requireNonNull(delivered.get()); }
@@ -216,7 +220,7 @@ abstract class LoginCompletionFixture {
         assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
         assertThat(TransactionSynchronizationManager.isSynchronizationActive()).isFalse();
     }
-    record Fixture(UUID id, String loginId, String email) {
+    record Fixture(UUID id, String loginId, String email, UserRole role) {
         @Override public String toString() { return "Fixture[REDACTED]"; }
     }
     record Started(Fixture owner, UUID reference, String code) {

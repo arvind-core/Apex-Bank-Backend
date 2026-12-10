@@ -53,12 +53,12 @@ class LoginServiceTest {
 
     @Test
     void admissionPrecedesVerificationAndSettlementPrecedesCommittedAudit() {
-        when(verifier.verify(INPUT)).thenReturn(Optional.of(identity));
+        when(verifier.verify(INPUT, LoginAudience.CUSTOMER)).thenReturn(Optional.of(identity));
         assertThat(service.verifyCredentials("  " + LOGIN_ID + "  ", PASSWORD, IP))
                 .isSameAs(identity);
         var order = inOrder(abuse, verifier, manager, audit);
         order.verify(abuse).admit(LOGIN_ID, IP);
-        order.verify(verifier).verify(INPUT);
+        order.verify(verifier).verify(INPUT, LoginAudience.CUSTOMER);
         order.verify(abuse).settle(reservation, Outcome.CREDENTIALS_ACCEPTED);
         order.verify(manager).getTransaction(any(TransactionDefinition.class));
         order.verify(audit).recordSystemEvent("LOGIN_CREDENTIALS_ACCEPTED", "USER_ACCOUNT", accountId.toString());
@@ -68,11 +68,11 @@ class LoginServiceTest {
 
     @Test
     void rejectionSettlesBeforeGenericAuthenticationFailure() {
-        when(verifier.verify(INPUT)).thenReturn(Optional.empty());
+        when(verifier.verify(INPUT, LoginAudience.CUSTOMER)).thenReturn(Optional.empty());
         assertError(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_FAILED", this::invoke);
         var order = inOrder(abuse, verifier);
         order.verify(abuse).admit(LOGIN_ID, IP);
-        order.verify(verifier).verify(INPUT);
+        order.verify(verifier).verify(INPUT, LoginAudience.CUSTOMER);
         order.verify(abuse).settle(reservation, Outcome.CREDENTIALS_REJECTED);
         order.verifyNoMoreInteractions();
         verifyNoInteractions(audit, manager);
@@ -90,6 +90,33 @@ class LoginServiceTest {
     }
 
     @Test
+    void employeeAdmissionPrecedesVerificationForAnUnknownIdentity() {
+        when(abuse.admitEmployee(LOGIN_ID, IP)).thenReturn(reservation);
+        when(verifier.verify(INPUT, LoginAudience.EMPLOYEE)).thenReturn(Optional.empty());
+
+        assertError(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_FAILED",
+                () -> service.verifyEmployeeCredentials(LOGIN_ID, PASSWORD, IP));
+
+        var order = inOrder(abuse, verifier);
+        order.verify(abuse).admitEmployee(LOGIN_ID, IP);
+        order.verify(verifier).verify(INPUT, LoginAudience.EMPLOYEE);
+        order.verify(abuse).settle(reservation, Outcome.CREDENTIALS_REJECTED);
+        order.verifyNoMoreInteractions();
+        verifyNoInteractions(audit, manager);
+    }
+
+    @Test
+    void unavailableEmployeeAdmissionNeverQueriesCredentialStore() {
+        when(abuse.admitEmployee(LOGIN_ID, IP)).thenThrow(new ApexBankException(
+                "LOGIN_RATE_LIMIT_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE, "Unavailable"));
+
+        assertError(HttpStatus.SERVICE_UNAVAILABLE, "LOGIN_RATE_LIMIT_UNAVAILABLE",
+                () -> service.verifyEmployeeCredentials(LOGIN_ID, PASSWORD, IP));
+
+        verifyNoInteractions(verifier, audit, manager);
+    }
+
+    @Test
     void invalidInputNeverCallsAbuseProtectionOrVerifier() {
         assertError(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED",
                 () -> service.verifyCredentials(LOGIN_ID, "", IP));
@@ -98,7 +125,7 @@ class LoginServiceTest {
 
     @Test
     void technicalVerificationFailureLeavesReservationCharged() {
-        when(verifier.verify(INPUT)).thenThrow(new ApexBankException("AUTHENTICATION_UNAVAILABLE",
+        when(verifier.verify(INPUT, LoginAudience.CUSTOMER)).thenThrow(new ApexBankException("AUTHENTICATION_UNAVAILABLE",
                 HttpStatus.SERVICE_UNAVAILABLE, "Authentication is temporarily unavailable."));
         assertError(HttpStatus.SERVICE_UNAVAILABLE, "AUTHENTICATION_UNAVAILABLE", this::invoke);
         verify(abuse, never()).settle(any(), any());
@@ -108,7 +135,7 @@ class LoginServiceTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void settlementFailureTakesPrecedenceOverCredentialResult(boolean accepted) {
-        when(verifier.verify(INPUT)).thenReturn(accepted ? Optional.of(identity) : Optional.empty());
+        when(verifier.verify(INPUT, LoginAudience.CUSTOMER)).thenReturn(accepted ? Optional.of(identity) : Optional.empty());
         doThrow(new ApexBankException("LOGIN_RATE_LIMIT_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
                 "Authentication is temporarily unavailable."))
                 .when(abuse).settle(reservation, accepted ? Outcome.CREDENTIALS_ACCEPTED : Outcome.CREDENTIALS_REJECTED);
@@ -119,7 +146,7 @@ class LoginServiceTest {
 
     @Test
     void auditFailureRollsBackAndPreventsAcceptance() {
-        when(verifier.verify(INPUT)).thenReturn(Optional.of(identity));
+        when(verifier.verify(INPUT, LoginAudience.CUSTOMER)).thenReturn(Optional.of(identity));
         doThrow(new IllegalStateException("private-audit-provider-diagnostic"))
                 .when(audit).recordSystemEvent("LOGIN_CREDENTIALS_ACCEPTED", "USER_ACCOUNT", accountId.toString());
         assertError(HttpStatus.SERVICE_UNAVAILABLE, "AUTHENTICATION_UNAVAILABLE", this::invoke);
@@ -130,7 +157,7 @@ class LoginServiceTest {
 
     @Test
     void auditCommitFailurePreventsAcceptance() {
-        when(verifier.verify(INPUT)).thenReturn(Optional.of(identity));
+        when(verifier.verify(INPUT, LoginAudience.CUSTOMER)).thenReturn(Optional.of(identity));
         doThrow(new IllegalStateException("private-audit-provider-diagnostic")).when(manager).commit(any());
         assertError(HttpStatus.SERVICE_UNAVAILABLE, "AUTHENTICATION_UNAVAILABLE", this::invoke);
         verify(abuse, times(1)).settle(reservation, Outcome.CREDENTIALS_ACCEPTED);
@@ -160,7 +187,7 @@ class LoginServiceTest {
         logger.addAppender(capture);
         logger.setLevel(Level.INFO);
         try {
-            when(verifier.verify(INPUT)).thenReturn(Optional.empty(), Optional.of(identity), Optional.of(identity));
+            when(verifier.verify(INPUT, LoginAudience.CUSTOMER)).thenReturn(Optional.empty(), Optional.of(identity), Optional.of(identity));
             assertError(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_FAILED", this::invoke);
             assertThat(invoke()).isSameAs(identity);
             doThrow(new IllegalStateException("private-audit-provider-diagnostic " + PASSWORD))

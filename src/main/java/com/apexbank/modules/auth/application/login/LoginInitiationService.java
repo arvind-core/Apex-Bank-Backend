@@ -1,7 +1,6 @@
 package com.apexbank.modules.auth.application.login;
 
 import com.apexbank.modules.auth.application.otp.LoginOtpOperations;
-import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.shared.exception.ApexBankException;
 import org.springframework.dao.DataAccessException;
 import org.springframework.transaction.TransactionException;
@@ -27,13 +26,12 @@ final class LoginInitiationService {
         this.otp = otp;
     }
 
-    Result initiate(String loginId, String password, String trustedClientIp) {
+    Result initiateCustomer(String loginId, String password, String trustedClientIp) {
         return issue(credentials.verifyCredentials(loginId, password, trustedClientIp), trustedClientIp);
     }
 
-    Result initiateCustomer(String loginId, String password, String trustedClientIp) {
-        return issue(credentials.verifyCredentials(loginId, password, trustedClientIp, UserRole.CUSTOMER),
-                trustedClientIp);
+    Result initiateEmployee(String loginId, String password, String trustedClientIp) {
+        return issue(credentials.verifyEmployeeCredentials(loginId, password, trustedClientIp), trustedClientIp);
     }
 
     private Result issue(LoginCredentialVerifier.VerifiedIdentity verified, String trustedClientIp) {

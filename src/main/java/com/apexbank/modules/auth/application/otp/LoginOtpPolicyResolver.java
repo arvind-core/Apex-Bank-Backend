@@ -23,8 +23,12 @@ class LoginOtpPolicyResolver {
     }
 
     OtpPolicy resolve(UserRole role) {
-        if (role == UserRole.CUSTOMER) return customerPolicy.resolve();
-        if (role != null && employeePolicy.enabled()) return employeePolicy.policy();
+        if (role == UserRole.CUSTOMER) {
+            return customerPolicy.resolve();
+        }
+        if ((role == UserRole.MANAGER || role == UserRole.ADMIN) && employeePolicy.enabled()) {
+            return employeePolicy.policy();
+        }
         throw new ApexBankException("AUTHENTICATION_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
                 "Authentication is temporarily unavailable.");
     }

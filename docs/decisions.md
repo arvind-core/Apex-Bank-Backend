@@ -838,6 +838,81 @@ Activation depends on verifying Redis durability, eviction and failover behavior
 Password changes and resets invalidate earlier refresh credentials through the
 revision. Stateless access credentials can remain valid until expiry.
 
+## Employee security and provisioning policy (Increment 16A)
+
+Approved for explicit opt-in in direct `local` and `test` environments. JWT,
+OTP, login, session enforcement and the protected employee policy are required
+for employee HTTP activation. Production HTTP activation, employee recovery and
+reactivation of previously inactive employees are separate decisions.
+
+An eligible authenticated Admin can create a Manager or another Admin or
+reissue a pending invitation. Each action requires current Admin password
+verification, a dedicated OTP sent to the authoritative Admin email, and an
+idempotency key. The action fixes the role. The OTP binds the current Admin
+identity and authentication revision to the exact normalized operation and
+target. Consuming the verified OTP, applying the business effect and recording
+audit and idempotency outcomes form one PostgreSQL transaction. A matching
+idempotent replay still requires current authorization. Employee creation uses
+new identities with a fixed role and excludes account conversion and promotion.
+
+Store pending provisioning separately from ordinary employee inactivity. The
+pending employee and account are inactive. To satisfy the mandatory hash
+column, use the supported Argon2id encoder on an independently generated
+256-bit random value and discard that value. Neither login nor branch
+assignment is available until credential establishment. Email the one-time
+invitation only after provisioning commits. It expires after 24 hours and
+contains at least 256 bits of cryptographically secure random secret material.
+Store its HMAC-SHA-256 digest using a distinct deployment-owned 32-byte key.
+Bind the invitation to the employee, account, role, authoritative email and
+authentication revision. Secrets are confined to delivery and acceptance and
+are excluded from URLs, API results, audit and logs. Reissue requires a fresh
+authorized operation and supersedes the previous generation. Invitation expiry
+preserves employee history.
+
+The employee chooses a nonblank, valid Unicode password of 16–128 code points.
+Preserve the exact string and use the supported Argon2id encoder. This applies
+to first credential establishment and employee password changes. First Admin
+bootstrap retains its existing rules. Login retains the defensive limit of
+4096 UTF-16 code units. Invitation acceptance establishes the credential and
+requires subsequent ordinary login with password and email OTP. It starts the
+existing configured 15–90-day deactivation grace period for an unassigned
+Manager. Eligible assignment cancels the deadline. Admins have no Manager
+deactivation schedule.
+
+The approved employee OTP values are 8 digits, 3 attempts, 180 seconds
+validity, a 60-second verified consumption window and a 60-second resend
+cooldown. The policy is deployment-owned and independent of customer settings.
+
+| Employee action | Per trusted IP | Per identity or reference |
+|---|---:|---|
+| Password check for login, step-up or password change | 10 / 5 min | 5 / 15 min per normalized login ID |
+| Failed password check | 10 / 15 min | 3 / 15 min per normalized login ID |
+| OTP issue | 10 / 5 min | 3 / 15 min per account |
+| OTP verification | 20 / 5 min | 6 / 15 min per account and 3 / 3 min per challenge |
+| OTP resend | 5 / 5 min | 3 / 15 min per account and 3 / 3 min per challenge |
+| Invitation acceptance | 10 / 5 min | 5 / 15 min per invitation reference |
+| Provisioning, reissue or password-change submission | 10 / 5 min | 5 / 15 min per authenticated account |
+
+Credential failure thresholds trigger a 15-minute block. The employee password
+check reserves and settles capacity in the existing global and protected scopes
+atomically. The server selects the audience before credential lookup and applies
+the protected limiter even to unknown identities on the employee path. Each
+audience uses dummy verification for accounts outside that audience. Employee
+limits supplement the applicable global protection. Security keys use bounded
+HMAC-derived identifiers. Mandatory Redis unavailability fails closed.
+
+Employee sessions use the approved five-minute access credential, two-hour
+refresh credential and secure, HttpOnly, host-only refresh cookie. Role and
+eligibility are backend decisions. Employee authentication evidence is bound to
+the durable revision. Refresh routes reject a wrong audience before claiming a
+rotation and revalidate durable state under the account lock before issuance.
+Refresh rotation and revocation continue to require Redis.
+
+Increment 16A implements the configuration, password policy and internal
+credential admission boundary. Later increments wire the approved action
+limits into their respective workflows and deliver the HTTP routes,
+provisioning, invitation and password-change lifecycle.
+
 # Part IV — Phase 11: Implementation and development workflow decisions
 
 ## 17. Implementation workflow (Decisions 11.1–11.12)

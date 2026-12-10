@@ -874,8 +874,12 @@ Possible errors include:
 Repeated initiation verifies the password again. A valid pending challenge may be
 reused within cooldown; rotation preserves expiry and attempts. Stale bindings
 are rejected; a fresh credential-verified initiation may replace a stale row.
-Manager/Admin OTP policy is separately configured in trusted runtime settings;
-public employee authentication remains disabled pending finalized production policy.
+The customer login route uses dummy password verification for employee
+identities and returns the same generic authentication rejection. Employee
+OTP and abuse policies use separate deployment settings. Increment 16A exposes
+no employee authentication HTTP routes. Approved employee HTTP activation is
+limited to direct local and test environments once the employee workflows are
+implemented.
 
 ## 28.2 Verify Second Factor
 

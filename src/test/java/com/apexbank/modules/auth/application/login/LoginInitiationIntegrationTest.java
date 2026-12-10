@@ -40,6 +40,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -79,6 +80,7 @@ import static org.mockito.Mockito.*;
         "spring.datasource.hikari.maximum-pool-size=4"
 })
 @ActiveProfiles("test")
+@TestPropertySource("/employee-security-test.properties")
 @Import({TestcontainersConfiguration.class, LoginInitiationIntegrationTest.RedisConfig.class})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class LoginInitiationIntegrationTest {
@@ -130,7 +132,7 @@ class LoginInitiationIntegrationTest {
         Fixture fixture = create(role, true);
         UserAccount before = reload(fixture);
         var security = SecurityContextHolder.getContext().getAuthentication();
-        var response = login.initiate(fixture.loginId(), PASSWORD, ip());
+        var response = initiate(role, fixture);
         assertThat(response.status()).isEqualTo("SECOND_FACTOR_REQUIRED");
         var stored = challenges.findByChallengeReference(response.challengeId()).orElseThrow();
         assertThat(stored.getPurpose()).isEqualTo(OtpPurpose.LOGIN);
@@ -161,9 +163,9 @@ class LoginInitiationIntegrationTest {
     void rejectsInvalidPasswordUnknownAndMissingRoleIdentityWithoutIssuance() {
         Fixture valid = create(UserRole.CUSTOMER, true);
         Fixture missing = create(UserRole.MANAGER, false);
-        rejected(() -> login.initiate(valid.loginId(), "wrong", ip()));
-        rejected(() -> login.initiate("unknown-" + UUID.randomUUID(), PASSWORD, ip()));
-        rejected(() -> login.initiate(missing.loginId(), PASSWORD, ip()));
+        rejected(() -> login.initiateCustomer(valid.loginId(), "wrong", ip()));
+        rejected(() -> login.initiateCustomer("unknown-" + UUID.randomUUID(), PASSWORD, ip()));
+        rejected(() -> login.initiateEmployee(missing.loginId(), PASSWORD, ip()));
         assertThat(count(valid)).isZero();
         assertThat(count(missing)).isZero();
         verifyNoInteractions(email);
@@ -196,7 +198,7 @@ class LoginInitiationIntegrationTest {
     @EnumSource(UserRole.class)
     void staleEmailBindingCannotBeResentAndFreshLoginReplacesIt(UserRole role) {
         Fixture fixture = create(role, true);
-        var first = login.initiate(fixture.loginId(), PASSWORD, ip());
+        var first = initiate(role, fixture);
         var previous = challenges.findByChallengeReference(first.challengeId()).orElseThrow();
         String next = UUID.randomUUID() + "@example.com";
         String table = role == UserRole.CUSTOMER ? "customer" : "employee";
@@ -207,7 +209,7 @@ class LoginInitiationIntegrationTest {
         });
         assertError("INVALID_CHALLENGE", () -> login.resend(first.challengeId(), ip()));
         verify(email, times(1)).send(anyString(), anyString(), anyString());
-        var replacement = login.initiate(fixture.loginId(), PASSWORD, ip());
+        var replacement = initiate(role, fixture);
         assertThat(replacement.challengeId()).isNotEqualTo(first.challengeId());
         assertThat(challenges.findByChallengeReference(first.challengeId())).isEmpty();
         assertThat(challenges.findByChallengeReference(replacement.challengeId()).orElseThrow()
@@ -220,9 +222,9 @@ class LoginInitiationIntegrationTest {
     @Test
     void repeatedInitiationChecksPasswordAndReusesOriginalChallengeDuringCooldown() {
         Fixture fixture = create(UserRole.CUSTOMER, true);
-        var initial = login.initiate(fixture.loginId(), PASSWORD, ip());
-        rejected(() -> login.initiate(fixture.loginId(), "wrong-password", ip()));
-        assertThat(login.initiate(fixture.loginId(), PASSWORD, ip())).isEqualTo(initial);
+        var initial = login.initiateCustomer(fixture.loginId(), PASSWORD, ip());
+        rejected(() -> login.initiateCustomer(fixture.loginId(), "wrong-password", ip()));
+        assertThat(login.initiateCustomer(fixture.loginId(), PASSWORD, ip())).isEqualTo(initial);
         assertThat(login.resend(initial.challengeId(), ip())).isEqualTo(initial);
         assertThat(count(fixture)).isEqualTo(1L);
         assertThat(audit("LOGIN_CREDENTIALS_ACCEPTED", fixture.id())).isEqualTo(2L);
@@ -234,12 +236,12 @@ class LoginInitiationIntegrationTest {
         Fixture fixture = create(UserRole.CUSTOMER, true);
         var start = new CountDownLatch(1);
         try (var executor = Executors.newFixedThreadPool(2)) {
-            var first = executor.submit(() -> { start.await(); return login.initiate(fixture.loginId(), PASSWORD, ip()); });
-            var second = executor.submit(() -> { start.await(); return login.initiate(fixture.loginId(), PASSWORD, ip()); });
+            var first = executor.submit(() -> { start.await(); return login.initiateCustomer(fixture.loginId(), PASSWORD, ip()); });
+            var second = executor.submit(() -> { start.await(); return login.initiateCustomer(fixture.loginId(), PASSWORD, ip()); });
             start.countDown();
             var result = first.get(30, TimeUnit.SECONDS);
             assertThat(second.get(30, TimeUnit.SECONDS)).isEqualTo(result);
-            var initiate = executor.submit(() -> login.initiate(fixture.loginId(), PASSWORD, ip()));
+            var initiate = executor.submit(() -> login.initiateCustomer(fixture.loginId(), PASSWORD, ip()));
             var resend = executor.submit(() -> login.resend(result.challengeId(), ip()));
             assertThat(initiate.get(30, TimeUnit.SECONDS)).isEqualTo(result);
             assertThat(resend.get(30, TimeUnit.SECONDS)).isEqualTo(result);
@@ -252,14 +254,19 @@ class LoginInitiationIntegrationTest {
     void smtpFailureRetainsCommittedChallengeAndAudit() {
         Fixture fixture = create(UserRole.CUSTOMER, true);
         doThrow(new EmailDeliveryException()).when(email).send(anyString(), anyString(), anyString());
-        assertError("EMAIL_DELIVERY_UNAVAILABLE", () -> login.initiate(fixture.loginId(), PASSWORD, ip()));
+        assertError("EMAIL_DELIVERY_UNAVAILABLE", () -> login.initiateCustomer(fixture.loginId(), PASSWORD, ip()));
         assertThat(count(fixture)).isEqualTo(1L);
         UUID reference = jdbc.sql("SELECT challenge_reference FROM otp_challenge WHERE user_account_id = :id")
                 .param("id", fixture.id()).query(UUID.class).single();
         var stored = challenges.findByChallengeReference(reference).orElseThrow();
         assertThat(audit("OTP_CHALLENGE_ISSUED", stored.getId())).isEqualTo(1L);
-        assertThat(login.initiate(fixture.loginId(), PASSWORD, ip()).challengeId()).isEqualTo(reference);
+        assertThat(login.initiateCustomer(fixture.loginId(), PASSWORD, ip()).challengeId()).isEqualTo(reference);
         verify(email, times(1)).send(anyString(), anyString(), anyString());
+    }
+
+    private LoginInitiationService.Result initiate(UserRole role, Fixture fixture) {
+        return role == UserRole.CUSTOMER ? login.initiateCustomer(fixture.loginId(), PASSWORD, ip())
+                : login.initiateEmployee(fixture.loginId(), PASSWORD, ip());
     }
 
     private Fixture create(UserRole role, boolean identity) {

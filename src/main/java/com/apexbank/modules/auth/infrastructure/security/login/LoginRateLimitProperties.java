@@ -31,7 +31,11 @@ record LoginRateLimitProperties(
             Duration.ofDays(1);
 
     LoginRateLimitProperties {
+        validateRules(requestIp, requestIdentity, failureIp, failureIdentity, blockDuration);
+    }
 
+    static void validateRules(Rule requestIp, Rule requestIdentity, Rule failureIp, Rule failureIdentity,
+                              Duration blockDuration) {
         if (Stream.of(
                 requestIp,
                 requestIdentity,

@@ -24,6 +24,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.GenericContainer;
@@ -41,7 +42,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest(properties = {
         "apexbank.auth.login.enabled=true",
-        "apexbank.auth.otp.enabled=false",
+        "apexbank.auth.otp.enabled=true",
+        "apexbank.auth.otp.hmac-key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
         "apexbank.auth.jwt.enabled=false",
         "apexbank.auth.login.rate-limit.hmac-key=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
         "apexbank.auth.login.rate-limit.request-ip.max-attempts=30",
@@ -55,6 +57,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
         "apexbank.auth.login.rate-limit.block-duration=20m"
 })
 @ActiveProfiles("test")
+@TestPropertySource("/employee-security-test.properties")
 @Import({TestcontainersConfiguration.class, LoginServiceIntegrationTest.RedisConfig.class})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class LoginServiceIntegrationTest {
@@ -87,7 +90,9 @@ class LoginServiceIntegrationTest {
         var before = reload(fixture);
         var context = SecurityContextHolder.getContext();
         var authentication = context.getAuthentication();
-        var result = service.verifyCredentials("  " + fixture.loginId() + "  ", PASSWORD, ip());
+        String loginId = "  " + fixture.loginId() + "  ";
+        var result = role == UserRole.CUSTOMER ? service.verifyCredentials(loginId, PASSWORD, ip())
+                : service.verifyEmployeeCredentials(loginId, PASSWORD, ip());
         assertThat(result.accountId()).isEqualTo(fixture.id());
         assertThat(result.role()).isEqualTo(role);
         assertThat(result.toString()).isEqualTo("VerifiedIdentity[REDACTED]");
@@ -121,9 +126,9 @@ class LoginServiceIntegrationTest {
                 .param("id", malformed.id()).update();
         rejected(() -> service.verifyCredentials(known.loginId(), "wrong-password", ip()));
         rejected(() -> service.verifyCredentials("missing-" + UUID.randomUUID(), PASSWORD, ip()));
-        rejected(() -> service.verifyCredentials(missing.loginId(), PASSWORD, ip()));
-        rejected(() -> service.verifyCredentials(locked.loginId(), PASSWORD, ip()));
-        rejected(() -> service.verifyCredentials(malformed.loginId(), PASSWORD, ip()));
+        rejected(() -> service.verifyEmployeeCredentials(missing.loginId(), PASSWORD, ip()));
+        rejected(() -> service.verifyEmployeeCredentials(locked.loginId(), PASSWORD, ip()));
+        rejected(() -> service.verifyEmployeeCredentials(malformed.loginId(), PASSWORD, ip()));
         for (var fixture : java.util.List.of(known, missing, locked, malformed)) {
             assertThat(auditCount(fixture)).isZero();
             assertThat(reload(fixture).getLastLoginAt()).isNull();
@@ -141,6 +146,18 @@ class LoginServiceIntegrationTest {
         }
         assertError(HttpStatus.TOO_MANY_REQUESTS, "AUTHENTICATION_TEMPORARILY_BLOCKED",
                 () -> service.verifyCredentials(loginId, PASSWORD, ip()));
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void employeeFailureLimitsApplyEquallyToKnownAndUnknownIdentities(boolean known) {
+        String loginId = known ? create(UserRole.MANAGER, true).loginId() : "unknown-" + UUID.randomUUID();
+        for (int i = 0; i < 3; i++) {
+            rejected(() -> service.verifyEmployeeCredentials(" " + loginId + " ", "wrong", ip()));
+        }
+        assertError(HttpStatus.TOO_MANY_REQUESTS, "AUTHENTICATION_TEMPORARILY_BLOCKED",
+                () -> service.verifyEmployeeCredentials(loginId, PASSWORD, ip()));
+        rejected(() -> service.verifyCredentials(loginId, PASSWORD, ip()));
     }
 
     @Test
@@ -164,7 +181,7 @@ class LoginServiceIntegrationTest {
             assertThat(pause.getExitCode()).isZero();
             assertThat(pause.getStdout().trim()).isEqualTo("OK");
             assertError(HttpStatus.SERVICE_UNAVAILABLE, "LOGIN_RATE_LIMIT_UNAVAILABLE",
-                    () -> service.verifyCredentials(fixture.loginId(), PASSWORD, ip()));
+                    () -> service.verifyEmployeeCredentials(fixture.loginId(), PASSWORD, ip()));
         } finally {
             var unpause = loginServiceRedis.execInContainer("redis-cli", "CLIENT", "UNPAUSE");
             assertThat(unpause.getExitCode()).isZero();
@@ -176,7 +193,7 @@ class LoginServiceIntegrationTest {
     @Test
     void continuationEvidenceRejectsChangedCredentialState() {
         var fixture = create(UserRole.MANAGER, true);
-        var result = service.verifyCredentials(fixture.loginId(), PASSWORD, ip());
+        var result = service.verifyEmployeeCredentials(fixture.loginId(), PASSWORD, ip());
         assertThat(result.matchesCurrentState(reload(fixture))).isTrue();
         // Change only the stored password, not updated_at: the proof must still reject.
         jdbc.sql("UPDATE user_account SET password_hash = :hash WHERE id = :id")
@@ -184,6 +201,17 @@ class LoginServiceIntegrationTest {
                 .param("id", fixture.id()).update();
         assertThat(result.matchesCurrentState(reload(fixture))).isFalse();
         assertThat(reload(fixture).getLastLoginAt()).isNull();
+    }
+
+    @Test
+    void protectedEmployeeLoginAcceptsExistingShortBootstrapStylePassword() {
+        var fixture = create(UserRole.ADMIN, true);
+        String password = "x";
+        jdbc.sql("UPDATE user_account SET password_hash = :hash WHERE id = :id")
+                .param("hash", encoder.encode(password)).param("id", fixture.id()).update();
+
+        assertThat(service.verifyEmployeeCredentials(fixture.loginId(), password, ip()).accountId())
+                .isEqualTo(fixture.id());
     }
 
     private Fixture create(UserRole role, boolean createIdentity) {
