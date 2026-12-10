@@ -42,6 +42,22 @@ public class CurrentIdentityService implements CustomerProfileIdentity {
         requireCustomer(identity, true);
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public UUID lockEligibleAdmin(AuthenticatedIdentity identity) {
+        return requireAdmin(identity, true);
+    }
+
+    private UUID requireAdmin(AuthenticatedIdentity identity, boolean lock) {
+        if (identity == null) {
+            throw new ApexBankException("AUTHENTICATION_REQUIRED", HttpStatus.UNAUTHORIZED,
+                    "Authentication is required.");
+        }
+        if (!UserRole.ADMIN.name().equals(identity.role())) {
+            throw new ApexBankException("ACCESS_DENIED", HttpStatus.FORBIDDEN, "Access denied.");
+        }
+        return requireEligibleAccount(identity, lock, lock).getId();
+    }
+
     private UserAccount requireCustomer(AuthenticatedIdentity identity, boolean lock) {
         var account = requireEligibleAccount(identity, lock);
         if (account.getRole() != UserRole.CUSTOMER) {
@@ -51,12 +67,20 @@ public class CurrentIdentityService implements CustomerProfileIdentity {
     }
 
     private UserAccount requireEligibleAccount(AuthenticatedIdentity identity, boolean lock) {
+        return requireEligibleAccount(identity, lock, false);
+    }
+
+    private UserAccount requireEligibleAccount(AuthenticatedIdentity identity, boolean lock, boolean lockEmployee) {
         if (identity == null || identity.userId() == null) {
             throw rejected();
         }
         var account = (lock ? accounts.findByIdForUpdate(identity.userId()) : accounts.findById(identity.userId()))
                 .orElseThrow(CurrentIdentityService::rejected);
-        if (!account.getRole().name().equals(identity.role()) || !eligibility.isEligible(account)) {
+        if (!account.getRole().name().equals(identity.role())) {
+            throw rejected();
+        }
+        boolean eligible = lockEmployee ? eligibility.isEligibleWithEmployeeLock(account) : eligibility.isEligible(account);
+        if (!eligible) {
             throw rejected();
         }
         return account;

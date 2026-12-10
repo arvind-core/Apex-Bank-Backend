@@ -1,6 +1,6 @@
 package com.apexbank.modules.auth.api.email;
 
-import com.apexbank.modules.auth.api.security.AuthBrowserOrigin;
+import com.apexbank.shared.security.AuthBrowserOrigin;
 import com.apexbank.modules.auth.api.security.OtpClientIpResolver;
 import com.apexbank.modules.auth.application.otp.OtpChallengeApplicationService;
 import com.apexbank.shared.security.AuthHttpActivation;

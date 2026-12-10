@@ -611,6 +611,13 @@ entries are finalized together at commit, and subsequent database transactions
 cannot append effects. A rollback leaves no financial event or balance change.
 A genuine finalized failed outcome can be recorded without entries or a movement.
 
+The Admin injection use case owns the transaction and rechecks the authenticated
+actor. It locks the user account before the employee identity, claims the
+owner-scoped idempotency key, then acquires the posting account locks. A successful
+posting records the Admin, reason, immutable transaction reference and the two
+balance snapshots in the same transaction before marking idempotency complete.
+The response reads the permanent movement snapshot. Redis is outside this path.
+
 ### Account creation
 
 Account creation and all records that must exist for the newly created account are committed together.

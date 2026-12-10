@@ -8895,11 +8895,14 @@ The endpoint returns financial history rather than editable balance records.
 
 ## 132.3 Inject simulated central funds
 
+Implemented for direct local and test use with JWT and explicit Central Ledger
+HTTP activation. The bearer must identify a currently eligible Admin.
+
 ```http
 POST /api/v1/admin/ledger/central/injections
+Content-Type: application/json
+Idempotency-Key: <unique-key>
 ```
-
-Example request:
 
 ```json
 {
@@ -8908,29 +8911,46 @@ Example request:
 }
 ```
 
-Required rules:
-
-- Amount must be greater than zero.
-- Reason is required.
-- Operation requires Admin authorization.
-- Operation is permanent and audited.
-- Central Ledger balance must remain valid.
-- Required financial/accounting entries must be created.
-- No customer account is directly modified by the injection.
-
-Because this is a financial operation, the API must support idempotency.
-
-```http
-Idempotency-Key: <unique-key>
-```
-
-Recommended success response:
+The JSON body accepts exactly `amount` and `reason`. `amount` must be a positive
+JSON number in INR with no fractional rounding and a maximum of
+`99999999999999999.99`. Equivalent forms such as `1`, `1.00` and `1.000` become
+the same amount. The reason is trimmed, required, limited to 500 UTF-16 code
+units and must contain valid Unicode without control characters after trimming.
+The key accepts 1–128 characters from `A–Z`, `a–z`, `0–9`, `.`, `_`, `~` and `-`.
+Send exactly one key header. Browser requests must be same-origin.
 
 ```http
 201 Created
+Cache-Control: no-store
 ```
 
-The response returns the resulting financial reference and updated Central Ledger position needed by the frontend.
+```json
+{
+  "transactionReference": "FT-4a2cbac2-6e4a-494e-904c-e85573fa1657",
+  "amount": 1000000.00,
+  "resultingBalance": 1000000.00,
+  "transactionAt": "2026-12-10T12:00:00Z"
+}
+```
+
+A successful injection inserts one immutable financial event, credits system
+capital, debits the Central Ledger funding asset, updates the positions and
+records the authenticated Admin, reason and balance change in the audit log.
+Accounting, audit and idempotency commit together. The same Admin and retained
+key replay the original `201` business result, including its original resulting
+balance. Reusing that key for different effective fields returns `409`. An
+expired key still on record returns `409`. Reuse after cleanup removes that
+record can create a new injection.
+
+| HTTP status | Code | Condition |
+| --- | --- | --- |
+| 400 | `VALIDATION_FAILED` | Invalid fields, body or key |
+| 401 | `AUTHENTICATION_REQUIRED` or `AUTHENTICATION_FAILED` | Missing bearer, rejected bearer or ineligible Admin |
+| 403 | `ACCESS_DENIED` | Wrong role, cross-origin browser request or disabled access |
+| 409 | `IDEMPOTENCY_CONFLICT` | Conflicting retained key |
+| 409 | `FINANCIAL_OPERATION_FAILED` | Unavailable system position or unsupported resulting balance |
+| 503 | `FINANCIAL_OPERATION_FAILED` | Injection policy or persistence is temporarily unavailable |
+| 500 | `INTERNAL_SERVER_ERROR` | Unexpected failure |
 
 ---
 

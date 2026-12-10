@@ -586,6 +586,11 @@ movement whose increase equals the event amount, and exactly one funding-asset
 debit and one capital-equity credit for that amount. A failed outcome cannot
 have a movement. The checks run before commit.
 
+The injection's idempotency result identifies the financial transaction UUID.
+The success audit references the business transaction reference and records the
+old and new balances as canonical decimal strings in typed audit state. Cleanup
+of expired idempotency records leaves the financial and audit records available.
+
 ---
 
 ## 7.3 `transaction_account_effect`

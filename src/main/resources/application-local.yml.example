@@ -26,3 +26,7 @@ apexbank:
   # Opt in with CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED=true after configuring JWT and OTP.
   email:
     from: no-reply@apexbank.example
+  finance:
+    central-ledger:
+      # Opt in with CENTRAL_LEDGER_HTTP_ENABLED=true and JWT_ENABLED=true.
+      injection-retention: ${CENTRAL_LEDGER_INJECTION_RETENTION:PT24H}

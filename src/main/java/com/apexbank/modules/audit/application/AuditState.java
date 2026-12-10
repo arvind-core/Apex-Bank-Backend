@@ -1,6 +1,7 @@
 package com.apexbank.modules.audit.application;
 
 import com.apexbank.modules.audit.domain.AuditStatePolicy;
+import java.math.BigDecimal;
 import java.util.Map;
 
 public final class AuditState {
@@ -19,6 +20,13 @@ public final class AuditState {
         }
 
         return new AuditState(Map.of("status", status));
+    }
+
+    public static AuditState centralLedgerBalance(BigDecimal balance) {
+        if (balance == null || balance.scale() != 2 || balance.signum() < 0 || balance.precision() > 19) {
+            throw new IllegalArgumentException("Invalid Central Ledger audit balance");
+        }
+        return new AuditState(Map.of("centralLedgerBalance", balance.toPlainString()));
     }
 
     Map<String, String> asMap() {

@@ -1,6 +1,6 @@
 package com.apexbank.modules.auth.api.login;
 
-import com.apexbank.modules.auth.api.security.AuthBrowserOrigin;
+import com.apexbank.shared.security.AuthBrowserOrigin;
 import com.apexbank.modules.auth.api.security.ChallengeReferenceParser;
 import com.apexbank.modules.auth.api.security.OtpClientIpResolver;
 import com.apexbank.modules.auth.api.security.RefreshTokenCookie;

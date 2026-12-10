@@ -41,6 +41,11 @@ public final class AuthHttpActivation {
                 && "true".equalsIgnoreCase(environment.getProperty("apexbank.customer.profile.http-enabled"));
     }
 
+    public static boolean centralLedger(Environment environment) {
+        return directConnection(environment) && enabled(environment, "jwt.enabled")
+                && "true".equalsIgnoreCase(environment.getProperty("apexbank.finance.central-ledger.http-enabled"));
+    }
+
     private static boolean directOtp(Environment environment) {
         return enabled(environment, "otp.enabled") && directConnection(environment);
     }
