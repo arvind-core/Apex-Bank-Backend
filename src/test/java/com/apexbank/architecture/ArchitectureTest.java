@@ -207,6 +207,38 @@ class ArchitectureTest {
 		PRODUCTION_CLASSES_MUST_RESIDE_IN_APPROVED_PACKAGES.check(PRODUCTION_CLASSES);
 	}
 
+    @Test
+    void ledgerBalanceMutationIsOwnedByTheCentralPostingBoundary() {
+        assertExclusiveCaller("com.apexbank.modules.finance.domain.ledger.LedgerAccount", "applyPosting",
+                "com.apexbank.modules.finance.application.central.CentralLedgerPosting");
+    }
+
+    @Test
+    void centralFundInjectionIsTheOnlyFinancialPostingCaller() {
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.InjectCentralFunds", "inject",
+                "com.apexbank.modules.finance.api.central.CentralLedgerController");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "post",
+                "com.apexbank.modules.finance.application.central.InjectCentralFunds");
+        assertExclusiveCaller("com.apexbank.modules.finance.infrastructure.persistence.LedgerAccountRepository",
+                "lockAccounts", "com.apexbank.modules.finance.application.central.CentralLedgerPosting");
+    }
+
+    @Test
+    void financeDoesNotDependOnCustomerOrPaymentModules() {
+        noClasses().that().resideInAPackage("com.apexbank.modules.finance..")
+                .should().dependOnClassesThat().resideInAnyPackage("com.apexbank.modules.customer..",
+                        "com.apexbank.modules.upi..")
+                .check(PRODUCTION_CLASSES);
+    }
+
+    @Test
+    void financePersistenceModelsStayWithinFinance() {
+        noClasses().that().resideOutsideOfPackage("com.apexbank.modules.finance..")
+                .should().dependOnClassesThat().resideInAnyPackage("com.apexbank.modules.finance.domain.transaction..",
+                        "com.apexbank.modules.finance.domain.ledger..")
+                .check(PRODUCTION_CLASSES);
+    }
+
 	@Test
 	void sharedCodeDoesNotDependOnFeatureModules() {
 		SHARED_MUST_NOT_DEPEND_ON_MODULES.check(PRODUCTION_CLASSES);

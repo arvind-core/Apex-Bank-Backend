@@ -1,6 +1,6 @@
 package com.apexbank.modules.auth.api.session;
 
-import com.apexbank.modules.auth.api.security.AuthBrowserOrigin;
+import com.apexbank.shared.security.AuthBrowserOrigin;
 import com.apexbank.modules.auth.api.security.RefreshTokenCookie;
 import com.apexbank.modules.auth.application.session.SessionService;
 import com.apexbank.shared.exception.ApexBankException;

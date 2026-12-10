@@ -1,0 +1,76 @@
+package com.apexbank.modules.finance.domain.transaction;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.Objects;
+import java.util.UUID;
+
+import com.apexbank.modules.finance.domain.money.Money;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import org.hibernate.annotations.Immutable;
+
+@Entity
+@Immutable
+@Table(name = "financial_transaction")
+public class FinancialTransaction {
+    public enum Type { CENTRAL_FUND_INJECTION }
+
+    public enum Status { SUCCESS, FAILED }
+
+    @Id
+    private UUID id;
+
+    @Column(name = "transaction_reference", nullable = false, length = 64)
+    private String reference;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "transaction_type", nullable = false, length = 40)
+    private Type type;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 16)
+    private Status status;
+
+    @Column(nullable = false, precision = 19, scale = 2)
+    private BigDecimal amount;
+
+    @Column(length = 32)
+    private String paymentMethod;
+
+    @Column(nullable = false)
+    private Instant transactionAt;
+
+    @Column(nullable = false)
+    private Instant createdAt;
+
+    @Column(length = 500)
+    private String remark;
+
+    @Column(length = 500)
+    private String failureReason;
+
+    protected FinancialTransaction() {
+    }
+
+    public FinancialTransaction(UUID id, String reference, Type type, Status status, Money amount,
+                                Instant transactionAt, Instant createdAt, String remark, String failureReason) {
+        this.id = Objects.requireNonNull(id);
+        this.reference = Objects.requireNonNull(reference);
+        this.type = Objects.requireNonNull(type);
+        this.status = Objects.requireNonNull(status);
+        this.amount = Money.positive(amount.value()).value();
+        this.transactionAt = Objects.requireNonNull(transactionAt);
+        this.createdAt = Objects.requireNonNull(createdAt);
+        this.remark = remark;
+        this.failureReason = failureReason;
+    }
+
+    public UUID id() {
+        return id;
+    }
+}

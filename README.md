@@ -546,6 +546,38 @@ The isolated logging tests use temporary directories and subprocesses and do not
 write into the developer's normal `logs/` directory. No cloud deployment or
 CloudWatch provisioning is performed by this application change.
 
+## Central Ledger
+
+The Admin injection endpoint is disabled by default. Direct `local` and `test`
+profiles can enable it with `JWT_ENABLED=true`, `CENTRAL_LEDGER_HTTP_ENABLED=true`,
+valid JWT key configuration and `server.forward-headers-strategy=none`.
+Configure `apexbank.finance.central-ledger.injection-retention` explicitly. The
+committed local configuration example uses `PT24H` and accepts a local override
+through `CENTRAL_LEDGER_INJECTION_RETENTION`.
+
+`POST /api/v1/admin/ledger/central/injections` requires a current Admin bearer,
+a positive INR amount, a reason and an `Idempotency-Key`. A retained matching
+key replays the original transaction reference and resulting balance. Reuse
+after expiry and cleanup can create a new injection. The Postman Admin group
+contains the request and keeps its bearer variable blank.
+
+Public employee login is deferred. The First Admin bootstrap establishes an
+identity. Integration tests use the existing JWT issuer inside test code with a
+real Admin account and employee record. A manual Postman run requires an Admin
+bearer obtained through separately authorized local testing infrastructure.
+
+For a local Postman verification, populate `adminAccessToken` in your local
+Postman values and follow this sequence in the Admin group.
+
+1. Send **Get Central Ledger Position** and record the balance.
+2. Clear `pinnedIdempotencyKey` and send **Inject Simulated Central Ledger Funds**.
+3. Read the position again and check that it increased by the injected amount.
+4. Send **Get Central Ledger Movements** and record the total and new reference.
+5. Copy `centralLedgerLastInjectionKey` to `pinnedIdempotencyKey` and repeat the
+   identical injection before the retention window expires.
+6. Check that the original response is returned and the position and history
+   total are unchanged. Clear the pinned key before sending a new injection.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

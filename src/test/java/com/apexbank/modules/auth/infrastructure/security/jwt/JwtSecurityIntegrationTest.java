@@ -129,6 +129,16 @@ class JwtSecurityIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON).content("{\"marketingEmailEnabled\":true}")));
     }
 
+    @Test
+    void validAdminBearerCannotAccessDisabledCentralLedgerRoutes() throws Exception {
+        String base = "/api/v1/admin/ledger/central";
+        String bearer = bearer(accessToken(UserRole.ADMIN));
+        assertForbidden(mockMvc.perform(get(base + "/position").header(HttpHeaders.AUTHORIZATION, bearer)));
+        assertForbidden(mockMvc.perform(get(base + "/movements").header(HttpHeaders.AUTHORIZATION, bearer)));
+        assertForbidden(mockMvc.perform(post(base + "/injections").header(HttpHeaders.AUTHORIZATION, bearer)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"amount\":1.00,\"reason\":\"Fixture\"}")));
+    }
+
     // Security-chain activation
 
     @Test

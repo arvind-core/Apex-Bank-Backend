@@ -544,6 +544,18 @@ The table does not contain one overall customer-facing `DEBIT/CREDIT` direction 
 
 A finalized financial transaction is immutable.
 
+Migration V15 introduces the permanent event and party tables. The initial
+financial transaction type is `CENTRAL_FUND_INJECTION`. It represents an
+administrative event and has a null payment method. V15 stores the final
+`SUCCESS` and `FAILED` statuses and requires a reason for a recorded failure.
+Card-specific and other resource-dependent fields are introduced with their
+own workflows.
+
+Database triggers reject updates, deletes and truncation of financial history.
+A party snapshot must be inserted within the same PostgreSQL transaction as its
+parent financial event. PostgreSQL stamps the creating transaction's full ID
+on the event for this purpose.
+
 ---
 
 ## 7.2 `transaction_party`
@@ -559,6 +571,29 @@ Key fields:
 - display-name/reference snapshot
 
 The snapshot keeps historical transaction details understandable even if an operational name later changes.
+
+---
+
+## 7.2A `central_ledger_movement`
+
+V17 stores one immutable Central Ledger balance effect per applicable financial
+event. The transaction foreign key is also the primary key. The row contains
+the previous and resulting authoritative INR balances. The event provides the
+amount, type, reason and timestamp.
+
+For a successful injection PostgreSQL checks for the Central Ledger party, a
+movement whose increase equals the event amount, and exactly one funding-asset
+debit and one capital-equity credit for that amount. A failed outcome cannot
+have a movement. The checks run before commit.
+
+The injection's idempotency result identifies the financial transaction UUID.
+The success audit references the business transaction reference and records the
+old and new balances as canonical decimal strings in typed audit state. Cleanup
+of expired idempotency records leaves the financial and audit records available.
+
+V18 adds a partial financial transaction index on timestamp and UUID for
+successful injection history. The movement primary key supports the join,
+and the index supports ordered pages and date filtering.
 
 ---
 
@@ -627,6 +662,18 @@ Examples include:
 
 The exact chart of accounts can grow without changing the transaction model.
 
+V16 initializes these two system positions. Both opening balances are `0.00`
+INR and the migration creates no financial event or entry.
+
+| Code | Type | Normal balance | Position |
+| --- | --- | --- | --- |
+| `CENTRAL_FUNDING` | Asset | Debit | Spendable Central Ledger funding |
+| `SYSTEM_CAPITAL` | Equity | Credit | Capital source accounting counter-position |
+
+A debit increases the funding asset and a credit increases equity. The reverse
+side decreases the corresponding position. The database protects account codes
+and IDs from edits and enforces a nonnegative `CENTRAL_FUNDING` balance.
+
 Key fields:
 
 - `id`
@@ -653,6 +700,12 @@ Key fields:
 - entry timestamp
 
 ### Double-entry rule
+
+V16 rejects successful events without equal, positive debit and credit totals
+and failed events with any accounting entries. PostgreSQL checks totals in
+commit-time constraint triggers. Ledger entries can be added only by the
+transaction that created the parent event. Updates, deletes and truncation
+of ledger entries are rejected.
 
 Every completed financial movement must balance:
 

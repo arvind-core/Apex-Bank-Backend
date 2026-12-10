@@ -37,6 +37,15 @@ public class IdentityEligibilityService {
             readOnly = true
     )
     public boolean isEligible(UserAccount account) {
+        return eligible(account, false);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    boolean isEligibleWithEmployeeLock(UserAccount account) {
+        return eligible(account, true);
+    }
+
+    private boolean eligible(UserAccount account, boolean lockEmployee) {
 
         if (account == null
                 || account.getId() == null
@@ -55,9 +64,9 @@ public class IdentityEligibilityService {
                                 accountId
                         );
 
-        Optional<Employee> employee =
-                employeeRepository
-                        .findByUserAccountId(accountId);
+        Optional<Employee> employee = lockEmployee
+                ? employeeRepository.findLockedByUserAccountId(accountId)
+                : employeeRepository.findByUserAccountId(accountId);
 
         return switch (account.getRole()) {
 

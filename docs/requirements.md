@@ -1443,7 +1443,9 @@ Every accounting movement must remain balanced through double-entry accounting.
 
 The Central Ledger is the only place where simulated money may be introduced from nowhere.
 
-Only Admin can inject new central funds.
+Only Admin can inject new central funds. The funded position is the Central
+Ledger asset. The system capital equity position records the accounting source
+of the capital. Both begin at zero.
 
 Every injection:
 

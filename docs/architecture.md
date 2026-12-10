@@ -543,6 +543,13 @@ Notifications, cache updates and other non-critical side effects must not be all
 
 Financial accounting is represented separately from customer-facing transaction effects.
 
+The `finance` module owns permanent financial transactions, their party snapshots
+and accounting. Its monetary domain value represents exact INR amounts at two
+decimal places and rejects fractional rounding and unsupported precision. It
+checks positive amounts and nonnegative balances independently. Financial
+transaction types describe business events. Payment methods identify payment
+rails when the event uses one.
+
 The main concepts are:
 
 ```text
@@ -574,6 +581,12 @@ Operational account balances are maintained for efficient reads. The application
 
 Corrections are performed using compensating/reversal financial events rather than editing finalized financial history.
 
+The initial ledger contains a debit-normal Central Ledger funding asset and a
+credit-normal system capital equity account. Both begin at zero. The asset is
+the spendable position. Equity tracks the source of the simulated capital.
+PostgreSQL checks that successful events have positive, balanced accounting
+entries before commit and prevents changes to committed history.
+
 ---
 
 # 9. Transaction Boundaries
@@ -581,6 +594,34 @@ Corrections are performed using compensating/reversal financial events rather th
 Database transactions are used where multiple records must change together to preserve a business invariant.
 
 Important examples include:
+
+### Central Ledger posting
+
+The internal `CentralLedgerPosting` service accepts a typed capital injection
+in an existing writable transaction. It locks both accounts in ascending UUID
+order and checks their eligibility under lock. It validates positive balanced
+entries and checks the new positions for precision and Central Ledger underflow.
+It persists the event, party, entries and historical movement and updates the
+operational balances within that same transaction. The calling use case owns
+commit and can include idempotency and audit effects in its unit of work.
+
+PostgreSQL verifies positive equal debit and credit totals and the required
+injection accounts and movement before commit. The event, party, movement and
+entries are finalized together at commit, and subsequent database transactions
+cannot append effects. A rollback leaves no financial event or balance change.
+A genuine finalized failed outcome can be recorded without entries or a movement.
+
+The Admin injection use case owns the transaction and rechecks the authenticated
+actor. It locks the user account before the employee identity, claims the
+owner-scoped idempotency key, then acquires the posting account locks. A successful
+posting records the Admin, reason, immutable transaction reference and the two
+balance snapshots in the same transaction before marking idempotency complete.
+The response reads the permanent movement snapshot. Redis is outside this path.
+
+The position API reads the maintained asset balance through JPA. Movement
+history uses a parameterized JDBC join, a stable UUID tie-break and a single
+repeatable-read snapshot for authorization, total count and page data. The
+asset balance is read without rebuilding the history.
 
 ### Account creation
 

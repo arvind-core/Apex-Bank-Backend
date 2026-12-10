@@ -1,4 +1,4 @@
-package com.apexbank.modules.auth.api.security;
+package com.apexbank.shared.security;
 
 import com.apexbank.shared.exception.ApexBankException;
 import jakarta.servlet.http.HttpServletRequest;

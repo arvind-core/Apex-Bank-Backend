@@ -81,6 +81,9 @@ apexbank:
   customer:
     profile:
       http-enabled: ${CUSTOMER_PROFILE_HTTP_ENABLED:false}
+  finance:
+    central-ledger:
+      http-enabled: ${CENTRAL_LEDGER_HTTP_ENABLED:false}
   auth:
     jwt:
       enabled: ${JWT_ENABLED:false}
