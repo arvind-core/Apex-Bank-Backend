@@ -14,12 +14,13 @@ Backend application for **Apex Bank**, a simulated banking platform modeling cus
 - **Schema Migrations:** Flyway
 - **Mapping & Boilerplate:** MapStruct + Lombok
 - **Supporting Services:** Upstash Redis (cache, rate limiting, active OTP/token accelerator), Cloudflare R2 (profile photos and temporary statement files)
+- **Email Infrastructure:** Spring Boot Mail, Jakarta Mail, Mailpit (local development and integration testing), authenticated SMTP with mandatory STARTTLS (production)
 - **Target Cloud Runtime:** AWS Lambda (via AWS Lambda Web Adapter), Amazon API Gateway HTTP API, Amazon EventBridge Scheduler, Amazon SNS, Amazon SQS, AWS CloudWatch
 
 ## Local Development Prerequisites
 
 - **JDK:** Java 25 (`25.0.4` or compatible)
-- **Containers:** Docker (required for local PostgreSQL and Testcontainers integration tests)
+- **Containers:** Docker and Docker Compose (required for local PostgreSQL, Redis, Mailpit and Testcontainers integration tests)
 - **Build Tool:** Use the committed Maven Wrapper (`./mvnw`)
 
 ## Repository Structure
@@ -28,13 +29,849 @@ This repository is the root of the Spring Boot Maven project:
 
 ```text
 Apex-Bank-Backend/
+├── .github/
 ├── .mvn/
+├── docs/
 ├── src/
 │   ├── main/
 │   └── test/
 ├── .gitignore
+├── compose.yaml
 ├── mvnw
 ├── mvnw.cmd
 ├── pom.xml
 └── README.md
 ```
+
+## Email Infrastructure
+
+The backend provides a reusable, provider-independent `EmailSender`
+contract under `com.apexbank.shared.email`.
+
+The SMTP implementation uses Spring Boot's managed `JavaMailSender`
+and supports synchronous plain-text email submission.
+
+### Local development
+
+Start the local supporting services:
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+Mailpit is available at:
+
+| Service | Address |
+|---|---|
+| SMTP | `127.0.0.1:1025` |
+| Web interface | `http://localhost:8025` |
+
+Both ports are bound to the local loopback interface.
+
+Verify Mailpit readiness:
+
+```bash
+curl -fsS http://127.0.0.1:8025/readyz
+```
+
+If a local configuration file does not already exist, create it
+from the committed example:
+
+```bash
+cp -n src/main/resources/application-local.yml.example \
+    src/main/resources/application-local.yml
+```
+
+Activate the `local` Spring profile when running the application:
+
+```bash
+SPRING_PROFILES_ACTIVE=local ./mvnw spring-boot:run
+```
+
+The local sender address is `no-reply@apexbank.example`.
+
+SMTP authentication and TLS are disabled in the local and test
+configurations.
+
+Mailpit captures simulated emails without delivering them to
+real recipients. Captured messages are temporary and are not
+stored in a persistent Docker volume.
+
+### Production configuration
+
+The `prod` profile requires the following runtime configuration:
+
+| Environment variable | Purpose | Required |
+|---|---|---|
+| `SMTP_HOST` | SMTP provider hostname | Yes |
+| `SMTP_PORT` | SMTP provider port | No, defaults to 587 |
+| `SMTP_USERNAME` | SMTP authentication username | Yes |
+| `SMTP_PASSWORD` | SMTP authentication password | Yes |
+| `SMTP_FROM` | Authorized sender email address | Yes |
+
+Production SMTP requires:
+
+- Authenticated SMTP submission.
+- Mandatory STARTTLS.
+- Certificate hostname verification.
+- The JVM's standard certificate trust mechanism.
+- Positive SMTP socket timeouts.
+- Disabled SMTP debug and authentication debug logging.
+
+Custom SMTP socket factories and certificate trust overrides
+are prohibited.
+
+Missing required configuration or detected unsafe production
+settings prevent application startup.
+
+SMTP credentials must be supplied through the runtime environment
+or deployment secret-management mechanism.
+
+Never commit production SMTP credentials to source control.
+
+The production SMTP provider is not yet selected. No real-world
+production email delivery has been verified.
+
+### Timeouts and failure isolation
+
+The following socket timeouts are configured:
+
+| Timeout | Duration |
+|---|---|
+| Connection timeout | 3000 milliseconds |
+| Read timeout | 3000 milliseconds |
+| Write timeout | 3000 milliseconds |
+
+These are individual socket timeouts, not a guaranteed
+end-to-end email submission deadline.
+
+SMTP connectivity is not tested during application startup.
+
+Email connectivity is excluded from aggregate application health.
+
+An unavailable SMTP provider must not prevent application startup,
+PostgreSQL operations or First Admin provisioning.
+
+Valid SMTP configuration is still required, even when the
+provider is temporarily unavailable.
+
+### Delivery contract
+
+The `EmailSender` interface exposes the following operation:
+
+```java
+void send(String recipient, String subject, String body);
+```
+
+The adapter accepts exactly one recipient email address, a subject
+and a plain-text message body.
+
+Recipient and sender addresses are validated for syntax.
+Address validation does not establish mailbox existence or
+ownership.
+
+Recipient lists, display names and email address groups are
+not supported.
+
+Control characters in recipient and subject inputs are rejected
+to prevent header injection.
+
+Multiline plain-text message bodies are supported.
+
+The delivery contract provides the following outcomes:
+
+| Outcome | Behavior |
+|---|---|
+| Valid submission accepted by SMTP provider | Returns normally |
+| Invalid message inputs | Throws `IllegalArgumentException` |
+| SMTP submission failure | Throws `EmailDeliveryException` |
+
+Successful submission indicates SMTP provider acceptance,
+not guaranteed delivery to the recipient's inbox.
+
+A submission failure does not necessarily establish that the
+provider never accepted the message.
+
+The adapter does not automatically retry failed submissions.
+
+### Security and architecture
+
+The email infrastructure is registered through explicit Spring
+bean configuration.
+
+Feature application services consume the provider-independent
+`EmailSender` interface rather than depending directly on the
+SMTP implementation.
+
+The concrete SMTP adapter remains package-private.
+
+Domain classes and HTTP controllers must not access the email
+infrastructure directly.
+
+Feature modules must not bypass the shared email adapter by
+directly depending on Spring Mail, Jakarta Mail or Angus Mail.
+
+The adapter does not log:
+
+- Recipient addresses.
+- Email subjects.
+- Message bodies.
+- OTPs or verification codes.
+- SMTP credentials.
+- Raw SMTP provider exception details.
+
+Provider failures are translated into a sanitized
+`EmailDeliveryException` without retaining the original
+provider exception as its cause.
+
+SMTP debug and authentication debug logging must remain disabled.
+
+Email submission must not occur inside an open database
+transaction.
+
+### Testing
+
+Run the email infrastructure tests:
+
+```bash
+./mvnw '-Dtest=com.apexbank.shared.email.*Test' test
+```
+
+Integration tests use isolated Mailpit Testcontainers with
+dynamically assigned ports.
+
+They do not depend on the local Docker Compose Mailpit instance.
+Emails submitted by integration tests do not appear in the
+local Mailpit inbox.
+
+The tests cover:
+
+- Spring-managed mail sender and adapter registration.
+- Configured sender validation.
+- Plain-text message construction.
+- Recipient, subject and body validation.
+- Header injection prevention.
+- SMTP submission and authentication failure handling.
+- Sensitive-data protection.
+- Production configuration and TLS requirements.
+- Rejection of unsafe production configuration overrides.
+- Mailpit Docker Compose configuration.
+- Actual SMTP submission and received message verification.
+- Unavailable SMTP provider handling.
+- SMTP read timeout behavior.
+- Rejection of SMTP servers without STARTTLS support.
+- Rejection of untrusted TLS certificates.
+
+Architecture tests enforce email infrastructure dependency
+boundaries.
+
+Application process tests verify that normal startup, application
+health and First Admin provisioning remain functional when
+Redis and SMTP providers are unavailable.
+
+Connection and write timeout settings are verified through
+configuration tests. SMTP read timeout behavior is verified
+through an actual unresponsive TCP server.
+
+Certificate hostname verification is configuration-tested.
+A separate runtime hostname-mismatch scenario has not been
+tested.
+
+### Scope
+
+This infrastructure does not implement:
+
+- OTP generation or verification.
+- Account recovery.
+- Notification workflows.
+- HTML email templates.
+- Email attachments.
+- Automatic retries.
+- Asynchronous email processing.
+- Message queues.
+- Email delivery persistence.
+
+These responsibilities belong to future application increments.
+
+## Secure First Admin Bootstrap
+
+The first administrator must be provisioned through an explicitly
+invoked, non-web CLI operation.
+
+Normal application startup, including AWS Lambda startup, never
+automatically provisions an administrator.
+
+### Prerequisites
+
+- Java 25 and a successfully built executable JAR.
+- Access to the intended PostgreSQL database.
+- Valid production Redis and SMTP configuration. Provider connectivity is not required for First Admin provisioning.
+- An authorized operator in a trusted execution environment.
+- No existing ADMIN account, regardless of its status.
+- A strong, unique administrator password.
+
+### Build
+
+```bash
+./mvnw clean verify
+```
+
+### Required runtime configuration
+
+| Environment variable | Purpose |
+|---|---|
+| `APEXBANK_BOOTSTRAP_LOGIN_ID` | Administrator login ID |
+| `APEXBANK_BOOTSTRAP_PASSWORD` | Administrator password |
+| `APEXBANK_BOOTSTRAP_FULL_NAME` | Administrator full name |
+| `APEXBANK_BOOTSTRAP_EMPLOYEE_NUMBER` | Unique employee number |
+| `APEXBANK_BOOTSTRAP_EMAIL` | Unique employee email address |
+
+The ADMIN role is assigned internally and cannot be supplied by
+the operator.
+
+The `prod` profile also requires the following supporting-service
+configuration:
+
+| Environment variable | Purpose | Required |
+|---|---|---|
+| `DB_URL` | PostgreSQL JDBC URL | Yes |
+| `DB_USERNAME` | PostgreSQL username | Yes |
+| `DB_PASSWORD` | PostgreSQL password | Yes |
+| `REDIS_HOST` | Redis hostname | Yes |
+| `REDIS_PORT` | Redis port | No, defaults to 6379 |
+| `REDIS_USERNAME` | Redis username | No, defaults to `default` |
+| `REDIS_PASSWORD` | Redis password | Yes |
+| `SMTP_HOST` | SMTP provider hostname | Yes |
+| `SMTP_PORT` | SMTP provider port | No, defaults to 587 |
+| `SMTP_USERNAME` | SMTP authentication username | Yes |
+| `SMTP_PASSWORD` | SMTP authentication password | Yes |
+| `SMTP_FROM` | Authorized sender email address | Yes |
+
+### Secure invocation on Linux
+
+Run the following commands from the repository root in a trusted
+Bash session.
+
+```bash
+(
+    set +x
+    export SPRING_PROFILES_ACTIVE=prod
+
+    IFS= read -r -p "Database JDBC URL: " DB_URL || exit 2
+    IFS= read -r -p "Database username: " DB_USERNAME || exit 2
+    IFS= read -rs -p "Database password: " DB_PASSWORD || exit 2
+    printf '\n'
+
+    export DB_URL DB_USERNAME DB_PASSWORD
+
+    IFS= read -r -p "Redis host: " REDIS_HOST || exit 2
+    IFS= read -rs -p "Redis password: " REDIS_PASSWORD || exit 2
+    printf '\n'
+
+    export REDIS_HOST REDIS_PASSWORD
+
+    IFS= read -r -p "SMTP host: " SMTP_HOST || exit 2
+    IFS= read -r -p "SMTP username: " SMTP_USERNAME || exit 2
+    IFS= read -rs -p "SMTP password: " SMTP_PASSWORD || exit 2
+    printf '\n'
+    IFS= read -r -p "SMTP sender address: " SMTP_FROM || exit 2
+
+    export SMTP_HOST SMTP_USERNAME SMTP_PASSWORD SMTP_FROM
+
+    IFS= read -r -p "Admin login ID: " APEXBANK_BOOTSTRAP_LOGIN_ID || exit 2
+    IFS= read -r -p "Admin full name: " APEXBANK_BOOTSTRAP_FULL_NAME || exit 2
+    IFS= read -r -p "Employee number: " APEXBANK_BOOTSTRAP_EMPLOYEE_NUMBER || exit 2
+    IFS= read -r -p "Employee email: " APEXBANK_BOOTSTRAP_EMAIL || exit 2
+    IFS= read -rs -p "Admin password: " APEXBANK_BOOTSTRAP_PASSWORD || exit 2
+    printf '\n'
+
+    export APEXBANK_BOOTSTRAP_LOGIN_ID
+    export APEXBANK_BOOTSTRAP_PASSWORD
+    export APEXBANK_BOOTSTRAP_FULL_NAME
+    export APEXBANK_BOOTSTRAP_EMPLOYEE_NUMBER
+    export APEXBANK_BOOTSTRAP_EMAIL
+
+    java -jar target/apex-bank-backend-0.0.1-SNAPSHOT.jar \
+        --bootstrap-first-admin
+)
+```
+
+Non-default Redis usernames, Redis ports and SMTP ports can be
+supplied through their corresponding environment variables.
+
+Inspect the exit code immediately afterward:
+
+```bash
+echo $?
+```
+
+The subshell limits the lifetime of exported credentials.
+The password prompts disable terminal echo and prevent entered
+passwords from being recorded as shell commands.
+
+Do not embed credentials in JDBC URLs.
+
+### Exit codes
+
+| Exit code | Meaning |
+|---|---|
+| 0 | First administrator successfully provisioned |
+| 1 | Bootstrap rejected or operational failure |
+| 2 | Invalid invocation or bootstrap input |
+
+The bootstrap flag must be the sole application argument.
+
+### Transactional guarantees
+
+A successful bootstrap creates:
+
+- One ACTIVE UserAccount with the ADMIN role.
+- One associated ACTIVE Employee.
+- One FIRST_ADMIN_BOOTSTRAPPED system audit event.
+
+All three records are created within a single PostgreSQL transaction.
+
+Passwords are hashed using Argon2id with:
+
+- Memory: 19456 KiB
+- Iterations: 2
+- Parallelism: 1
+- Salt length: 16 bytes
+- Hash length: 32 bytes
+
+Concurrent bootstrap attempts are serialized using a PostgreSQL
+transaction-level advisory lock.
+
+The reserved lock key is `0x4150455841444D31`, representing
+the ASCII identifier `APEXADM1`.
+
+Every First Admin bootstrap attempt must acquire this lock before
+checking administrator existence.
+
+Any existing ADMIN account prevents further bootstrap attempts,
+including LOCKED and INACTIVE accounts.
+
+Persistence or audit failures roll back the provisioning
+transaction and release the advisory lock.
+
+### Security and credential cleanup
+
+- Never supply passwords as command-line arguments.
+- Never commit bootstrap credentials to source control.
+- Never store bootstrap credentials in application configuration files.
+- Never configure bootstrap as an automatic startup operation.
+- Never enable shell tracing during bootstrap.
+- Do not enable verbose configuration or JDBC parameter logging.
+- Do not enable SMTP debug or authentication debug logging.
+- Use verified TLS connections for remote databases.
+- Do not override `logServerErrorDetail` to `true` in the JDBC URL.
+
+Bootstrap mode disables detailed JDBC server errors, Hibernate SQL
+output, and JDBC bind/extract logging.
+
+PostgreSQL server logs and database-provider diagnostics are separate
+from application logs. Before operational bootstrap, ensure that
+database diagnostics do not expose sensitive row values or parameters.
+
+Relevant PostgreSQL settings include:
+
+- `log_error_verbosity = terse`
+- `log_parameter_max_length = 0`
+- `log_parameter_max_length_on_error = 0`
+- `log_statement = none`
+
+Verify the effective database logging policy with the database
+administrator or managed database provider.
+
+Environment variables are not a secret vault. Privileged processes
+may be able to inspect them while the application is running.
+
+Do not retain bootstrap environment variables in persistent shell
+configuration, deployment configuration, or AWS Lambda configuration.
+
+The invocation above uses a subshell, so credentials entered there
+are discarded when that subshell exits. Remove any independently
+exported or externally stored temporary credentials as well.
+
+### Limitations
+
+The advisory lock coordinates cooperating bootstrap operations.
+It does not prevent arbitrary database writes that bypass the
+application's provisioning protocol.
+
+Bootstrap validates password presence but does not enforce a
+finalized password-strength policy.
+
+First Admin bootstrap is not an administrator recovery mechanism.
+If an administrator already exists, bootstrap must remain disabled.
+
+No HTTP endpoint is provided for First Admin provisioning.
+
+## Application logging and observability
+
+Start with the normal `local` profile to enable human-readable console and
+`logs/apex-bank.log`. Files append across process restarts and roll only by size,
+not date. Five gzip archives are kept; the default 10 MB threshold is a rollover
+trigger, not a strict file-size cap. Override with environment variables:
+
+```bash
+export APEXBANK_LOG_DIRECTORY=logs
+export APEXBANK_LOG_MAX_FILE_SIZE=10MB
+```
+
+`prod` uses structured Logstash JSON on stdout and no local rolling files. The
+Lambda runtime must collect stdout in CloudWatch; configure 30-day log retention
+as the initial operational recommendation and verify UTC JVM timestamps during
+deployment. `test` and the default profile use only console logging. Test takes
+precedence over prod, which takes precedence over local. The first-admin CLI
+retains its existing text status messages and exit codes.
+
+Use `event`, `operation`, `outcome`, `traceId`, `durationMs`, `httpStatus`, and
+`errorCode` where applicable. HTTP logs use framework route templates rather than
+raw URLs. Sensitive values are excluded from application events; avoid passing
+secrets as trace IDs. Diagnostic SQLState/approved constraint names remain
+available, but raw database error details, JDBC URL logging, SQL/bind/extract
+logging, and mail debug logging are excluded by the configured safeguards.
+Review third-party log output whenever adding integrations. Audit history is
+separate and remains transactional.
+
+Run the complete regression and observability tests with:
+
+```bash
+./mvnw clean verify
+```
+
+The isolated logging tests use temporary directories and subprocesses and do not
+write into the developer's normal `logs/` directory. No cloud deployment or
+CloudWatch provisioning is performed by this application change.
+
+## Customer Registration
+
+The backend implements customer registration through four HTTP operations:
+
+| Method | Endpoint | Success |
+|---|---|---|
+| POST | `/api/v1/auth/register` | 202 Accepted |
+| POST | `/api/v1/auth/challenges/{challengeId}/verify` | 200 OK |
+| POST | `/api/v1/auth/challenges/{challengeId}/resend` | 200 OK |
+| POST | `/api/v1/auth/verify-registration` | 201 Created |
+
+Request and response contracts are documented in [docs/api.md](docs/api.md), Sections 28.10–28.12.
+
+### Local registration activation
+
+Registration HTTP access is disabled by default.
+
+Both `OTP_CRYPTO_ENABLED` and `OTP_HTTP_ENABLED` must be set to `true`. The `local` or `test` profile must be active without the `prod` profile, and the forwarding strategy must be `none`.
+
+Start the local supporting services:
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+Create the ignored local configuration file if it does not already exist:
+
+```bash
+cp -n src/main/resources/application-local.yml.example \
+    src/main/resources/application-local.yml
+```
+
+Generate two independent local HMAC secrets:
+
+```bash
+openssl rand -base64 32
+openssl rand -base64 32
+```
+
+Use one secret for OTP hashing and the other for rate-limit identity hashing. Preserve these secrets across local restarts while existing challenges remain active.
+
+Never commit these secrets or reuse local secrets in production.
+
+Merge the following configuration into the existing `apexbank` section of `application-local.yml`. Do not create a duplicate top-level `apexbank` YAML key.
+
+```yaml
+apexbank:
+  email:
+    from: no-reply@apexbank.example
+
+  upi:
+    bank-suffix: apexbank-local
+
+  auth:
+    otp:
+      hmac-key: REPLACE_WITH_LOCAL_OTP_HMAC_KEY
+
+      rate-limit:
+        hmac-key: REPLACE_WITH_INDEPENDENT_RATE_LIMIT_HMAC_KEY
+
+        issue-identity:
+          max-requests: 5
+          window: 15m
+
+        issue-ip:
+          max-requests: 30
+          window: 15m
+
+        verify-challenge:
+          max-requests: 10
+          window: 15m
+
+        verify-identity:
+          max-requests: 20
+          window: 15m
+
+        verify-ip:
+          max-requests: 120
+          window: 15m
+
+        resend-challenge:
+          max-requests: 3
+          window: 15m
+
+        resend-identity:
+          max-requests: 5
+          window: 15m
+
+        resend-ip:
+          max-requests: 30
+          window: 15m
+
+        public-recovery-identity:
+          max-requests: 5
+          window: 15m
+
+        public-recovery-ip:
+          max-requests: 20
+          window: 15m
+
+    registration:
+      initial-marketing-email-enabled: false
+      initial-non-critical-telegram-enabled: true
+      idempotency-retention: 10m
+```
+
+These values apply to disposable local development. Configure all OTP rate-limit
+scopes, including those used for public recovery.
+
+Retain the direct-connection forwarding configuration:
+
+```yaml
+server:
+  forward-headers-strategy: none
+```
+
+### Local bank policy initialization
+
+Registration requires an existing `bank_configuration` singleton with valid OTP policy values and an initial Trust Score.
+
+For a fresh local database, start the application once to apply the Flyway migrations:
+
+```bash
+SPRING_PROFILES_ACTIVE=local \
+SERVER_ADDRESS=127.0.0.1 \
+OTP_CRYPTO_ENABLED=false \
+OTP_HTTP_ENABLED=false \
+./mvnw spring-boot:run
+```
+
+Stop the application after successful startup.
+
+For the disposable local development database only, insert an example bank policy:
+
+```bash
+docker compose exec -T postgres \
+    psql -U apexbank -d apexbank -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO bank_configuration (
+    id,
+    otp_length,
+    otp_validity_seconds,
+    otp_max_attempts,
+    otp_consumption_seconds,
+    otp_resend_cooldown_seconds,
+    initial_trust_score,
+    created_at,
+    updated_at
+)
+VALUES (
+    1, 6, 300, 3, 120, 60, 47,
+    CURRENT_TIMESTAMP,
+    CURRENT_TIMESTAMP
+)
+ON CONFLICT (id) DO NOTHING;
+
+SELECT
+    id,
+    otp_length,
+    otp_validity_seconds,
+    otp_max_attempts,
+    otp_consumption_seconds,
+    otp_resend_cooldown_seconds,
+    initial_trust_score
+FROM bank_configuration
+WHERE id = 1;
+SQL
+```
+
+This command does not overwrite an existing bank configuration. Inspect the returned policy and ensure the initial Trust Score is configured.
+
+The example values are not production defaults. Do not run this initialization against a production database.
+
+### Run with registration enabled
+
+```bash
+SPRING_PROFILES_ACTIVE=local \
+SERVER_ADDRESS=127.0.0.1 \
+OTP_CRYPTO_ENABLED=true \
+OTP_HTTP_ENABLED=true \
+./mvnw spring-boot:run
+```
+
+Use the registration endpoints through the local backend and retrieve simulated OTP emails from Mailpit:
+
+http://localhost:8025
+
+Use synthetic customer information only.
+
+Do not supply a real password, real customer personal information or production secrets in test requests.
+
+### Customer login APIs
+
+After initializing the local bank policy above, enable `LOGIN_ENABLED`,
+`OTP_CRYPTO_ENABLED`, `JWT_ENABLED` and `LOGIN_HTTP_ENABLED` for the `local`
+profile. Registration uses its own `OTP_HTTP_ENABLED` switch. Configure independent
+32-byte Base64 keys for `JWT_ACCESS_SIGNING_KEY`, `JWT_REFRESH_SIGNING_KEY` and
+`LOGIN_RATE_LIMIT_HMAC_KEY` using the same local secret generation command above.
+Keep the OTP and login rate-limit secrets independent.
+
+The following synthetic settings are suitable for a disposable local environment.
+
+| Environment variable | Example |
+|---|---|
+| `LOGIN_RL_REQUEST_IP_MAX` / `LOGIN_RL_REQUEST_IP_WINDOW` | `30` / `5m` |
+| `LOGIN_RL_REQUEST_IDENTITY_MAX` / `LOGIN_RL_REQUEST_IDENTITY_WINDOW` | `10` / `4m` |
+| `LOGIN_RL_FAILURE_IP_MAX` / `LOGIN_RL_FAILURE_IP_WINDOW` | `15` / `10m` |
+| `LOGIN_RL_FAILURE_IDENTITY_MAX` / `LOGIN_RL_FAILURE_IDENTITY_WINDOW` | `5` / `8m` |
+| `LOGIN_RL_BLOCK_DURATION` | `20m` |
+
+Use `POST /api/v1/auth/login` with the registered customer credentials, retrieve
+the code from Mailpit, and submit it to `POST /api/v1/auth/verify-second-factor`.
+Send the returned bearer token to `GET /api/v1/auth/me`. The refresh credential
+is issued in a Secure session cookie. Browser cookie behavior on HTTP loopback
+depends on the client. Public employee login and production HTTP activation
+remain disabled. In the Postman local environment, set `currentPassword` to
+the customer's synthetic password and update `otpCode` for each challenge.
+Registration uses its own `registrationPassword` variable.
+
+### Customer recovery
+
+Set `OTP_CRYPTO_ENABLED=true` and `RECOVERY_HTTP_ENABLED=true` in the direct
+`local` profile. Use synthetic identities and retrieve recovery OTPs from
+Mailpit. Submit the code to `POST /api/v1/auth/challenges/{challengeId}/verify`.
+Forgot User ID sends the recovered login ID through Mailpit after verification.
+For Forgot Password, send `challengeId` and `newPassword` to
+`POST /api/v1/auth/reset-password`, then sign in with the replacement password.
+
+### Authenticated password change
+
+Set `OTP_CRYPTO_ENABLED=true`, `JWT_ENABLED=true` and
+`PASSWORD_CHANGE_HTTP_ENABLED=true` in the direct `local` profile. Use the
+customer's access token on both submissions to `POST /api/v1/auth/change-password`
+and on shared OTP verification. Start with the current and proposed passwords,
+verify the Mailpit code, then repeat the password fields with
+`verificationChallengeId`. Completion returns `204` and invalidates earlier
+refresh credentials.
+
+### Authentication cleanup
+
+`AuthenticationDataCleanup.runBatch(batchSize)` runs one transactional batch
+for expired OTP challenges, recovery delivery intents and idempotency records.
+The batch size accepts 1 through 100 rows per store. A future scheduled job
+can invoke it repeatedly as needed. Registration replay keeps its stored
+retention deadline even after the associated OTP row is deleted.
+
+### Refresh and logout
+
+Login issues revision-bound refresh credentials. To enable local session HTTP,
+set `SESSION_ENABLED=true`, `SESSION_HTTP_ENABLED=true` and `JWT_ENABLED=true`
+in the `local` profile with forwarding disabled. Generate an independent 32-byte Base64
+`SESSION_RATE_LIMIT_HMAC_KEY`. Set `SESSION_RATE_LIMIT_MAX_REQUESTS` and
+`SESSION_RATE_LIMIT_WINDOW` explicitly. For example, use `30` and `1m` for a
+disposable local environment.
+
+Use a bodyless `POST /api/v1/auth/refresh` or `POST /api/v1/auth/logout` with
+`X-ApexBank-Session: 1`. Let the client send the cookie from login and omit
+`Authorization`, particularly after the access token expires. Send browser
+requests from the same local backend origin, typically `http://localhost:8080`.
+The Postman requests use the cookie jar and include the required header. If the
+client withholds Secure cookies over HTTP, use HTTPS loopback or supply the
+synthetic login cookie in the request for isolated local testing.
+
+### Registration lifecycle
+
+1. Submit the registration details to `/api/v1/auth/register`.
+2. Retain the returned challenge identifier and expiry.
+3. Retrieve the simulated OTP from Mailpit.
+4. Verify the OTP through the challenge-verification endpoint.
+5. Complete registration using the verified challenge identifier and a stable `Idempotency-Key`.
+6. Reuse the same key when retrying the same logical completion.
+
+Registration completion does not authenticate the customer or create a bank account.
+
+### Security and failure behavior
+
+- Direct local/test requests use the servlet connection's remote IP address.
+- Client-supplied forwarding headers are not trusted for OTP rate limiting.
+- Redis-backed abuse protection is mandatory and fails closed.
+- SMTP failures are sanitized and mapped to HTTP 503.
+- Challenge persistence occurs before email submission.
+- Registration completion and OTP consumption are atomic.
+- PostgreSQL constraints protect against concurrent duplicate identities.
+- Idempotent completion replay remains subject to rate limiting.
+- Passwords, OTP values, password hashes, registration context, raw idempotency keys and sensitive customer identifiers are excluded from application logs.
+- Sensitive registration responses prohibit caching.
+
+### Registration testing
+
+Run the targeted registration suites:
+
+```bash
+./mvnw -Dtest=RegistrationHttpActivationTest,RegistrationHttpBoundaryIntegrationTest,RegistrationHttpLifecycleIntegrationTest test
+```
+
+The lifecycle tests use isolated PostgreSQL, Redis and Mailpit Testcontainers. Local Docker Compose service instances are not used for these tests.
+
+The suites cover request validation, password preservation, OTP expiry and resend behavior, challenge-purpose isolation, atomic identity creation, idempotent replay, concurrency, uniqueness constraints, abuse protection, infrastructure failures, security activation and sensitive-data protection.
+
+SMTP timeout coverage uses a real local TCP socket that intentionally does not provide an SMTP greeting. Mailpit remains available for normal delivery and recovery assertions.
+
+Run the complete project verification:
+
+```bash
+./mvnw clean verify
+```
+
+### Production activation restrictions
+
+Registration must remain inaccessible in the `prod` profile.
+
+The trusted production ingress path through the frontend hosting environment, API Gateway and backend runtime has not yet been implemented and verified.
+
+Before production activation, verify:
+
+- Trusted client-IP extraction and forwarding-header sanitization.
+- Prevention of direct backend access that bypasses the trusted ingress path.
+- Network-level HTTP framing and ambiguous-header handling.
+- Request-size limits and protection against resource exhaustion.
+- Production Redis, SMTP and HMAC secret configuration.
+- Operational registration policy and idempotency retention.
+- Database-provider logging and sensitive-data protections.
+
+MockMvc tests establish application-level HTTP boundary behavior, not network-level request-smuggling resistance.
+
+Keep public employee authentication and recovery disabled while their policies
+are unresolved. Verify Redis durability, eviction and failover before
+activating session endpoints in production. Production SMTP and scheduled
+cleanup infrastructure require separate deployment.

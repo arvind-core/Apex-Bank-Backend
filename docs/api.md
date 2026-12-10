@@ -103,9 +103,9 @@ Protected endpoints use an authenticated user context via a short-lived JWT acce
 Authorization: Bearer <access-token>
 ```
 
-Session renewal uses a 2-hour stateless JWT refresh token (containing `userId` and a unique `tokenId`) stored in an `HttpOnly` session cookie (without `Max-Age` or `Expires`, so it is deleted when the browser window closes). The cookie is host-only, omits the `Domain` attribute, uses `Path=/api/v1/auth`, and is marked `Secure` and `HttpOnly` with `SameSite=Lax` for the same-origin Vercel rewrite.
+Session renewal uses a 2-hour stateless JWT refresh token (containing `userId`, a unique `tokenId`, and a positive integer `authRevision`) stored in an `HttpOnly` session cookie (without `Max-Age` or `Expires`). The cookie is named `apexbank_refresh_token`, is host-only, omits the `Domain` attribute, uses `Path=/api/v1/auth`, and is marked `Secure` and `HttpOnly` with `SameSite=Lax` for the same-origin Vercel rewrite. Clearing uses the same name, path and security attributes with an empty value and `Max-Age=0`.
 
-Redis tracks rotated (`token:used:{tokenId}`) and logged-out (`token:revoked:{tokenId}`) refresh tokens for 2 hours. If Redis is temporarily unavailable, the backend logs a warning and follows the documented refresh-token failure policy. Client IP rate limits use forwarded headers only when derived from the configured trusted Vercel proxy path; arbitrary client-supplied forwarding headers are not trusted.
+Redis blocks rotated and revoked refresh token identifiers until their original expiry. An enforcement outage returns a sanitized `503`. Refresh issues no credentials and logout retains the cookie for retry. Client IP rate limits use forwarded headers only when derived from the configured trusted Vercel proxy path; arbitrary client-supplied forwarding headers are not trusted.
 
 Authentication establishes the current user. Authorization decides whether that user may perform the requested operation.
 
@@ -546,6 +546,10 @@ They must enforce:
 - Rate limiting
 - Strong authentication rules where required
 
+OTP rate-limit violations return HTTP 429 with the stable error code `RATE_LIMIT_EXCEEDED`.
+
+If mandatory Redis-backed rate-limiting enforcement is unavailable, the affected request returns HTTP 503 without performing the OTP operation. PostgreSQL fallback for OTP verification does not bypass rate-limiting enforcement.
+
 The durable OTP challenge is stored in PostgreSQL, with Redis used as the active fast path.
 
 The API must not expose the generated OTP value in normal production responses.
@@ -783,6 +787,12 @@ The authentication API identifies the user and completes the required authentica
 
 ## 28.1 Login
 
+Customer login HTTP requires explicit activation in a direct-connection `local`
+or `test` environment without the `prod` profile. Login, OTP and JWT must be
+enabled. Registration has a separate activation switch. The first-stage `LOGIN_CREDENTIALS_ACCEPTED` system audit event is not a
+successful login, does not establish an authenticated actor, and does not issue
+access or refresh tokens or update `last_login_at`.
+
 ```http
 POST /api/v1/auth/login
 ```
@@ -813,11 +823,11 @@ Validation:
 
 Behaviour:
 
-1. Locate the authentication identity without revealing whether an account exists.
-2. Verify the password.
-3. Apply login security rules and temporary blocking where configured.
-4. If the required second authentication step is pending, create a purpose-bound challenge.
-5. Do not issue a fully authenticated access token before the required authentication flow is complete.
+1. Validate credentials and enforce mandatory distributed login admission before password verification.
+2. Locate the authentication identity without revealing whether an account exists; verify the password and check current role-specific eligibility.
+3. Resolve the authoritative email and enforce mandatory OTP issuance limits. Revalidate credential state, eligibility and email under the account lock before creating or reusing a LOGIN challenge.
+4. Return only `SECOND_FACTOR_REQUIRED`, the challenge ID and expiry. The durable challenge binds the owner, role, authentication-state revision and authoritative email.
+5. Submit email after commit, with a pre-dispatch recheck. Do not issue tokens, establish authentication or update the last-login timestamp before second-factor completion.
 
 Invalid credentials:
 
@@ -848,11 +858,35 @@ The challenge identifier is not an authentication token by itself.
 Possible errors include:
 
 - `AUTHENTICATION_FAILED`
-- `AUTHENTICATION_TEMPORARILY_BLOCKED`
-- `RATE_LIMIT_EXCEEDED`
-- `VALIDATION_FAILED`
+- `AUTHENTICATION_TEMPORARILY_BLOCKED` (429)
+- `RATE_LIMIT_EXCEEDED` (429)
+- `VALIDATION_FAILED` (400)
+- `LOGIN_RATE_LIMIT_UNAVAILABLE` (503, mandatory login abuse protection unavailable)
+- `AUTHENTICATION_UNAVAILABLE` (503, credential verification, acceptance audit, required employee policy or challenge persistence unavailable)
+- `OTP_RATE_LIMIT_UNAVAILABLE` (503)
+- `OTP_POLICY_UNAVAILABLE` (503)
+- `OTP_CLIENT_IP_UNAVAILABLE` (503)
+- `EMAIL_DELIVERY_UNAVAILABLE` (503; a committed challenge is not rolled back)
+- `OTP_ISSUANCE_RETRY_REQUIRED` (409)
+- `OTP_ATTEMPTS_EXCEEDED` (409)
+- `INVALID_CHALLENGE` (400; a challenge is no longer eligible)
+
+Repeated initiation verifies the password again. A valid pending challenge may be
+reused within cooldown; rotation preserves expiry and attempts. Stale bindings
+are rejected; a fresh credential-verified initiation may replace a stale row.
+Manager/Admin OTP policy is separately configured in trusted runtime settings;
+public employee authentication remains disabled pending finalized production policy.
 
 ## 28.2 Verify Second Factor
+
+Completion revalidates the durable authentication-state revision, role, current
+eligibility and authoritative email under the account-before-challenge locking
+protocol. Only a freshly verified PENDING LOGIN challenge can authenticate.
+Verification, consumption, last-login update, successful actor audit and local
+JWT signing are one database transaction. Tokens are returned only after commit.
+Wrong-code accounting commits before rejection. A previously VERIFIED or CONSUMED
+challenge cannot authorize authentication. Lost successful responses require a
+fresh login, not replay of credentials or tokens.
 
 ```http
 POST /api/v1/auth/verify-second-factor
@@ -878,7 +912,7 @@ Request:
 Validation:
 
 - Challenge must exist.
-- Challenge must be for an authentication purpose.
+- The canonical lowercase UUID must identify a pending customer LOGIN challenge.
 - Challenge must not be expired.
 - Maximum attempts must not be exceeded.
 - Challenge must belong to the authentication flow being completed.
@@ -904,7 +938,7 @@ Example:
 }
 ```
 
-The OTP/code itself is never returned. On successful authentication, the backend issues a 5-minute access token and sets the 2-hour JWT refresh token in an `HttpOnly` session cookie.
+Both login POSTs require exactly the documented JSON string fields. Browser origin and fetch metadata are checked when present. The OTP/code itself is never returned. On successful authentication, the backend issues a 5-minute access token and sets the 2-hour JWT refresh token in the `apexbank_refresh_token` `HttpOnly` session cookie. The refresh token never appears in the JSON body. No persistent Spring Security session is created.
 
 Possible errors include:
 
@@ -912,7 +946,12 @@ Possible errors include:
 - `CHALLENGE_EXPIRED`
 - `INVALID_OTP`
 - `OTP_ATTEMPTS_EXCEEDED`
-- `RATE_LIMIT_EXCEEDED`
+- `RATE_LIMIT_EXCEEDED` (429)
+- `OTP_RATE_LIMIT_UNAVAILABLE` (503)
+- `OTP_POLICY_UNAVAILABLE` (503)
+- `AUTHENTICATION_UNAVAILABLE` (503)
+- `OTP_CLIENT_IP_UNAVAILABLE` (503)
+- `VALIDATION_FAILED` (400)
 
 ## 28.3 Current Authenticated User
 
@@ -944,9 +983,15 @@ Example:
 }
 ```
 
-The endpoint should not become a replacement for customer, manager or admin domain APIs. It returns authentication-context information only.
+The API reads current account status and rejects missing or ineligible accounts and access tokens with a stale role.
 
 ## 28.4 Forgot User ID
+
+Customer recovery HTTP requires `apexbank.auth.otp.enabled=true`,
+`apexbank.auth.recovery.http-enabled=true`, the `local` or `test` profile without
+`prod`, and `server.forward-headers-strategy=none`. Both switches default to
+false. Registration, login and session HTTP have separate switches. Production
+recovery remains disabled pending trusted-ingress verification.
 
 ```http
 POST /api/v1/auth/forgot-user-id
@@ -968,7 +1013,7 @@ Request:
 }
 ```
 
-The exact verification mechanism remains part of the security design, but the workflow must use the approved strong-authentication channel.
+The backend trims and normalizes the email and sends a purpose-bound OTP to the currently eligible customer’s authoritative email address.
 
 Response:
 
@@ -976,7 +1021,7 @@ Response:
 202 Accepted
 ```
 
-The response should not reveal whether the email belongs to a registered customer. If the email is unknown, the backend persists a synthetic `FORGOT_USER_ID` challenge with no `user_account_id` and an unmatchable random code hash. Verification and resend responses follow the same public contract as a real challenge and must not reveal account existence. A successful real `FORGOT_USER_ID` verification consumes the challenge and initiates asynchronous email delivery of the customer's login ID; a synthetic challenge produces no email.
+Unknown emails and ineligible identities receive the same public response as eligible customers. For those identities, the backend persists a synthetic `FORGOT_USER_ID` challenge with no `user_account_id` and an unmatchable random code hash. Verification and resend responses follow the same public contract as a real challenge and must not reveal account existence. A successful real `FORGOT_USER_ID` verification consumes the challenge and initiates asynchronous email delivery of the customer's login ID; a synthetic challenge produces no email.
 
 Example:
 
@@ -988,7 +1033,7 @@ Example:
 }
 ```
 
-After successful verification, the required User ID information is delivered through the approved communication flow.
+Use the shared verify and resend endpoints for the returned challenge. The verification response contains challenge metadata only. The recovered login ID is submitted asynchronously to the authoritative email address.
 
 ## 28.5 Forgot Password
 
@@ -1018,7 +1063,7 @@ Response:
 202 Accepted
 ```
 
-The response should avoid account-enumeration leaks. If the login ID is unknown, the backend persists a synthetic `FORGOT_PASSWORD` challenge with no `user_account_id` and an unmatchable random code hash. Verification and resend responses remain consistent with real challenges, and the synthetic challenge never results in a password-reset operation.
+The login ID is trimmed and matched with its stored case. Unknown login IDs and ineligible identities receive the same public response as eligible customers. For those identities, the backend persists a synthetic `FORGOT_PASSWORD` challenge with no `user_account_id` and an unmatchable random code hash. Verification and resend responses remain consistent with real challenges, and the synthetic challenge never results in a password-reset operation.
 
 Example:
 
@@ -1029,6 +1074,13 @@ Example:
   "expiresAt": "..."
 }
 ```
+
+Both initiation flows apply distributed abuse limits before identity lookup.
+A repeated request reuses an unexpired challenge for the same current binding.
+Explicit resend rotates a pending OTP after cooldown while preserving the
+reference, expiry, and failed-attempt count. SMTP failure after commit preserves
+the accepted response. Redis admission failure returns a temporary-unavailability
+error before challenge creation or resend.
 
 ## 28.6 Reset Password
 
@@ -1042,7 +1094,7 @@ Set a new password after the password-recovery verification flow has successfull
 
 Authentication:
 
-Requires a valid password-reset challenge/token produced by the recovery workflow.
+Public. Requires a verified, revision-bound `FORGOT_PASSWORD` challenge from the customer recovery workflow.
 
 Request:
 
@@ -1067,7 +1119,7 @@ Success:
 
 A successful password reset ends the recovery flow and does not automatically log the customer in.
 
-Any previous authentication state that must be invalidated is handled by the security implementation.
+The password update invalidates earlier refresh credentials through the authentication-state revision. Previously issued access credentials remain usable until their configured expiry.
 
 Possible errors include:
 
@@ -1086,11 +1138,27 @@ Purpose:
 
 Change the password for an already authenticated user.
 
-Authentication:
+Authentication requires a valid customer access token. The endpoint requires
+`apexbank.auth.otp.enabled=true`, `apexbank.auth.jwt.enabled=true`, and
+`apexbank.auth.password-change.http-enabled=true`. It is available with the
+`local` or `test` profile without `prod` and `server.forward-headers-strategy=none`.
+Browser requests must use the same origin.
 
-Required.
+Start with `currentPassword` and `newPassword`. The backend validates both and
+sends an OTP to the eligible customer's authoritative email. The response is
+`202 Accepted` with the challenge reference and expiry.
 
-Request:
+```json
+{
+  "status": "SECOND_FACTOR_REQUIRED",
+  "challengeId": "...",
+  "expiresAt": "..."
+}
+```
+
+Submit the OTP to `POST /api/v1/auth/challenges/{challengeId}/verify` using the
+customer's access token. Complete the operation with the same passwords and
+the verified challenge reference.
 
 ```json
 {
@@ -1100,7 +1168,11 @@ Request:
 }
 ```
 
-The second-factor requirement must use a purpose-bound challenge according to the active security policy. The API must not treat the presence of a client-supplied challenge ID as proof of successful verification.
+Repeating initiation with the same passwords can resend a pending code after
+cooldown. It preserves the challenge reference, expiry and attempt count.
+A different proposed password requires a new challenge after the active challenge
+expires. The backend rechecks account eligibility, the current password,
+the requested replacement and the challenge under authoritative state.
 
 Success:
 
@@ -1108,15 +1180,21 @@ Success:
 204 No Content
 ```
 
-Possible errors include:
+The password update consumes the verified challenge and invalidates earlier
+refresh credentials. Access tokens retain their existing expiration.
 
-- `CURRENT_PASSWORD_INVALID`
-- `SECOND_FACTOR_REQUIRED`
-- `INVALID_CHALLENGE`
-- `PASSWORD_POLICY_VIOLATION`
-- `RATE_LIMIT_EXCEEDED`
+Possible errors include `CURRENT_PASSWORD_INVALID`, `INVALID_CHALLENGE`,
+`CHALLENGE_EXPIRED`, `PASSWORD_POLICY_VIOLATION`, `RATE_LIMIT_EXCEEDED` and
+`OTP_ATTEMPTS_EXCEEDED`.
 
 ## 28.8 Refresh Access Token
+
+Customer session HTTP is opt-in in direct-connection `local` and `test`
+profiles without `prod`. JWT, the session foundation, and session HTTP must be
+enabled. Both session POSTs require the single header `X-ApexBank-Session: 1`
+and an empty request body. Browser requests must originate from the same local
+backend origin, such as `http://localhost:8080`. Both routes use
+`Cache-Control: no-store`.
 
 ```http
 POST /api/v1/auth/refresh
@@ -1128,14 +1206,17 @@ Issue a new 5-minute access token and rotate the 2-hour refresh token using the 
 
 Authentication:
 
-Requires a valid `HttpOnly` refresh token cookie.
+Requires a valid `apexbank_refresh_token` cookie. Omit the bearer header for
+cookie-only renewal. If supplied, the access token must be valid and identify
+the same account. An expired or malformed bearer credential returns `401`.
 
 Behaviour:
 
-- Decode and verify the refresh token JWT signature and expiration.
-- Check Redis to ensure `tokenId` is neither used nor revoked. If Redis is unreachable, log a warning and proceed using the verified JWT signature.
-- Mark the current `tokenId` as used in Redis (`token:used:{tokenId} = true`) for its remaining TTL.
-- Issue a new 5-minute access token in the response body and set a new 2-hour `HttpOnly` refresh token cookie.
+- Apply distributed session admission before verifying the credential.
+- Verify the refresh JWT, including its required authentication-state revision. Refresh tokens issued before the revision claim was added require fresh login.
+- Atomically claim the presented token identifier in Redis. A used or revoked token yields `401 INVALID_REFRESH_TOKEN`.
+- Check the current customer account revision and eligibility. Issue a 5-minute access token with the current role and set a new 2-hour `HttpOnly` refresh cookie.
+- If required infrastructure fails, return `503 SESSION_UNAVAILABLE` without credentials. Once a claim succeeds, a later failure or lost response can require fresh login.
 
 Success:
 
@@ -1153,6 +1234,8 @@ Success:
 
 ## 28.9 Logout
 
+The activation, same-origin, header, and empty-body rules in Section 28.8 apply.
+
 ```http
 POST /api/v1/auth/logout
 ```
@@ -1163,12 +1246,15 @@ Revoke the active refresh token and clear the `HttpOnly` refresh token cookie.
 
 Authentication:
 
-Authenticated user or valid refresh cookie.
+A bearer token is optional. If supplied alongside a cookie, both credentials must identify the same account.
 
 Behaviour:
 
-- Extract `tokenId` from the refresh token JWT and store `token:revoked:{tokenId} = true` in Redis for its remaining 2-hour lifetime, catching and logging any Redis connectivity error without failing the logout response.
-- Clear the `HttpOnly` refresh token cookie.
+- Apply distributed session admission and verify the presented credential.
+- Block a valid, unexpired refresh token identifier in Redis until its original expiry. Clear the cookie after confirmed enforcement. If Redis enforcement fails, return `503 SESSION_UNAVAILABLE` and keep the cookie for retry.
+- A missing cookie or a correctly signed expired refresh token returns `204` with cookie clearing after admission, without recording revocation. Repeating logout for an already blocked token is safe.
+- Malformed or duplicate refresh cookies return `400 INVALID_REFRESH_COOKIE`. A bad signature or conflicting identity returns `401`. These responses leave the cookie available for inspection or retry.
+- Logout applies to the presented refresh token. A concurrent renewal that already claimed that token can still issue a replacement. Previously issued access tokens remain valid until expiry.
 
 Success:
 
@@ -1186,9 +1272,9 @@ Purpose:
 
 Verify an OTP code for a purpose-bound challenge triggered by the backend. For most protected operations, the client then submits the verified `challengeId` as `verificationChallengeId` to the protected operation, which consumes it in the same database transaction as the authorized state change. `FORGOT_USER_ID` is consumed by this verification flow and triggers the asynchronous recovery email; `CUSTOMER_EMAIL_CHANGE_CURRENT` starts the second OTP stage by creating a new challenge for the requested email.
 
-Authentication:
-
-Required for authenticated operations; the challenge must belong to the authenticated user. Public authentication flows continue to use their specific authentication challenge contract.
+Customer password change requires the owning customer's access token and
+same-origin browser requests. Registration and recovery use their public
+challenge contracts. Login completion uses `POST /api/v1/auth/verify-second-factor`.
 
 Request:
 
@@ -1213,9 +1299,17 @@ Success:
 }
 ```
 
+Public verification accepts `REGISTER_CUSTOMER`, `FORGOT_USER_ID` and `FORGOT_PASSWORD` when the corresponding workflow is enabled. `CHANGE_PASSWORD` verification requires the authenticated customer who owns the enabled challenge. The returned `expiresAt` is the verified consumption deadline. For `FORGOT_USER_ID`, verification already consumes the challenge and queues email delivery.
+
+The `challengeId` path parameter must be a canonical hyphenated UUID. The `code` field must be a JSON string containing between 1 and 12 ASCII digits. Leading zeroes are significant. Structurally invalid codes return `400 VALIDATION_FAILED`. A structurally valid but incorrect code, including an incorrect number of digits for the issued OTP, returns `400 INVALID_OTP` and counts toward the configured verification-attempt limit.
+
+Successful verification does not create a customer identity, issue tokens, establish a session or consume the registration challenge.
+
 The protected operation must still validate the challenge owner, purpose, `VERIFIED` state, short consumption window, request fingerprint where applicable and expiry. It marks the challenge `CONSUMED` in the same PostgreSQL transaction as the protected change. Merely supplying a challenge identifier does not prove that verification succeeded.
 
 ## 28.11 Resend OTP Challenge
+
+Pending `REGISTER_CUSTOMER`, customer `LOGIN`, `FORGOT_USER_ID` and `FORGOT_PASSWORD` challenges are supported when their respective HTTP workflows are enabled. The server applies abuse admission before resolving the persisted purpose and owner. Unsupported purposes and employee login challenges return `400 INVALID_CHALLENGE`. For password change, repeat initiation with the same passwords to request resend after cooldown.
 
 ```http
 POST /api/v1/auth/challenges/{challengeId}/resend
@@ -1242,54 +1336,270 @@ Success:
   "expiresAt": "2026-10-06T18:35:00Z"
 }
 ```
+This endpoint accepts no request body. The challenge identifier must be a canonical hyphenated UUID.
+
+A request within the resend cooldown returns the existing challenge metadata without generating a new code or submitting another email. The `RESENT` status alone does not guarantee that another email was submitted.
+
+A permitted resend after the cooldown replaces the OTP code on the existing challenge while preserving its identifier, registration context, original expiry and accumulated failed-attempt count. The previous code becomes invalid.
+
+Expired challenges, exhausted challenges and challenges that are no longer pending cannot be resent. Resend requests, including requests within the cooldown, remain subject to mandatory rate limiting.
 
 ---
 
 ## 28.12 Customer Registration
 
-Customer registration uses two public registration endpoints, with the shared OTP challenge-verification endpoint between them. It does not create customer identity rows before OTP verification.
+Customer registration consists of registration initiation, purpose-bound OTP verification and idempotent registration completion. The shared OTP resend endpoint supports pending registration challenges.
+
+### HTTP availability
+
+The registration workflow is available only when all activation conditions are satisfied:
+
+- `apexbank.auth.otp.enabled=true`
+- `apexbank.auth.otp.http-enabled=true`
+- The `local` or `test` Spring profile is active and `prod` is not active.
+- `server.forward-headers-strategy=none`
+
+Both OTP activation properties default to false.
+
+These operations require no authenticated session when enabled. When registration is disabled, registration routes deny access and the shared OTP endpoints reject registration challenges. Shared verification and resend still accept eligible customer recovery challenges when recovery HTTP is enabled. Shared resend also accepts customer LOGIN when login HTTP is enabled.
+
+Production registration remains disabled until the trusted client-IP resolution and ingress security requirements have been implemented and verified.
 
 ### Start registration
 
 ```http
 POST /api/v1/auth/register
-```
-
-The request includes the proposed `loginId`, password, full name, date of birth, primary email, required simulated Indian mobile number and required profile fields. The backend normalizes and validates the identifiers, checks current uniqueness, hashes the password with Argon2id, stores the short-lived pending registration snapshot in `otp_challenge.context_payload`, and sends a purpose-bound `REGISTER_CUSTOMER` OTP to the email. It does not reserve the login ID, email or phone number by creating identity rows.
-
-The response is `202 Accepted` with `status = "VERIFICATION_REQUIRED"`, `challengeId` and `expiresAt`.
-
-### Complete registration
-
-```http
-POST /api/v1/auth/verify-registration
-```
-
-Required header:
-
-```http
-Idempotency-Key: <stable-key-for-this-registration-completion>
+Content-Type: application/json
 ```
 
 Request:
 
 ```json
 {
-  "verificationChallengeId": "..."
+  "loginId": "example-customer",
+  "password": "example-only-password",
+  "fullName": "Example Customer",
+  "dateOfBirth": "2000-01-15",
+  "email": "customer@example.com",
+  "phoneNumber": "9876543210",
+  "address": {
+    "line1": "12 Example Street",
+    "line2": null,
+    "city": "Bengaluru",
+    "state": "Karnataka",
+    "postalCode": "560001",
+    "country": "IN"
+  },
+  "nickname": null
 }
 ```
 
-The customer first verifies the `REGISTER_CUSTOMER` OTP through `POST /api/v1/auth/challenges/{challengeId}/verify`. That endpoint validates the challenge purpose and expiry and transitions it from `PENDING` to `VERIFIED` for the short consumption window; it does not create the customer identity rows or consume the challenge. The client then submits `POST /api/v1/auth/verify-registration` with the verified challenge ID and an `Idempotency-Key`. This endpoint rechecks login ID, case-insensitive email and phone uniqueness under database constraints, and atomically creates `user_account`, `customer`, `customer_preferences`, initial `trust_score`, initial `trust_score_history`, and the reserved `DEFAULT_PHONE` UPI record. The same transaction marks the OTP challenge `CONSUMED` and removes its registration context. A retry with the same idempotency key returns the same registration result without creating another identity.
+All illustrated fields are required except `address.line2` and `nickname`, which may be omitted or null.
+
+Text fields must be JSON strings. The date of birth must use the `YYYY-MM-DD` format and represent a valid calendar date. The simulated Indian mobile number must contain exactly ten ASCII digits and begin with 6, 7, 8 or 9.
+
+The backend validates and normalizes the registration identity and profile, checks current identifier uniqueness, and hashes the password with Argon2id.
+
+The submitted password must contain between 12 and 128 Unicode code points, inclusive. No mandatory character-composition rules apply. Spaces and valid Unicode characters are permitted. Malformed Unicode is rejected. Passwords are not trimmed, normalized or truncated before hashing.
+
+A password-policy violation returns `400 PASSWORD_POLICY_VIOLATION`.
+
+The pending registration snapshot, including the already-hashed password, is stored in `otp_challenge.context_payload`. Redis stores the active OTP accelerator value, not the registration snapshot.
+
+The backend submits a purpose-bound `REGISTER_CUSTOMER` OTP to the supplied email address after committing the challenge.
+
+No user account, customer profile, preferences, Trust Score or UPI record is created during initiation.
+
+Success:
+
+```http
+202 Accepted
+Cache-Control: no-store
+```
+
+```json
+{
+  "status": "VERIFICATION_REQUIRED",
+  "challengeId": "12345678-1234-4321-8765-123456789abc",
+  "expiresAt": "2026-12-08T10:05:00Z"
+}
+```
+
+### Verify registration OTP
+
+```http
+POST /api/v1/auth/challenges/{challengeId}/verify
+Content-Type: application/json
+```
+
+```json
+{
+  "code": "004729"
+}
+```
+
+Success:
+
+```http
+200 OK
+Cache-Control: no-store
+```
+
+```json
+{
+  "challengeId": "12345678-1234-4321-8765-123456789abc",
+  "purpose": "REGISTER_CUSTOMER",
+  "status": "VERIFIED",
+  "expiresAt": "2026-12-08T10:03:00Z"
+}
+```
+
+Successful verification transitions the challenge from `PENDING` to `VERIFIED`. The returned expiry is the configured consumption deadline.
+
+It does not create identity records or consume the challenge.
+
+### Resend registration OTP
+
+```http
+POST /api/v1/auth/challenges/{challengeId}/resend
+```
+
+No request body is permitted.
+
+Success:
+
+```http
+200 OK
+Cache-Control: no-store
+```
+
+```json
+{
+  "challengeId": "12345678-1234-4321-8765-123456789abc",
+  "status": "RESENT",
+  "expiresAt": "2026-12-08T10:05:00Z"
+}
+```
+
+The resend behavior follows Section 28.11. Requests within the cooldown reuse the existing challenge without submitting another email.
+
+### Complete registration
+
+```http
+POST /api/v1/auth/verify-registration
+Content-Type: application/json
+Idempotency-Key: 49e7958d-56e6-4f65-a107-d270b6b3a521
+```
+
+Request:
+
+```json
+{
+  "verificationChallengeId": "12345678-1234-4321-8765-123456789abc"
+}
+```
+
+Exactly one `Idempotency-Key` header is required. Its value must contain 1–128 characters from the ASCII character set `[A-Za-z0-9._~-]`.
+
+The client must preserve the original key when retrying the same logical registration completion.
+
+The backend validates the verified registration challenge, its purpose, bound registration context and consumption deadline. Login ID, case-insensitive email and mobile-number uniqueness are rechecked, with PostgreSQL constraints providing the final concurrency guarantee.
+
+A successful completion atomically creates:
+
+- An ACTIVE `user_account` with the CUSTOMER role.
+- The customer profile.
+- Customer preferences.
+- Initial Trust Score and Trust Score history.
+- A reserved `DEFAULT_PHONE` UPI record without a bank-account mapping.
+- The completed registration idempotency record and applicable audit events.
+
+The same PostgreSQL transaction consumes the OTP challenge, binds the completion key digest and removes the registration context.
 
 Success:
 
 ```http
 201 Created
+Cache-Control: no-store
 ```
 
-The response confirms registration but does not issue a logged-in session. The customer must log in normally. Repeating completion for the same idempotency context must not create duplicate identity rows.
+```json
+{
+  "status": "REGISTERED"
+}
+```
 
-Possible errors include `INVALID_CHALLENGE`, `CHALLENGE_EXPIRED`, `CHALLENGE_ALREADY_CONSUMED`, `LOGIN_ID_ALREADY_IN_USE`, `EMAIL_ALREADY_IN_USE`, `MOBILE_NUMBER_ALREADY_IN_USE`, `VALIDATION_FAILED` and `IDEMPOTENCY_CONFLICT`.
+Registration does not issue an access token, refresh token, authenticated session, customer identifier or customer profile response.
+
+### Idempotency and concurrent completion
+
+Registration-completion idempotency is scoped to the registration challenge and the supplied idempotency key.
+
+A successful retry within the retained idempotency context returns the same HTTP 201 response without creating additional identity records. Replay remains possible even when the consumed OTP row has been removed, provided the valid idempotency record remains available.
+
+Concurrent submissions cannot create duplicate customer identities. Attempting to complete an already consumed challenge using another key returns `409 CHALLENGE_ALREADY_CONSUMED` while the consumed challenge record remains available.
+
+The completion endpoint, including successful replay, remains subject to mandatory rate limiting.
+
+The replay retention period is configured through `apexbank.auth.registration.idempotency-retention`.
+An expired idempotency record still present in PostgreSQL returns
+`409 IDEMPOTENCY_CONFLICT`. After cleanup removes it, the original success
+response is unavailable. If the consumed OTP row still exists, the challenge
+is already consumed. Once cleanup removes that row too, completion returns
+`400 INVALID_CHALLENGE`. Either case requires a new registration attempt
+when registration has not already succeeded.
+
+### Error responses
+
+Errors follow the common response format in Section 12 and include a correlation trace ID. Sensitive request values and internal exception details are not returned.
+
+| HTTP status | Error code |
+|---|---|
+| 400 | `VALIDATION_FAILED` |
+| 400 | `MALFORMED_REQUEST_BODY` |
+| 400 | `PASSWORD_POLICY_VIOLATION` |
+| 400 | `INVALID_CHALLENGE` |
+| 400 | `INVALID_OTP` |
+| 401 | `AUTHENTICATION_REQUIRED` |
+| 403 | `ACCESS_DENIED` |
+| 409 | `CHALLENGE_EXPIRED` |
+| 409 | `OTP_ATTEMPTS_EXCEEDED` |
+| 409 | `CHALLENGE_ALREADY_CONSUMED` |
+| 409 | `LOGIN_ID_ALREADY_IN_USE` |
+| 409 | `EMAIL_ALREADY_IN_USE` |
+| 409 | `MOBILE_NUMBER_ALREADY_IN_USE` |
+| 409 | `IDEMPOTENCY_CONFLICT` |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` |
+| 429 | `RATE_LIMIT_EXCEEDED` |
+| 503 | `OTP_RATE_LIMIT_UNAVAILABLE` |
+| 503 | `OTP_POLICY_UNAVAILABLE` |
+| 503 | `OTP_CLIENT_IP_UNAVAILABLE` |
+| 503 | `TRUST_SCORE_POLICY_UNAVAILABLE` |
+| 503 | `REGISTRATION_CONFIGURATION_UNAVAILABLE` |
+| 503 | `EMAIL_DELIVERY_UNAVAILABLE` |
+| 500 | `INTERNAL_SERVER_ERROR` |
+
+Malformed requests, ambiguous security-sensitive headers, duplicate JSON object fields and trailing JSON content are rejected before the requested business operation proceeds.
+
+Registration responses and application-generated errors prohibit caching.
+
+### Infrastructure failures and retry behavior
+
+Mandatory Redis-backed rate limiting fails closed. Unavailability returns HTTP 503 without performing the requested OTP or registration-completion operation.
+
+SMTP submission occurs after challenge persistence. An SMTP failure returns `503 EMAIL_DELIVERY_UNAVAILABLE` but does not roll back an already committed OTP challenge.
+
+A client that already possesses the challenge identifier may use the resend operation, subject to challenge state, expiry, cooldown and rate limits.
+
+If initial registration fails before the client receives a challenge identifier, the client may submit a new registration initiation after service recovery. A new initiation is not an idempotent replay of the previous initiation and may create another pending challenge. It remains subject to rate limiting.
+
+Authentication cleanup removes expired registration challenges and their abandoned
+registration snapshots. The completion endpoint enforces OTP expiry before
+cleanup runs.
+
+### Current scope restrictions
+
+Production activation requires separate verification of the trusted ingress chain, client-IP extraction, HTTP framing and request-size controls.
 
 # 29. Authentication Authorization Rules
 

@@ -1,0 +1,92 @@
+package com.apexbank.modules.auth.infrastructure.persistence.recovery;
+
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Repository
+@RequiredArgsConstructor
+public class RecoveredLoginIdDeliveryRepository {
+    private final JdbcClient jdbc;
+
+    public void insert(UUID challengeId, UUID owner, long revision, Instant createdAt, Instant expiresAt) {
+        jdbc.sql("""
+                INSERT INTO recovered_login_id_delivery
+                    (challenge_id, user_account_id, auth_revision, created_at, expires_at, next_attempt_at)
+                VALUES (:challenge, :owner, :revision, :created, :expires, :created)
+                """).param("challenge", challengeId).param("owner", owner).param("revision", revision)
+                .param("created", utc(createdAt)).param("expires", utc(expiresAt)).update();
+    }
+
+    public Optional<Claim> claim(Instant now, Instant leaseDeadline) {
+        UUID lease = UUID.randomUUID();
+        return jdbc.sql("""
+                WITH ready AS (
+                    SELECT challenge_id FROM recovered_login_id_delivery
+                    WHERE completed_at IS NULL AND attempt_count < 3
+                      AND next_attempt_at <= :now AND expires_at > :now
+                    ORDER BY next_attempt_at, challenge_id
+                    LIMIT 1 FOR UPDATE SKIP LOCKED
+                )
+                UPDATE recovered_login_id_delivery AS delivery
+                SET lease_token = :lease, next_attempt_at = :leaseDeadline,
+                    attempt_count = delivery.attempt_count + 1
+                FROM ready WHERE delivery.challenge_id = ready.challenge_id
+                RETURNING delivery.challenge_id, delivery.user_account_id, delivery.auth_revision,
+                          delivery.attempt_count
+                """).param("now", utc(now)).param("lease", lease).param("leaseDeadline", utc(leaseDeadline))
+                .query((rs, row) -> new Claim(rs.getObject("challenge_id", UUID.class),
+                        rs.getObject("user_account_id", UUID.class), rs.getLong("auth_revision"),
+                        lease, rs.getInt("attempt_count"))).optional();
+    }
+
+    public boolean isCurrent(Claim claim, Instant now) {
+        return jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM recovered_login_id_delivery
+                    WHERE challenge_id = :challenge AND lease_token = :lease
+                      AND expires_at > :now AND next_attempt_at > :now)
+                """).param("challenge", claim.challengeId()).param("lease", claim.lease())
+                .param("now", utc(now)).query(Boolean.class).single();
+    }
+
+    public boolean finish(Claim claim, Instant now, Instant retryAt) {
+        if (retryAt != null && claim.attempt() < 3) {
+            return jdbc.sql("""
+                    UPDATE recovered_login_id_delivery SET lease_token = NULL, next_attempt_at = :retry
+                    WHERE challenge_id = :challenge AND lease_token = :lease
+                    """).param("retry", utc(retryAt)).param("challenge", claim.challengeId())
+                    .param("lease", claim.lease()).update() == 1;
+        }
+        return jdbc.sql("""
+                UPDATE recovered_login_id_delivery SET lease_token = NULL, completed_at = :now
+                WHERE challenge_id = :challenge AND lease_token = :lease
+                """).param("now", utc(now)).param("challenge", claim.challengeId())
+                .param("lease", claim.lease()).update() == 1;
+    }
+
+    public int deleteExpiredBatch(Instant cutoff, int batchSize) {
+        return jdbc.sql("""
+                WITH expired AS (
+                    SELECT challenge_id FROM recovered_login_id_delivery
+                    WHERE expires_at <= :cutoff
+                    ORDER BY expires_at, challenge_id
+                    LIMIT :batchSize FOR UPDATE SKIP LOCKED
+                )
+                DELETE FROM recovered_login_id_delivery AS delivery USING expired
+                WHERE delivery.challenge_id = expired.challenge_id AND delivery.expires_at <= :cutoff
+                """).param("cutoff", utc(cutoff)).param("batchSize", batchSize).update();
+    }
+
+    private static OffsetDateTime utc(Instant instant) {
+        return instant.atOffset(ZoneOffset.UTC);
+    }
+
+    public record Claim(UUID challengeId, UUID ownerId, long revision, UUID lease, int attempt) {
+        @Override public String toString() { return "RecoveryDeliveryClaim[REDACTED]"; }
+    }
+}

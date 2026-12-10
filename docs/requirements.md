@@ -93,7 +93,7 @@ Customer login uses:
 
 Email is the main communication channel for 2FA, OTPs and critical customer communication.
 
-Successful customer login requires the configured second authentication step.
+Successful customer login requires the configured second authentication step. LOGIN completion requires a fresh valid OTP and atomically consumes its challenge, updates last-login state, records successful authentication and generates the token pair. Tokens are returned only after database commit. A previously verified or consumed challenge cannot authenticate; a lost successful response requires fresh login.
 
 The system does not use phone numbers for login, OTP delivery, authentication or security notifications.
 
@@ -117,15 +117,19 @@ OTP rules include:
 
 Customer security policies may be configurable by Admin where explicitly provided. Employee/Admin authentication has a stricter protected policy.
 
+LOGIN challenges are bound to the current authentication-state revision, role, owner and authoritative email. Authentication-relevant mutations invalidate earlier challenges even if the prior values are later restored. Fresh initiation must verify credentials again; resend cannot change the destination or restore a stale challenge. Employee login OTP policy must be explicitly configured outside the Admin Control Center, and public employee login remains disabled until its stricter production policy is finalized.
+
+Login input accepts nonempty passwords within a defensive limit of 4096 UTF-16 code units and requires valid Unicode. Passwords are never trimmed, normalized or truncated. This defensive input bound is not the customer password creation policy. Newly bootstrapped First Admin passwords also must fit this boundary and retain the existing nonblank requirement; the customer creation length policy is not applied to employee bootstrap. Previously provisioned credentials outside this bound require an approved recovery procedure.
+
 ### Session and JWT token architecture
 
 Authentication uses stateless JWT tokens for both access and refresh tokens:
 
 - **Access Token:** Short-lived JWT (5-minute expiry) containing the authenticated user's identity and role, held in frontend memory and sent in the `Authorization: Bearer <access-token>` header.
-- **Refresh Token:** JWT (2-hour expiry) signed by the backend containing `userId` and a unique `tokenId`, stored in a host-only `Secure`, `HttpOnly` session cookie using `Path=/api/v1/auth` and `SameSite=Lax`, without `Domain`, `Max-Age` or `Expires`, so the browser removes it when the window closes.
+- **Refresh Token:** JWT (2-hour expiry) signed by the backend containing `userId`, a unique `tokenId` and the durable authentication-state revision, stored in the host-only `Secure`, `HttpOnly` session cookie `apexbank_refresh_token` using `Path=/api/v1/auth` and `SameSite=Lax`, without `Domain`, `Max-Age` or `Expires` on issuance. It is never returned in JSON. Clearing uses the matching cookie attributes and `Max-Age=0`.
 - **Normal refresh flow:** When the access token expires, the frontend calls the refresh endpoint using the `HttpOnly` refresh cookie. The backend verifies the JWT signature and claims without requiring a database lookup.
-- **Redis rotation and revocation tracking:** Redis is used as an accelerator to track Refresh Token Rotation (`token:used:{tokenId} = true`) and explicit logouts (`token:revoked:{tokenId} = true`) for the 2-hour token lifetime.
-- **Redis failure resilience:** If Redis is temporarily unavailable during token refresh or logout, the backend catches the Redis error, logs a warning, and falls back to verifying the cryptographic JWT signature so active users are not logged out and the application continues operating without downtime.
+- **Refresh rotation and revocation:** A refresh credential can be renewed once. Logout blocks the presented refresh credential for its remaining lifetime.
+- **Session enforcement:** If Redis enforcement is unavailable, refresh and logout return temporary unavailability. Refresh issues no replacement credentials, and logout retains the cookie for retry. Refresh also checks current account eligibility and the authoritative authentication-state revision.
 
 The frontend never decides whether a second factor or OTP is required for an operation. The backend enforces all 2FA and OTP rules and informs the frontend when verification is required.
 
@@ -135,7 +139,7 @@ OTP records are stored in PostgreSQL as the durable record and Redis as the fast
 
 An OTP challenge includes a unique challenge identity and a `purpose` so that an OTP is valid only for the operation it was created for. Where the challenge authorizes a specific operation payload, it is also bound to the relevant request fingerprint and idempotency key so a verified challenge cannot authorize a different amount, recipient, destination or operation.
 
-The OTP record does not store `max_attempts`. The maximum number of attempts comes from the active Admin configuration. The OTP record stores the current `attempt_count`.
+The OTP record does not store `max_attempts`. The active bank policy sets the customer attempt limit. Employee login uses separately configured policy. The OTP record stores the current `attempt_count`.
 
 OTP challenges use the lifecycle `PENDING → VERIFIED → CONSUMED`. A challenge may remain `VERIFIED` only for a short configured consumption window. The protected operation validates the owner, purpose, `VERIFIED` status, expiry, and any bound request context, then marks the challenge `CONSUMED` in the same PostgreSQL transaction as the protected state change. A verified challenge cannot be used twice.
 
@@ -148,13 +152,18 @@ When a new OTP is requested for the same authenticated user and purpose:
 
 Normal verification uses Redis when Redis is available, but PostgreSQL remains authoritative for challenge status, expiry, attempt count, purpose, consumption and the verified-consumption window. A successful Redis code match is not enough to report verification success if the durable PostgreSQL status update fails.
 
-If Redis is unavailable, verification falls back to PostgreSQL and uses the current valid challenge for the user and purpose. Expiry and the configured maximum-attempt policy are still enforced.
+If the Redis active-OTP cache is missing or unavailable, verification falls back to PostgreSQL, provided that mandatory OTP rate-limiting enforcement remains operational. Expiry and the configured maximum-attempt policy are still enforced.
+
+OTP generation, verification, resend and applicable public recovery requests fail closed when Redis-backed rate-limiting enforcement is unavailable. The backend returns HTTP 503 without performing the requested OTP operation. Rate-limit protection must never be bypassed because of a Redis failure.
 
 OTP generation and verification are rate-limited. The system also limits repeated resend attempts so that a customer cannot generate large numbers of OTPs in a short period.
 
 For a public Forgot User ID flow, successful verification consumes the challenge and initiates the asynchronous email containing the customer's login ID. For registration, successful OTP verification marks the challenge `VERIFIED`; the following registration-completion endpoint consumes it while creating the customer records atomically. For other protected operations, the challenge is consumed by the operation it authorizes.
 
-OTP rows and abandoned registration contexts that remain because of an expired or abandoned flow are removed later by the scheduled cleanup job.
+Bounded authentication cleanup removes expired OTP rows, abandoned registration
+snapshots, expired recovery delivery intents and idempotency records after
+their retention deadlines. The application entry point is available to future
+scheduled-job infrastructure.
 
 ## 4.2 Customer profile
 
@@ -220,7 +229,7 @@ Email is the default communication channel for OTPs and other critical customer 
 
 Telegram is optional and must never be the only channel required for a critical authentication/security action. A customer must unlink an existing Telegram account before linking a different one. Telegram link tokens and update-processing state have a 30-minute customer challenge lifetime; PostgreSQL remains authoritative if Redis is unavailable.
 
-Telegram linkage uses client-triggered long polling through `getUpdates`; V1 does not configure a webhook or run a permanently running polling thread. One serialized poller consumes the shared update queue. `limit=100` means up to 100 updates per batch; `offset` is an update ID checkpoint, not a count of updates. Only a valid `/start` parameter matching an active unexpired bank-issued challenge is retained; ordinary messages and unknown/expired tokens are ignored. The bot start parameter uses an allowed prefix/suffix and a cryptographically secure random token within Telegram's 64-character limit.
+Telegram linkage uses bounded client-triggered polling through `getUpdates`; V1 does not configure a webhook or run a permanently running polling thread. One serialized poller consumes the shared update queue. `limit=100` means up to 100 updates per batch; `offset` is an update ID checkpoint, not a count of updates. Only a valid `/start` parameter matching an active unexpired bank-issued challenge is retained; ordinary messages and unknown/expired tokens are ignored. The bot start parameter uses an allowed prefix/suffix and a cryptographically secure random token within Telegram's 64-character limit.
 
 Each batch's recognized challenge matches and the next update checkpoint are committed together in PostgreSQL before the checkpoint cache in Redis is updated. The durable checkpoint is recovered from PostgreSQL when Redis is missing or stale. The poller never uses `offset=-1` to recover state because that can discard earlier unprocessed updates. Polling uses a single database-backed lease and a bounded number of batches/time per API invocation; if the queue is not exhausted within that bound, the endpoint returns a pending result and the customer can retry verification. Only the first valid `/start` update can match a pending, unexpired challenge. Redis caches the raw active token for link reuse; if that cache is lost, the prior unmatched challenge is expired and a new challenge is generated because the raw token is intentionally not recoverable from its database hash. Binding is completed only when the authenticated customer verifies their own matched challenge, and a Telegram chat may be linked to at most one customer.
 
@@ -231,6 +240,17 @@ Each batch's recognized challenge matches and the next update checkpoint are com
 Customer registration uses two public registration endpoints, with the shared OTP challenge-verification endpoint used between them (`POST /api/v1/auth/register`, `POST /api/v1/auth/challenges/{challengeId}/verify`, then `POST /api/v1/auth/verify-registration`).
 
 Registration initiation validates the format and current uniqueness of `loginId`, email and simulated Indian mobile number, hashes the password with Argon2id, and creates a purpose-bound `REGISTER_CUSTOMER` OTP challenge. The pending registration snapshot, including the already-hashed password, is stored only in the PostgreSQL challenge context. Redis stores the active OTP fast-path value, not the pending registration snapshot. The backend does not create `user_account`, `customer`, `customer_preferences`, Trust Score or UPI rows before OTP verification succeeds.
+
+The customer password policy is a fixed product rule.
+Passwords must contain between 12 and 128 Unicode code
+points, inclusive. No mandatory uppercase, lowercase,
+digit or special-character composition rules apply.
+Spaces and valid Unicode characters are permitted.
+Malformed Unicode is rejected. Passwords are not trimmed,
+normalized or truncated before hashing. Customer passwords
+are hashed using the configured Argon2id password encoder.
+The password policy is not configurable through the Admin
+Control Center.
 
 The generic purpose-bound OTP verification endpoint verifies the registration code and moves the challenge from `PENDING` to `VERIFIED` for the short consumption window. `POST /api/v1/auth/verify-registration` then rechecks uniqueness under database constraints and atomically consumes the verified challenge and creates `user_account`, `customer`, `customer_preferences`, the initial `trust_score`, an initial `trust_score_history` entry and the reserved default phone UPI record with no account mapping until the customer's first account is created.
 
@@ -1848,6 +1868,8 @@ Redis failure should be treated as a cache miss or temporary loss of the optiona
 
 If Cloudflare R2 is unavailable while loading an optional object such as a profile picture, the affected UI element may show an error or fallback avatar, but unrelated APIs and other parts of the application must continue working.
 
+Redis-backed OTP rate limiting is a mandatory security control, not an optional cache. Its unavailability prevents the affected OTP operations from proceeding but must not disrupt unrelated application functionality.
+
 ## 33.6 Database indexing
 
 Database indexes should be added carefully.
@@ -2470,8 +2492,8 @@ OTP challenges:
 
 - Durable short-lived challenge records in PostgreSQL
 - Redis stores the current active OTP for the fast verification path
-- Successful verification removes the corresponding PostgreSQL challenge
-- Expired or abandoned challenges are removed by periodic cleanup
+- Successful verification records the purpose-specific state transition. Protected operations consume their verified challenge during completion.
+- Cleanup removes expired challenges and any remaining temporary context.
 
 Idempotency records:
 
@@ -2572,7 +2594,7 @@ It can be added later as a separate account lifecycle if the project needs it.
 67. Notification delivery failure must not roll back a successful financial transaction. 
 68. Notification stores logical notification state; channel-specific delivery state is stored in separate NotificationDelivery records. 
 69. Notification processing is asynchronous through SNS and independent SQS delivery paths for each external channel. 
-70. OTP maximum attempts come from Admin configuration and are not stored redundantly in each OTP challenge. 
+70. OTP attempt limits come from the applicable customer or employee policy and are not stored in each challenge.
 71. Only the current pending OTP for a user and purpose is stored in the Redis active-OTP key. 
 72. A duplicate OTP request within the resend cooldown reuses the active challenge; an allowed resend after the cooldown replaces the pending challenge and invalidates the previous code. A verified OTP challenge remains valid only for its short consumption window. 
 73. PostgreSQL remains authoritative for OTP challenge status and consumption. Redis may validate the code quickly, but verification is not reported successful unless the durable status transition is committed. 

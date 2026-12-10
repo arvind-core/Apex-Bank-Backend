@@ -1,5 +1,8 @@
 package com.apexbank.shared.security;
 
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.test.system.CapturedOutput;
 import java.util.Map;
 
 import com.apexbank.TestcontainersConfiguration;
@@ -46,7 +49,8 @@ class SecurityFoundationTest {
     }
 
     @Test
-    void unauthenticatedRequestToProtectedApiReturnsUnified401JsonAndNoSessionCookie() throws Exception {
+    @ExtendWith(OutputCaptureExtension.class)
+    void unauthenticatedRequestToProtectedApiReturnsUnified401JsonAndNoSessionCookie(CapturedOutput output) throws Exception {
         MvcResult result = mockMvc.perform(get("/api/v1/customers/test-probe"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(header().exists("X-Trace-Id"))
@@ -61,11 +65,14 @@ class SecurityFoundationTest {
 
         String headerTraceId = result.getResponse().getHeader("X-Trace-Id");
         assertThat(result.getResponse().getContentAsString()).contains(headerTraceId);
+        assertThat(output.getAll()).contains("HTTP_REQUEST_COMPLETED", "AUTHENTICATION_REQUIRED")
+                .doesNotContain("/api/v1/customers/test-probe");
     }
 
     @Test
     @WithMockUser(roles = "CUSTOMER")
-    void customerAccessingAdminOrManagerEndpointReturnsUnified403Json() throws Exception {
+    @ExtendWith(OutputCaptureExtension.class)
+    void customerAccessingAdminOrManagerEndpointReturnsUnified403Json(CapturedOutput output) throws Exception {
         MvcResult adminResult = mockMvc.perform(get("/api/v1/admin/test-probe"))
                 .andExpect(status().isForbidden())
                 .andExpect(header().exists("X-Trace-Id"))
@@ -78,6 +85,8 @@ class SecurityFoundationTest {
 
         String headerTraceId = adminResult.getResponse().getHeader("X-Trace-Id");
         assertThat(adminResult.getResponse().getContentAsString()).contains(headerTraceId);
+        assertThat(output.getAll()).contains("HTTP_REQUEST_COMPLETED", "ACCESS_DENIED")
+                .doesNotContain("/api/v1/admin/test-probe");
 
         mockMvc.perform(get("/api/v1/manager/test-probe"))
                 .andExpect(status().isForbidden())

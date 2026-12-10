@@ -5,3 +5,23 @@ spring:
     password: apexbank_local_password
   jpa:
     show-sql: false
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 6379
+      database: 0
+      ssl:
+        enabled: false
+  mail:
+    host: 127.0.0.1
+    port: 1025
+    properties:
+      "[mail.smtp.auth]": false
+      "[mail.smtp.starttls.enable]": false
+      "[mail.smtp.starttls.required]": false
+server:
+  address: 127.0.0.1
+  forward-headers-strategy: none
+apexbank:
+  email:
+    from: no-reply@apexbank.example

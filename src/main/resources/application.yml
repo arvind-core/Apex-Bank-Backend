@@ -8,13 +8,35 @@ spring:
       idle-timeout: 30000
       max-lifetime: 300000
       connection-timeout: 10000
+      data-source-properties:
+        "[logServerErrorDetail]": "false"
   jpa:
     open-in-view: false
+    show-sql: false
     hibernate:
       ddl-auto: validate
   flyway:
     enabled: true
     locations: classpath:db/migration
+  data:
+    redis:
+      connect-timeout: 2s
+      timeout: 2s
+      repositories:
+        enabled: false
+      lettuce:
+        pool:
+          enabled: false
+  mail:
+    protocol: smtp
+    default-encoding: UTF-8
+    test-connection: false
+    properties:
+      "[mail.smtp.connectiontimeout]": 3000
+      "[mail.smtp.timeout]": 3000
+      "[mail.smtp.writetimeout]": 3000
+      "[mail.debug]": false
+      "[mail.debug.auth]": false
 
 server:
   forward-headers-strategy: framework
@@ -29,11 +51,100 @@ management:
       probes:
         enabled: true
       show-details: never
+  health:
+    redis:
+      enabled: false
+    mail:
+      enabled: false
 
 logging:
-  pattern:
-    level: "%5p [${spring.application.name:},%X{traceId:-}]"
+  level:
+    root: INFO
+    org.eclipse.angus.mail: "OFF"
+    jakarta.mail: "OFF"
+    org.hibernate.SQL: "OFF"
+    org.hibernate.orm.jdbc.bind: "OFF"
+    org.hibernate.orm.jdbc.extract: "OFF"
+    org.springframework.security: WARN
+    org.springframework.security.oauth2.jwt: "OFF"
+    org.springframework.security.oauth2.server.resource: "OFF"
+    com.nimbusds: "OFF"
 
 apexbank:
   business-time-zone: Asia/Kolkata
   default-currency: INR
+  logging:
+    directory: ${APEXBANK_LOG_DIRECTORY:logs}
+    max-file-size: ${APEXBANK_LOG_MAX_FILE_SIZE:10MB}
+  upi:
+    bank-suffix: ${UPI_BANK_SUFFIX:}
+  auth:
+    jwt:
+      enabled: ${JWT_ENABLED:false}
+      access-signing-key: ${JWT_ACCESS_SIGNING_KEY:}
+      refresh-signing-key: ${JWT_REFRESH_SIGNING_KEY:}
+    password-change:
+      http-enabled: ${PASSWORD_CHANGE_HTTP_ENABLED:false}
+    recovery:
+      http-enabled: ${RECOVERY_HTTP_ENABLED:false}
+    otp:
+      enabled: ${OTP_CRYPTO_ENABLED:false}
+      http-enabled: ${OTP_HTTP_ENABLED:false}
+      hmac-key: ${OTP_HMAC_KEY:}
+      rate-limit:
+        hmac-key: ${OTP_RATE_LIMIT_HMAC_KEY:}
+        issue-identity:
+          max-requests: ${OTP_RL_ISSUE_IDENTITY_MAX:}
+          window: ${OTP_RL_ISSUE_IDENTITY_WINDOW:}
+        issue-ip:
+          max-requests: ${OTP_RL_ISSUE_IP_MAX:}
+          window: ${OTP_RL_ISSUE_IP_WINDOW:}
+        verify-challenge:
+          max-requests: ${OTP_RL_VERIFY_CHALLENGE_MAX:}
+          window: ${OTP_RL_VERIFY_CHALLENGE_WINDOW:}
+        verify-identity:
+          max-requests: ${OTP_RL_VERIFY_IDENTITY_MAX:}
+          window: ${OTP_RL_VERIFY_IDENTITY_WINDOW:}
+        verify-ip:
+          max-requests: ${OTP_RL_VERIFY_IP_MAX:}
+          window: ${OTP_RL_VERIFY_IP_WINDOW:}
+        resend-challenge:
+          max-requests: ${OTP_RL_RESEND_CHALLENGE_MAX:}
+          window: ${OTP_RL_RESEND_CHALLENGE_WINDOW:}
+        resend-identity:
+          max-requests: ${OTP_RL_RESEND_IDENTITY_MAX:}
+          window: ${OTP_RL_RESEND_IDENTITY_WINDOW:}
+        resend-ip:
+          max-requests: ${OTP_RL_RESEND_IP_MAX:}
+          window: ${OTP_RL_RESEND_IP_WINDOW:}
+        public-recovery-identity:
+          max-requests: ${OTP_RL_RECOVERY_IDENTITY_MAX:}
+          window: ${OTP_RL_RECOVERY_IDENTITY_WINDOW:}
+        public-recovery-ip:
+          max-requests: ${OTP_RL_RECOVERY_IP_MAX:}
+          window: ${OTP_RL_RECOVERY_IP_WINDOW:}
+    login:
+      enabled: ${LOGIN_ENABLED:false}
+      http-enabled: ${LOGIN_HTTP_ENABLED:false}
+      rate-limit:
+        hmac-key: ${LOGIN_RATE_LIMIT_HMAC_KEY:}
+        request-ip:
+          max-attempts: ${LOGIN_RL_REQUEST_IP_MAX:}
+          window: ${LOGIN_RL_REQUEST_IP_WINDOW:}
+        request-identity:
+          max-attempts: ${LOGIN_RL_REQUEST_IDENTITY_MAX:}
+          window: ${LOGIN_RL_REQUEST_IDENTITY_WINDOW:}
+        failure-ip:
+          max-attempts: ${LOGIN_RL_FAILURE_IP_MAX:}
+          window: ${LOGIN_RL_FAILURE_IP_WINDOW:}
+        failure-identity:
+          max-attempts: ${LOGIN_RL_FAILURE_IDENTITY_MAX:}
+          window: ${LOGIN_RL_FAILURE_IDENTITY_WINDOW:}
+        block-duration: ${LOGIN_RL_BLOCK_DURATION:}
+    session:
+      enabled: ${SESSION_ENABLED:false}
+      http-enabled: ${SESSION_HTTP_ENABLED:false}
+      rate-limit:
+        hmac-key: ${SESSION_RATE_LIMIT_HMAC_KEY:}
+        max-requests: ${SESSION_RATE_LIMIT_MAX_REQUESTS:}
+        window: ${SESSION_RATE_LIMIT_WINDOW:}

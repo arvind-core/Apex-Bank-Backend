@@ -137,6 +137,7 @@ Key fields:
 - `created_at`
 - `updated_at`
 - `last_login_at`
+- `auth_revision` — positive PostgreSQL `BIGINT`, default/backfill `1`, advanced by database triggers on authentication-relevant identity changes (V11).
 
 Constraints:
 
@@ -145,6 +146,10 @@ Constraints:
 - A user has one active role at a time.
 
 The table does not contain customer banking data or employee-specific fields.
+
+The authentication-state revision advances on changes to login ID, password hash, role or account status. Changes to related customer email, employee email, employee status or employee deactivation deadline, and insertion/deletion/reassignment of role-specific identity records also advance the owning account revision. Initial identity association creation advances the new account from its initial revision of 1. Reverting a security-relevant field to its former value does not restore its former revision. Ordinary profile edits and `last_login_at` updates do not advance this revision. A rollback rolls back the revision change as well.
+
+All application writers must lock the owning `user_account` before updating the related identity; when multiple owners are involved, lock them in UUID order. The triggers are a persistence integrity guard, not a replacement for lock ordering. Authentication readers use fresh authoritative state under the account lock; an already managed JPA entity must be refreshed after related-identity writes. LOGIN challenge issuance, resend, internal verification and consumption compare the durable revision, role, eligibility and authoritative email under the account lock before locking the challenge. No password-derived value is persisted in LOGIN context. Second-factor completion updates `last_login_at` and `updated_at` only in the transaction that freshly verifies and consumes the LOGIN challenge, records successful authentication and generates the token pair. These timestamp updates do not advance `auth_revision`. No new migration or token storage is required.
 
 ---
 
@@ -161,12 +166,11 @@ Key fields:
 - `email` — primary communication email, normalized consistently and unique case-insensitively
 - `phone_number` — required, non-null and unique simulated Indian mobile number
 - `telegram_chat_id` — nullable unique Telegram private-chat ID when linked
-- customer lifecycle/status fields
 - timestamps
 
 Constraints:
 
-- One customer maps to exactly one `user_account`.
+- One customer maps to exactly one `user_account`, which stores the authoritative lifecycle status.
 - Email is unique case-insensitively using a unique index on `LOWER(email)`.
 - Phone number is `NOT NULL`, unique and validated in the form of exactly 10 digits beginning with 6, 7, 8 or 9.
 - A non-null Telegram chat ID is globally unique among customer records so one Telegram account cannot be linked to multiple customers.
@@ -177,17 +181,26 @@ The phone number is used only for the customer's default UPI addressing requirem
 
 ## 3.3 `employee`
 
-Purpose: employee-specific identity.
+Purpose: employee-specific identity for Managers and Admins.
 
 Key fields:
 
-- `id`
-- `user_account_id` — unique FK
-- `employee_number` — unique
-- employment/status fields
-- timestamps
+- `id` — primary key (`UUID`)
+- `user_account_id` — unique FK to `user_account(id)`
+- `employee_number` — unique immutable employee identifier
+- `full_name` — required employee full name
+- `email` — required employee communication email, normalized consistently and unique case-insensitively
+- `status` — `ACTIVE`, `DEACTIVATION_SCHEDULED`, `INACTIVE`
+- `deactivation_scheduled_at` — nullable timestamp for scheduled employee deactivation deadline
+- `created_at`
+- `updated_at`
 
-Managers and Admins do not have a phone-number field.
+Constraints:
+
+- One employee maps to exactly one `user_account`. The application enforces `MANAGER` or `ADMIN` ownership. The foreign key alone cannot enforce that role, which must be addressed before employee-management implementation.
+- `employee_number` is globally unique.
+- `email` is unique case-insensitively using a unique index on `LOWER(email)`.
+- Managers and Admins do not have a phone-number field.
 
 ---
 
@@ -1074,6 +1087,31 @@ A check constraint enforces the permitted nullable-user purposes. Registration s
 
 Redis contains the active fast-path OTP; PostgreSQL remains the durable record for status, expiry, consumption and fallback verification.
 
+LOGIN context uses exactly the versioned JSON fields `version` (currently 1), `authRevision` (positive integral account revision) and `role`. The existing `user_account_id` and `target_email` columns complete the binding. Legacy unbound/malformed LOGIN rows are rejected by application verification, resend and consumption; fresh credential-verified initiation may delete an active stale row and create a new one in the same transaction, with an invalidation audit record. V11 does not rewrite legacy challenge contexts or add a new OTP status. The original expiry and attempt count remain unchanged on valid rotation. Expired rows remain subject to normal cleanup. Successful LOGIN completion performs both PENDING → VERIFIED and VERIFIED → CONSUMED in the same transaction as the account timestamp and successful authentication audit. A prior VERIFIED challenge cannot complete login; failed OTP attempts retain their durable count and audit before rejection.
+
+Customer recovery binds a real challenge to its purpose, owner, authoritative
+email and positive authentication revision. Its context contains
+`recoveryBindingVersion` (currently 1), `authRevision`,
+`recoveryIdentityDigest` and `recoveryRateLimitDigest`. The digests represent
+the canonical lookup binding and the case-folded abuse-limit identity.
+Synthetic challenges use the digest fields with no owner or destination.
+When a binding changes, fresh initiation can create a new challenge while
+the superseded row remains eligible for ordinary expiry cleanup. V12 indexes
+active recovery lookups by purpose, binding digest and expiry.
+
+V13 adds `recovered_login_id_delivery`. Each intent references the consumed
+Forgot User ID challenge and stores the owning account, expected authentication
+revision, deadline, lease and bounded attempt count. Workers resolve the login
+ID and destination from the current eligible account at submission time. The
+intent stores neither value. Deleting the expired challenge also deletes its
+delivery intent. The due-work index excludes completed and exhausted intents.
+
+`CHANGE_PASSWORD` context contains `passwordChangeBindingVersion` (currently 1),
+`authRevision` and `passwordBinding`. The latter is an HMAC over the challenge
+reference, owning account, revision and exact proposed password in a dedicated
+domain. Consumption clears the context while the OTP's audit events remain available.
+
+
 ---
 
 ## 14.2 `telegram_link_challenge`
@@ -1121,17 +1159,16 @@ A singleton checkpoint row with a fixed singleton key is inserted during databas
 
 Purpose: database-level protection against duplicate critical requests.
 
-Key fields:
-
-- `id`
-- `user_account_id`
-- idempotency key
-- operation type/scope
-- request/result reference
-- status
-- timestamps
-
-The exact uniqueness scope will be enforced according to the API operation, but the database remains the final integrity guard after any Redis fast-path check.
+V10 stores a key digest, operation type, request fingerprint, status, optional
+result reference and retention timestamps. The uniqueness constraint scopes a
+key digest to its operation and either an authenticated account or a
+registration challenge. A registration completion uses
+`registration_challenge_reference` with no account owner, so a retry can find
+the original result after the challenge is consumed. An expired retained
+record rejects reuse until cleanup removes it. Committed results retain their
+stored deadline independently of the OTP row. Synchronous processing writes
+the claim and business result in one transaction, so there is no committed
+in-flight claim for cleanup to remove.
 
 ---
 
@@ -1240,6 +1277,7 @@ UNIQUE INDEX ON LOWER(customer.email)
 customer.telegram_chat_id              UNIQUE WHERE NOT NULL
 employee.user_account_id              UNIQUE
 employee.employee_number              UNIQUE
+UNIQUE INDEX ON LOWER(employee.email)
 ```
 
 ## Accounts
@@ -1486,7 +1524,8 @@ These can be cleaned according to their lifecycle:
 - Notifications after `valid_until`
 - Notification deliveries with their parent notification
 - Statement requests
-- OTP challenges and pending registration context
+- Expired OTP challenges, including registration snapshots and recovery context
+- Expired recovered User ID delivery intents
 - Telegram link challenges after expiry/consumption
 - Telegram update receipts are not retained separately in V1; the durable checkpoint and atomic challenge update provide retry safety
 - Idempotency records after their required retention period

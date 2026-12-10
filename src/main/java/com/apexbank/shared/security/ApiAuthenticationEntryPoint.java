@@ -1,5 +1,6 @@
 package com.apexbank.shared.security;
 
+import com.apexbank.shared.logging.RequestLogContext;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -10,7 +11,6 @@ import com.apexbank.shared.logging.TraceIdFilter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -19,7 +19,6 @@ import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
-@Slf4j
 @Component
 @RequiredArgsConstructor
 public class ApiAuthenticationEntryPoint implements AuthenticationEntryPoint {
@@ -33,7 +32,7 @@ public class ApiAuthenticationEntryPoint implements AuthenticationEntryPoint {
             AuthenticationException authException
     ) throws IOException {
         String traceId = resolveTraceId(request);
-        log.warn("Unauthenticated request rejected [path={}, traceId={}]", request.getRequestURI(), traceId);
+        RequestLogContext.markError(request, "AUTHENTICATION_REQUIRED");
 
         ApiErrorResponse body = new ApiErrorResponse(
                 "AUTHENTICATION_REQUIRED",

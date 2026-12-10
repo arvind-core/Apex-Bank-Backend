@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 215 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Only Foundation Milestones 1–6 are currently implemented. Business domain requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 215 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer login, refresh and logout. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -154,16 +154,18 @@
     },
     {
       "name": "01 - Authentication",
-      "description": "**Domain Group:** Authentication (`docs/api.md` Section 28)\n**Part of Planning Group:** Authentication / Customer / Accounts (52 total endpoints in `api.md` Section 164.15; 13 concrete Authentication endpoints in Section 28).\n\n### Documented V1 Endpoints (13)\n1. `POST /api/v1/auth/register` (28.12 — Public)\n2. `POST /api/v1/auth/verify-registration` (28.12 — Public, `Idempotency-Key` required)\n3. `POST /api/v1/auth/login` (28.1 — Public)\n4. `POST /api/v1/auth/verify-second-factor` (28.2 — Public with pending challenge)\n5. `GET /api/v1/auth/me` (28.3 — Authenticated)\n6. `POST /api/v1/auth/refresh` (28.8 — `HttpOnly` refresh cookie on `Path=/api/v1/auth`)\n7. `POST /api/v1/auth/logout` (28.9 — Authenticated or refresh cookie)\n8. `POST /api/v1/auth/challenges/{challengeId}/verify` (28.10 — Challenge verification)\n9. `POST /api/v1/auth/challenges/{challengeId}/resend` (28.11 — Challenge resend)\n10. `POST /api/v1/auth/forgot-user-id` (28.4 — Public)\n11. `POST /api/v1/auth/forgot-password` (28.5 — Public)\n12. `POST /api/v1/auth/reset-password` (28.6 — Public with reset challenge)\n13. `POST /api/v1/auth/change-password` (28.7 — Authenticated)",
+      "description": "Customer authentication contracts from docs/api.md Section 28. Enable the applicable HTTP switches in a direct local or test profile. Use synthetic data and Mailpit. Run one workflow at a time and set otpCode to the code for the current request. Refresh and logout use the Secure refresh cookie, the session header and an empty body. Use HTTPS loopback or supply the disposable cookie explicitly if the client withholds Secure cookies on HTTP loopback.",
       "item": [
         {
-          "name": "Start Customer Registration [CONTRACT - UNIMPLEMENTED]",
+          "name": "Start Customer Registration",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 202\", function () { pm.response.to.have.status(202); });",
+                  "",
                   "if (pm.response.code === 202) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Contract 202 Accepted: returns VERIFICATION_REQUIRED and challengeId\", function () {",
@@ -172,10 +174,6 @@
                   "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
                   "    });",
                   "    pm.environment.set(\"challengeId\", body.challengeId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Endpoint not yet implemented (expected 202 once Milestone 8 is built)\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
                   "}"
                 ]
               }
@@ -200,7 +198,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"loginId\": \"arvind.customer\",\n  \"password\": \"StrongPass#2026\",\n  \"fullName\": \"Arvind Dhakar\",\n  \"dateOfBirth\": \"2003-05-15\",\n  \"email\": \"arvind@example.com\",\n  \"mobileNumber\": \"9876543210\",\n  \"address\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Near Central Park\",\n    \"city\": \"Indore\",\n    \"state\": \"Madhya Pradesh\",\n    \"postalCode\": \"452001\",\n    \"country\": \"IN\"\n  }\n}"
+              "raw": "{\n  \"loginId\": \"{{customerLoginId}}\",\n  \"password\": \"{{registrationPassword}}\",\n  \"fullName\": \"Sample Customer\",\n  \"dateOfBirth\": \"2003-05-15\",\n  \"email\": \"{{customerEmail}}\",\n  \"phoneNumber\": \"9876543210\",\n  \"address\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Near Central Park\",\n    \"city\": \"Indore\",\n    \"state\": \"Madhya Pradesh\",\n    \"postalCode\": \"452001\",\n    \"country\": \"IN\"\n  }\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/auth/register",
@@ -212,31 +210,31 @@
                 "register"
               ]
             },
-            "description": "`docs/api.md` Section 28.12 — Initiates customer registration and sends a purpose-bound `REGISTER_CUSTOMER` OTP challenge without creating identity rows premature to verification. Expected status: `202 Accepted`."
+            "description": "Start customer registration and send a REGISTER_CUSTOMER OTP to the supplied email. Expect HTTP 202."
           },
           "response": []
         },
         {
-          "name": "Verify Purpose-Bound OTP Challenge [CONTRACT - UNIMPLEMENTED]",
+          "name": "Verify Registration OTP",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: challenge transitions to VERIFIED\", function () {",
-                  "        pm.expect(body).to.have.property(\"challengeId\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"status\", \"VERIFIED\");",
-                  "        pm.expect(body).to.have.property(\"purpose\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
+                  "    pm.test(\"Returns verified challenge metadata only\", function () {",
+                  "        pm.expect(Object.keys(body).sort()).to.deep.equal([\"challengeId\", \"expiresAt\", \"purpose\", \"status\"]);",
+                  "        pm.expect(body.challengeId).to.equal(pm.environment.get(\"challengeId\"));",
+                  "        pm.expect(body.purpose).to.equal(\"REGISTER_CUSTOMER\");",
+                  "        pm.expect(body.status).to.equal(\"VERIFIED\");",
+                  "        pm.expect(body.expiresAt).to.be.a(\"string\").and.not.empty;",
                   "    });",
-                  "    pm.environment.set(\"verificationChallengeId\", body.challengeId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Endpoint not yet implemented (expected 200 once Milestone 8 is built)\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
+                  "}",
+                  "if (pm.response.code === 200 && pm.response.json().purpose === \"REGISTER_CUSTOMER\") {",
+                  "    pm.environment.set(\"verificationChallengeId\", pm.response.json().challengeId);",
                   "}"
                 ]
               }
@@ -258,7 +256,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"code\": \"123456\"\n}"
+              "raw": "{\n  \"code\": \"{{otpCode}}\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/auth/challenges/{{challengeId}}/verify",
@@ -272,12 +270,15 @@
                 "verify"
               ]
             },
-            "description": "`docs/api.md` Section 28.10 — Verifies an OTP code for a purpose-bound challenge and transitions it from `PENDING` to `VERIFIED` for its short consumption window. Saves `verificationChallengeId` to the environment."
+            "description": "Verify the REGISTER_CUSTOMER challenge using the Mailpit code. Expect HTTP 200.",
+            "auth": {
+              "type": "noauth"
+            }
           },
           "response": []
         },
         {
-          "name": "Complete Customer Registration [CONTRACT - UNIMPLEMENTED]",
+          "name": "Complete Customer Registration",
           "event": [
             {
               "listen": "prerequest",
@@ -298,13 +299,11 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 201\", function () { pm.response.to.have.status(201); });",
                   "if (pm.response.code === 201) {",
-                  "    pm.test(\"Contract 201 Created: registration completed\", function () {",
-                  "        pm.response.to.have.status(201);",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Endpoint not yet implemented (expected 201 once Milestone 8 is built)\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
+                  "    pm.test(\"Returns the registration result without credentials\", function () {",
+                  "        pm.expect(pm.response.json()).to.deep.equal({status: \"REGISTERED\"});",
+                  "        pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
                   "    });",
                   "}"
                 ]
@@ -352,13 +351,15 @@
           "response": []
         },
         {
-          "name": "Login (Step 1: Credentials) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Login (Step 1: Credentials)",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                  "",
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Contract 200 OK: returns SECOND_FACTOR_REQUIRED and challengeId\", function () {",
@@ -367,10 +368,6 @@
                   "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
                   "    });",
                   "    pm.environment.set(\"challengeId\", body.challengeId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Endpoint not yet implemented (expected 200 once Milestone 8 is built)\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
                   "}"
                 ]
               }
@@ -395,7 +392,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"loginId\": \"customer123\",\n  \"password\": \"StrongPass#2026\"\n}"
+              "raw": "{\n  \"loginId\": \"{{customerLoginId}}\",\n  \"password\": \"{{currentPassword}}\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/auth/login",
@@ -412,13 +409,15 @@
           "response": []
         },
         {
-          "name": "Verify Second Factor (Step 2: Issue JWT & Cookie) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Verify Second Factor (Step 2: Issue JWT & Cookie)",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                  "",
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Contract 200 OK: returns AUTHENTICATED, Bearer accessToken, and user summary\", function () {",
@@ -428,18 +427,22 @@
                   "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
                   "        pm.expect(body).to.have.property(\"user\").that.is.an(\"object\");",
                   "        pm.expect(body.user).to.have.property(\"userId\").that.is.a(\"string\");",
-                  "        pm.expect(body.user).to.have.property(\"role\").that.is.oneOf([\"CUSTOMER\", \"MANAGER\", \"ADMIN\"]);",
+                  "        pm.expect(body.user).to.have.property(\"role\", \"CUSTOMER\");",
                   "    });",
-                  "    if (body.user && body.user.role === \"CUSTOMER\") {",
-                  "        pm.environment.set(\"customerAccessToken\", body.accessToken);",
-                  "    } else if (body.user && body.user.role === \"MANAGER\") {",
-                  "        pm.environment.set(\"managerAccessToken\", body.accessToken);",
-                  "    } else if (body.user && body.user.role === \"ADMIN\") {",
-                  "        pm.environment.set(\"adminAccessToken\", body.accessToken);",
-                  "    }",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Endpoint not yet implemented (expected 200 once Milestone 8 is built)\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
+                  "    pm.environment.set(\"customerAccessToken\", body.accessToken);",
+                  "    const cookie = pm.response.headers.get(\"Set-Cookie\") || \"\";",
+                  "    pm.test(\"Refresh cookie is host-only, Secure, HttpOnly and SameSite=Lax\", function () {",
+                  "        pm.expect(cookie.startsWith(\"apexbank_refresh_token=\")).to.equal(true);",
+                  "        pm.expect(cookie).to.include(\"Path=/api/v1/auth\");",
+                  "        pm.expect(cookie).to.include(\"Secure\");",
+                  "        pm.expect(cookie).to.include(\"HttpOnly\");",
+                  "        pm.expect(cookie).to.include(\"SameSite=Lax\");",
+                  "        pm.expect(cookie.toLowerCase()).not.to.include(\"domain=\");",
+                  "    });",
+                  "    pm.test(\"Refresh credential stays in the session cookie\", function () {",
+                  "        pm.expect(body).not.to.have.property(\"refreshToken\");",
+                  "        pm.expect(cookie).not.to.include(\"Max-Age\");",
+                  "        pm.expect(cookie).not.to.include(\"Expires=\");",
                   "    });",
                   "}"
                 ]
@@ -465,7 +468,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"challengeId\": \"{{challengeId}}\",\n  \"code\": \"123456\"\n}"
+              "raw": "{\n  \"challengeId\": \"{{challengeId}}\",\n  \"code\": \"{{otpCode}}\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/auth/verify-second-factor",
@@ -477,28 +480,26 @@
                 "verify-second-factor"
               ]
             },
-            "description": "`docs/api.md` Section 28.2 — Completes 2FA login, sets the 2-hour `HttpOnly` refresh cookie (`Path=/api/v1/auth`), and saves the 5-minute `accessToken` into the role-appropriate secret environment variable (`customerAccessToken`, `managerAccessToken`, or `adminAccessToken`)."
+            "description": "Completes customer login, sets the Secure refresh cookie and saves the bearer access token as customerAccessToken."
           },
           "response": []
         },
         {
-          "name": "Get Current Authenticated User (/auth/me) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Get Current Authenticated User (/auth/me)",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                  "",
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Contract 200 OK: returns userId, role, and status\", function () {",
                   "        pm.expect(body).to.have.property(\"userId\").that.is.a(\"string\");",
                   "        pm.expect(body).to.have.property(\"role\").that.is.oneOf([\"CUSTOMER\", \"MANAGER\", \"ADMIN\"]);",
                   "        pm.expect(body).to.have.property(\"status\").that.is.a(\"string\");",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Authentication is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
                   "    });",
                   "}"
                 ]
@@ -529,24 +530,80 @@
           "response": []
         },
         {
-          "name": "Refresh Access Token (HttpOnly Cookie) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Resend Pending Registration, Login or Recovery OTP",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: returns rotated accessToken and Bearer tokenType\", function () {",
+                  "    pm.test(\"Returns retained challenge metadata\", function () {",
+                  "        pm.expect(body.status).to.equal(\"RESENT\");",
+                  "        pm.expect(body.challengeId).to.equal(pm.environment.get(\"challengeId\"));",
+                  "        pm.expect(body.expiresAt).to.be.a(\"string\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/auth/challenges/{{challengeId}}/resend",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "challenges",
+                "{{challengeId}}",
+                "resend"
+              ]
+            },
+            "description": "Resend a supported pending challenge using challengeId. Applies the cooldown and preserves the reference, expiry and failed attempts. Expect HTTP 200."
+          },
+          "response": []
+        },
+        {
+          "name": "Refresh Access Token (HttpOnly Cookie)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                  "pm.test(\"Cache-Control includes no-store\", function () { pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"); });",
+                  "if (pm.response.code === 200) {",
+                  "    const cookie = pm.response.headers.get(\"Set-Cookie\") || \"\";",
+                  "    pm.test(\"Refresh cookie is host-only, Secure, HttpOnly and SameSite=Lax\", function () {",
+                  "        pm.expect(cookie.startsWith(\"apexbank_refresh_token=\")).to.equal(true);",
+                  "        pm.expect(cookie).to.include(\"Path=/api/v1/auth\");",
+                  "        pm.expect(cookie).to.include(\"Secure\");",
+                  "        pm.expect(cookie).to.include(\"HttpOnly\");",
+                  "        pm.expect(cookie).to.include(\"SameSite=Lax\");",
+                  "        pm.expect(cookie.toLowerCase()).not.to.include(\"domain=\");",
+                  "    });",
+                  "    pm.test(\"Rotation sets a session cookie\", function () {",
+                  "        pm.expect(cookie).not.to.include(\"Max-Age\");",
+                  "        pm.expect(cookie).not.to.include(\"Expires=\");",
+                  "    });",
+                  "    const body = pm.response.json();",
+                  "    pm.test(\"Returns the renewed access credential\", function () {",
                   "        pm.expect(body).to.have.property(\"accessToken\").that.is.a(\"string\").and.not.empty;",
                   "        pm.expect(body).to.have.property(\"tokenType\", \"Bearer\");",
                   "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
+                  "        pm.expect(body).not.to.have.property(\"refreshToken\");",
                   "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Refresh endpoint is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
+                  "    pm.environment.set(\"customerAccessToken\", body.accessToken);",
                   "}"
                 ]
               }
@@ -562,6 +619,11 @@
                 "key": "Accept",
                 "value": "application/json",
                 "type": "text"
+              },
+              {
+                "key": "X-ApexBank-Session",
+                "value": "1",
+                "type": "text"
               }
             ],
             "url": {
@@ -574,25 +636,34 @@
                 "refresh"
               ]
             },
-            "description": "`docs/api.md` Section 28.8 — Uses Postman's Cookie Jar (`HttpOnly` refresh cookie on `Path=/api/v1/auth`) to issue a new 5-minute access token and rotate the 2-hour refresh token."
+            "description": "Uses the cookie jar to rotate the refresh credential and updates customerAccessToken. Send this request without an Authorization header."
           },
           "response": []
         },
         {
-          "name": "Logout (Revoke Refresh Cookie) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Logout (Revoke Refresh Cookie)",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 204\", function () { pm.response.to.have.status(204); });",
+                  "pm.test(\"Cache-Control includes no-store\", function () { pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"); });",
                   "if (pm.response.code === 204) {",
-                  "    pm.test(\"Contract 204 No Content: session logged out\", function () {",
-                  "        pm.response.to.have.status(204);",
+                  "    const cookie = pm.response.headers.get(\"Set-Cookie\") || \"\";",
+                  "    pm.test(\"Refresh cookie is host-only, Secure, HttpOnly and SameSite=Lax\", function () {",
+                  "        pm.expect(cookie.startsWith(\"apexbank_refresh_token=\")).to.equal(true);",
+                  "        pm.expect(cookie).to.include(\"Path=/api/v1/auth\");",
+                  "        pm.expect(cookie).to.include(\"Secure\");",
+                  "        pm.expect(cookie).to.include(\"HttpOnly\");",
+                  "        pm.expect(cookie).to.include(\"SameSite=Lax\");",
+                  "        pm.expect(cookie.toLowerCase()).not.to.include(\"domain=\");",
                   "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Logout endpoint is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
+                  "    pm.test(\"Clears the refresh cookie\", function () { pm.expect(cookie.includes(\"Max-Age=0\")).to.equal(true); });",
+                  "    pm.environment.unset(\"customerAccessToken\");",
+                  "    pm.test(\"Logout returns an empty body\", function () {",
+                  "        pm.expect(pm.response.text()).to.equal(\"\");",
                   "    });",
                   "}"
                 ]
@@ -606,6 +677,11 @@
                 "key": "Accept",
                 "value": "application/json",
                 "type": "text"
+              },
+              {
+                "key": "X-ApexBank-Session",
+                "value": "1",
+                "type": "text"
               }
             ],
             "url": {
@@ -618,7 +694,534 @@
                 "logout"
               ]
             },
-            "description": "`docs/api.md` Section 28.9 — Revokes the active refresh token `tokenId` in Redis and clears the `HttpOnly` refresh cookie. Expected status: `204 No Content`."
+            "description": "Revokes the refresh credential presented by the cookie jar and clears the local cookie. A missing or expired cookie also clears client state.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Start Forgot User ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 202\", function () { pm.response.to.have.status(202); });",
+                  "if (pm.response.code === 202) {",
+                  "    const body = pm.response.json();",
+                  "    pm.test(\"Returns challenge metadata only\", function () {",
+                  "        pm.expect(Object.keys(body).sort()).to.deep.equal([\"challengeId\", \"expiresAt\", \"status\"]);",
+                  "        pm.expect(body.status).to.equal(\"VERIFICATION_REQUIRED\");",
+                  "        pm.expect(body.challengeId).to.be.a(\"string\").and.not.empty;",
+                  "        pm.expect(body.expiresAt).to.be.a(\"string\").and.not.empty;",
+                  "    });",
+                  "    pm.environment.set(\"forgotUserIdChallengeId\", body.challengeId);",
+                  "    pm.environment.set(\"challengeId\", body.challengeId);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{customerEmail}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/forgot-user-id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "forgot-user-id"
+              ]
+            },
+            "description": "Start User ID recovery. Read the verification code from Mailpit for an eligible synthetic test customer."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Forgot User ID OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                  "if (pm.response.code === 200) {",
+                  "    const body = pm.response.json();",
+                  "    pm.test(\"Returns verified challenge metadata only\", function () {",
+                  "        pm.expect(Object.keys(body).sort()).to.deep.equal([\"challengeId\", \"expiresAt\", \"purpose\", \"status\"]);",
+                  "        pm.expect(body.challengeId).to.equal(pm.environment.get(\"forgotUserIdChallengeId\"));",
+                  "        pm.expect(body.purpose).to.equal(\"FORGOT_USER_ID\");",
+                  "        pm.expect(body.status).to.equal(\"VERIFIED\");",
+                  "        pm.expect(body.expiresAt).to.be.a(\"string\").and.not.empty;",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{otpCode}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/challenges/{{forgotUserIdChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "challenges",
+                "{{forgotUserIdChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Verify the recovery code. Read the recovered login ID from Mailpit after delivery."
+          },
+          "response": []
+        },
+        {
+          "name": "Start Forgot Password",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 202\", function () { pm.response.to.have.status(202); });",
+                  "if (pm.response.code === 202) {",
+                  "    const body = pm.response.json();",
+                  "    pm.test(\"Returns challenge metadata only\", function () {",
+                  "        pm.expect(Object.keys(body).sort()).to.deep.equal([\"challengeId\", \"expiresAt\", \"status\"]);",
+                  "        pm.expect(body.status).to.equal(\"VERIFICATION_REQUIRED\");",
+                  "        pm.expect(body.challengeId).to.be.a(\"string\").and.not.empty;",
+                  "        pm.expect(body.expiresAt).to.be.a(\"string\").and.not.empty;",
+                  "    });",
+                  "    pm.environment.set(\"forgotPasswordChallengeId\", body.challengeId);",
+                  "    pm.environment.set(\"challengeId\", body.challengeId);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"loginId\": \"{{customerLoginId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/forgot-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "forgot-password"
+              ]
+            },
+            "description": "Start recovery and retrieve the verification code from Mailpit."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Forgot Password OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                  "if (pm.response.code === 200) {",
+                  "    const body = pm.response.json();",
+                  "    pm.test(\"Returns verified challenge metadata only\", function () {",
+                  "        pm.expect(Object.keys(body).sort()).to.deep.equal([\"challengeId\", \"expiresAt\", \"purpose\", \"status\"]);",
+                  "        pm.expect(body.challengeId).to.equal(pm.environment.get(\"forgotPasswordChallengeId\"));",
+                  "        pm.expect(body.purpose).to.equal(\"FORGOT_PASSWORD\");",
+                  "        pm.expect(body.status).to.equal(\"VERIFIED\");",
+                  "        pm.expect(body.expiresAt).to.be.a(\"string\").and.not.empty;",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{otpCode}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/challenges/{{forgotPasswordChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "challenges",
+                "{{forgotPasswordChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Verify the recovery challenge before submitting the reset request."
+          },
+          "response": []
+        },
+        {
+          "name": "Reset Password",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 204\", function () { pm.response.to.have.status(204); });",
+                  "pm.test(\"Empty body with no new session\", function () {",
+                  "    pm.expect(pm.response.text()).to.equal(\"\");",
+                  "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"challengeId\": \"{{forgotPasswordChallengeId}}\",\n  \"newPassword\": \"{{passwordResetNewPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/reset-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "reset-password"
+              ]
+            },
+            "description": "Set the replacement password with the verified recovery challenge. Set currentPassword to the replacement before the next login."
+          },
+          "response": []
+        },
+        {
+          "name": "Start Authenticated Password Change",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 202\", function () { pm.response.to.have.status(202); });",
+                  "if (pm.response.code === 202) {",
+                  "    const body = pm.response.json();",
+                  "    pm.test(\"Returns challenge metadata only\", function () {",
+                  "        pm.expect(Object.keys(body).sort()).to.deep.equal([\"challengeId\", \"expiresAt\", \"status\"]);",
+                  "        pm.expect(body.status).to.equal(\"SECOND_FACTOR_REQUIRED\");",
+                  "        pm.expect(body.challengeId).to.be.a(\"string\").and.not.empty;",
+                  "        pm.expect(body.expiresAt).to.be.a(\"string\").and.not.empty;",
+                  "    });",
+                  "    pm.environment.set(\"passwordChangeChallengeId\", body.challengeId);",
+                  "    pm.environment.set(\"challengeId\", body.challengeId);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currentPassword\": \"{{currentPassword}}\",\n  \"newPassword\": \"{{passwordChangeNewPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/change-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "change-password"
+              ]
+            },
+            "description": "Use the current customer access token and both passwords. Read the OTP from Mailpit."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Password Change OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                  "if (pm.response.code === 200) {",
+                  "    const body = pm.response.json();",
+                  "    pm.test(\"Returns verified challenge metadata only\", function () {",
+                  "        pm.expect(Object.keys(body).sort()).to.deep.equal([\"challengeId\", \"expiresAt\", \"purpose\", \"status\"]);",
+                  "        pm.expect(body.challengeId).to.equal(pm.environment.get(\"passwordChangeChallengeId\"));",
+                  "        pm.expect(body.purpose).to.equal(\"CHANGE_PASSWORD\");",
+                  "        pm.expect(body.status).to.equal(\"VERIFIED\");",
+                  "        pm.expect(body.expiresAt).to.be.a(\"string\").and.not.empty;",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{otpCode}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/challenges/{{passwordChangeChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "challenges",
+                "{{passwordChangeChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Verify the challenge using the same customer identity."
+          },
+          "response": []
+        },
+        {
+          "name": "Complete Authenticated Password Change",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 204\", function () { pm.response.to.have.status(204); });",
+                  "pm.test(\"Empty body with no new session\", function () {",
+                  "    pm.expect(pm.response.text()).to.equal(\"\");",
+                  "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currentPassword\": \"{{currentPassword}}\",\n  \"newPassword\": \"{{passwordChangeNewPassword}}\",\n  \"verificationChallengeId\": \"{{passwordChangeChallengeId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/change-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "change-password"
+              ]
+            },
+            "description": "Submit the verified challenge and the exact passwords used at initiation. Set currentPassword to the replacement before the next login."
           },
           "response": []
         }

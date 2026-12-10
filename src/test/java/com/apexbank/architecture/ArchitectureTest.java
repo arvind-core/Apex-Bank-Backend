@@ -25,6 +25,14 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import com.apexbank.modules.auth.domain.RedisDependentDomainFixture;
+import com.apexbank.shared.redis.RedisStringStore;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import com.apexbank.shared.email.EmailSender;
+import com.apexbank.modules.auth.domain.EmailDependentDomainFixture;
+import com.apexbank.modules.auth.application.SmtpDependentApplicationFixture;
+import org.springframework.mail.javamail.JavaMailSender;
+import jakarta.mail.Session;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
@@ -77,12 +85,20 @@ class ArchitectureTest {
 							"com.apexbank.modules.*.api..",
 							"com.apexbank.modules.*.application..",
 							"com.apexbank.modules.*.infrastructure..",
+							"com.apexbank.shared.redis..",
+							"org.springframework.data.redis..",
+							"io.lettuce..",
 							"org.springframework.web..",
 							"org.springframework.security.web..",
-							"jakarta.servlet.."
+							"jakarta.servlet..",
+							"com.apexbank.shared.email..",
+							"org.springframework.mail..",
+							"org.springframework.boot.mail..",
+							"jakarta.mail..",
+							"org.eclipse.angus.mail.."
 					)
 					.allowEmptyShould(true)
-					.because("domain code must remain independent of API, application, infrastructure, and Spring Web layers");
+					.because("domain code must remain independent of API, application, infrastructure, Redis, email, and Spring Web layers");
 
 	static final ArchRule API_AND_WEB_ENTRY_POINTS_MUST_NOT_ACCESS_PERSISTENCE_OR_INFRASTRUCTURE =
 			noClasses()
@@ -93,16 +109,24 @@ class ArchitectureTest {
 					.should().dependOnClassesThat()
 					.resideInAnyPackage(
 							"com.apexbank.modules.*.infrastructure..",
+							"com.apexbank.shared.redis..",
 							"jakarta.persistence..",
 							"org.springframework.data.jpa..",
 							"org.springframework.data.repository..",
-							"org.springframework.jdbc.."
+							"org.springframework.data.redis..",
+							"org.springframework.jdbc..",
+							"io.lettuce..",
+							"com.apexbank.shared.email..",
+							"org.springframework.mail..",
+							"org.springframework.boot.mail..",
+							"jakarta.mail..",
+							"org.eclipse.angus.mail.."
 					)
 					.orShould().dependOnClassesThat()
 					.areAnnotatedWith(org.springframework.stereotype.Repository.class)
 					.orShould().dependOnClassesThat()
 					.areAssignableTo(Repository.class)
-					.because("controllers and API DTOs must delegate to application use cases rather than repositories or persistence infrastructure");
+					.because("controllers and API DTOs must delegate to application use cases rather than directly accessing persistence or external infrastructure");
 
 	static final ArchRule CONTROLLERS_AND_API_MUST_NOT_EXPOSE_JPA_ENTITIES =
 			noClasses()
@@ -143,6 +167,21 @@ class ArchitectureTest {
 					.allowEmptyShould(true)
 					.because("feature modules must not form cyclic dependencies");
 
+	static final ArchRule MODULES_MUST_NOT_ACCESS_MAIL_PROVIDER_LIBRARIES =
+			noClasses()
+					.that().resideInAPackage("com.apexbank.modules..")
+					.should().dependOnClassesThat()
+					.resideInAnyPackage(
+							"org.springframework.mail..",
+							"org.springframework.boot.mail..",
+							"jakarta.mail..",
+							"org.eclipse.angus.mail.."
+					)
+					.allowEmptyShould(true)
+					.because(
+							"feature modules must use the shared email contract "
+									+ "rather than SMTP provider libraries"
+					);
 	@Test
 	void productionImportContainsFoundationClassesAndExcludesTests() {
 		assertThat(PRODUCTION_CLASSES.contain(ApexBankBackendApplication.class)).isTrue();
@@ -151,6 +190,8 @@ class ArchitectureTest {
 		assertThat(PRODUCTION_CLASSES.contain(GlobalExceptionHandler.class)).isTrue();
 		assertThat(PRODUCTION_CLASSES.contain(TraceIdFilter.class)).isTrue();
 		assertThat(PRODUCTION_CLASSES.contain(SecurityConfig.class)).isTrue();
+		assertThat(PRODUCTION_CLASSES.contain(RedisStringStore.class)).isTrue();
+		assertThat(PRODUCTION_CLASSES.contain(EmailSender.class)).isTrue();
 
 		assertThat(PRODUCTION_CLASSES)
 				.extracting(JavaClass::getName)
@@ -226,6 +267,106 @@ class ArchitectureTest {
 				.check(controllerWithJdbcFixture))
 				.isInstanceOf(AssertionError.class)
 				.hasMessageContaining(ControllerDependingOnJdbcFixture.class.getName());
+	}
+
+	@Test
+	void controllerDependingOnRedisInfrastructureIsRejected() {
+		JavaClasses fixture = new ClassFileImporter()
+				.importClasses(
+						ControllerDependingOnRedisFixture.class
+				);
+
+		assertThatThrownBy(() ->
+				API_AND_WEB_ENTRY_POINTS_MUST_NOT_ACCESS_PERSISTENCE_OR_INFRASTRUCTURE
+						.check(fixture))
+				.isInstanceOf(AssertionError.class)
+				.hasMessageContaining(
+						RedisStringStore.class.getName())
+				.hasMessageContaining(
+						StringRedisTemplate.class.getName());
+	}
+
+	@Test
+	void domainDependingOnRedisInfrastructureIsRejected() {
+		JavaClasses fixture = new ClassFileImporter()
+				.importClasses(RedisDependentDomainFixture.class);
+
+		assertThatThrownBy(() ->
+				DOMAIN_MUST_NOT_DEPEND_ON_OUTER_LAYERS_OR_SPRING_WEB
+						.check(fixture))
+				.isInstanceOf(AssertionError.class)
+				.hasMessageContaining(
+						RedisStringStore.class.getName())
+				.hasMessageContaining(
+						StringRedisTemplate.class.getName());
+	}
+
+	@Test
+	void domainDependingOnEmailInfrastructureIsRejected() {
+		JavaClasses fixture = new ClassFileImporter()
+				.importClasses(EmailDependentDomainFixture.class);
+
+		assertThatThrownBy(() ->
+				DOMAIN_MUST_NOT_DEPEND_ON_OUTER_LAYERS_OR_SPRING_WEB
+						.check(fixture))
+				.isInstanceOf(AssertionError.class)
+				.hasMessageContaining(EmailSender.class.getName())
+				.hasMessageContaining(JavaMailSender.class.getName());
+	}
+
+	@Test
+	void controllerDependingOnEmailInfrastructureIsRejected() {
+		JavaClasses fixture = new ClassFileImporter()
+				.importClasses(ControllerDependingOnEmailFixture.class);
+
+		assertThatThrownBy(() ->
+				API_AND_WEB_ENTRY_POINTS_MUST_NOT_ACCESS_PERSISTENCE_OR_INFRASTRUCTURE
+						.check(fixture))
+				.isInstanceOf(AssertionError.class)
+				.hasMessageContaining(EmailSender.class.getName())
+				.hasMessageContaining(JavaMailSender.class.getName());
+	}
+
+	@Test
+	void modulesDoNotAccessMailProviderLibrariesDirectly() {
+		MODULES_MUST_NOT_ACCESS_MAIL_PROVIDER_LIBRARIES
+				.check(PRODUCTION_CLASSES);
+	}
+
+	@Test
+	void applicationDependingOnMailProviderLibrariesIsRejected() {
+		JavaClasses fixture = new ClassFileImporter()
+				.importClasses(SmtpDependentApplicationFixture.class);
+
+		assertThatThrownBy(() ->
+				MODULES_MUST_NOT_ACCESS_MAIL_PROVIDER_LIBRARIES
+						.check(fixture))
+				.isInstanceOf(AssertionError.class)
+				.hasMessageContaining(JavaMailSender.class.getName())
+				.hasMessageContaining(Session.class.getName())
+				.hasMessageNotContaining(EmailSender.class.getName());
+	}
+
+	@Test
+	void upiUsesOnlyCustomerApplicationBoundary() {
+
+		noClasses()
+				.that()
+				.resideInAPackage(
+						"com.apexbank.modules.upi.."
+				)
+				.should()
+				.dependOnClassesThat()
+				.resideInAnyPackage(
+						"com.apexbank.modules.customer.domain..",
+						"com.apexbank.modules.customer.infrastructure..",
+						"com.apexbank.modules.customer.api.."
+				)
+				.because(
+						"UPI must access customer identity through "
+								+ "the customer application boundary"
+				)
+				.check(PRODUCTION_CLASSES);
 	}
 
 	private static ArchCondition<JavaClass> notDependOnOtherModulesInternalOrInfrastructurePackages() {
@@ -314,4 +455,442 @@ class ArchitectureTest {
 
 	}
 
+	@RestController
+	static class ControllerDependingOnRedisFixture {
+
+		private RedisStringStore redisStringStore;
+
+		private StringRedisTemplate redisTemplate;
+	}
+
+	@RestController
+	static class ControllerDependingOnEmailFixture {
+
+		private EmailSender emailSender;
+
+		private JavaMailSender javaMailSender;
+	}
+
+	private static final String AUTH = "com.apexbank.modules.auth.";
+	private static final String JWT_INFRASTRUCTURE =
+			AUTH + "infrastructure.security.jwt";
+
+	private static final String TOKEN_APPLICATION =
+			AUTH + "application.token";
+
+	private static final String SHARED_SECURITY =
+			"com.apexbank.shared.security";
+	private static final String OTP_APPLICATION = AUTH + "application.otp";
+	private static final String REGISTRATION_APPLICATION = AUTH + "application.registration";
+	private static final String REGISTRATION_CONTEXT = REGISTRATION_APPLICATION + ".context";
+	private static final String REGISTRATION_OTP_BOUNDARY = OTP_APPLICATION + ".RegistrationOtpOperations";
+
+	@Test
+	void registrationClassesHaveCorrectOwnershipAndVisibility() {
+		assertOwnedType(REGISTRATION_APPLICATION, "RegistrationInitiationService", true);
+		assertOwnedType(REGISTRATION_APPLICATION, "RegistrationCompletionService", true);
+		assertOwnedType(REGISTRATION_APPLICATION, "RegistrationInput", true);
+		assertOwnedType(REGISTRATION_APPLICATION, "RegistrationIdentityValidator", false);
+		assertOwnedType(REGISTRATION_APPLICATION, "RegistrationPersistenceFailureMapper", false);
+		assertOwnedType(REGISTRATION_CONTEXT, "RegistrationContext", true);
+		assertOwnedType(REGISTRATION_CONTEXT, "NormalizedIdentity", true);
+		assertOwnedType(AUTH + "infrastructure.config.registration", "RegistrationCompletionConfig", null);
+		assertOwnedType(AUTH + "infrastructure.config.registration", "RegistrationCompletionProperties", null);
+		assertOwnedType(AUTH + "api.security", "OtpClientIpResolver", true);
+	}
+
+	@Test
+	void otpApplicationExposesOnlyApprovedPublicBoundaries() {
+		for (String name : java.util.List.of("OtpAbuseProtection", "OtpActiveCache",
+				"OtpChallengeConsumer", "OtpChallengeIssuer", "OtpChallengeRotator",
+				"OtpChallengeVerifier", "OtpIssuanceDelivery", "OtpPolicyResolver",
+				"OtpRecoveryIdentity", "OtpRequestContext", "OtpVerificationOutcome", "OtpVerificationContract",
+				"RegistrationOtpIssuer", "LoginChallengeState", "LoginOtpPolicyResolver", "EmployeeLoginOtpProperties",
+				"RecoveryChallengeState", "PasswordChangeChallengeState")) {
+			assertOwnedType(OTP_APPLICATION, name, false);
+		}
+		assertOwnedType(OTP_APPLICATION, "OtpChallengeApplicationService", true);
+		assertOwnedType(OTP_APPLICATION, "RegistrationOtpOperations", true);
+		assertOwnedType(OTP_APPLICATION, "LoginOtpOperations", true);
+		assertOwnedType(OTP_APPLICATION, "RecoveryOtpIssuer", true);
+		assertOwnedType(OTP_APPLICATION, "PasswordChangeOperations", true);
+		var allowed = java.util.Set.of(
+				OTP_APPLICATION + ".OtpChallengeApplicationService",
+				OTP_APPLICATION + ".OtpChallengeApplicationService$VerificationResponse",
+				OTP_APPLICATION + ".OtpChallengeApplicationService$ResendResponse",
+				REGISTRATION_OTP_BOUNDARY,
+				REGISTRATION_OTP_BOUNDARY + "$IssuedRegistrationChallenge",
+				REGISTRATION_OTP_BOUNDARY + "$ConsumptionRejectedException",
+				OTP_APPLICATION + ".LoginOtpOperations",
+				OTP_APPLICATION + ".LoginOtpOperations$Challenge",
+				OTP_APPLICATION + ".LoginOtpOperations$CompletionIdentity",
+				OTP_APPLICATION + ".RecoveryOtpIssuer",
+				OTP_APPLICATION + ".RecoveryOtpIssuer$Challenge",
+				OTP_APPLICATION + ".PasswordChangeOperations",
+				OTP_APPLICATION + ".PasswordChangeOperations$Challenge"
+		);
+		for (JavaClass type : PRODUCTION_CLASSES) {
+			if (inPackageTree(type, OTP_APPLICATION) && type.getModifiers().contains(JavaModifier.PUBLIC)) {
+				assertThat(allowed).as("Public OTP type: %s", type.getName()).contains(type.getName());
+			}
+		}
+	}
+
+	@Test
+	void registrationWorkflowsUseOnlyTheOtpBoundary() {
+		for (JavaClass origin : PRODUCTION_CLASSES) {
+			if (!origin.getPackageName().equals(REGISTRATION_APPLICATION)) continue;
+			boolean usesBoundary = false;
+			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+				JavaClass target = dependency.getTargetClass();
+				if (!inPackageTree(target, OTP_APPLICATION)) continue;
+				assertThat(isRegistrationOtpBoundary(target)).as(dependency.getDescription()).isTrue();
+				if (target.getName().equals(REGISTRATION_OTP_BOUNDARY)) usesBoundary = true;
+			}
+			if (origin.getName().equals(REGISTRATION_APPLICATION + ".RegistrationInitiationService")
+					|| origin.getName().equals(REGISTRATION_APPLICATION + ".RegistrationCompletionService")) {
+				assertThat(usesBoundary).as("Workflow must use OTP boundary: %s", origin.getName()).isTrue();
+			}
+		}
+	}
+
+	@Test
+	void otpApplicationCannotDependOnRegistrationOrchestration() {
+		for (JavaClass origin : PRODUCTION_CLASSES) {
+			if (!inPackageTree(origin, OTP_APPLICATION)) continue;
+			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+				JavaClass target = dependency.getTargetClass();
+				if (inPackageTree(target, REGISTRATION_APPLICATION)) {
+					assertThat(inPackageTree(target, REGISTRATION_CONTEXT)).as(dependency.getDescription()).isTrue();
+				}
+			}
+		}
+	}
+
+	@Test
+	void registrationContextDoesNotDependOnAuthWorkflowOrOtpApplication() {
+		noClasses().that().resideInAPackage(REGISTRATION_CONTEXT + "..")
+				.should().dependOnClassesThat().resideInAnyPackage(
+						REGISTRATION_APPLICATION, OTP_APPLICATION + "..")
+				.check(PRODUCTION_CLASSES);
+	}
+
+	@Test
+	void registrationOtpBoundaryIsNotUsedByUnrelatedComponents() {
+		for (JavaClass origin : PRODUCTION_CLASSES) {
+			if (inPackageTree(origin, OTP_APPLICATION)) continue;
+			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+				if (!isRegistrationOtpBoundary(dependency.getTargetClass())) continue;
+				assertThat(origin.getPackageName()).as(dependency.getDescription()).isEqualTo(REGISTRATION_APPLICATION);
+			}
+		}
+	}
+
+	@Test
+	void customerRecoveryUsesTheDedicatedOtpBoundary() {
+		String recovery = AUTH + "application.recovery";
+		String boundary = OTP_APPLICATION + ".RecoveryOtpIssuer";
+		for (JavaClass origin : PRODUCTION_CLASSES) {
+			if (inPackageTree(origin, OTP_APPLICATION)) continue;
+			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+				var target = dependency.getTargetClass();
+				boolean recoveryBoundary = target.getName().equals(boundary)
+						|| target.getName().startsWith(boundary + "$");
+				if (recoveryBoundary || (inPackageTree(origin, recovery) && inPackageTree(target, OTP_APPLICATION))) {
+					assertThat(recoveryBoundary && inPackageTree(origin, recovery))
+							.as(dependency.getDescription()).isTrue();
+				}
+			}
+		}
+	}
+
+	@Test
+	void otpInternalTypesAreNotAccessedOutsideOtpApplication() {
+		for (JavaClass origin : PRODUCTION_CLASSES) {
+			if (inPackageTree(origin, OTP_APPLICATION)) continue;
+			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+				JavaClass target = dependency.getTargetClass();
+				if (inPackageTree(target, OTP_APPLICATION)) {
+					assertThat(target.getModifiers()).as(dependency.getDescription()).contains(JavaModifier.PUBLIC);
+				}
+			}
+		}
+	}
+
+	@Test
+	void jwtClassesHaveCorrectOwnershipAndVisibility() {
+
+		for (String name : java.util.List.of(
+				"JwtCryptoProperties",
+				"JwtSigningKeys",
+				"JwtCryptoConfig",
+				"JwtTokenType",
+				"JwtTokenValidator",
+				"JwtTokenService",
+				"JwtAuthenticatedIdentity"
+		)) {
+
+			assertOwnedType(
+					JWT_INFRASTRUCTURE,
+					name,
+					false
+			);
+		}
+
+		assertOwnedType(
+				TOKEN_APPLICATION,
+				"TokenOperations",
+				true
+		);
+
+		assertOwnedType(
+				SHARED_SECURITY,
+				"AuthenticatedIdentity",
+				true
+		);
+
+		assertOwnedType(
+				SHARED_SECURITY,
+				"StrictBearerTokenResolver",
+				false
+		);
+
+		assertOwnedType(
+				"com.apexbank.shared.logging",
+				"SafeSecurityLogFilter",
+				true
+		);
+	}
+
+	@Test
+	void tokenApplicationBoundaryDoesNotExposeJwtLibraries() {
+
+		noClasses()
+				.that()
+				.resideInAPackage(
+						TOKEN_APPLICATION + ".."
+				)
+				.should()
+				.dependOnClassesThat()
+				.resideInAnyPackage(
+						JWT_INFRASTRUCTURE + "..",
+						"com.nimbusds..",
+						"org.springframework.security.oauth2..",
+						"org.springframework.security.web..",
+						"org.springframework.web..",
+						"jakarta.servlet..",
+						"jakarta.persistence.."
+				)
+				.because(
+						"token operations must expose an "
+								+ "application-level contract"
+				)
+				.check(PRODUCTION_CLASSES);
+	}
+
+	@Test
+	void jwtLibrariesAreRestrictedToSecurityInfrastructure() {
+
+		noClasses()
+				.that()
+				.resideOutsideOfPackages(
+						JWT_INFRASTRUCTURE + "..",
+						SHARED_SECURITY + ".."
+				)
+				.should()
+				.dependOnClassesThat()
+				.resideInAnyPackage(
+						"com.nimbusds..",
+						"org.springframework.security.oauth2.."
+				)
+				.because(
+						"JWT library implementation details "
+								+ "must remain inside security infrastructure"
+				)
+				.check(PRODUCTION_CLASSES);
+	}
+
+	@Test
+	void jwtImplementationIsNotAccessedOutsideItsPackage() {
+
+		noClasses()
+				.that()
+				.resideOutsideOfPackages(
+						JWT_INFRASTRUCTURE + ".."
+				)
+				.should()
+				.dependOnClassesThat()
+				.resideInAPackage(
+						JWT_INFRASTRUCTURE + ".."
+				)
+				.because(
+						"JWT implementation classes are internal "
+								+ "to the authentication infrastructure"
+				)
+				.check(PRODUCTION_CLASSES);
+	}
+
+	@Test
+	void onlyAuthenticationModuleCanAccessTokenIssuanceBoundary() {
+
+		noClasses()
+				.that()
+				.resideOutsideOfPackages(
+						AUTH + "..".substring(1)
+				)
+				.should()
+				.dependOnClassesThat()
+				.resideInAPackage(
+						TOKEN_APPLICATION + ".."
+				)
+				.because(
+						"unrelated modules must not issue "
+								+ "authentication tokens"
+				)
+				.check(PRODUCTION_CLASSES);
+	}
+
+	@Test
+	void loginFoundationClassesHaveCorrectOwnershipAndVisibility() {
+		String application = AUTH + "application.login";
+		String infrastructure = AUTH + "infrastructure.security.login";
+		for (String name : java.util.List.of("LoginCredentials", "LoginPasswordVerifier",
+				"LoginCredentialVerifier", "LoginService", "VerifiedIdentity", "LoginInitiationService", "LoginCompletionService")) {
+			assertOwnedType(application, name, false);
+		}
+		assertOwnedType(application, "LoginAbuseProtection", true);
+		assertOwnedType(AUTH + "application.identity", "IdentityEligibilityService", true);
+		for (String name : java.util.List.of("LoginRateLimiter", "LoginRateLimitProperties",
+				"LoginRateLimitConfig", "LoginRateLimitKeyFactory")) {
+			assertOwnedType(infrastructure, name, false);
+		}
+		assertOwnedType(application, "LoginHttpOperations", true);
+		var allowedPublicTypes = java.util.Set.of(application + ".LoginHttpOperations",
+				application + ".LoginHttpOperations$Challenge", application + ".LoginHttpOperations$Session",
+				application + ".LoginAbuseProtection",
+				application + ".LoginAbuseProtection$Reservation", application + ".LoginAbuseProtection$Outcome");
+		for (JavaClass type : PRODUCTION_CLASSES) {
+			if (inPackageTree(type, application) && type.getModifiers().contains(JavaModifier.PUBLIC)) {
+				assertThat(allowedPublicTypes).as("Public login application type: %s", type.getName())
+						.contains(type.getName());
+			}
+		}
+	}
+
+	@Test
+	void loginFoundationRestrictsOtpAndTokenIssuanceToApprovedWorkflows() {
+		String application = AUTH + "application.login";
+		String infrastructure = AUTH + "infrastructure.security.login";
+		String boundary = application + ".LoginAbuseProtection";
+		for (JavaClass origin : PRODUCTION_CLASSES) {
+			boolean loginApplication = inPackageTree(origin, application);
+			boolean loginInfrastructure = inPackageTree(origin, infrastructure);
+			boolean initiation = origin.getName().equals(application + ".LoginInitiationService");
+			boolean completion = origin.getName().equals(application + ".LoginCompletionService");
+			for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+				JavaClass target = dependency.getTargetClass();
+				if (inPackageTree(target, application) && !loginApplication) {
+					boolean authHttp = inPackageTree(origin, AUTH + "api.login")
+							&& (target.getName().equals(application + ".LoginHttpOperations")
+							|| target.getName().startsWith(application + ".LoginHttpOperations$"));
+					assertThat(authHttp || (loginInfrastructure && (target.getName().equals(boundary)
+							|| target.getName().startsWith(boundary + "$"))))
+							.as(dependency.getDescription()).isTrue();
+				}
+				if (inPackageTree(target, infrastructure) && !loginInfrastructure) {
+					assertThat(false).as(dependency.getDescription()).isTrue();
+				}
+				if (loginApplication || loginInfrastructure) {
+					assertThat((inPackageTree(target, OTP_APPLICATION)
+							&& !((initiation || completion) && isLoginOtpBoundary(target)))
+							|| (inPackageTree(target, TOKEN_APPLICATION) && !completion)
+							|| target.getPackageName().startsWith("org.springframework.security.core.context"))
+							.as(dependency.getDescription()).isFalse();
+				}
+			}
+		}
+	}
+
+    @Test
+    void loginOtpUsesOnlyVerifiedCredentialEvidenceAndAcyclicBoundaries() {
+        String login = AUTH + "application.login";
+        String identity = AUTH + "application.identity";
+        var evidence = com.apexbank.modules.auth.application.identity.VerifiedLoginState.class;
+        assertOwnedType(identity, "VerifiedLoginState", true);
+        assertOwnedType(identity, "AuthenticationEmailResolver", true);
+        var implementors = new java.util.ArrayList<String>();
+        for (JavaClass origin : PRODUCTION_CLASSES) {
+            if (origin.isAssignableTo(evidence) && !origin.isInterface()) {
+                implementors.add(origin.getName());
+            }
+            for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+                JavaClass target = dependency.getTargetClass();
+                if (isLoginOtpBoundary(target) && !inPackageTree(origin, OTP_APPLICATION)) {
+                    assertThat(origin.getName()).as(dependency.getDescription())
+                            .isIn(login + ".LoginInitiationService", login + ".LoginCompletionService");
+                }
+                if (inPackageTree(origin, identity)) {
+                    assertThat(inPackageTree(target, login) || inPackageTree(target, OTP_APPLICATION))
+                            .as(dependency.getDescription()).isFalse();
+                }
+                if (inPackageTree(origin, OTP_APPLICATION)) {
+                    assertThat(inPackageTree(target, login)).as(dependency.getDescription()).isFalse();
+                }
+            }
+        }
+        assertThat(implementors).containsExactly(login + ".LoginCredentialVerifier$VerifiedIdentity");
+    }
+
+    @Test
+    void loginCompletionAndCookieHaveNarrowOwnership() {
+        String login = AUTH + "application.login";
+        String completion = login + ".LoginCompletionService";
+        String boundary = OTP_APPLICATION + ".LoginOtpOperations";
+        assertOwnedType(AUTH + "api.security", "RefreshTokenCookie", true);
+        for (JavaClass origin : PRODUCTION_CLASSES) {
+            for (var call : origin.getMethodCallsFromSelf()) {
+                if (call.getTargetOwner().getName().equals(boundary)) {
+                    String name = call.getTarget().getName();
+                    if (name.equals("complete")) {
+                        assertThat(origin.getName()).as(call.getDescription()).isEqualTo(completion);
+                    } else if (name.equals("issue") || name.equals("resend")) {
+                        assertThat(origin.getName()).as(call.getDescription())
+                                .isEqualTo(login + ".LoginInitiationService");
+                    }
+                }
+                if (call.getTargetOwner().getName().equals(OTP_APPLICATION + ".OtpChallengeVerifier")
+                        && call.getTarget().getName().equals("verifyLoginForCompletion")) {
+                    assertThat(origin.getName()).as(call.getDescription()).isEqualTo(boundary);
+                }
+            }
+        }
+    }
+
+    private static boolean isLoginOtpBoundary(JavaClass type) {
+        return type.getName().equals(OTP_APPLICATION + ".LoginOtpOperations")
+                || type.getName().equals(OTP_APPLICATION + ".LoginOtpOperations$Challenge")
+                 || type.getName().equals(OTP_APPLICATION + ".LoginOtpOperations$CompletionIdentity");
+    }
+
+	private static boolean inPackageTree(JavaClass type, String pkg) {
+		return type.getPackageName().equals(pkg) || type.getPackageName().startsWith(pkg + ".");
+	}
+
+	private static boolean isRegistrationOtpBoundary(JavaClass type) {
+		return type.getName().equals(REGISTRATION_OTP_BOUNDARY)
+				|| type.getName().startsWith(REGISTRATION_OTP_BOUNDARY + "$");
+	}
+
+	private static void assertOwnedType(String pkg, String name, Boolean publicType) {
+		var matches = new java.util.ArrayList<JavaClass>();
+		for (JavaClass type : PRODUCTION_CLASSES) {
+			if (type.getSimpleName().equals(name)) matches.add(type);
+		}
+		assertThat(matches).as("Exactly one production type named %s", name).hasSize(1);
+		JavaClass type = matches.getFirst();
+		assertThat(type.getPackageName()).as(name).isEqualTo(pkg);
+		if (publicType != null) {
+			assertThat(type.getModifiers().contains(JavaModifier.PUBLIC)).as(name + " visibility").isEqualTo(publicType);
+		}
+	}
 }

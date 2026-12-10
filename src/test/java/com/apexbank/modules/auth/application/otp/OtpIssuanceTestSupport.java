@@ -1,0 +1,91 @@
+package com.apexbank.modules.auth.application.otp;
+
+import com.apexbank.modules.auth.domain.identity.UserAccount;
+import com.apexbank.modules.auth.domain.identity.UserRole;
+import com.apexbank.modules.auth.domain.identity.UserAccountStatus;
+import com.apexbank.modules.auth.application.identity.VerifiedLoginState;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
+import com.apexbank.modules.auth.domain.otp.OtpPurpose;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.UUID;
+
+final class OtpIssuanceTestSupport {
+
+    private OtpIssuanceTestSupport() {
+    }
+
+    // OTP-layer fixtures deliberately isolate password verification. Full login
+    // initiation tests exercise actual password and identity verification.
+    static VerifiedLoginState evidence(UserAccountRepository accounts, UUID ownerId) {
+        return ownerId == null ? null : accounts.findById(ownerId)
+                .map(account -> new FixtureEvidence(account.getId(), account.getRole(), account.getAuthRevision()))
+                .orElse(null);
+    }
+
+    private record FixtureEvidence(UUID accountId, UserRole role, long revision) implements VerifiedLoginState {
+        @Override public boolean matches(UserAccount account) {
+            return account != null && accountId.equals(account.getId()) && role == account.getRole()
+                    && revision == account.getAuthRevision() && account.getStatus() == UserAccountStatus.ACTIVE;
+        }
+    }
+
+    static String identifier(
+            UUID ownerId,
+            OtpPurpose purpose
+    ) {
+
+        UUID value = ownerId == null
+                ? UUID.randomUUID() : ownerId;
+
+        return purpose == OtpPurpose.FORGOT_USER_ID
+                ? value + "@example.com"
+                : "customer-" + value;
+    }
+
+    static String digest(String canonicalIdentifier) {
+
+        try {
+            return HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256")
+                            .digest(canonicalIdentifier.getBytes(
+                                    StandardCharsets.UTF_8))
+            );
+
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    static Map<String, Object> context(
+            UserAccount owner,
+            OtpPurpose purpose
+    ) {
+
+        if (purpose == OtpPurpose.LOGIN) {
+            return LoginChallengeState.context(owner);
+        }
+        if (purpose != OtpPurpose.FORGOT_USER_ID
+                && purpose != OtpPurpose.FORGOT_PASSWORD) {
+            return null;
+        }
+
+        String submitted = identifier(
+                owner == null ? null : owner.getId(),
+                purpose
+        );
+
+        String canonical =
+                OtpRecoveryIdentity.canonicalIdentifier(
+                        purpose, submitted);
+
+        return new OtpRecoveryIdentity(
+                digest(OtpRecoveryIdentity.bindingIdentifier(purpose, submitted)),
+                digest("rate:" + canonical)
+        ).toContextPayload();
+    }
+}

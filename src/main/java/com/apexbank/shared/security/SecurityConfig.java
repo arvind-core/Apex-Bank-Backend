@@ -1,8 +1,17 @@
 package com.apexbank.shared.security;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -11,8 +20,21 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.HttpHeaders;
+import org.springframework.security.authentication.ProviderManager;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationProvider;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+import org.springframework.security.web.context.RequestAttributeSecurityContextRepository;
 
+@Slf4j
 @Configuration
+@ConditionalOnWebApplication(
+        type = ConditionalOnWebApplication.Type.SERVLET
+)
 @EnableWebSecurity
 @EnableMethodSecurity
 @RequiredArgsConstructor
@@ -22,34 +44,290 @@ public class SecurityConfig {
     private final ApiAccessDeniedHandler accessDeniedHandler;
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(
+            HttpSecurity http,
+            Environment environment,
+            ObjectProvider<JwtDecoder> jwtDecoders,
+            ObjectProvider<JwtAuthenticationConverter> jwtConverters
+    ) throws Exception {
+
+        boolean registrationHttpEnabled =
+                AuthHttpActivation.registration(environment);
+        boolean passwordChangeHttpEnabled = AuthHttpActivation.passwordChange(environment);
+        boolean recoveryHttpEnabled = AuthHttpActivation.recovery(environment);
+        boolean loginHttpEnabled = AuthHttpActivation.login(environment);
+        boolean sessionHttpEnabled = AuthHttpActivation.session(environment);
+
         http
                 .csrf(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable)
-                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .sessionManagement(session ->
+                        session.sessionCreationPolicy(
+                                SessionCreationPolicy.STATELESS
+                        )
+                )
                 .exceptionHandling(exceptions -> exceptions
                         .authenticationEntryPoint(authenticationEntryPoint)
                         .accessDeniedHandler(accessDeniedHandler)
                 )
-                .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
-                        .requestMatchers("/actuator/**").hasRole("ADMIN")
-                        .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
-                        .requestMatchers("/api/v1/manager/**").hasRole("MANAGER")
-                        .requestMatchers("/api/v1/customers/**").hasRole("CUSTOMER")
-                        .anyRequest().authenticated()
+                .authorizeHttpRequests(auth -> {
+
+                    auth.requestMatchers(
+                            "/actuator/health",
+                            "/actuator/health/**"
+                    ).permitAll();
+
+                    auth.requestMatchers(
+                            "/actuator/**"
+                    ).hasRole("ADMIN");
+
+                    auth.requestMatchers(
+                            "/api/v1/admin/**"
+                    ).hasRole("ADMIN");
+
+                    auth.requestMatchers(
+                            "/api/v1/manager/**"
+                    ).hasRole("MANAGER");
+
+                    auth.requestMatchers(
+                            "/api/v1/customers/**"
+                    ).hasRole("CUSTOMER");
+
+                    if (registrationHttpEnabled) {
+
+                        auth.requestMatchers(
+                                HttpMethod.POST,
+                                "/api/v1/auth/register",
+                                "/api/v1/auth/verify-registration"
+                        ).permitAll();
+                    }
+
+                    if (loginHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST,
+                                "/api/v1/auth/login", "/api/v1/auth/verify-second-factor").permitAll();
+                        auth.requestMatchers(HttpMethod.GET, "/api/v1/auth/me").authenticated();
+                    }
+                    if (recoveryHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/auth/forgot-user-id",
+                                "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password").permitAll();
+                    }
+                    if (passwordChangeHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/auth/change-password").hasRole("CUSTOMER");
+                    }
+                    if (registrationHttpEnabled || recoveryHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST,
+                                "/api/v1/auth/challenges/{challengeId}/verify").permitAll();
+                    } else if (passwordChangeHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST,
+                                "/api/v1/auth/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                    }
+                    if (loginHttpEnabled || registrationHttpEnabled || recoveryHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST,
+                                "/api/v1/auth/challenges/{challengeId}/resend").permitAll();
+                    }
+
+                    if (sessionHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST,
+                                "/api/v1/auth/refresh", "/api/v1/auth/logout").permitAll();
+                    }
+
+                    // Deny disabled authentication endpoints,
+                    // unsupported HTTP methods and all other
+                    // challenge operations.
+                    auth.requestMatchers(
+                            "/api/v1/auth/register",
+                            "/api/v1/auth/verify-registration",
+                            "/api/v1/auth/challenges/**"
+                    ).denyAll();
+
+                    auth.requestMatchers("/api/v1/auth/login", "/api/v1/auth/verify-second-factor",
+                            "/api/v1/auth/me", "/api/v1/auth/refresh", "/api/v1/auth/logout").denyAll();
+
+                    auth.requestMatchers("/api/v1/auth/forgot-user-id", "/api/v1/auth/forgot-password",
+                            "/api/v1/auth/reset-password", "/api/v1/auth/change-password").denyAll();
+
+                    auth.anyRequest().authenticated();
+                });
+
+        boolean jwtEnabled = isJwtEnabled(environment);
+
+        if (jwtEnabled) {
+
+            configureJwtAuthentication(
+                    http,
+                    jwtDecoders.getObject(),
+                    jwtConverters.getObject()
+            );
+        }
+
+        SecurityFilterChain filterChain = http.build();
+
+        if (jwtEnabled) {
+
+            log.atInfo()
+                    .addKeyValue(
+                            "event",
+                            "JWT_AUTHENTICATION_ENABLED"
+                    )
+                    .addKeyValue(
+                            "operation",
+                            "SECURITY_CONFIGURATION"
+                    )
+                    .addKeyValue(
+                            "outcome",
+                            "SUCCEEDED"
+                    )
+                    .log("JWT bearer authentication enabled");
+        }
+
+        return filterChain;
+    }
+
+    private void configureJwtAuthentication(
+            HttpSecurity http,
+            JwtDecoder jwtDecoder,
+            JwtAuthenticationConverter jwtConverter
+    ) throws Exception {
+
+        JwtAuthenticationProvider provider = new JwtAuthenticationProvider(jwtDecoder);
+
+        provider.setJwtAuthenticationConverter(
+                jwtConverter
+        );
+
+        ProviderManager authenticationManager = new ProviderManager(provider);
+
+        AuthenticationManager guardedManager =
+                authentication -> {
+
+                    Authentication current =
+                            SecurityContextHolder
+                                    .getContext()
+                                    .getAuthentication();
+
+                    if (current != null
+                            && current.isAuthenticated()) {
+
+                        log.atWarn()
+                                .addKeyValue(
+                                        "event",
+                                        "JWT_BEARER_CREDENTIAL_REJECTED"
+                                )
+                                .addKeyValue(
+                                        "operation",
+                                        "JWT_AUTHENTICATION"
+                                )
+                                .addKeyValue(
+                                        "outcome",
+                                        "REJECTED"
+                                )
+                                .addKeyValue(
+                                        "reason",
+                                        "EXISTING_AUTHENTICATION"
+                                )
+                                .log(
+                                        "Conflicting authentication rejected"
+                                );
+
+                        throw new BadCredentialsException(
+                                "Invalid authentication context"
+                        );
+                    }
+
+                    return authenticationManager.authenticate(
+                            authentication
+                    );
+                };
+
+        BearerTokenAuthenticationConverter bearerConverter =
+                new BearerTokenAuthenticationConverter();
+
+        bearerConverter.setBearerTokenResolver(
+                new StrictBearerTokenResolver()
+        );
+
+        bearerConverter.setAuthenticationDetailsSource(
+                request -> null
+        );
+
+        BearerTokenAuthenticationFilter bearerFilter =
+                new BearerTokenAuthenticationFilter(
+                        guardedManager,
+                        bearerConverter
                 );
 
-        return http.build();
+        RequestAttributeSecurityContextRepository
+                contextRepository =
+                new RequestAttributeSecurityContextRepository();
+
+        bearerFilter.setSecurityContextRepository(
+                contextRepository
+        );
+
+        bearerFilter.setAuthenticationEntryPoint(
+                (request, response, exception) -> {
+
+                    response.setHeader(
+                            HttpHeaders.WWW_AUTHENTICATE,
+                            "Bearer error=\"invalid_token\""
+                    );
+
+                    authenticationEntryPoint.commence(
+                            request,
+                            response,
+                            exception
+                    );
+                }
+        );
+
+        http.securityContext(context ->
+                context.securityContextRepository(
+                        contextRepository
+                )
+        );
+
+        http.exceptionHandling(exceptions ->
+                exceptions.authenticationEntryPoint(
+                        (request, response, exception) -> {
+
+                            response.setHeader(
+                                    HttpHeaders.WWW_AUTHENTICATE,
+                                    "Bearer"
+                            );
+
+                            authenticationEntryPoint.commence(
+                                    request,
+                                    response,
+                                    exception
+                            );
+                        }
+                )
+        );
+
+        http.addFilter(bearerFilter);
+    }
+
+    private static boolean isJwtEnabled(
+            Environment environment
+    ) {
+
+        return "true".equalsIgnoreCase(
+                environment.getProperty(
+                        "apexbank.auth.jwt.enabled"
+                )
+        );
     }
 
     @Bean
     public UserDetailsService userDetailsService() {
+
         return username -> {
-            throw new UsernameNotFoundException("User lookup is handled by the authentication module.");
+
+            throw new UsernameNotFoundException(
+                    "User lookup is handled by the authentication module."
+            );
         };
     }
-
 }

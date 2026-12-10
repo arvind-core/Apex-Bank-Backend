@@ -255,7 +255,7 @@ Primary uses:
 - Caching frequently requested non-financial data.
 - Rate limiting.
 - Active OTP fast path.
-- Tracking rotated (`token:used:{tokenId}`) and revoked (`token:revoked:{tokenId}`) JWT refresh tokens for their 2-hour lifetime.
+- Blocking rotated and revoked refresh token identifiers until each token expires.
 - Storing the 24-hour statement cooldown and Cloudflare R2 file address for generated statements.
 - Short-lived temporary data where appropriate.
 
@@ -264,10 +264,11 @@ Redis should not be used to store the authoritative account balance, transaction
 If Redis is unavailable:
 
 - Financial correctness must remain intact.
-- JWT refresh-token verification catches the Redis error, logs a warning, and gracefully falls back to verifying the self-contained JWT signature so active users are not logged out.
+- Session renewal and revocation require Redis. An enforcement failure returns a sanitized temporary-unavailability response while unrelated operations continue.
 - Cache-dependent reads and statement lookups should fall back to PostgreSQL where practical.
 - Rate-limiting behaviour should fail according to the operation's safety requirements.
-- OTP verification should continue according to the durable OTP design where possible.
+- OTP verification falls back to PostgreSQL when the active-OTP cache is unavailable or missing, provided mandatory Redis-backed rate-limiting enforcement succeeds.
+- OTP generation, verification, resend and applicable public recovery requests fail closed when rate-limiting enforcement is unavailable, returning HTTP 503 without bypassing abuse protection.
 - Telegram link challenges and matched Telegram chat IDs are recovered from PostgreSQL when their Redis cache entries are missing.
 - A missing/stale Telegram update-offset cache is recovered from the durable PostgreSQL checkpoint; Redis loss must not cause the poller to jump to the newest Telegram update or discard pending messages.
 
@@ -762,8 +763,324 @@ The frontend may hide unauthorized controls, but this is only a usability measur
 Session management uses a two-token stateless JWT model:
 
 - **Access Token:** 5-minute JWT kept in frontend memory and sent via `Authorization: Bearer <access-token>`.
-- **Refresh Token:** 2-hour JWT kept in an `HttpOnly` session cookie (deleted when the browser window closes) containing `userId` and a unique `tokenId`. The cookie is host-only (no `Domain` attribute), `Secure`, `HttpOnly`, uses `Path=/api/v1/auth`, and omits `Max-Age` and `Expires`.
-- **Redis Accelerator:** Redis records used and revoked refresh `tokenId` values for 2 hours to enforce Refresh Token Rotation and logout revocation without database lookups. If Redis is unreachable, signature verification of the refresh JWT proceeds with a logged warning so availability is preserved.
+- **Refresh Token:** 2-hour JWT kept in an `HttpOnly` session cookie containing `userId`, a unique `tokenId` and the durable authentication-state revision. The cookie is host-only (no `Domain` attribute), `Secure`, `HttpOnly`, uses `Path=/api/v1/auth`, and omits `Max-Age` and `Expires`.
+- **Refresh enforcement:** The approved session design validates the authoritative account revision and atomically claims refresh token identifiers in Redis for their remaining lifetime. Redis unavailability prevents renewal and prevents logout from reporting revocation.
+
+## 14.1 JWT Authentication Foundation
+
+The JWT foundation uses Spring Security OAuth2 Resource Server
+and its managed JOSE/Nimbus dependencies for cryptographic
+signing, verification and bearer authentication.
+
+### Token contracts
+
+| Property | Access token | Refresh token |
+|---|---|---|
+| Signing algorithm | HS256 | HS256 |
+| Lifetime | 300 seconds | 7200 seconds |
+| Issuer | apexbank | apexbank |
+| Audience | apexbank-api | apexbank-session-renewal |
+| Subject | Internal user account UUID | Internal user account UUID |
+| Token purpose (`token_use`) | access | refresh |
+| Additional claims | role | userId, tokenId, authRevision |
+
+Both token types contain `iss`, `aud`, `sub`, `iat`, `exp`
+and `token_use`.
+
+Access tokens contain exactly one business role:
+`CUSTOMER`, `MANAGER` or `ADMIN`.
+
+Refresh tokens contain a `userId` matching the subject
+a cryptographically generated UUIDv4 `tokenId`, and a positive integer
+`authRevision` matching the authoritative account revision at issuance.
+They do not contain a business role.
+
+Tokens are signed, not encrypted. Passwords, password hashes,
+OTP values, login identifiers, contact information and other
+unnecessary personal information must not be included.
+
+### Signing keys and activation
+
+JWT functionality is explicitly enabled through:
+
+- `JWT_ENABLED`
+- `JWT_ACCESS_SIGNING_KEY`
+- `JWT_REFRESH_SIGNING_KEY`
+
+JWT functionality is disabled by default.
+
+When enabled in a servlet application, both signing keys
+must contain exactly 32 independently generated random bytes,
+encoded using canonical standard padded Base64.
+
+Missing, blank, malformed, incorrectly sized or identical
+signing keys cause application startup to fail.
+
+There are no default signing keys or fallback secrets.
+
+Signing keys must be provided through environment configuration
+or an approved secret-management mechanism and must never be
+committed to source control.
+
+For local development, generate each signing key independently
+using `openssl rand -base64 32`.
+
+JWT infrastructure is not activated in the non-web First Admin
+bootstrap process, even when JWT configuration is enabled.
+
+### Validation and authentication
+
+Token validation enforces:
+
+- HS256 signatures using the appropriate token-specific key.
+- The expected JWT header type.
+- The correct issuer, audience and token purpose.
+- The exact permitted claim set for the token type.
+- Canonical, non-nil user account UUIDs.
+- Valid issuance and expiration timestamps.
+- Exact token-specific lifetimes.
+- Zero clock-skew tolerance.
+- Valid business roles for access tokens.
+- Matching subject and userId claims for refresh tokens.
+- Valid UUIDv4 refresh token identifiers.
+
+Tokens exceeding 4096 characters are rejected.
+
+Only access tokens may authenticate protected HTTP requests.
+Refresh tokens cannot be substituted for access tokens.
+
+HTTP bearer credentials are accepted exclusively through the
+Authorization header. Query parameters, form parameters and
+cookies are not used as access-token authentication sources.
+
+Malformed or duplicate Authorization headers are rejected.
+Conflicting existing authentication contexts are also rejected.
+
+Authentication remains stateless. Missing or invalid
+authentication produces the centralized HTTP 401 response.
+Insufficient authorization produces the centralized HTTP 403
+response.
+
+Role-based route restrictions and method-level authorization
+remain enforced without implicit role inheritance.
+
+The existing registration and OTP HTTP activation conditions
+remain independent of JWT activation.
+
+### Application boundaries
+
+The authentication module owns token issuance and refresh-token
+validation through the `TokenOperations` application contract.
+
+JWT implementation details remain inside the authentication
+module's security infrastructure.
+
+Shared security configuration integrates the Spring Security
+authentication components without depending on authentication
+module implementation classes.
+
+The immutable `AuthenticatedIdentity` contract exposes the
+verified internal user account UUID and business role to
+authorized application components.
+
+Other business modules must not depend on JWT cryptographic
+implementation classes or directly issue authentication tokens.
+
+### Confidentiality and observability
+
+JWT credentials, signing keys, encoded payloads, signatures
+and sensitive identifiers must not appear in operational logs
+or authentication error responses.
+
+JWT issuance failures, validation failures and bearer credential
+rejections produce sanitized structured operational events.
+
+Security-specific Logback appender filters suppress sensitive
+OAuth2 and Nimbus diagnostics and Spring Security TRACE/DEBUG
+events, including when logger levels are explicitly overridden.
+
+Existing request trace correlation and centralized error
+handling remain in effect.
+
+### Authentication-state revision
+
+V11 establishes a positive monotonic PostgreSQL `user_account.auth_revision`.
+The revision is advanced transactionally when authentication-relevant account or
+related identity state changes. See Database §3.1 for the precise mutation rules.
+The credential-verification snapshot and process-local verified evidence compare
+this revision as well as their existing state checks, including after an
+intervening change that restores the former values. No credential-derived
+fingerprint is persisted in challenge context.
+
+The authentication email resolver uses the customer application boundary for
+customer primary email and the employee identity for Manager/Admin email.
+It rejects missing/ineligible identities and malformed destinations. Its caller
+must acquire the authoritative account lock first. LOGIN issuance, resend,
+internal verification and consumption lock account before challenge and compare
+the durable revision, role, current eligibility and authoritative destination.
+The `LoginInitiationService` orchestration remains in `application.login` and
+uses the narrow `LoginOtpOperations` boundary. Its credential evidence interface
+has only one production implementation, the verifier's privately constructed
+`VerifiedIdentity`; ArchUnit enforces the dependency direction and implementation
+ownership. PostgreSQL JSON context stores only version, revision and role.
+
+Customer login uses the existing effective customer OTP settings. Manager/Admin
+login OTP policy is disabled unless explicitly configured through trusted
+`apexbank.auth.login.employee-otp` properties: `enabled`, `length`,
+`validity-duration`, `max-attempts`, `consumption-duration` and `resend-cooldown`.
+When enabled, all values are required and validated through `OtpPolicy`. Missing
+employee policy fails closed, with no fallback to customer settings. Existing
+Redis login/OTP rate-limit settings are deployment-owned rather than customer
+Admin settings. Exact production employee policy and additional role-specific
+abuse thresholds remain unresolved; public employee login must stay disabled
+until those decisions are finalized. No public login endpoint or token issuance
+is activated by 9B.
+
+Challenge creation and audit are atomic; valid reuse/rotation is serialized by
+the account and challenge locks. Invalidated stale challenges are removed with
+an audit record and their old cache entry is invalidated after commit. Password
+verification, mandatory Redis admission and SMTP run outside the PostgreSQL
+transaction. After cache publication, a short transaction rechecks the committed
+binding and code generation before SMTP. A stale/superseded challenge suppresses
+submission. A concurrent identity mutation during the external SMTP call cannot
+be excluded without holding locks across the network; stale OTPs cannot verify
+or be consumed, regardless of eventual email delivery.
+
+The login password defensive boundary is 4096 UTF-16 code units and valid
+Unicode; it is distinct from customer password creation policy. First Admin
+bootstrap shares this bound while retaining its nonblank requirement. Existing
+credentials created beyond the bound or with malformed Unicode may require an
+approved administrative recovery procedure; do not truncate or normalize them.
+
+### Atomic second-factor completion
+
+`LoginCompletionService` uses the login-only `LoginOtpOperations` boundary.
+Mandatory distributed verification admission and advisory cache lookup precede
+PostgreSQL locking. Under the account-before-challenge lock protocol, the
+existing verifier revalidates the durable LOGIN binding and current policy.
+Only a fresh PENDING-to-VERIFIED transition invokes consumption and the trusted
+login action inside that transaction. The action updates `last_login_at`, writes
+`LOGIN_SUCCEEDED` as an actor audit on the user account, and uses `TokenOperations`
+for local signing. OTP verification/consumption audits and the actor audit commit
+with the account update. Incorrect-code accounting commits before rejection;
+any failure of successful completion rolls back its database changes and returns
+no tokens. No tokens are returned before transaction commit. Active-cache
+invalidation occurs outside the committed transaction; cache lookup failure may
+fall back to PostgreSQL only after mandatory admission succeeds.
+
+The durable code generation and binding, not the advisory cache or reference,
+authorize the operation. Current role-specific attempt and consumption policy is
+applied; the issued code's hash and stored expiry remain authoritative. A prior
+VERIFIED or CONSUMED challenge is rejected, and a lost response after successful
+commit requires fresh login. This revision binding does not provide immediate
+revocation of already-issued stateless JWTs.
+
+`RefreshTokenCookie` in `auth.api.security` builds the host-only session cookie
+`apexbank_refresh_token`, with `Secure`, `HttpOnly`, `SameSite=Lax` and
+`Path=/api/v1/auth`, no Domain, Max-Age or Expires on issuance. Clearing uses the
+same attributes and Max-Age=0. Public customer login and current identity use a
+separate disabled-by-default switch with local/test and direct-connection guards.
+Shared resend checks the persisted challenge purpose after applying early IP
+admission. Login resend and completion enforce the customer role under the
+account lock before changing OTP state. Only the completion endpoint can turn a
+LOGIN challenge into credentials.
+
+### Session rotation and revocation
+
+`SessionService` enforces Redis-backed admission keyed by HMAC of the trusted
+client address before decoding the refresh JWT. A Redis script atomically claims
+a rotation or revokes the presented identifier. The Redis key holds a single
+state until the signed token expiry. Scripts use the existing Lettuce replay
+filter and reject unexpected Redis state.
+
+A successful Redis claim determines the only rotation attempt allowed for a token.
+After it succeeds, a PostgreSQL transaction locks the account, checks the current
+revision, role, eligibility and token expiry, and signs both credentials locally.
+Account writes protected by the same lock serialize with this validation. A
+credential-state change after validation makes the resulting refresh credential
+stale. Network calls happen outside the transaction, and credentials are released
+after commit. An ambiguous Redis response, later failure, or lost response
+can require fresh login.
+
+Logout blocks only the presented identifier. If revocation wins the Redis race,
+renewal fails. If rotation already claimed the identifier, logout cannot revoke
+its successor. Existing stateless access tokens can remain valid for five minutes.
+
+Redis data loss, eviction, or failover that loses acknowledged writes can remove
+blocks before JWT expiry. Production activation requires verification of
+persistence, eviction policy, failover and clock synchronization. Session
+operations are opt-in for `local` or `test` without the `prod` profile.
+The session HTTP switch separately requires direct connections and leaves
+registration activation independent. The session controller requires a custom
+header, checks browser origin and fetch metadata, and rejects ambiguous refresh
+cookies. It relies on the standard bearer filter when a bearer credential is
+present. The logout decoder verifies the signed identity of expired credentials
+for client-side clearing only. The renewal decoder continues to enforce expiry.
+
+---
+
+### Customer recovery
+
+The recovery workflow validates and normalizes the submitted identifier. Redis
+charges IP and identity scopes before any customer lookup. A PostgreSQL advisory
+lock serializes issuance and resend for the bound recovery identity. A candidate
+account is locked and rechecked against its current eligibility, identifier
+and authoritative email before issuing a real challenge. Missing and ineligible
+identities use synthetic challenges with the same response fields and expiry
+policy. Initiation reuses a current challenge. Explicit resend applies cooldown
+and rotation rules.
+
+OTP email submission runs after commit, with a pre-dispatch check of the
+generation, account revision and destination. SMTP failures preserve the accepted
+response. Real and synthetic workflows can have different latency because of
+identity reads and SMTP. Recovery HTTP requires its own opt-in in a direct
+local or test environment.
+
+Verification and reset lock the recovery identity, then the account and the
+challenge. They check the persisted purpose and owner, current eligibility,
+authoritative destination, revision and keyed identity binding. Password reset
+hashes the password between two transactions and repeats the locked checks before
+updating the account, consuming the challenge and recording the audit event.
+
+Forgot User ID verification consumes the challenge and inserts one durable email
+intent in the same transaction. The worker claims a bounded batch with PostgreSQL
+leases, rechecks eligibility and revision, then submits SMTP outside the
+transaction. An intent expires with the verified challenge and permits up to
+three submission attempts. A timeout or crash after SMTP accepts the message can
+cause duplicate submission. An identity change after the final database check
+can race with SMTP acceptance. The local/test worker polls only when recovery
+HTTP is activated. Future scheduled jobs can invoke `RecoveredLoginIdDelivery.processBatch()`.
+
+### Expired authentication data
+
+`AuthenticationDataCleanup.runBatch` uses one UTC cutoff and one READ COMMITTED
+transaction per invocation. It deletes up to the requested limit of 100 rows
+per store. Expiry indexes support selection, and `FOR UPDATE SKIP LOCKED`
+leaves rows held by foreground requests or other workers for later runs.
+The idempotency batch precedes OTP deletion, consistent with registration's
+lock order. A challenge with a remaining recovery delivery intent stays in
+place until the intent can be deleted within its own batch. Audit history
+is permanent, and Redis OTP cache entries expire through their own TTL.
+
+Registration replay lasts until its stored deadline independently of the
+OTP row. If cleanup removes an expired idempotency record between a conflicting
+insert and the replay lookup, that request returns an idempotency conflict
+without executing the operation. Once an owner-scoped record has been removed,
+a later use of the key is a new request and must satisfy that operation's
+own business preconditions. The cleanup entry point is available for a
+future scheduled Lambda.
+
+### Authenticated password change
+
+Before Argon2id work, the service admits the request through distributed IP and
+account scopes. The eligible customer and current password are checked on both
+submissions. The challenge binds the proposed password to the account, revision,
+authoritative email and a versioned HMAC domain scoped to its unique reference.
+Verification holds the account lock before the challenge lock. Completion
+rechecks the credential evidence and challenge after hashing the replacement
+outside the transaction. Challenge consumption, password mutation and the
+audit event commit together. The existing database trigger advances the
+authentication revision.
 
 ---
 
@@ -883,6 +1200,52 @@ Used for:
 - Error diagnosis.
 - Performance investigation.
 
+Application logging uses SLF4J 2, Lombok `@Slf4j`, and the Spring Boot-managed
+Logback configuration in `src/main/resources/logback-spring.xml`. Shared logging
+infrastructure resides in `shared/logging`; feature services own their operational
+business events. No additional logging dependency or direct CloudWatch client is
+required.
+
+- `local`: UTC text console output and append-only active `logs/apex-bank.log`,
+  with size-triggered gzip rollover (default 10 MB, five archives). No calendar
+  rollover. Directory and threshold are configurable through
+  `APEXBANK_LOG_DIRECTORY` and `APEXBANK_LOG_MAX_FILE_SIZE`. The threshold is not
+  an absolute byte cap. Logback's deprecated fixed-window policy is used for
+  pure size-based rotation; revisit when a supported equivalent is available.
+- `prod`: Spring Boot Logstash JSON to stdout; no file appender. Lambda/CloudWatch
+  collection and 30-day recommended retention are deployment responsibilities.
+  Configure and verify a UTC JVM timezone at deployment. The administrative
+  bootstrap command retains its existing human-readable CLI output/exit codes.
+- `test` and default: console only; test wins over prod, prod wins over local.
+  Logging tests isolate file output in temporary directories.
+
+Use stable event, operation and outcome fields, plus duration, error code and
+exception class where useful. HTTP request completion records a safe method,
+framework route template (or `UNRESOLVED`), known status, elapsed monotonic time,
+and existing trace correlation. One completion event is emitted per request;
+handlers attach safe error metadata instead of repeating request logs. If an
+exception escapes the chain before the container sets a status, the status may
+be omitted. Async completion/dispatch correlation is supported; arbitrary async
+worker tasks are not automatically given MDC context.
+
+Commit-dependent success events are emitted in transaction after-commit
+callbacks. SMTP submission means the mail sender accepted the submission, not
+that a recipient received it. Existing audit writes and business transactions
+remain authoritative and unchanged. Cache fallback remains advisory; rate-limit
+unavailability still fails closed.
+
+Never log request bodies, raw URLs/query strings, credentials, authorization
+headers, cookies, passwords or hashes, OTPs/verifiers, idempotency keys/digests,
+registration context, personal identifiers, raw exception messages or SQL/bind
+values. CR/LF in text messages/key-value fields are neutralized. Production JSON
+omits stack traces. Known JDBC diagnostics are fail-closed filtered to SQLState
+and named, allowlisted schema constraints; JDBC URL and Redis reconnect categories
+are suppressed. Revisit the allowlist when migrations add constraints. Do not
+assume this targeted filter sanitizes every message from arbitrary third-party
+libraries: review new integrations and test confidentiality at their boundaries.
+The existing API accepts syntactically valid client trace IDs for compatibility;
+callers must not use sensitive values as trace IDs. Server-generated-only trace
+IDs would require a separate API decision.
 ### Audit logs
 
 Used for:

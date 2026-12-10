@@ -2,7 +2,8 @@
 
 **Document type:** Decision register and implementation-planning reference  
 **Project:** Apex Bank — simulated banking system  
-**Last updated:** 19 October 2026  
+**Last updated:** 10 December 2026
+
 **Status:** Phases 8–10 architecture decisions finalized; implementation workflow decisions recorded.
 **Purpose:** Architectural Decision Record (ADR) and engineering baseline for Apex Bank
 
@@ -418,6 +419,60 @@ Use the following layers where applicable:
 
 A module need not contain an empty folder for every layer.
 
+#### Functional subpackage organization
+
+Within each architectural layer, organize related classes into
+cohesive functional subpackages according to their primary
+responsibility.
+
+Examples include:
+
+- `application/registration/` — registration use cases and
+  workflow orchestration.
+- `application/registration/context/` — registration context
+  and normalized identity representations.
+- `application/otp/` — OTP lifecycle operations, policy
+  enforcement, abuse protection, verification, and consumption.
+- `application/bootstrap/` — system bootstrap use cases.
+- `domain/identity/` — identity-related domain concepts
+  and invariants.
+- `infrastructure/persistence/identity/` — identity persistence.
+- `infrastructure/config/registration/` — registration-specific
+  configuration and configuration properties.
+- `api/security/` — security-related HTTP boundary components.
+
+Apply the following principles:
+
+- Organize classes according to responsibility and cohesion,
+  rather than merely according to their technical dependencies.
+- Keep business workflow orchestration separate from reusable
+  supporting mechanisms.
+- Access another functional subpackage's capabilities through
+  narrow, explicitly defined boundaries where appropriate.
+- Keep implementation details package-private wherever possible.
+  Public visibility must be justified by a legitimate boundary
+  or framework requirement.
+- Do not introduce circular dependencies between functional
+  subpackages.
+- Avoid oversized classes that combine unrelated responsibilities.
+  Extract cohesive components when separation improves
+  maintainability, encapsulation, and testability.
+- Do not introduce unnecessary interfaces, abstractions,
+  architectural layers, or artificial package fragmentation.
+- Organize tests according to the primary responsibility being
+  verified. Preserve access to package-private implementation
+  details without unnecessarily widening production visibility.
+- Enforce important ownership, dependency, and visibility
+  constraints through ArchUnit tests where practical.
+
+Functional subpackages remain part of their existing architectural
+layer and business module. They do not constitute separate business
+modules or deployment units.
+
+Package restructuring must preserve existing business behavior,
+security guarantees, transaction boundaries, database integrity,
+API contracts, and regression test coverage.
+
 ### 10.4 — Dependency direction
 
 Maintain one-way dependency rules. Domain/business rules must not depend on controllers or provider-specific infrastructure. Application services orchestrate domain logic and technical interfaces through appropriate boundaries.
@@ -525,6 +580,15 @@ Use a dedicated audit service and separate audit records for required security-s
 
 Use structured logs with trace/correlation IDs and useful failure context. Redact passwords, OTPs, tokens, card secrets, and other sensitive information. Keep operational application logging separate from permanent audit records.
 
+Implementation details for Decision 10.28: use Spring Boot-managed Logback and
+SLF4J structured key-value events without a custom logger facade or a direct
+CloudWatch client. Local size-only rolling files default to 10 MB and five gzip
+archives; production emits JSON stdout for platform collection; test/default are
+console-only. See Architecture §18 for profile precedence, retention guidance,
+fixed-window policy trade-off, request metadata, safe diagnostic allowlisting,
+and confidentiality limitations. Preserve audit semantics and emit state-change
+success only after transaction commit. No business/API/schema change is implied.
+
 ### 10.29 — Typed configuration
 
 Use typed Spring `@ConfigurationProperties` classes with validation for required settings. Fail startup when mandatory configuration is missing/invalid rather than silently operating with unsafe defaults.
@@ -555,7 +619,205 @@ Use **AWS Lambda Web Adapter** to run the standard Spring Boot HTTP application.
 
 EventBridge Scheduler invokes dedicated scheduled-job Lambda handler(s) directly, rather than calling internal/public HTTP endpoints. Handlers reuse application use cases and remain idempotent. Final wiring and deployment packaging are deferred to Phase 16.
 
+## 16A. Authentication abuse protection (Decision 10.36)
+
+### 10.36 — OTP rate limiting
+
+Use Redis-backed fixed-window counters for distributed OTP abuse protection. Enforce counter updates and expiration atomically using Redis Lua scripts and Redis TTL.
+
+Apply independent rate limits for OTP generation, verification, resend and applicable public recovery requests, using challenge, stable identity and trusted client IP scopes where appropriate.
+
+Rate-limit violations return HTTP 429 with `RATE_LIMIT_EXCEEDED`. If authoritative rate-limiting enforcement is unavailable, affected OTP operations fail closed with HTTP 503.
+
+PostgreSQL remains authoritative for OTP challenge state, expiry, verification attempts and consumption. PostgreSQL verification fallback is permitted only when mandatory rate-limiting enforcement succeeds.
+
+Do not introduce independent in-memory or PostgreSQL fallback rate-limit counters.
+
+## 16B. JWT authentication foundation (Decisions 10.37–10.41)
+
+### 10.37 — JWT signing and key separation
+
+Use HS256 JWT signing through Spring Security's managed
+JOSE/Nimbus implementation.
+
+Use independent access-token and refresh-token signing keys,
+each containing exactly 32 randomly generated bytes encoded
+using canonical standard padded Base64.
+
+Reject missing, malformed, incorrectly sized or identical keys
+when JWT functionality is enabled in a servlet application.
+
+Do not provide default signing secrets or fallback keys.
+
+JWT functionality is disabled by default and remains independent
+of the non-web First Admin bootstrap process.
+
+Replacing a signing key invalidates previously issued tokens
+signed using that key. Multi-key rollover is not implemented
+in the initial JWT foundation.
+
+### 10.38 — JWT token contracts and validation
+
+Retain the approved five-minute access-token lifetime and
+two-hour refresh-token lifetime.
+
+Use `apexbank` as the issuer and distinct audiences:
+
+- Access tokens: `apexbank-api`.
+- Refresh tokens: `apexbank-session-renewal`.
+
+Use the internal user account UUID as the subject.
+
+Distinguish token purposes using the `token_use` claim.
+
+Access tokens carry one business role. Refresh tokens carry
+the userId and a unique UUIDv4 tokenId without a business role.
+
+Enforce exact claim allowlists, token-specific signing keys,
+issuer, audience, purpose, timestamp and identifier validation.
+
+Use zero clock-skew tolerance and whole-second UTC timestamps.
+
+Reject tokens exceeding 4096 characters.
+
+Access tokens and refresh tokens must not be interchangeable.
+
+### 10.39 — Bearer authentication and authorization
+
+Use Spring Security's bearer authentication filter and JWT
+authentication provider rather than implementing a custom
+cryptographic authentication filter.
+
+Accept access-token authentication exclusively through the
+Authorization header.
+
+Reject malformed or duplicate Authorization headers and
+conflicting existing authentication contexts.
+
+Maintain stateless authentication, centralized 401 and 403
+responses, route-level restrictions and method-level
+authorization.
+
+Do not introduce implicit business-role inheritance.
+
+JWT activation must not change the existing registration
+and OTP HTTP activation requirements.
+
+### 10.40 — JWT application and infrastructure boundaries
+
+The authentication module owns the TokenOperations
+application contract and JWT implementation.
+
+Keep JWT library dependencies inside authentication security
+infrastructure and shared security integration code.
+
+Expose verified identity through an immutable shared
+AuthenticatedIdentity contract containing the internal
+user account UUID and business role.
+
+Other modules must consume verified identities without
+accessing cryptographic implementation details or issuing
+authentication tokens directly.
+
+Enforce these boundaries through architecture tests.
+
+### 10.41 — JWT confidentiality and deferred session lifecycle
+
+Do not log raw JWTs, Authorization headers, signing secrets,
+JWT payloads, signatures or sensitive identity information.
+
+Use sanitized structured events for issuance failures,
+validation failures and rejected bearer credentials.
+
+Apply security-specific diagnostic filtering to configured
+Logback appenders as defense in depth.
+
+The initial JWT foundation does not perform database-backed
+account-status checks, refresh-token rotation, replay detection,
+logout revocation or persistent session management.
+
+The existing approved session-cookie and Redis failure policies
+remain unchanged and are implemented in their applicable
+subsequent increments.
+
+Do not expose a public token-issuance endpoint solely for
+development or testing.
+
+## 16C. Login initiation design
+
+The approved design uses a dedicated positive PostgreSQL authentication-state
+revision, with versioned LOGIN challenge context containing the revision and
+role. The challenge owner and target email complete the binding. V11 uses
+transactional database triggers to advance the revision, including related
+identity changes and change-and-restore sequences. Application mutations must
+acquire account locks before touching associated identity or challenge rows.
+No password-derived value is persisted in LOGIN context.
+
+Approved continuation behavior: valid pending challenges may be reused within
+cooldown or rotated after cooldown without resetting expiry or accumulated
+attempts. Stale LOGIN challenges are invalidated transactionally, with an audit
+record, and replaced only after fresh credential verification and mandatory
+rate-limit enforcement. Resend must revalidate the current binding, eligibility
+and destination; it is not an authentication token. Employee OTP policy must
+come from explicit protected runtime configuration, never the customer control
+center; production values are unresolved and employee public login is not
+activated. SMTP remains post-commit; even a pre-dispatch recheck cannot rule out
+an identity change during the SMTP call, so stale challenges must never be able
+to authorize authentication.
+
+Implementation scope: V11, credential-state evidence, authoritative email,
+login initiation and internal resend use the approved design. Internal OTP
+verification and consumption reject legacy/stale LOGIN binding and lock account
+before challenge. The existing LOGIN_CREDENTIALS_ACCEPTED audit is historical
+first-stage acceptance, not authentication. Stale challenge replacement writes
+LOGIN_CHALLENGE_INVALIDATED in the same transaction as removal and new issuance.
+Existing registration/JWT HTTP boundaries remain unchanged.
+
+Employee OTP policy uses explicit, validated, deployment-owned configuration
+under `apexbank.auth.login.employee-otp`; default is disabled. No production
+thresholds are set. Existing deployment-owned Redis rate limits remain mandatory;
+any additional role-specific restrictions and final employee authentication
+policy must be approved before public employee login. The post-cache pre-SMTP
+recheck suppresses stale deliveries where detectable, without holding a database
+transaction across Redis or SMTP. The residual delivery race does not authorize
+stale verification or consumption. Completion still requires passing local tests
+and green CI; no public login endpoint or second-factor completion is activated.
+
 ---
+
+## 16D. Atomic login second-factor completion
+
+The login application completes only a freshly verified PENDING LOGIN challenge.
+The login-only OTP boundary reuses the existing cryptographic and lifecycle
+mechanisms. Mandatory distributed rate admission and cache access occur outside
+the PostgreSQL transaction. Under the account-before-challenge lock order,
+completion validates the persisted owner, role, revision, email, eligibility,
+expiry, attempts and effective role-specific policy. Verification, consumption,
+last-login update, local JWT signing and actor audit `LOGIN_SUCCEEDED` (entity
+`USER_ACCOUNT`) commit together. Wrong-code attempts and their audit commit before
+rejection. No result containing tokens may be returned before successful commit.
+The trusted in-transaction callback is restricted to the login completion
+workflow; registration and recovery verification retain their standalone behavior.
+
+The original OTP generation and stored expiry remain authoritative; current
+role-specific attempt and consumption policy applies. Cache invalidation occurs
+after the transaction; missing cache never bypasses distributed rate enforcement.
+Previously VERIFIED or CONSUMED challenges cannot authenticate and lost responses
+require fresh login. No persistent token replay, session storage or immediate JWT
+revocation is introduced. The HTTP-only cookie name is `apexbank_refresh_token`;
+issuance and clearing use the existing approved scope and security attributes.
+Public customer login requires a separate opt-in alongside login, OTP and JWT
+activation. The HTTP boundary is limited to direct local or test connections.
+Employee authentication policy remains unresolved.
+
+## 16E. Mandatory refresh enforcement
+
+Refresh rotation and revocation require Redis. This supersedes signature-only
+fallback. The session implementation must bind refresh credentials to the
+durable authentication-state revision and reject credentials without it.
+Activation depends on verifying Redis durability, eviction and failover behavior.
+Password changes and resets invalidate earlier refresh credentials through the
+revision. Stateless access credentials can remain valid until expiry.
 
 # Part IV — Phase 11: Implementation and development workflow decisions
 
@@ -582,9 +844,21 @@ Use `com.apexbank`.
 
 Maintain separate `local`, `test`, and `prod` configuration, with database URLs and secrets supplied externally. Use local development infrastructure where practical and test compatibility against the selected managed services.
 
-### 11.6 — Strict test-driven development (TDD)
+### 11.6 — Implementation-first development and mandatory verification
 
-Follow strict TDD for each new behavior: write a meaningful test first, run it and confirm that it fails for the expected reason, implement the minimum production code needed to pass it, rerun the relevant tests, refactor, and rerun the tests. Do not write the production implementation for a behavior before its test. Apply this loop at an appropriate unit or integration-test level; test infrastructure/bootstrap work may be verified with focused build and configuration tests where a failing behavior test is not applicable. Phase 13 will define and execute the broader integration, end-to-end, concurrency, regression, and release-verification strategy.
+Follow an implementation-first development workflow instead of mandatory strict test-driven development (TDD).
+
+Before writing production code, analyze the approved requirements, existing implementation, architectural constraints, database integrity requirements, and security implications.
+
+Implement production code in logical, independently verifiable batches, followed by comprehensive unit, integration, regression, security, and concurrency tests wherever applicable.
+
+Test-first development may be used selectively when it provides clear technical value, particularly for complex business rules, security-sensitive behavior, concurrency guarantees, and defect reproduction.
+
+Testing remains mandatory. Existing tests must not be weakened, removed, or bypassed merely to make an implementation pass. Unexpected test failures must be investigated and resolved before further implementation proceeds.
+
+No development increment is complete until all applicable tests pass locally and the corresponding CI workflow succeeds.
+
+Phase 13 will define and execute the broader integration, end-to-end, concurrency, regression, and release-verification strategy.
 
 ### 11.7 — Migration workflow
 
@@ -608,7 +882,7 @@ A backend feature is ready to be treated as complete when its relevant code, mig
 
 ### 11.12 — Progress log
 
-Maintain a development progress log containing completed features, current work, verified commands, failures, outstanding tasks, and important decisions. This is in addition to Git history.
+Use Git history and source as implementation checkpoints. The implementation agent can edit, test and commit locally. Each push requires explicit approval for the identified commit, and the next increment starts after the reviewer confirms green CI.
 
 ## 18. Agreed development flow
 
