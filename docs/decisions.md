@@ -528,6 +528,8 @@ Place database transaction boundaries around the application operation that must
 
 Use a centralized financial posting/application service to coordinate, where required, the financial transaction, account effects, double-entry ledger entries, branch financial movements, and idempotency result within the same PostgreSQL transaction. The exact unit of work must follow the requirements/database/API contracts.
 
+For Central Ledger injection, `finance` owns the event, movement and ledger writes. The Admin use case owns the transaction and adds idempotency and the required audit to the same unit of work. PostgreSQL verifies balanced finalization and prohibits later changes to committed financial history.
+
 ### 10.17 — Concurrency protection
 
 Use explicit database locking for balance-sensitive operations, combined with database constraints and suitable version protection for other mutable resources. Pessimistic locking (for example, `SELECT ... FOR UPDATE` / JPA `PESSIMISTIC_WRITE`) only protects an invariant when every relevant write path follows the locking protocol, the rows are locked before checking/updating balances, and the work occurs in the correct transaction.

@@ -8959,7 +8959,7 @@ JSON number in INR with no fractional rounding and a maximum of
 the same amount. The reason is trimmed, required, limited to 500 UTF-16 code
 units and must contain valid Unicode without control characters after trimming.
 The key accepts 1–128 characters from `A–Z`, `a–z`, `0–9`, `.`, `_`, `~` and `-`.
-Send exactly one key header. Browser requests must be same-origin.
+Send exactly one key header. Query parameters are rejected. Browser requests must be same-origin.
 
 ```http
 201 Created

@@ -60,8 +60,10 @@ class CentralLedgerController {
 
     @PostMapping(path = "/injections", consumes = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<InjectCentralFunds.Result> inject(@AuthenticationPrincipal AuthenticatedIdentity identity,
-                                                      HttpServletRequest request, InputStream input) {
+                                                      HttpServletRequest request, InputStream input,
+                                                      @RequestParam MultiValueMap<String, String> parameters) {
         AuthBrowserOrigin.requireSameOrigin(request);
+        MovementQueryParameters.requireEmpty(parameters);
         var headers = Collections.list(request.getHeaders("Idempotency-Key"));
         String key = headers.size() == 1 ? headers.getFirst() : null;
         var body = InjectionRequest.read(json, input);

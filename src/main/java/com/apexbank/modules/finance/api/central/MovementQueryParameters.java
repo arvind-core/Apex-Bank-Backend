@@ -40,7 +40,7 @@ final class MovementQueryParameters {
     static void requireEmpty(MultiValueMap<String, String> parameters) {
         if (!parameters.isEmpty()) {
             throw new ApexBankException("VALIDATION_FAILED", HttpStatus.BAD_REQUEST,
-                    "The Central Ledger position does not accept query parameters.");
+                    "This Central Ledger endpoint does not accept query parameters.");
         }
     }
 

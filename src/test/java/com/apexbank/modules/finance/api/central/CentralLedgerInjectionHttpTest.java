@@ -106,6 +106,8 @@ class CentralLedgerInjectionHttpTest extends CentralLedgerHttpFixture {
         String bearer = bearer(admin(), UserRole.ADMIN);
         http.perform(request(BODY).header(HttpHeaders.AUTHORIZATION, bearer)).andExpect(status().isBadRequest());
         send(bearer, "bad key", BODY).andExpect(status().isBadRequest());
+        http.perform(request(BODY).param("amount", "999.99").header(HttpHeaders.AUTHORIZATION, bearer)
+                .header("Idempotency-Key", key())).andExpect(status().isBadRequest());
         http.perform(request(BODY).header(HttpHeaders.AUTHORIZATION, bearer).header("Idempotency-Key", key(), key()))
                 .andExpect(status().isBadRequest());
         http.perform(request(BODY).header(HttpHeaders.AUTHORIZATION, bearer).header("Idempotency-Key", key())
