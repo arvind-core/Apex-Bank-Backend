@@ -1,0 +1,53 @@
+package com.apexbank.modules.customer.api.profile;
+
+import com.apexbank.modules.customer.application.profile.CurrentCustomerProfile;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+
+class CustomerProfileHttpActivationTest {
+    private final WebApplicationContextRunner direct = new WebApplicationContextRunner()
+            .withBean(CurrentCustomerProfile.class, () -> mock(CurrentCustomerProfile.class))
+            .withUserConfiguration(CustomerProfileController.class)
+            .withPropertyValues("server.forward-headers-strategy=none", "apexbank.auth.jwt.enabled=true");
+
+    @Test
+    void missingSwitchDoesNotRegisterController() {
+        direct.withPropertyValues("spring.profiles.active=test")
+                .run(context -> assertThat(context).doesNotHaveBean(CustomerProfileController.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"local", "test"})
+    void registersControllerForExplicitDirectLocalAndTestActivation(String profile) {
+        enabled(profile).run(context -> assertThat(context).hasSingleBean(CustomerProfileController.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"prod", "local,prod", "test,prod", "staging"})
+    void blocksUnsupportedProfiles(String profile) {
+        enabled(profile).run(context -> assertThat(context).doesNotHaveBean(CustomerProfileController.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"native", "framework"})
+    void blocksForwardedHeaders(String strategy) {
+        enabled("test").withPropertyValues("server.forward-headers-strategy=" + strategy)
+                .run(context -> assertThat(context).doesNotHaveBean(CustomerProfileController.class));
+    }
+
+    @Test
+    void requiresJwtActivation() {
+        enabled("test").withPropertyValues("apexbank.auth.jwt.enabled=false")
+                .run(context -> assertThat(context).doesNotHaveBean(CustomerProfileController.class));
+    }
+
+    private WebApplicationContextRunner enabled(String profile) {
+        return direct.withPropertyValues("apexbank.customer.profile.http-enabled=true",
+                "spring.profiles.active=" + profile);
+    }
+}

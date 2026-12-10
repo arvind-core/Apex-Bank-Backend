@@ -1730,7 +1730,11 @@ Customer resources are always resolved from the authenticated user. The client m
 
 ## 33.1 Current Customer Profile
 
-The response includes profile-photo availability and a short-lived display URL when a custom profile photo exists.
+The profile read is implemented for direct connections in the `local` and
+`test` profiles. It requires `JWT_ENABLED=true`,
+`CUSTOMER_PROFILE_HTTP_ENABLED=true`, and `server.forward-headers-strategy=none`.
+The profile switch defaults to disabled, and activation is blocked whenever
+`prod` is active.
 
 ```http
 GET /api/v1/customers/me
@@ -1748,13 +1752,17 @@ Authorization:
 
 `CUSTOMER` only.
 
+A missing, invalid or expired access token returns `401 AUTHENTICATION_REQUIRED`.
+A bearer token whose account, role or customer association fails current
+eligibility checks returns `401 AUTHENTICATION_FAILED`. Valid Manager and Admin
+bearers receive `403 ACCESS_DENIED`.
+
 Success:
 
 ```http
 200 OK
+Cache-Control: no-store
 ```
-
-Baseline response:
 
 ```json
 {
@@ -1772,17 +1780,22 @@ Baseline response:
     "postalCode": "...",
     "country": "IN"
   },
-  "nickname": "...",
+  "nickname": null,
   "telegram": {
-    "linked": true
+    "linked": false
   },
   "profilePhoto": {
-    "available": true
+    "available": false
   }
 }
 ```
 
-The response may be extended with other customer-owned display information later, but it must not expose sensitive internal authentication fields.
+`userId` is the immutable login ID. An unset `nickname` or `address.line2`
+is returned as JSON null. `telegram.linked` reflects the persisted association.
+
+`profilePhoto.available: false` means the client should use its default avatar.
+Custom photo storage and short-lived display URLs remain deferred. If a stored
+custom photo reference exists, the read returns a sanitized `500 INTERNAL_SERVER_ERROR`.
 
 The simulated mobile number is returned because it is part of the customer's UPI addressing information. It must not be reused by the frontend for login, authentication or security communication.
 

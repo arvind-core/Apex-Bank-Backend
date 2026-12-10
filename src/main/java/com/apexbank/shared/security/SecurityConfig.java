@@ -57,6 +57,7 @@ public class SecurityConfig {
         boolean recoveryHttpEnabled = AuthHttpActivation.recovery(environment);
         boolean loginHttpEnabled = AuthHttpActivation.login(environment);
         boolean sessionHttpEnabled = AuthHttpActivation.session(environment);
+        boolean customerProfileHttpEnabled = AuthHttpActivation.customerProfile(environment);
 
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -90,6 +91,10 @@ public class SecurityConfig {
                     auth.requestMatchers(
                             "/api/v1/manager/**"
                     ).hasRole("MANAGER");
+
+                    if (!customerProfileHttpEnabled) {
+                        auth.requestMatchers("/api/v1/customers/me").denyAll();
+                    }
 
                     auth.requestMatchers(
                             "/api/v1/customers/**"

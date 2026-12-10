@@ -1232,36 +1232,50 @@
       "description": "**Domain Group:** Customer Profile, Preferences, Photo, Telegram Link & Pending Requests (`docs/api.md` Section 33 & Section 63)\n**Part of Planning Group:** Authentication / Customer / Accounts (52 total endpoints in `api.md` Section 164.15; 18 concrete Customer endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (18)\n1. `GET /api/v1/customers/me` (33.1)\n2. `PATCH /api/v1/customers/me` (33.2)\n3. `POST /api/v1/customer-profile-change-requests` (33.3 — `Idempotency-Key` required)\n4. `GET /api/v1/customer-profile-change-requests/{requestId}` (33.3)\n5. `DELETE /api/v1/customer-profile-change-requests/{requestId}` (33.3)\n6. `POST /api/v1/customers/me/mobile-number/change` (33.4 — `Idempotency-Key` required)\n7. `POST /api/v1/customers/me/email/change` (33.5)\n8. `PUT /api/v1/customers/me/email` (33.5)\n9. `POST /api/v1/customers/me/telegram-link` (33.6)\n10. `POST /api/v1/customers/me/telegram-link/verify` (33.6.1)\n11. `POST /api/v1/customers/me/telegram-link/unlink` (33.7)\n12. `GET /api/v1/customers/me/preferences` (33.8)\n13. `PATCH /api/v1/customers/me/preferences` (33.8)\n14. `GET /api/v1/customers/me/pending-requests` (33.8.1 — Paginated)\n15. `POST /api/v1/customers/me/profile-photo` (33.9.1 — `multipart/form-data`, max 2 MB)\n16. `PUT /api/v1/customers/me/profile-photo` (33.9.2 — `multipart/form-data`, max 2 MB)\n17. `DELETE /api/v1/customers/me/profile-photo` (33.9.3)\n18. `PATCH /api/v1/customers/me/default-upi` (63)",
       "item": [
         {
-          "name": "Get Current Customer Profile (/customers/me) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Get Current Customer Profile (/customers/me)",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"Returns a non-cacheable customer profile\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "});",
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Contract 200 OK: returns customer profile DTO\", function () {",
                   "        pm.expect(body).to.have.property(\"customerId\").that.is.a(\"string\");",
                   "        pm.expect(body).to.have.property(\"userId\").that.is.a(\"string\");",
                   "        pm.expect(body).to.have.property(\"fullName\").that.is.a(\"string\");",
+                  "        pm.expect(body).to.have.property(\"dateOfBirth\").that.matches(/^\\d{4}-\\d{2}-\\d{2}$/);",
+                  "        pm.expect(body).to.have.property(\"nickname\");",
                   "        pm.expect(body).to.have.property(\"email\").that.is.a(\"string\");",
                   "        pm.expect(body).to.have.property(\"mobileNumber\").that.is.a(\"string\");",
                   "        pm.expect(body).to.have.property(\"address\").that.is.an(\"object\");",
-                  "        pm.expect(body).to.have.property(\"telegram\").that.is.an(\"object\");",
-                  "        pm.expect(body).to.have.property(\"profilePhoto\").that.is.an(\"object\");",
+                  "        pm.expect(body.address).to.have.all.keys(\"line1\", \"line2\", \"city\", \"state\", \"postalCode\", \"country\");",
+                  "        pm.expect(body.telegram).to.have.all.keys(\"linked\");",
+                  "        pm.expect(body.telegram.linked).to.be.a(\"boolean\");",
+                  "        pm.expect(body.profilePhoto).to.deep.equal({ available: false });",
                   "    });",
                   "    pm.environment.set(\"customerId\", body.customerId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Customer module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
                   "}"
                 ]
               }
             }
           ],
           "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
             "method": "GET",
             "header": [
               {
@@ -1280,7 +1294,7 @@
                 "me"
               ]
             },
-            "description": "`docs/api.md` Section 33.1 — Returns the authenticated customer's profile, simulated mobile number, Telegram linkage status, and profile photo metadata."
+            "description": "`docs/api.md` Section 33.1 — Returns the authenticated customer's profile, simulated mobile number, Telegram linkage status, and default profile-photo state. Requires CUSTOMER_PROFILE_HTTP_ENABLED=true and the customer access token saved by login."
           },
           "response": []
         },

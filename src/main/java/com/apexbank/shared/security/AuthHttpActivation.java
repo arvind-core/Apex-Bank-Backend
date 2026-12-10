@@ -31,6 +31,11 @@ public final class AuthHttpActivation {
                 && enabled(environment, "session.enabled") && enabled(environment, "session.http-enabled");
     }
 
+    public static boolean customerProfile(Environment environment) {
+        return directConnection(environment) && enabled(environment, "jwt.enabled")
+                && "true".equalsIgnoreCase(environment.getProperty("apexbank.customer.profile.http-enabled"));
+    }
+
     private static boolean directOtp(Environment environment) {
         return enabled(environment, "otp.enabled") && directConnection(environment);
     }

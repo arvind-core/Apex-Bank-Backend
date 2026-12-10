@@ -765,6 +765,18 @@ remain disabled. In the Postman local environment, set `currentPassword` to
 the customer's synthetic password and update `otpCode` for each challenge.
 Registration uses its own `registrationPassword` variable.
 
+### Current customer profile
+
+Set `CUSTOMER_PROFILE_HTTP_ENABLED=true` and `JWT_ENABLED=true` in the direct
+`local` profile with `server.forward-headers-strategy=none`. The profile route
+is disabled by default and blocked when `prod` is active.
+
+Send the customer access token to `GET /api/v1/customers/me` to read the
+customer's own profile. The response uses the immutable login ID as `userId`
+and includes `Cache-Control: no-store`. The Postman profile request uses
+`customerAccessToken` from the login flow. Registration-created profiles report
+the default avatar state. Custom photo display URLs are deferred.
+
 ### Customer recovery
 
 Set `OTP_CRYPTO_ENABLED=true` and `RECOVERY_HTTP_ENABLED=true` in the direct

@@ -68,6 +68,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @SpringBootTest(properties = {
         "apexbank.auth.jwt.enabled=true",
+        "apexbank.customer.profile.http-enabled=false",
         "apexbank.auth.otp.enabled=false",
         "apexbank.auth.otp.http-enabled=false"
 })
@@ -105,6 +106,12 @@ class JwtSecurityIntegrationTest {
                 "apexbank.auth.jwt.refresh-signing-key",
                 () -> REFRESH_KEY
         );
+    }
+
+    @Test
+    void validCustomerBearerCannotAccessTheDisabledProfileRoute() throws Exception {
+        assertForbidden(mockMvc.perform(get("/api/v1/customers/me")
+                .header(HttpHeaders.AUTHORIZATION, bearer(accessToken(UserRole.CUSTOMER)))));
     }
 
     // Security-chain activation
