@@ -2027,6 +2027,11 @@ The mobile number is never used as a login identifier or OTP-delivery address. I
 
 ## 33.5 Primary Email Change
 
+Implementation status. The two-stage challenge lifecycle is available to the
+authentication application. The HTTP flow remains unavailable until atomic
+email replacement is implemented. The routes below describe the intended
+completed contract.
+
 ### Start primary email change
 
 ```http

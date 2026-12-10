@@ -61,6 +61,21 @@ public interface OtpChallengeRepository
     @Transactional(propagation = Propagation.MANDATORY)
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
+            SELECT c
+            FROM OtpChallenge c
+            WHERE c.userAccount.id = :ownerId
+              AND c.purpose IN :purposes
+              AND c.status IN :statuses
+            """)
+    Optional<OtpChallenge> findActiveEmailChangeForUpdate(
+            @Param("ownerId") UUID ownerId,
+            @Param("purposes") List<OtpPurpose> purposes,
+            @Param("statuses") List<OtpChallengeStatus> statuses
+    );
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
         SELECT c
         FROM OtpChallenge c
         WHERE c.challengeReference = :reference
@@ -69,6 +84,15 @@ public interface OtpChallengeRepository
             @Param("reference") UUID reference
     );
 
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT c
+            FROM OtpChallenge c
+            WHERE c.challengeReference = :reference AND c.userAccount.id = :ownerId
+            """)
+    Optional<OtpChallenge> findOwnedChallengeForUpdate(@Param("reference") UUID reference, @Param("ownerId") UUID ownerId);
 
     @Transactional(readOnly = true)
     @Query("""

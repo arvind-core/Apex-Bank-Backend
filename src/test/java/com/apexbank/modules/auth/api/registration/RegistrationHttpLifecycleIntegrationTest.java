@@ -2912,34 +2912,15 @@ class RegistrationHttpLifecycleIntegrationTest {
         // Even an already verified challenge for another
         // purpose must never authorize customer registration.
 
-        UUID verifiedReference = UUID.randomUUID();
-
-        OtpChallenge verified = OtpChallenge.create(
-                verifiedReference,
-                owner,
-                purpose,
-                customer.email(),
-                isolationContext(purpose),
-                codeHasher.hash(
-                        verifiedReference,
-                        purpose,
-                        CODE
-                ),
-                null,
-                null,
-                clock.instant().plusSeconds(300),
-                clock.instant().minusSeconds(60)
-        );
-
-        verified.markVerified(
+        pending.markVerified(
                 clock.instant(),
                 clock.instant().plusSeconds(120)
         );
 
-        challenges.saveAndFlush(verified);
+        challenges.saveAndFlush(pending);
 
         assertNonRegistrationChallengeRejected(
-                verifiedReference
+                pendingReference
         );
     }
 

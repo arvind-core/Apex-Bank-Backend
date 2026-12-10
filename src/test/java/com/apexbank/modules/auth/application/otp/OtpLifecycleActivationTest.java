@@ -57,6 +57,7 @@ class OtpLifecycleActivationTest {
                             RegistrationOtpIssuer.class,
                             RecoveryOtpIssuer.class,
                             RecoveryPasswordReset.class,
+                            CustomerEmailChangeOperations.class,
                             OtpChallengeRotator.class,
                             OtpIssuanceDelivery.class,
                             OtpChallengeVerifier.class,
@@ -81,6 +82,7 @@ class OtpLifecycleActivationTest {
                             RegistrationOtpIssuer.class,
                             RecoveryOtpIssuer.class,
                             RecoveryPasswordReset.class,
+                            CustomerEmailChangeOperations.class,
                             OtpChallengeRotator.class,
                             OtpIssuanceDelivery.class,
                             OtpChallengeVerifier.class,
@@ -109,6 +111,7 @@ class OtpLifecycleActivationTest {
                     .doesNotHaveBean(RegistrationOtpIssuer.class)
                     .doesNotHaveBean(RecoveryOtpIssuer.class)
                     .doesNotHaveBean(RecoveryPasswordReset.class)
+                    .doesNotHaveBean(CustomerEmailChangeOperations.class)
                     .doesNotHaveBean(OtpChallengeRotator.class)
                     .doesNotHaveBean(OtpIssuanceDelivery.class)
                     .doesNotHaveBean(OtpChallengeVerifier.class)
@@ -139,6 +142,7 @@ class OtpLifecycleActivationTest {
                             .doesNotHaveBean(RegistrationOtpIssuer.class)
                             .doesNotHaveBean(RecoveryOtpIssuer.class)
                             .doesNotHaveBean(RecoveryPasswordReset.class)
+                            .doesNotHaveBean(CustomerEmailChangeOperations.class)
                             .doesNotHaveBean(OtpChallengeRotator.class)
                             .doesNotHaveBean(OtpIssuanceDelivery.class)
                             .doesNotHaveBean(OtpChallengeVerifier.class)
@@ -169,6 +173,7 @@ class OtpLifecycleActivationTest {
                             .doesNotHaveBean(RegistrationOtpIssuer.class)
                             .doesNotHaveBean(RecoveryOtpIssuer.class)
                             .doesNotHaveBean(RecoveryPasswordReset.class)
+                            .doesNotHaveBean(CustomerEmailChangeOperations.class)
                             .doesNotHaveBean(OtpChallengeRotator.class)
                             .doesNotHaveBean(OtpIssuanceDelivery.class)
                             .doesNotHaveBean(OtpChallengeVerifier.class)
@@ -199,6 +204,7 @@ class OtpLifecycleActivationTest {
                             .hasSingleBean(RegistrationOtpIssuer.class)
                             .hasSingleBean(RecoveryOtpIssuer.class)
                             .hasSingleBean(RecoveryPasswordReset.class)
+                            .hasSingleBean(CustomerEmailChangeOperations.class)
                             .hasSingleBean(RecoveredLoginIdDelivery.class)
                             .hasSingleBean(OtpChallengeRotator.class)
                             .hasSingleBean(OtpIssuanceDelivery.class)

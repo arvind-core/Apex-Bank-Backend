@@ -1019,6 +1019,37 @@ for client-side clearing only. The renewal decoder continues to enforce expiry.
 
 ---
 
+### Primary email change challenges
+
+The authentication application locks the owning user account before locking
+any email-change challenge. PostgreSQL allows one pending or verified
+email-change challenge per account across both purposes. Starting the same
+target returns the existing stage and its expiry. An incompatible live target
+is rejected. An expired challenge, or one invalidated by a change to the
+authoritative identity, can be replaced with a fresh current-email challenge.
+
+The first challenge binds the owner, customer association, role, revision,
+current email, and normalized target. A correct current-email OTP verifies
+and consumes that challenge and issues the new-email challenge in one
+PostgreSQL transaction. Its tamper-evident context binds the new challenge to
+the consumed first-stage reference and the same authorization. The binding
+remains verifiable if cleanup removes the consumed record. Incorrect codes
+commit their attempt count without creating a second stage.
+
+Both stages require distributed admission and compare cached verification
+against the locked PostgreSQL row. Code generation for the second stage is
+admitted before the verification transaction. SMTP submission runs outside
+the transaction after a fresh check of the account, binding, and code
+generation. After failed delivery or a lost first-stage response, the same
+target can be restarted to recover the new-email challenge metadata. Explicit
+resend can rotate a pending code after cooldown while preserving the original
+expiry and attempt count. Verified challenges are never rotated.
+
+The application lifecycle leaves the customer email and authentication
+revision intact. HTTP initiation, email-change dispatch through the shared
+challenge endpoints, and completion stay unavailable until the atomic
+replacement workflow is ready.
+
 ### Customer recovery
 
 The recovery workflow validates and normalizes the submitted identifier. Redis

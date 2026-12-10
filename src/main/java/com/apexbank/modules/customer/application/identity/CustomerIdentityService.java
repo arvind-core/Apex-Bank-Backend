@@ -226,7 +226,7 @@ public class CustomerIdentityService {
         );
     }
 
-    private String normalizeAndValidateEmail(String email) {
+    public String normalizeAndValidateEmail(String email) {
 
         String normalizedEmail =
                 Customer.normalizeEmail(email);

@@ -284,6 +284,14 @@ class OtpChallengeConsumer {
         markConsumed(lockedChallenge, requireVerifiedPasswordChange(lockedChallenge, ownerId));
     }
 
+    void consumeVerifiedCurrentEmail(OtpChallenge challenge, UUID ownerId) {
+        requireWritableTransaction();
+        Instant now = requireConsumable(challenge, ownerId, OtpPurpose.CUSTOMER_EMAIL_CHANGE_CURRENT,
+                ConsumptionMode.OWNED_UNBOUND);
+        validateBinding(challenge, null, null, ConsumptionMode.OWNED_UNBOUND);
+        markConsumed(challenge, now);
+    }
+
     private void markConsumed(OtpChallenge challenge, Instant now) {
         challenge.markConsumed(now);
         repository.saveAndFlush(challenge);
