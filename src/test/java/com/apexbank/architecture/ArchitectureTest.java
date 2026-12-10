@@ -214,11 +214,17 @@ class ArchitectureTest {
     }
 
     @Test
-    void centralFundInjectionIsTheOnlyFinancialPostingCaller() {
+    void financialPostingIsRestrictedToTheApprovedUseCases() {
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.InjectCentralFunds", "inject",
                 "com.apexbank.modules.finance.api.central.CentralLedgerController");
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "post",
                 "com.apexbank.modules.finance.application.central.InjectCentralFunds");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "allocate",
+                "com.apexbank.modules.finance.application.central.AllocateInitialBranchFunds");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.AllocateInitialBranchFunds", "allocate",
+                "com.apexbank.modules.organization.application.branch.CreateBranch");
+        assertExclusiveCaller("com.apexbank.modules.organization.application.branch.CreateBranch", "create",
+                "com.apexbank.modules.organization.api.branch.AdminBranchController");
         assertExclusiveCaller("com.apexbank.modules.finance.infrastructure.persistence.LedgerAccountRepository",
                 "lockAccounts", "com.apexbank.modules.finance.application.central.CentralLedgerPosting");
     }
@@ -237,6 +243,33 @@ class ArchitectureTest {
                 .should().dependOnClassesThat().resideInAnyPackage("com.apexbank.modules.finance.domain.transaction..",
                         "com.apexbank.modules.finance.domain.ledger..")
                 .check(PRODUCTION_CLASSES);
+    }
+
+    @Test
+    void organizationPersistenceModelsStayWithinOrganization() {
+        noClasses().that().resideOutsideOfPackage("com.apexbank.modules.organization..")
+                .should().dependOnClassesThat().resideInAnyPackage("com.apexbank.modules.organization.domain..",
+                        "com.apexbank.modules.organization.infrastructure..")
+                .check(PRODUCTION_CLASSES);
+    }
+
+    @Test
+    void managerManagementUsesOnlyTheApprovedApplicationEntrypoints() {
+        String management = "com.apexbank.modules.organization.application.management.";
+        String controller = "com.apexbank.modules.organization.api.management.AdminManagerManagementController";
+        assertExclusiveCaller(management + "ReplaceBranchManager", "replace", controller);
+        assertExclusiveCaller(management + "ManagerDeactivation", "schedule", controller);
+        assertExclusiveCaller(AUTH + "application.identity.ManagerIdentityService",
+                "deactivateDueManager", management + "ProcessManagerDeactivation");
+    }
+
+    @Test
+    void organizationProfileUpdatesAndBranchSelectionUseTheApprovedControllers() {
+        String organization = "com.apexbank.modules.organization.";
+        assertExclusiveCaller(organization + "application.branch.UpdateBranchDetails", "update",
+                organization + "api.query.AdminOrganizationQueryController");
+        assertExclusiveCaller(organization + "application.management.ManagerBranchAccess", "assignedBranches",
+                organization + "api.query.ManagerAssignedBranchesController");
     }
 
 	@Test

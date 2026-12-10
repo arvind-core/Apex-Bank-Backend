@@ -1,5 +1,7 @@
 package com.apexbank.modules.audit.domain;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -7,6 +9,9 @@ import java.util.regex.Pattern;
 public final class AuditStatePolicy {
 
     private static final Pattern CENTRAL_LEDGER_BALANCE = Pattern.compile("(?:0|[1-9][0-9]{0,16})\\.[0-9]{2}");
+    private static final String UUID_TEXT = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
+    private static final Set<String> BRANCH_CREATION_FIELDS = Set.of("managerId", "assignmentId",
+            "transactionReference", "initialBranchFunding", "centralLedgerBalance");
 
     private static final Set<String> ALLOWED_STATUSES = Set.of(
             "ACTIVE",
@@ -23,6 +28,46 @@ public final class AuditStatePolicy {
     ) {
         if (state == null) {
             return null;
+        }
+
+        if (state.keySet().equals(Set.of("branchName", "branchAddress"))) {
+            if (!isOperationalText(state.get("branchName"), 150) || !isOperationalText(state.get("branchAddress"), 255)) {
+                throw new IllegalArgumentException("Invalid branch operational audit state");
+            }
+            return Map.copyOf(state);
+        }
+
+        if (state.keySet().equals(Set.of("managerId", "assignmentId"))) {
+            if (!matches(state.get("managerId"), UUID_TEXT) || !matches(state.get("assignmentId"), UUID_TEXT)) {
+                throw new IllegalArgumentException("Invalid Manager assignment audit state");
+            }
+            return Map.copyOf(state);
+        }
+        if (state.keySet().equals(Set.of("status", "scheduleId", "deactivationDeadline"))) {
+            if (!"DEACTIVATION_SCHEDULED".equals(state.get("status")) || !matches(state.get("scheduleId"), UUID_TEXT)
+                    || !isInstant(state.get("deactivationDeadline"))) {
+                throw new IllegalArgumentException("Invalid Manager schedule audit state");
+            }
+            return Map.copyOf(state);
+        }
+        if (state.keySet().equals(Set.of("status", "accountStatus"))) {
+            String accountStatus = state.get("accountStatus");
+            if (!"INACTIVE".equals(state.get("status"))
+                    || (!"INACTIVE".equals(accountStatus) && !"LOCKED".equals(accountStatus))) {
+                throw new IllegalArgumentException("Invalid Manager deactivation audit state");
+            }
+            return Map.copyOf(state);
+        }
+
+        if (state.keySet().equals(BRANCH_CREATION_FIELDS)) {
+            if (!matches(state.get("managerId"), UUID_TEXT) || !matches(state.get("assignmentId"), UUID_TEXT)
+                    || !matches(state.get("transactionReference"), "FT-" + UUID_TEXT)
+                    || !matches(state.get("initialBranchFunding"), CENTRAL_LEDGER_BALANCE.pattern())
+                    || "0.00".equals(state.get("initialBranchFunding"))
+                    || !matches(state.get("centralLedgerBalance"), CENTRAL_LEDGER_BALANCE.pattern())) {
+                throw new IllegalArgumentException("Invalid branch creation audit state");
+            }
+            return Map.copyOf(state);
         }
 
         if (state.size() == 1 && state.containsKey("centralLedgerBalance")) {
@@ -45,5 +90,26 @@ public final class AuditStatePolicy {
         }
 
         return Map.of("status", status);
+    }
+
+    private static boolean matches(String value, String pattern) {
+        return value != null && value.matches(pattern);
+    }
+
+    private static boolean isInstant(String value) {
+        if (value == null) {
+            return false;
+        }
+        try {
+            return Instant.parse(value).toString().equals(value);
+        } catch (DateTimeParseException e) {
+            return false;
+        }
+    }
+
+    private static boolean isOperationalText(String value, int limit) {
+        return value != null && !value.isBlank() && value.length() <= limit
+                && value.codePoints().noneMatch(point -> Character.isISOControl(point)
+                || point >= Character.MIN_SURROGATE && point <= Character.MAX_SURROGATE);
     }
 }

@@ -2,7 +2,7 @@ package com.apexbank.modules.finance.domain.ledger;
 
 import java.math.BigDecimal;
 
-import com.apexbank.modules.finance.domain.money.Money;
+import com.apexbank.shared.money.Money;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;

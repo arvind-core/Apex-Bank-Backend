@@ -2,6 +2,7 @@ package com.apexbank.modules.configuration.application;
 
 import com.apexbank.modules.configuration.domain.BankConfiguration;
 import com.apexbank.modules.configuration.infrastructure.persistence.BankConfigurationRepository;
+import com.apexbank.shared.money.Money;
 import com.apexbank.shared.exception.ApexBankException;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
@@ -9,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionException;
 
 import java.time.Duration;
+import java.util.function.Supplier;
 
 @Service
 public class BankConfigurationService {
@@ -22,19 +24,7 @@ public class BankConfigurationService {
     }
 
     public OtpSettings getOtpSettings() {
-
-        BankConfiguration configuration;
-
-        try {
-            configuration = repository
-                    .findById(BankConfiguration.SINGLETON_ID)
-                    .orElseThrow(
-                            BankConfigurationService::policyUnavailable
-                    );
-        } catch (DataAccessException | TransactionException exception) {
-            throw policyUnavailable();
-        }
-
+        BankConfiguration configuration = readConfiguration(BankConfigurationService::policyUnavailable);
         return new OtpSettings(
                 configuration.getOtpLength(),
                 Duration.ofSeconds(
@@ -48,19 +38,7 @@ public class BankConfigurationService {
     }
 
     public int getInitialTrustScore() {
-
-        BankConfiguration configuration;
-
-        try {
-            configuration = repository
-                    .findById(BankConfiguration.SINGLETON_ID)
-                    .orElseThrow(
-                            BankConfigurationService::trustScorePolicyUnavailable
-                    );
-        } catch (DataAccessException | TransactionException exception) {
-            throw trustScorePolicyUnavailable();
-        }
-
+        BankConfiguration configuration = readConfiguration(BankConfigurationService::trustScorePolicyUnavailable);
         Integer initialScore = configuration.getInitialTrustScore();
 
         if (initialScore == null
@@ -70,6 +48,46 @@ public class BankConfigurationService {
         }
 
         return initialScore;
+    }
+
+    public Money getInitialBranchFunding() {
+        var amount = readConfiguration(BankConfigurationService::branchFundingPolicyUnavailable)
+                .getInitialBranchFunding();
+        if (amount == null) {
+            throw branchFundingPolicyUnavailable();
+        }
+        try {
+            return Money.positive(amount);
+        } catch (IllegalArgumentException exception) {
+            throw branchFundingPolicyUnavailable();
+        }
+    }
+
+    public Duration getManagerDeactivationGracePeriod() {
+        Integer days = readConfiguration(BankConfigurationService::managerDeactivationPolicyUnavailable)
+                .getManagerDeactivationGraceDays();
+        if (days == null || days < 15 || days > 90) {
+            throw managerDeactivationPolicyUnavailable();
+        }
+        return Duration.ofDays(days);
+    }
+
+    private BankConfiguration readConfiguration(Supplier<ApexBankException> unavailable) {
+        try {
+            return repository.findById(BankConfiguration.SINGLETON_ID).orElseThrow(unavailable);
+        } catch (DataAccessException | TransactionException exception) {
+            throw unavailable.get();
+        }
+    }
+
+    private static ApexBankException branchFundingPolicyUnavailable() {
+        return new ApexBankException("BRANCH_FUNDING_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "Initial branch funding is temporarily unavailable.");
+    }
+
+    private static ApexBankException managerDeactivationPolicyUnavailable() {
+        return new ApexBankException("MANAGER_DEACTIVATION_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "Manager deactivation policy is temporarily unavailable.");
     }
 
     private static ApexBankException trustScorePolicyUnavailable() {

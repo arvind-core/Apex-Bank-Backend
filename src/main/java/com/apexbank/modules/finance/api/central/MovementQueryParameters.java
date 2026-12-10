@@ -22,10 +22,7 @@ final class MovementQueryParameters {
         if (!ALLOWED.containsAll(parameters.keySet()) || parameters.values().stream().anyMatch(v -> v.size() != 1)) {
             throw invalid();
         }
-        String type = parameters.getFirst("type");
-        if (type != null && !"CENTRAL_FUND_INJECTION".equals(type)) {
-            throw invalid();
-        }
+        var type = movementType(parameters.getFirst("type"));
         String sort = parameters.getFirst("sort");
         boolean ascending = switch (sort == null ? "transactionAt,desc" : sort) {
             case "transactionAt,desc" -> false;
@@ -34,7 +31,18 @@ final class MovementQueryParameters {
         };
         return new ReadCentralLedger.MovementQuery(number(parameters.getFirst("page"), 0),
                 number(parameters.getFirst("pageSize"), 20), date(parameters.getFirst("from")),
-                date(parameters.getFirst("to")), ascending);
+                date(parameters.getFirst("to")), ascending, type);
+    }
+
+    private static ReadCentralLedger.MovementType movementType(String input) {
+        if (input == null) {
+            return null;
+        }
+        try {
+            return ReadCentralLedger.MovementType.valueOf(input);
+        } catch (IllegalArgumentException e) {
+            throw invalid();
+        }
     }
 
     static void requireEmpty(MultiValueMap<String, String> parameters) {

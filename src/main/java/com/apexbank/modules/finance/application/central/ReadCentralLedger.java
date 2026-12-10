@@ -48,8 +48,9 @@ public class ReadCentralLedger {
                 : query.from().atStartOfDay(properties.businessTimeZone()).toInstant();
         Instant end = query.to() == null ? null
                 : query.to().plusDays(1).atStartOfDay(properties.businessTimeZone()).toInstant();
-        var stored = history.findMovements(start, end, query.ascending(), (long) query.page() * query.pageSize(),
-                query.pageSize());
+        String type = query.type() == null ? null : query.type().name();
+        var stored = history.findMovements(start, end, type, query.ascending(),
+                (long) query.page() * query.pageSize(), query.pageSize());
         List<Movement> movements = stored.items().stream().map(row -> new Movement(row.transactionReference(),
                 row.movementType(), row.resultingBalance().compareTo(row.previousBalance()) > 0 ? "INCREASE" : "DECREASE",
                 row.amount(), row.previousBalance(), row.resultingBalance(), row.reason(), row.transactionAt()))
@@ -61,7 +62,10 @@ public class ReadCentralLedger {
     public record Position(BigDecimal balance, String currency, Instant positionAt) {
     }
 
-    public record MovementQuery(int page, int pageSize, LocalDate from, LocalDate to, boolean ascending) {
+    public enum MovementType { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING }
+
+    public record MovementQuery(int page, int pageSize, LocalDate from, LocalDate to, boolean ascending,
+                                MovementType type) {
         public MovementQuery {
             if (page < 0 || pageSize < 1 || pageSize > 100 || from != null && to != null && from.isAfter(to)) {
                 throw new ApexBankException("VALIDATION_FAILED", HttpStatus.BAD_REQUEST, "Invalid movement parameters.");

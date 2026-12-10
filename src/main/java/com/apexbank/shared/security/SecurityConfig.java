@@ -60,6 +60,7 @@ public class SecurityConfig {
         boolean customerProfileHttpEnabled = AuthHttpActivation.customerProfile(environment);
         boolean emailChangeHttpEnabled = AuthHttpActivation.customerEmailChange(environment);
         boolean centralLedgerHttpEnabled = AuthHttpActivation.centralLedger(environment);
+        boolean organizationHttpEnabled = AuthHttpActivation.organization(environment);
 
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -88,6 +89,17 @@ public class SecurityConfig {
 
                     if (!centralLedgerHttpEnabled) {
                         auth.requestMatchers("/api/v1/admin/ledger/central/**").denyAll();
+                    }
+                    if (!organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/branches",
+                                "/api/v1/admin/branches/{branchId}/manager",
+                                "/api/v1/admin/managers/{managerId}/deactivation").denyAll();
+                        auth.requestMatchers(HttpMethod.GET, "/api/v1/admin/branches", "/api/v1/admin/branches/{branchId}",
+                                "/api/v1/admin/branches/{branchId}/manager",
+                                "/api/v1/admin/branches/{branchId}/manager-assignments", "/api/v1/admin/managers",
+                                "/api/v1/admin/managers/{managerId}", "/api/v1/admin/managers/{managerId}/branches",
+                                "/api/v1/manager/branches").denyAll();
+                        auth.requestMatchers(HttpMethod.PATCH, "/api/v1/admin/branches/{branchId}").denyAll();
                     }
                     auth.requestMatchers(
                             "/api/v1/admin/**"

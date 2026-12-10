@@ -84,6 +84,9 @@ apexbank:
   finance:
     central-ledger:
       http-enabled: ${CENTRAL_LEDGER_HTTP_ENABLED:false}
+  organization:
+    http-enabled: ${ORGANIZATION_HTTP_ENABLED:false}
+    branch-creation-retention: ${ORGANIZATION_BRANCH_CREATION_RETENTION:}
   auth:
     jwt:
       enabled: ${JWT_ENABLED:false}

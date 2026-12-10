@@ -1,4 +1,4 @@
-package com.apexbank.modules.finance.domain.money;
+package com.apexbank.shared.money;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;

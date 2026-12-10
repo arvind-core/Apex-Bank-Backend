@@ -1,9 +1,12 @@
 package com.apexbank.modules.configuration.infrastructure.persistence;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.configuration.application.BankConfigurationService;
+import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
@@ -24,6 +27,43 @@ class BankConfigurationOtpPersistenceIntegrationTest {
 
     @Autowired
     private JdbcClient jdbcClient;
+
+    @Autowired
+    private BankConfigurationService configuration;
+
+    @ParameterizedTest
+    @ValueSource(ints = {15, 90})
+    void persistsAndReadsOrganizationPolicies(int days) {
+        insertConfiguration(jdbcClient, 1, 6, 300, 5, 120, 30);
+        jdbcClient.sql("""
+                UPDATE bank_configuration
+                SET initial_branch_funding = 99999999999999999.99, manager_deactivation_grace_days = :days
+                WHERE id = 1
+                """).param("days", days).update();
+        assertThat(configuration.getInitialBranchFunding().value()).isEqualByComparingTo("99999999999999999.99");
+        assertThat(configuration.getManagerDeactivationGracePeriod()).isEqualTo(Duration.ofDays(days));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {14, 91})
+    void databaseRejectsOutOfRangeGracePeriods(int days) {
+        insertConfiguration(jdbcClient, 1, 6, 300, 5, 120, 30);
+        assertThatThrownBy(() -> jdbcClient.sql("""
+                UPDATE bank_configuration SET manager_deactivation_grace_days = :days WHERE id = 1
+                """).param("days", days).update())
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("chk_bank_configuration_manager_deactivation_grace_days");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-0.01", "NaN", "100000000000000000.00"})
+    void databaseRejectsNonpositiveNonfiniteOrOverflowingFunding(String amount) {
+        insertConfiguration(jdbcClient, 1, 6, 300, 5, 120, 30);
+        assertThatThrownBy(() -> jdbcClient.sql("""
+                UPDATE bank_configuration SET initial_branch_funding = CAST(:amount AS NUMERIC) WHERE id = 1
+                """).param("amount", amount).update())
+                .isInstanceOf(DataIntegrityViolationException.class);
+    }
 
     @Test
     void flywayV6MigrationIsApplied() {

@@ -4,7 +4,7 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.Objects;
 
-import com.apexbank.modules.finance.domain.money.Money;
+import com.apexbank.shared.money.Money;
 
 public record PostingLine(LedgerAccount account, EntrySide side, Money amount) {
     public PostingLine {

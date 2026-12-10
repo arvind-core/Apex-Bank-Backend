@@ -4,7 +4,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 import com.apexbank.TestcontainersConfiguration;
-import com.apexbank.modules.finance.domain.money.Money;
+import com.apexbank.shared.money.Money;
 import com.apexbank.modules.finance.domain.transaction.FinancialTransaction;
 import com.apexbank.modules.finance.domain.transaction.TransactionParty;
 import jakarta.persistence.EntityManager;

@@ -186,20 +186,25 @@ Purpose: employee-specific identity for Managers and Admins.
 Key fields:
 
 - `id` — primary key (`UUID`)
-- `user_account_id` — unique FK to `user_account(id)`
+- `user_account_id` — unique account association
+- `user_account_role` — `MANAGER` or `ADMIN`, part of the FK to `user_account(id, role)`
 - `employee_number` — unique immutable employee identifier
 - `full_name` — required employee full name
 - `email` — required employee communication email, normalized consistently and unique case-insensitively
 - `status` — `ACTIVE`, `DEACTIVATION_SCHEDULED`, `INACTIVE`
 - `deactivation_scheduled_at` — nullable timestamp for scheduled employee deactivation deadline
+- `deactivation_schedule_id` — V24 UUID for the current schedule, present only while deactivation is scheduled
 - `created_at`
 - `updated_at`
 
 Constraints:
 
-- One employee maps to exactly one `user_account`. The application enforces `MANAGER` or `ADMIN` ownership. The foreign key alone cannot enforce that role, which must be addressed before employee-management implementation.
-- `employee_number` is globally unique.
+- V19 validates existing employee ownership and backfills the role from the associated account. The composite foreign key rejects incompatible owners and role changes. Backfilling role metadata preserves authentication revisions.
+- `employee_number` is globally unique and immutable. The employee's account association and role discriminator are also immutable.
 - `email` is unique case-insensitively using a unique index on `LOWER(email)`.
+- Only a Manager can have status `DEACTIVATION_SCHEDULED`, which requires a finite deadline. Active and inactive employee rows have a null deadline.
+- Authentication-account status is stored separately. An account security lock can be applied independently of employee lifecycle status.
+- V24 backfills UUIDs for existing schedules without changing the deadlines or authentication revisions. PostgreSQL generates a new UUID when a schedule starts or its deadline changes and clears it when the schedule ends.
 - Managers and Admins do not have a phone-number field.
 
 ---
@@ -227,10 +232,10 @@ Purpose: bank branch and its current operational state.
 Key fields:
 
 - `id`
-- `branch_code` — unique and immutable
-- branch name/address fields
-- `current_manager_id` — nullable FK to `employee`
-- `status`
+- `branch_code` — unique and immutable. The application strips outer whitespace and uppercases 1–32 ASCII letters, digits, hyphens or underscores. The first character must be a letter or digit. PostgreSQL stores and enforces the canonical uppercase value.
+- `name` and `address` — required, up to 150 and 255 characters, respectively
+- `current_manager_id` — nullable role-aware FK to a Manager employee
+- `status` — `ACTIVE`, `INACTIVE` or `CLOSED`
 - timestamps
 
 Important rule:
@@ -238,7 +243,7 @@ Important rule:
 - Active branch → exactly one current manager.
 - Inactive/closed branch → `current_manager_id` may be `NULL`.
 
-`current_manager_id` is an intentional read optimization. Historical assignments are stored separately.
+`current_manager_id` is an intentional read optimization. Historical assignments are stored separately. V21 protects branch identity, creation time and closure in the database. Closed branch codes stay reserved.
 
 ---
 
@@ -253,11 +258,11 @@ Key fields:
 - `manager_id`
 - `assigned_at`
 - `ended_at`
-- assignment status
+- `status` — `ACTIVE` or `ENDED`
 
-The active assignment and `branch.current_manager_id` are updated in the same transaction.
+V21 uses a partial unique index for one active assignment per branch and deferred foreign keys in both directions to enforce agreement between an active branch and its assignment at commit. A separate deferred foreign key requires the current Manager's employee lifecycle to be `ACTIVE`. User-account status is independent so a security lock takes effect immediately. A Manager may have active assignments for multiple branches.
 
-The historical assignment is retained when a Manager is replaced or a branch is decommissioned.
+Assignments use finite timestamps. An ended assignment must have an end time on or after its start. The only permitted historical update ends an active assignment. The branch and all ended assignments remain available for historical queries.
 
 ---
 
@@ -272,7 +277,26 @@ A branch has separate positions for concepts such as:
 
 This is current state. Historical changes belong to `branch_financial_movement` and the accounting ledger.
 
-A branch has one current financial-position record.
+A branch has one current financial-position record, required at commit by V22. It stores the exact Customer Deposit Position and references the branch's own debit-normal Branch Funds ledger account. The account balance is the authoritative Branch Funds value. There is no duplicated funding balance. The position and its linked account track their own timestamps.
+
+The ledger account uses code `BRANCH_FUNDS:<branch UUID>`. Its ownership is immutable. Both positions use `NUMERIC(19,2)` and start at zero before posting. V23 validates the allocation in the branch creation transaction. V26 requires every active branch, including a row transitioning to active, to reference its initial Central Ledger allocation through a deferred foreign key.
+
+V25 adds indexes for branch status and code, branch and Manager assignment
+timelines, current Manager assignments, and Manager employee-status filtering.
+Branch read models use the branch-owned ledger asset for Branch Funds and
+`branch_financial_position.customer_deposit_position` for customer deposits.
+
+## 4.4 `branch_initial_funding`
+
+V23 gives each funded branch one immutable record linking the original active
+assignment, branch name and address to a unique successful
+`BRANCH_INITIAL_FUNDING` event. The original record and its event are the
+source for idempotent creation replay.
+
+Deferred constraints check that the branch and event share a recording
+transaction, that the new deposit position is zero, and that the allocation has
+the matching Central Ledger credit, Branch Funds debit, both movement snapshots
+and both parties. A failed allocation has no entries or movements.
 
 ---
 
@@ -632,11 +656,12 @@ Key fields:
 - `financial_transaction_id`
 - `branch_id`
 - affected position type
-- movement direction/amount
-- previous position
-- updated position
+- `direction` — `INCREASE` or `DECREASE`
+- positive `amount`, nonnegative `previous_position` and nonnegative `resulting_position`
 
 A same-branch transfer normally creates no branch customer-deposit movement. A cross-branch transfer creates the required source and destination branch effects.
+
+V22 allows one net movement per branch and position type for a financial transaction. The signed amount must equal the change in position. Movement history is immutable and can only be created in the transaction that records a successful event eligible to move a branch position. Central capital injection is ineligible.
 
 ---
 
@@ -1286,6 +1311,15 @@ There is conceptually one active global configuration record containing grouped 
 - cleanup schedules
 
 Fixed rules remain fixed and are not exposed as Admin-configurable settings.
+
+V20 adds two nullable organization policies to the existing singleton.
+
+- `initial_branch_funding` is a positive `NUMERIC(19,2)` INR amount when configured. Validate exact precision with `Money` before writing a value, because PostgreSQL applies the column scale on assignment.
+- `manager_deactivation_grace_days` is an integer from 15 to 90 inclusive when configured.
+
+Both values start unset. Changing either setting applies to future branch
+creation or newly scheduled deactivation deadlines. Existing allocations and
+deadlines retain the values applied when they were created.
 
 ---
 

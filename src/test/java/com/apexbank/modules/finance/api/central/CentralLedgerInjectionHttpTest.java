@@ -17,6 +17,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
@@ -25,6 +26,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -83,8 +85,14 @@ class CentralLedgerInjectionHttpTest extends CentralLedgerHttpFixture {
         send(token, key(), BODY).andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
         jdbc.sql("UPDATE employee SET status = 'ACTIVE' WHERE user_account_id = :id").param("id", admin).update();
-        jdbc.sql("UPDATE user_account SET role = 'MANAGER' WHERE id = :id").param("id", admin).update();
-        send(token, key(), BODY).andExpect(status().isUnauthorized());
+        assertThatThrownBy(() -> jdbc.sql("UPDATE user_account SET role = 'MANAGER' WHERE id = :id")
+                .param("id", admin).update())
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("fk_employee_user_account_role");
+
+        UUID manager = employee(UserRole.MANAGER);
+        send(bearer(manager, UserRole.ADMIN), key(), BODY).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
     }
 
     @ParameterizedTest

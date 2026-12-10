@@ -30,3 +30,8 @@ apexbank:
     central-ledger:
       # Opt in with CENTRAL_LEDGER_HTTP_ENABLED=true and JWT_ENABLED=true.
       injection-retention: ${CENTRAL_LEDGER_INJECTION_RETENTION:PT24H}
+  organization:
+    # Opt in with ORGANIZATION_HTTP_ENABLED=true and JWT_ENABLED=true.
+    # Set ORGANIZATION_BRANCH_CREATION_RETENTION explicitly.
+    http-enabled: ${ORGANIZATION_HTTP_ENABLED:false}
+    branch-creation-retention: ${ORGANIZATION_BRANCH_CREATION_RETENTION:}

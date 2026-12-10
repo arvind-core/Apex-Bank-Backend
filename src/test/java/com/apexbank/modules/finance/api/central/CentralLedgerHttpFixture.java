@@ -35,12 +35,16 @@ abstract class CentralLedgerHttpFixture {
     }
 
     UUID admin() {
+        return employee(UserRole.ADMIN);
+    }
+
+    UUID employee(UserRole role) {
         return new TransactionTemplate(transactions).execute(status -> {
             String label = UUID.randomUUID().toString().substring(0, 20);
             Instant now = Instant.now();
-            var account = UserAccount.create("admin-" + label, "test-only-hash", UserRole.ADMIN, now);
+            var account = UserAccount.create("employee-" + label, "test-only-hash", role, now);
             entityManager.persist(account);
-            entityManager.persist(Employee.create(account, label, "Ledger Test Admin", label + "@example.test", now));
+            entityManager.persist(Employee.create(account, label, "Ledger Test Employee", label + "@example.test", now));
             return account.getId();
         });
     }

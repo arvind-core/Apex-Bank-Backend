@@ -578,6 +578,61 @@ Postman values and follow this sequence in the Admin group.
 6. Check that the original response is returned and the position and history
    total are unchanged. Clear the pinned key before sending a new injection.
 
+## Funded Branch Creation
+
+`POST /api/v1/admin/branches` assigns an eligible Manager and transfers the
+configured initial Branch Funds from Central Ledger in one transaction.
+Customer deposits start at zero. Central Ledger movement history exposes
+branch allocations as `BRANCH_INITIAL_FUNDING`.
+
+The route is disabled by default. For a direct local or test run, configure JWT,
+set `ORGANIZATION_HTTP_ENABLED=true`, set
+`ORGANIZATION_BRANCH_CREATION_RETENTION` to an explicit positive duration, and
+use `server.forward-headers-strategy=none`. Configure
+`bank_configuration.initial_branch_funding` with the exact positive INR
+allocation for new branches and ensure Central Ledger can cover it.
+
+In Postman, use **Create Branch (With Manager & Initial Funding)** with your
+local Admin test bearer and an eligible Manager's employee UUID. Keep the same
+body and set `pinnedIdempotencyKey` to the original key to verify that the
+original creation response is replayed. Public employee login and initial
+credential delivery still require their separately approved workflows.
+See [the API contract](docs/api.md#1303-create-branch).
+
+## Manager Replacement and Deactivation
+
+The organization HTTP activation also enables Admin Manager replacement and
+deactivation scheduling. Assigning a new Manager preserves branch assignment
+history. If the outgoing Manager loses their final active branch, the same
+transaction applies the configured grace period. Configure
+`bank_configuration.manager_deactivation_grace_days` from 15 to 90 days.
+Repeated scheduling returns the original deadline.
+
+The internal due processor checks the stored schedule UUID and deadline before
+deactivating a Manager. Production scheduler integration and standalone
+Manager reactivation remain pending. Use the Admin group in Postman with local
+test credentials. See the [replacement contract](docs/api.md#1306-assign-or-replace-manager)
+and [deactivation contract](docs/api.md#1315-manager-deactivation).
+
+## Organization Reads and Branch Details
+
+The organization HTTP activation also enables the Admin branch and Manager
+read APIs, Admin branch profile PATCH, and Manager assigned-branch selection.
+Admin views support paginated search, current Manager lookup, and assignment
+history. PATCH accepts a name, a location address, or both, and audits material
+changes. Manager branch selection returns the active branches assigned to the
+authenticated Manager.
+
+Use the Admin and Manager groups in Postman with local test bearer values. See
+the [Admin Branch API](docs/api.md#130-admin-branch-apis),
+[Admin Manager API](docs/api.md#131-admin-manager--employee-apis), and
+[Manager assigned branches API](docs/api.md#1091-list-assigned-branches).
+
+The organization integration tests run against PostgreSQL Testcontainers and
+reconcile Central Ledger, System Capital, and Branch Funds against ledger
+entries. They also verify that the database rejects an unfunded active branch
+whether the branch is inserted as active or transitions to active.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

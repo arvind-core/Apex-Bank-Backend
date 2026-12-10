@@ -579,6 +579,11 @@ Total Ledger Debits = Total Ledger Credits
 
 Operational account balances are maintained for efficient reads. The application does not rebuild the complete ledger every time a customer opens an account page.
 
+Finance owns branch financial positions and movement history. A branch position
+reads Branch Funds from its own debit-normal ledger asset. The customer deposit
+position is stored separately. Opening rows start at zero, and the schema
+validates that all position and ownership rows exist before a branch commits.
+
 Corrections are performed using compensating/reversal financial events rather than editing finalized financial history.
 
 The initial ledger contains a debit-normal Central Ledger funding asset and a
@@ -623,6 +628,26 @@ history uses a parameterized JDBC join, a stable UUID tie-break and a single
 repeatable-read snapshot for authorization, total count and page data. The
 asset balance is read without rebuilding the history.
 
+### Funded branch creation
+
+Organization owns this transaction. The use case locks the Admin account and
+employee, claims the Admin-scoped idempotency key, then resolves and locks the
+Manager account and employee in that order. Admin actor locks precede Manager
+locks. These roles are disjoint. Per Manager the account lock always precedes
+the employee lock. The new branch and assignment are inserted before Finance
+creates the opening position and locks both ledger accounts in ascending UUID
+order. Central Ledger injection follows the same ledger lock order.
+
+Finance credits the Central Ledger asset and debits the Branch Funds asset by
+the configured amount. System Capital and customer deposits are outside the
+posting. In the same transaction, Organization cancels any applicable Manager
+deadline and writes the immutable creation snapshot and Admin audit. Idempotency
+completes with the permanent financial event ID. Deferred constraints verify
+the allocation at commit and require an allocation for the final active state.
+A replay requires current Admin eligibility
+and returns the original result without reapplying policy, eligibility or
+financial effects to the original Manager or branch.
+
 ### Account creation
 
 Account creation and all records that must exist for the newly created account are committed together.
@@ -637,7 +662,53 @@ The payment and removal/finalization of the accepted money request occur in the 
 
 ### Manager replacement
 
-The current branch manager and corresponding assignment history are updated atomically.
+Organization owns branch and Manager assignment persistence. Branch and assignment
+rows reference Auth employee IDs. Deferred database constraints validate the active
+assignment, current Manager and employee lifecycle at commit. The immediate unique
+index means replacement must end the previous assignment before inserting its successor.
+Account security locks are independent of assignment consistency.
+
+Replacement locks the Admin account and employee first. It then locks the
+affected Manager account/employee pairs in ascending canonical account UUID
+order, followed by the branch and its active assignment. The initial assignment
+observation is rechecked under those locks. A changed assignment forces a fresh
+transaction and observation, with up to five attempts. Branch creation follows
+the same order for its single Manager. Manager branch operations lock the
+authenticated Manager before the branch and assignment.
+
+Replacement ends the old assignment and inserts its successor atomically.
+The transaction applies the unexpired cancellation for the incoming Manager
+and checks how many active assignments the outgoing Manager retains while
+holding their identity locks. It schedules a deadline only after their final loss.
+
+### Manager deactivation
+
+Explicit scheduling locks the Admin and target Manager before checking current
+assignments. Due processing takes the target Manager's account lock followed by
+the employee lock. The internal application entry point accepts the employee
+ID, schedule UUID and deadline. It rechecks the schedule and absence of active
+assignments in PostgreSQL, and Auth checks the deadline against the application
+clock before changing identity state. Identity changes and the system audit
+commit together. V11 authentication revisions invalidate earlier refresh
+credentials and challenge evidence. Existing account security locks are
+preserved while the employee becomes inactive.
+
+This entry point is available for a future scheduler integration. It has no
+public HTTP operation or production scheduler registration.
+
+### Organization queries and branch details
+
+Admin organization queries authorize the Admin and use one repeatable-read
+snapshot for the count, page, and any current branch summaries. JDBC
+projections bind filter values and select sorting from an allowlist, with
+stable ID tie-breakers. Manager pages load their current assignments in one
+batch. Branch financial amounts come directly from the Finance-owned positions.
+
+Branch profile updates lock the Admin identity and branch in that order and
+commit material name or address changes with the audit event. Manager scoped
+reads authorize against the same repeatable-read snapshot as the protected
+read. Manager scoped writes hold the Manager, branch, and assignment locks
+through the protected operation, serializing with Manager replacement.
 
 ### Loan disbursement
 
@@ -926,6 +997,27 @@ authorized application components.
 
 Other business modules must not depend on JWT cryptographic
 implementation classes or directly issue authentication tokens.
+
+### Employee identity and organization policies
+
+Auth owns employee identity and exposes a Manager summary with employee and
+account statuses kept separate. It resolves the account ID from the employee
+ID and acquires the account lock before the employee lock. Manager assignment
+eligibility requires an active account and an eligible employee lifecycle.
+A scheduled employee is eligible strictly before the stored deadline.
+
+Auth's Manager lifecycle transitions participate in the caller's transaction.
+Organization callers must check active assignments under the same locks and
+own the scheduling instance and audit record. Reassignment cancels an
+eligible Manager's deadline. The due identity transition preserves an existing
+account security lock and makes the employee inactive.
+
+Configuration owns the policies for positive initial branch funding and the
+Manager deactivation grace period. Finance and Configuration share the exact
+INR `Money` value type. Typed policy reads fail closed when a required value is
+unavailable. Organization provisioning
+and interactive operation depend on the approved employee authentication and
+initial credential-delivery workflows.
 
 ### Confidentiality and observability
 

@@ -1,0 +1,63 @@
+package com.apexbank.modules.organization.application.management;
+
+import com.apexbank.modules.auth.application.identity.ManagerIdentityService;
+import com.apexbank.modules.organization.application.query.OrganizationViews.AssignedBranches;
+import com.apexbank.modules.organization.domain.branch.Branch;
+import com.apexbank.modules.organization.infrastructure.persistence.BranchLifecycleStore;
+import com.apexbank.modules.organization.infrastructure.persistence.OrganizationReadStore;
+import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.security.AuthenticatedIdentity;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+@Service
+@RequiredArgsConstructor
+public class ManagerBranchAccess {
+    private final ManagerIdentityService managers;
+    private final BranchLifecycleStore branches;
+    private final OrganizationReadStore reads;
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public AssignedBranches assignedBranches(AuthenticatedIdentity identity) {
+        UUID managerId = managers.requireEligibleCurrentManager(identity);
+        return new AssignedBranches(reads.assignedBranches(managerId));
+    }
+
+    /** Authorizes a branch read in the same snapshot as the caller's protected read. */
+    @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
+    public void requireAuthorizedBranch(AuthenticatedIdentity identity, UUID branchId) {
+        Integer isolation = TransactionSynchronizationManager.getCurrentTransactionIsolationLevel();
+        if (!TransactionSynchronizationManager.isCurrentTransactionReadOnly() || isolation == null
+                || isolation < TransactionDefinition.ISOLATION_REPEATABLE_READ) {
+            throw new IllegalTransactionStateException("Manager branch reads require a repeatable read-only snapshot");
+        }
+        UUID managerId = managers.requireEligibleCurrentManager(identity);
+        if (!reads.hasBranchScope(managerId, branchId)) {
+            throw denied();
+        }
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockAuthorizedBranch(AuthenticatedIdentity identity, UUID branchId) {
+        UUID managerId = managers.lockEligibleCurrentManager(identity);
+        branches.lockBranch(branchId)
+                .filter(branch -> branch.getStatus() == Branch.Status.ACTIVE
+                        && managerId.equals(branch.getCurrentManagerId()))
+                .orElseThrow(ManagerBranchAccess::denied);
+        branches.lockCurrentAssignment(branchId)
+                .filter(assignment -> managerId.equals(assignment.getManagerId()))
+                .orElseThrow(ManagerBranchAccess::denied);
+    }
+
+    private static ApexBankException denied() {
+        return new ApexBankException("ACCESS_DENIED", HttpStatus.FORBIDDEN, "Access denied.");
+    }
+}

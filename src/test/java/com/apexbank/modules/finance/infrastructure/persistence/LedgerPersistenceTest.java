@@ -7,7 +7,7 @@ import java.util.UUID;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.finance.domain.ledger.EntrySide;
 import com.apexbank.modules.finance.domain.ledger.LedgerEntry;
-import com.apexbank.modules.finance.domain.money.Money;
+import com.apexbank.shared.money.Money;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

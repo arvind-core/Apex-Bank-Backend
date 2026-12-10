@@ -745,6 +745,23 @@ subsequent increments.
 Do not expose a public token-issuance endpoint solely for
 development or testing.
 
+### 10.42 — Organization and funded branch creation
+
+Auth owns role-bound employee identity and lifecycle state. Organization
+coordinates branch and assignment changes. Finance owns the Branch Funds asset,
+deposit position, and both types of Central Ledger posting. Initial allocation
+uses a positive configured amount and leaves System Capital and customer
+deposits outside the posting. PostgreSQL requires a recorded allocation before
+any branch commits as active. Retained creation requests replay the immutable
+funding event and original branch snapshot.
+
+Organization locks the Admin before the affected Manager identities, and the
+Manager identities before the branch and assignment. Finance acquires ledger
+locks in ascending account UUID order. The Manager schedule UUID identifies
+one durable deadline instance. Due processing preserves account security
+locks and records its system audit in the identity transaction. Production
+scheduling and public employee authentication remain deferred.
+
 ## 16C. Login initiation design
 
 The approved design uses a dedicated positive PostgreSQL authentication-state
