@@ -1,5 +1,6 @@
 package com.apexbank.modules.customer.api.profile;
 
+import com.apexbank.modules.customer.application.preferences.CustomerPreferencesService;
 import com.apexbank.modules.customer.application.profile.CurrentCustomerProfile;
 import com.apexbank.modules.customer.application.profile.UpdateCustomerNickname;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,7 @@ class CustomerProfileHttpActivationTest {
     private final WebApplicationContextRunner direct = new WebApplicationContextRunner()
             .withBean(CurrentCustomerProfile.class, () -> mock(CurrentCustomerProfile.class))
             .withBean(UpdateCustomerNickname.class, () -> mock(UpdateCustomerNickname.class))
+            .withBean(CustomerPreferencesService.class, () -> mock(CustomerPreferencesService.class))
             .withBean(JsonMapper.class, () -> JsonMapper.builder().build())
             .withUserConfiguration(CustomerProfileController.class)
             .withPropertyValues("server.forward-headers-strategy=none", "apexbank.auth.jwt.enabled=true");

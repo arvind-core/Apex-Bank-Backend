@@ -119,6 +119,16 @@ class JwtSecurityIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON).content("{\"nickname\":\"Test\"}")));
     }
 
+    @Test
+    void validCustomerBearerCannotAccessDisabledPreferencesRoutes() throws Exception {
+        String bearer = bearer(accessToken(UserRole.CUSTOMER));
+        assertForbidden(mockMvc.perform(get("/api/v1/customers/me/preferences")
+                .header(HttpHeaders.AUTHORIZATION, bearer)));
+        assertForbidden(mockMvc.perform(patch("/api/v1/customers/me/preferences")
+                .header(HttpHeaders.AUTHORIZATION, bearer)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"marketingEmailEnabled\":true}")));
+    }
+
     // Security-chain activation
 
     @Test

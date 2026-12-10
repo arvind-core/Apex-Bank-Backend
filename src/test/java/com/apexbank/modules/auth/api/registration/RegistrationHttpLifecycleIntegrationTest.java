@@ -611,7 +611,7 @@ class RegistrationHttpLifecycleIntegrationTest {
                 storedHash
         );
 
-        assertCurrentProfile(customer, tokens);
+        assertCurrentProfileAndPreferences(customer, tokens);
 
         OtpChallenge consumed = reload(reference);
 
@@ -2182,7 +2182,8 @@ class RegistrationHttpLifecycleIntegrationTest {
     // Customer identity persistence assertions
     // -------------------------------------------------------
 
-    private void assertCurrentProfile(CustomerFixture customer, TokenOperations tokens) throws Exception {
+    private void assertCurrentProfileAndPreferences(CustomerFixture customer, TokenOperations tokens)
+            throws Exception {
         UUID accountId = jdbc.sql("SELECT id FROM user_account WHERE login_id = :login")
                 .param("login", customer.loginId()).query(UUID.class).single();
         UUID customerId = jdbc.sql("SELECT id FROM customer WHERE user_account_id = :account")
@@ -2211,6 +2212,15 @@ class RegistrationHttpLifecycleIntegrationTest {
                     "profilePhoto": {"available": false}
                 }
                 """.formatted(customerId, customer.loginId(), customer.email(), customer.phoneNumber())));
+
+        var preferences = mvc.perform(get("/api/v1/customers/me/preferences")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + access.tokenValue()))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsString("no-store")))
+                .andReturn();
+        assertThat(responseJson(preferences)).isEqualTo(jsonMapper.readTree("""
+                {"marketingEmailEnabled":false,"nonCriticalTelegramEnabled":true}
+                """));
     }
 
     private void assertProvisionedIdentity(

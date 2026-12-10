@@ -2192,37 +2192,29 @@ Unlinking Telegram must not disable or break critical security communication bec
 
 ```http
 GET /api/v1/customers/me/preferences
-```
-
-```http
 PATCH /api/v1/customers/me/preferences
 ```
 
-Purpose:
+Both endpoints require a customer bearer token and the local/test activation
+described in §33.1. GET returns the current preferences created during
+registration.
 
-Read or update non-critical customer notification and display preferences.
+PATCH accepts either or both of `marketingEmailEnabled` and
+`nonCriticalTelegramEnabled` as JSON booleans. Omitted fields keep their
+current values. For example, to update email alone:
 
-Authentication:
+```json
+{
+  "marketingEmailEnabled": false
+}
+```
 
-Required.
-
-Authorization:
-
-`CUSTOMER` only.
-
-`GET` success:
+Both endpoints return the full persisted preferences:
 
 ```http
 200 OK
+Cache-Control: no-store
 ```
-
-`PATCH` success:
-
-```http
-200 OK
-```
-
-Example:
 
 ```json
 {
@@ -2231,12 +2223,18 @@ Example:
 }
 ```
 
-Critical security and financial notifications are not customer-disableable and must not be accepted as writable fields.
+Changes apply atomically. An update that sets the current values leaves the
+timestamp intact. Preference updates preserve the authentication revision.
+The Telegram flag is independent of the customer's Telegram linkage.
 
-Possible errors:
-
-- `VALIDATION_FAILED`
-- `PREFERENCE_NOT_EDITABLE`
+- `400 VALIDATION_FAILED` covers empty updates, null values, non-boolean values,
+  unknown properties, duplicate keys, and malformed or trailing JSON.
+- `400 PREFERENCE_NOT_EDITABLE` covers attempts to set critical, security, or
+  financial notification flags such as `criticalNotificationsEnabled`,
+  `securityNotificationsEnabled`, and `financialNotificationsEnabled`.
+  Critical notification categories are mandatory.
+- Authentication and authorization errors follow §33.1.
+- A missing preferences record returns a sanitized `500 INTERNAL_SERVER_ERROR`.
 
 ---
 

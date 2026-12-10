@@ -4,7 +4,6 @@ import com.apexbank.shared.exception.ApexBankException;
 import java.io.InputStream;
 import java.util.Set;
 import org.springframework.http.HttpStatus;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -17,15 +16,7 @@ record NicknameUpdateRequest(String nickname) {
     );
 
     static NicknameUpdateRequest parse(JsonMapper json, InputStream input) {
-        JsonNode body;
-        try {
-            body = json.readTree(input);
-        } catch (JacksonException invalidJson) {
-            throw invalidRequest();
-        }
-        if (body == null || !body.isObject()) {
-            throw invalidRequest();
-        }
+        JsonNode body = CustomerPatchBody.readObject(json, input, NicknameUpdateRequest::invalidRequest);
 
         for (String field : body.propertyNames()) {
             if (READ_ONLY_FIELDS.contains(field)) {

@@ -9,7 +9,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -187,23 +186,6 @@ class CustomerNicknameHttpIntegrationTest extends LoginCompletionFixture {
         } finally {
             jdbc.sql("ALTER TABLE customer DROP CONSTRAINT chk_test_nickname_rollback").update();
         }
-    }
-
-    private void assertBlockedByThisTransaction() {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        do {
-            boolean blocked = jdbc.sql("""
-                    SELECT EXISTS (
-                        SELECT 1 FROM pg_locks
-                        WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
-                    )
-                    """).query(Boolean.class).single();
-            if (blocked) {
-                return;
-            }
-            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
-        } while (System.nanoTime() < deadline);
-        throw new AssertionError("The nickname update did not wait for the locked account.");
     }
 
     private String body(String nickname) {

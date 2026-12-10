@@ -781,6 +781,13 @@ Use `PATCH /api/v1/customers/me` with `{"nickname":"Arvind"}` to set a
 nickname, or `{"nickname":null}` to clear it. The same profile switch and
 customer bearer token apply. The Postman profile folder includes both requests.
 
+Use `GET /api/v1/customers/me/preferences` to read the current communication
+preferences. Use `PATCH /api/v1/customers/me/preferences` with one or both JSON
+boolean fields, `marketingEmailEnabled` and `nonCriticalTelegramEnabled`.
+Both routes use the same profile switch and customer bearer token. The Telegram
+preference applies independently of account linkage. Critical notifications
+remain mandatory.
+
 ### Customer recovery
 
 Set `OTP_CRYPTO_ENABLED=true` and `RECOVERY_HTTP_ENABLED=true` in the direct

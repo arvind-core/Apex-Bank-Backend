@@ -93,7 +93,7 @@ public class SecurityConfig {
                     ).hasRole("MANAGER");
 
                     if (!customerProfileHttpEnabled) {
-                        auth.requestMatchers("/api/v1/customers/me").denyAll();
+                        auth.requestMatchers("/api/v1/customers/me", "/api/v1/customers/me/preferences").denyAll();
                     }
 
                     auth.requestMatchers(

@@ -32,7 +32,7 @@ public class CurrentIdentityService implements CustomerProfileIdentity {
 
     @Override
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
-    public String requireLoginId(AuthenticatedIdentity identity) {
+    public String requireEligibleCustomer(AuthenticatedIdentity identity) {
         return requireCustomer(identity, false).getLoginId();
     }
 

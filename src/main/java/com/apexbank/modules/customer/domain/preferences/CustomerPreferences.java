@@ -15,9 +15,11 @@ import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.DynamicUpdate;
 
 @Entity
 @Table(name = "customer_preferences")
+@DynamicUpdate
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class CustomerPreferences {
@@ -101,6 +103,18 @@ public class CustomerPreferences {
                 nonCriticalTelegramEnabled,
                 now
         );
+    }
+
+    public void update(boolean marketingEmailEnabled, boolean nonCriticalTelegramEnabled, Instant now) {
+        if (this.marketingEmailEnabled == marketingEmailEnabled
+                && this.nonCriticalTelegramEnabled == nonCriticalTelegramEnabled) {
+            return;
+        }
+
+        Instant timestamp = Objects.requireNonNull(now, "now must not be null");
+        this.updatedAt = timestamp.isAfter(updatedAt) ? timestamp : updatedAt;
+        this.marketingEmailEnabled = marketingEmailEnabled;
+        this.nonCriticalTelegramEnabled = nonCriticalTelegramEnabled;
     }
 
     @Override

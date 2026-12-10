@@ -311,6 +311,21 @@ class CustomerDomainTest {
     }
 
     @Test
+    void preferenceUpdatesAdvanceTimestampOnlyWhenValuesChange() {
+        var preferences = CustomerPreferences.create(customer(), false, true, NOW);
+        Instant changedAt = NOW.plusSeconds(1);
+
+        preferences.update(true, false, changedAt);
+        assertThat(preferences.isMarketingEmailEnabled()).isTrue();
+        assertThat(preferences.isNonCriticalTelegramEnabled()).isFalse();
+        assertThat(preferences.getCreatedAt()).isEqualTo(NOW);
+        assertThat(preferences.getUpdatedAt()).isEqualTo(changedAt);
+
+        preferences.update(true, false, changedAt.plusSeconds(1));
+        assertThat(preferences.getUpdatedAt()).isEqualTo(changedAt);
+    }
+
+    @Test
     void rejectsInvalidPreferencesConstruction() {
         assertThatThrownBy(() ->
                 CustomerPreferences.create(

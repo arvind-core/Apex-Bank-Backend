@@ -1,5 +1,6 @@
 package com.apexbank.modules.customer.api.profile;
 
+import com.apexbank.modules.customer.application.preferences.CustomerPreferencesService;
 import com.apexbank.modules.customer.application.profile.CurrentCustomerProfile;
 import com.apexbank.modules.customer.application.profile.UpdateCustomerNickname;
 import com.apexbank.shared.security.AuthHttpActivation;
@@ -27,6 +28,7 @@ import tools.jackson.databind.json.JsonMapper;
 class CustomerProfileController {
     private final CurrentCustomerProfile profiles;
     private final UpdateCustomerNickname nicknames;
+    private final CustomerPreferencesService preferences;
     private final JsonMapper json;
 
     @GetMapping(path = "/api/v1/customers/me", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -40,6 +42,21 @@ class CustomerProfileController {
             @AuthenticationPrincipal AuthenticatedIdentity identity, InputStream body) {
         var update = NicknameUpdateRequest.parse(json, body);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(nicknames.update(identity, update.nickname()));
+    }
+
+    @GetMapping(path = "/api/v1/customers/me/preferences", produces = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<CustomerPreferencesService.Preferences> preferences(
+            @AuthenticationPrincipal AuthenticatedIdentity identity) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(preferences.read(identity));
+    }
+
+    @PatchMapping(path = "/api/v1/customers/me/preferences", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<CustomerPreferencesService.Preferences> updatePreferences(
+            @AuthenticationPrincipal AuthenticatedIdentity identity, InputStream body) {
+        var update = PreferencesUpdateRequest.parse(json, body);
+        var result = preferences.update(identity, update.marketingEmailEnabled(), update.nonCriticalTelegramEnabled());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
     }
 
     static class HttpEnabled implements Condition {

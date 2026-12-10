@@ -20,7 +20,7 @@ public class CurrentCustomerProfile {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Profile read(AuthenticatedIdentity identity) {
-        String loginId = identities.requireLoginId(identity);
+        String loginId = identities.requireEligibleCustomer(identity);
         var customer = customers.findByUserAccountId(identity.userId())
                 .orElseThrow(() -> new ApexBankException("AUTHENTICATION_FAILED", HttpStatus.UNAUTHORIZED,
                         "Authentication failed."));
