@@ -230,10 +230,10 @@ Purpose: bank branch and its current operational state.
 Key fields:
 
 - `id`
-- `branch_code` — unique and immutable
-- branch name/address fields
-- `current_manager_id` — nullable FK to `employee`
-- `status`
+- `branch_code` — unique and immutable. The application strips outer whitespace and uppercases 1–32 ASCII letters, digits, hyphens or underscores. The first character must be a letter or digit. PostgreSQL stores and enforces the canonical uppercase value.
+- `name` and `address` — required, up to 150 and 255 characters, respectively
+- `current_manager_id` — nullable role-aware FK to a Manager employee
+- `status` — `ACTIVE`, `INACTIVE` or `CLOSED`
 - timestamps
 
 Important rule:
@@ -241,7 +241,7 @@ Important rule:
 - Active branch → exactly one current manager.
 - Inactive/closed branch → `current_manager_id` may be `NULL`.
 
-`current_manager_id` is an intentional read optimization. Historical assignments are stored separately.
+`current_manager_id` is an intentional read optimization. Historical assignments are stored separately. V21 protects branch identity, creation time and closure in the database. Closed branch codes stay reserved.
 
 ---
 
@@ -256,11 +256,11 @@ Key fields:
 - `manager_id`
 - `assigned_at`
 - `ended_at`
-- assignment status
+- `status` — `ACTIVE` or `ENDED`
 
-The active assignment and `branch.current_manager_id` are updated in the same transaction.
+V21 uses a partial unique index for one active assignment per branch and deferred foreign keys in both directions to enforce agreement between an active branch and its assignment at commit. A separate deferred foreign key requires the current Manager's employee lifecycle to be `ACTIVE`. User-account status is independent so a security lock takes effect immediately. A Manager may have active assignments for multiple branches.
 
-The historical assignment is retained when a Manager is replaced or a branch is decommissioned.
+Assignments use finite timestamps. An ended assignment must have an end time on or after its start. The only permitted historical update ends an active assignment. The branch and all ended assignments remain available for historical queries.
 
 ---
 
@@ -275,7 +275,9 @@ A branch has separate positions for concepts such as:
 
 This is current state. Historical changes belong to `branch_financial_movement` and the accounting ledger.
 
-A branch has one current financial-position record.
+A branch has one current financial-position record, required at commit by V22. It stores the exact Customer Deposit Position and references the branch's own debit-normal Branch Funds ledger account. The account balance is the authoritative Branch Funds value. There is no duplicated funding balance. The position and its linked account track their own timestamps.
+
+The ledger account uses code `BRANCH_FUNDS:<branch UUID>`. Its ownership is immutable. Both positions use `NUMERIC(19,2)` and start at zero before any applicable posting. This schema establishes the positions. The funded-creation workflow will add the required Central Ledger allocation in the same transaction.
 
 ---
 
@@ -635,11 +637,12 @@ Key fields:
 - `financial_transaction_id`
 - `branch_id`
 - affected position type
-- movement direction/amount
-- previous position
-- updated position
+- `direction` — `INCREASE` or `DECREASE`
+- positive `amount`, nonnegative `previous_position` and nonnegative `resulting_position`
 
 A same-branch transfer normally creates no branch customer-deposit movement. A cross-branch transfer creates the required source and destination branch effects.
+
+V22 allows one net movement per branch and position type for a financial transaction. The signed amount must equal the change in position. Movement history is immutable and can only be created in the transaction that records a successful event eligible to move a branch position. Central capital injection is ineligible.
 
 ---
 

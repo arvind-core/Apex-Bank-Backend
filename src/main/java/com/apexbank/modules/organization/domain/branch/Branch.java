@@ -1,0 +1,86 @@
+package com.apexbank.modules.organization.domain.branch;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import java.time.Instant;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import org.hibernate.annotations.UuidGenerator;
+
+@Entity
+@Table(name = "branch")
+@Getter
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
+public class Branch {
+    private static final Pattern CODE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,31}");
+
+    public enum Status { ACTIVE, INACTIVE, CLOSED }
+
+    @Id
+    @GeneratedValue
+    @UuidGenerator(style = UuidGenerator.Style.TIME)
+    @Column(updatable = false)
+    private UUID id;
+
+    @Column(nullable = false, unique = true, updatable = false, length = 32)
+    private String branchCode;
+
+    @Column(nullable = false, length = 150)
+    private String name;
+
+    @Column(nullable = false, length = 255)
+    private String address;
+
+    private UUID currentManagerId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 16)
+    private Status status;
+
+    @Column(nullable = false, updatable = false)
+    private Instant createdAt;
+
+    @Column(nullable = false)
+    private Instant updatedAt;
+
+    public static Branch open(String branchCode, String name, String address, UUID managerId, Instant now) {
+        Branch branch = new Branch();
+        branch.branchCode = normalizeCode(branchCode);
+        branch.name = requiredText(name, 150, "Branch name");
+        branch.address = requiredText(address, 255, "Branch address");
+        branch.currentManagerId = Objects.requireNonNull(managerId, "Manager is required");
+        branch.status = Status.ACTIVE;
+        branch.createdAt = Objects.requireNonNull(now, "Creation time is required");
+        branch.updatedAt = now;
+        return branch;
+    }
+
+    public static String normalizeCode(String value) {
+        String code = requiredText(value, 32, "Branch code");
+        if (!CODE.matcher(code).matches()) {
+            throw new IllegalArgumentException("Branch code must contain ASCII letters, digits, hyphens or underscores");
+        }
+        return code.toUpperCase(Locale.ROOT);
+    }
+
+    private static String requiredText(String value, int maxLength, String field) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(field + " is required");
+        }
+        String text = value.strip();
+        if (text.length() > maxLength || text.indexOf(0) >= 0) {
+            throw new IllegalArgumentException(field + " is invalid");
+        }
+        return text;
+    }
+}

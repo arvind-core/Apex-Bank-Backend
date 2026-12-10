@@ -579,6 +579,11 @@ Total Ledger Debits = Total Ledger Credits
 
 Operational account balances are maintained for efficient reads. The application does not rebuild the complete ledger every time a customer opens an account page.
 
+Finance owns branch financial positions and movement history. A branch position
+reads Branch Funds from its own debit-normal ledger asset. The customer deposit
+position is stored separately. Opening rows start at zero, and the schema
+validates that all position and ownership rows exist before a branch commits.
+
 Corrections are performed using compensating/reversal financial events rather than editing finalized financial history.
 
 The initial ledger contains a debit-normal Central Ledger funding asset and a
@@ -636,6 +641,12 @@ The relevant account effects, financial transaction, ledger entries, branch move
 The payment and removal/finalization of the accepted money request occur in the same database transaction.
 
 ### Manager replacement
+
+Organization owns branch and Manager assignment persistence. Branch and assignment
+rows reference Auth employee IDs. Deferred database constraints validate the active
+assignment, current Manager and employee lifecycle at commit. The immediate unique
+index means replacement must end the previous assignment before inserting its successor.
+Account security locks are independent of assignment consistency.
 
 The current branch manager and corresponding assignment history are updated atomically.
 

@@ -18,6 +18,7 @@ import jakarta.persistence.Table;
 public class LedgerAccount {
     public static final String CENTRAL_FUNDING = "CENTRAL_FUNDING";
     public static final String SYSTEM_CAPITAL = "SYSTEM_CAPITAL";
+    private static final String BRANCH_FUNDS_PREFIX = "BRANCH_FUNDS:";
 
     public enum Type {
         ASSET(EntrySide.DEBIT), LIABILITY(EntrySide.CREDIT), EQUITY(EntrySide.CREDIT),
@@ -44,6 +45,9 @@ public class LedgerAccount {
     @Column(nullable = false, updatable = false, length = 64)
     private String accountCode;
 
+    @Column(updatable = false, unique = true)
+    private UUID branchId;
+
     @Column(nullable = false, length = 160)
     private String accountName;
 
@@ -67,6 +71,24 @@ public class LedgerAccount {
     protected LedgerAccount() {
     }
 
+    public static LedgerAccount openBranchFunds(UUID branchId, Instant now) {
+        LedgerAccount account = new LedgerAccount();
+        account.id = UUID.randomUUID();
+        account.branchId = Objects.requireNonNull(branchId, "Branch is required");
+        account.accountCode = BRANCH_FUNDS_PREFIX + branchId;
+        account.accountName = "Branch Funds";
+        account.accountType = Type.ASSET;
+        account.status = Status.ACTIVE;
+        account.balance = Money.ZERO.value();
+        account.createdAt = Objects.requireNonNull(now, "Creation time is required");
+        account.updatedAt = now;
+        return account;
+    }
+
+    UUID branchId() {
+        return branchId;
+    }
+
     public UUID id() {
         return id;
     }
@@ -88,12 +110,16 @@ public class LedgerAccount {
     }
 
     public Money balance() {
-        return CENTRAL_FUNDING.equals(accountCode) ? Money.nonnegative(balance) : new Money(balance);
+        return requiresNonnegativeBalance() ? Money.nonnegative(balance) : new Money(balance);
     }
 
     public void applyPosting(EntrySide side, Money amount, Instant timestamp) {
         Money result = accountType.apply(balance(), side, amount);
-        this.balance = CENTRAL_FUNDING.equals(accountCode) ? Money.nonnegative(result.value()).value() : result.value();
+        this.balance = requiresNonnegativeBalance() ? Money.nonnegative(result.value()).value() : result.value();
         this.updatedAt = timestamp;
+    }
+
+    private boolean requiresNonnegativeBalance() {
+        return branchId != null || CENTRAL_FUNDING.equals(accountCode);
     }
 }

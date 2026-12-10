@@ -87,7 +87,7 @@ class EmployeeIdentityMigrationUpgradeTest {
     }
 
     private Flyway flyway(String schema) {
-        return Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema).load();
+        return Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema).target("20").load();
     }
 
     private UUID insertLegacyEmployee(String schema, String role) {

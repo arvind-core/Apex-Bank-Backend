@@ -239,6 +239,14 @@ class ArchitectureTest {
                 .check(PRODUCTION_CLASSES);
     }
 
+    @Test
+    void organizationPersistenceModelsStayWithinOrganization() {
+        noClasses().that().resideOutsideOfPackage("com.apexbank.modules.organization..")
+                .should().dependOnClassesThat().resideInAnyPackage("com.apexbank.modules.organization.domain..",
+                        "com.apexbank.modules.organization.infrastructure..")
+                .check(PRODUCTION_CLASSES);
+    }
+
 	@Test
 	void sharedCodeDoesNotDependOnFeatureModules() {
 		SHARED_MUST_NOT_DEPEND_ON_MODULES.check(PRODUCTION_CLASSES);
