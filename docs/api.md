@@ -8869,27 +8869,69 @@ Only Admin can perform that operation.
 GET /api/v1/admin/ledger/central/position
 ```
 
-Returns:
+Requires a currently eligible Admin bearer and the same direct local or test
+activation as fund injection. No query parameters are accepted.
 
-- Current Central Ledger balance
-- Relevant bank-wide summary values
-- Timestamp of the current position
+```json
+{
+  "balance": 1000000.00,
+  "currency": "INR",
+  "positionAt": "2026-12-10T12:00:00Z"
+}
+```
 
-The balance cannot be negative.
+Returns `200 OK` with `Cache-Control: no-store`. `balance` is the maintained
+Central Ledger funding position. `positionAt` reflects the last committed
+position update or the initialization time for the initial zero position.
+An unavailable system position returns `503 FINANCIAL_OPERATION_FAILED`.
 
 ---
 
 ## 132.2 Central Ledger movement history
 
 ```http
-GET /api/v1/admin/ledger/central/movements
+GET /api/v1/admin/ledger/central/movements?page=0&pageSize=20&sort=transactionAt,desc
 ```
 
-Supports pagination and supported financial filters.
+Requires a currently eligible Admin bearer and the same direct local or test
+activation as fund injection. Returns `200 OK` with `Cache-Control: no-store`.
 
-History is permanent.
+| Query field | Supported values |
+| --- | --- |
+| `page` | Zero-based integer, default `0` |
+| `pageSize` | Integer `1`–`100`, default `20` |
+| `type` | Optional `CENTRAL_FUND_INJECTION` |
+| `from`, `to` | Optional inclusive dates (`YYYY-MM-DD`) in the configured business time zone, `Asia/Kolkata` by default |
+| `sort` | `transactionAt,desc` (default) or `transactionAt,asc` |
 
-The endpoint returns financial history rather than editable balance records.
+The immutable transaction UUID breaks timestamp ties in the same sort direction.
+Unknown, repeated or invalid parameters return `400 VALIDATION_FAILED`.
+An out-of-range page returns an empty `items` array and unchanged totals.
+
+```json
+{
+  "items": [
+    {
+      "transactionReference": "FT-4a2cbac2-6e4a-494e-904c-e85573fa1657",
+      "movementType": "CENTRAL_FUND_INJECTION",
+      "direction": "INCREASE",
+      "amount": 1000000.00,
+      "previousBalance": 0.00,
+      "resultingBalance": 1000000.00,
+      "reason": "Initial bank capital",
+      "transactionAt": "2026-12-10T12:00:00Z"
+    }
+  ],
+  "page": 0,
+  "pageSize": 20,
+  "totalElements": 1,
+  "totalPages": 1
+}
+```
+
+Movement history contains committed financial events and their original balance
+snapshots. Replayed injections leave the count unchanged. Both reads use the
+standard `401` authentication and `403` authorization responses.
 
 ---
 

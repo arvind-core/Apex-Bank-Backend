@@ -618,6 +618,11 @@ posting records the Admin, reason, immutable transaction reference and the two
 balance snapshots in the same transaction before marking idempotency complete.
 The response reads the permanent movement snapshot. Redis is outside this path.
 
+The position API reads the maintained asset balance through JPA. Movement
+history uses a parameterized JDBC join, a stable UUID tie-break and a single
+repeatable-read snapshot for authorization, total count and page data. The
+asset balance is read without rebuilding the history.
+
 ### Account creation
 
 Account creation and all records that must exist for the newly created account are committed together.

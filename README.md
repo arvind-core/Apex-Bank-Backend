@@ -566,6 +566,18 @@ identity. Integration tests use the existing JWT issuer inside test code with a
 real Admin account and employee record. A manual Postman run requires an Admin
 bearer obtained through separately authorized local testing infrastructure.
 
+For a local Postman verification, populate `adminAccessToken` in your local
+Postman values and follow this sequence in the Admin group.
+
+1. Send **Get Central Ledger Position** and record the balance.
+2. Clear `pinnedIdempotencyKey` and send **Inject Simulated Central Ledger Funds**.
+3. Read the position again and check that it increased by the injected amount.
+4. Send **Get Central Ledger Movements** and record the total and new reference.
+5. Copy `centralLedgerLastInjectionKey` to `pinnedIdempotencyKey` and repeat the
+   identical injection before the retention window expires.
+6. Check that the original response is returned and the position and history
+   total are unchanged. Clear the pinned key before sending a new injection.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

@@ -47,6 +47,11 @@ public class CurrentIdentityService implements CustomerProfileIdentity {
         return requireAdmin(identity, true);
     }
 
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public void requireEligibleAdmin(AuthenticatedIdentity identity) {
+        requireAdmin(identity, false);
+    }
+
     private UUID requireAdmin(AuthenticatedIdentity identity, boolean lock) {
         if (identity == null) {
             throw new ApexBankException("AUTHENTICATION_REQUIRED", HttpStatus.UNAUTHORIZED,

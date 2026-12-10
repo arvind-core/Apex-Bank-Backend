@@ -591,6 +591,10 @@ The success audit references the business transaction reference and records the
 old and new balances as canonical decimal strings in typed audit state. Cleanup
 of expired idempotency records leaves the financial and audit records available.
 
+V18 adds a partial financial transaction index on timestamp and UUID for
+successful injection history. The movement primary key supports the join,
+and the index supports ordered pages and date filtering.
+
 ---
 
 ## 7.3 `transaction_account_effect`

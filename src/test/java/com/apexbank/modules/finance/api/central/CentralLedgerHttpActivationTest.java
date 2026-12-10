@@ -1,6 +1,7 @@
 package com.apexbank.modules.finance.api.central;
 
 import com.apexbank.modules.finance.application.central.InjectCentralFunds;
+import com.apexbank.modules.finance.application.central.ReadCentralLedger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -13,6 +14,7 @@ import static org.mockito.Mockito.mock;
 class CentralLedgerHttpActivationTest {
     private final WebApplicationContextRunner direct = new WebApplicationContextRunner()
             .withBean(InjectCentralFunds.class, () -> mock(InjectCentralFunds.class))
+            .withBean(ReadCentralLedger.class, () -> mock(ReadCentralLedger.class))
             .withBean(JsonMapper.class, () -> JsonMapper.builder().build())
             .withUserConfiguration(CentralLedgerController.class)
             .withPropertyValues("server.forward-headers-strategy=none", "apexbank.auth.jwt.enabled=true");
