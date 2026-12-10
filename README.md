@@ -788,6 +788,20 @@ Both routes use the same profile switch and customer bearer token. The Telegram
 preference applies independently of account linkage. Critical notifications
 remain mandatory.
 
+### Primary email change
+
+Set `CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED=true` with `JWT_ENABLED=true` and
+`OTP_CRYPTO_ENABLED=true` in the direct `local` profile with
+`server.forward-headers-strategy=none`. Use a customer bearer token for
+initiation, both challenge verifications, resend, and completion.
+
+The Postman **Primary Email Change** folder contains the sequence. Set
+`emailChangeNewEmail` to a disposable address, then enter
+`emailChangeCurrentOtp` and `emailChangeNewOtp` as they arrive in Mailpit.
+Completion returns `204`, releases the former address, and invalidates
+refresh credentials from the earlier revision. Sign in again with the same
+login ID when a new session is needed.
+
 ### Customer recovery
 
 Set `OTP_CRYPTO_ENABLED=true` and `RECOVERY_HTTP_ENABLED=true` in the direct

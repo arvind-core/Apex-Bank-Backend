@@ -21,6 +21,11 @@ public final class AuthHttpActivation {
                 && enabled(environment, "password-change.http-enabled");
     }
 
+    public static boolean customerEmailChange(Environment environment) {
+        return directOtp(environment) && enabled(environment, "jwt.enabled")
+                && enabled(environment, "email-change.http-enabled");
+    }
+
     public static boolean login(Environment environment) {
         return directOtp(environment) && enabled(environment, "login.http-enabled")
                 && enabled(environment, "login.enabled") && enabled(environment, "jwt.enabled");

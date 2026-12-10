@@ -507,7 +507,8 @@ class ArchitectureTest {
 				"OtpRecoveryIdentity", "OtpRequestContext", "OtpVerificationOutcome", "OtpVerificationContract",
 				"RegistrationOtpIssuer", "LoginChallengeState", "LoginOtpPolicyResolver", "EmployeeLoginOtpProperties",
 				"RecoveryChallengeState", "PasswordChangeChallengeState",
-				"CustomerEmailChangeOperations", "EmailChangeChallengeState")) {
+				"CustomerEmailChangeOperations", "CustomerEmailChangeCompletion",
+				"EmailChangeAccountAccess", "EmailChangeChallengeState")) {
 			assertOwnedType(OTP_APPLICATION, name, false);
 		}
 		assertOwnedType(OTP_APPLICATION, "OtpChallengeApplicationService", true);

@@ -58,6 +58,8 @@ class OtpLifecycleActivationTest {
                             RecoveryOtpIssuer.class,
                             RecoveryPasswordReset.class,
                             CustomerEmailChangeOperations.class,
+                            CustomerEmailChangeCompletion.class,
+                            EmailChangeAccountAccess.class,
                             OtpChallengeRotator.class,
                             OtpIssuanceDelivery.class,
                             OtpChallengeVerifier.class,
@@ -83,6 +85,8 @@ class OtpLifecycleActivationTest {
                             RecoveryOtpIssuer.class,
                             RecoveryPasswordReset.class,
                             CustomerEmailChangeOperations.class,
+                            CustomerEmailChangeCompletion.class,
+                            EmailChangeAccountAccess.class,
                             OtpChallengeRotator.class,
                             OtpIssuanceDelivery.class,
                             OtpChallengeVerifier.class,
@@ -205,6 +209,8 @@ class OtpLifecycleActivationTest {
                             .hasSingleBean(RecoveryOtpIssuer.class)
                             .hasSingleBean(RecoveryPasswordReset.class)
                             .hasSingleBean(CustomerEmailChangeOperations.class)
+                            .hasSingleBean(CustomerEmailChangeCompletion.class)
+                            .hasSingleBean(EmailChangeAccountAccess.class)
                             .hasSingleBean(RecoveredLoginIdDelivery.class)
                             .hasSingleBean(OtpChallengeRotator.class)
                             .hasSingleBean(OtpIssuanceDelivery.class)

@@ -13,6 +13,9 @@ public interface CustomerRepository extends JpaRepository<Customer, UUID> {
 
     Optional<Customer> findByUserAccountId(UUID userAccountId);
 
+    @Query("SELECT c.email FROM Customer c WHERE c.userAccountId = :userAccountId")
+    Optional<String> findPrimaryEmailByUserAccountId(@Param("userAccountId") UUID userAccountId);
+
     @Query("SELECT c.id FROM Customer c WHERE c.userAccountId = :userAccountId")
     Optional<UUID> findCustomerIdByUserAccountId(@Param("userAccountId") UUID userAccountId);
 

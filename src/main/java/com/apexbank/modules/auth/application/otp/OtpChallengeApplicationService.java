@@ -36,6 +36,7 @@ public class OtpChallengeApplicationService {
     private final OtpAbuseProtection abuse;
     private final RecoveryOtpIssuer recovery;
     private final CustomerEmailChangeOperations emailChange;
+    private final CustomerEmailChangeCompletion emailChangeCompletion;
 
     OtpChallengeApplicationService(
             OtpChallengeVerifier verifier,
@@ -44,7 +45,8 @@ public class OtpChallengeApplicationService {
             OtpChallengeRepository challenges,
             OtpAbuseProtection abuse,
             RecoveryOtpIssuer recovery,
-            CustomerEmailChangeOperations emailChange
+            CustomerEmailChangeOperations emailChange,
+            CustomerEmailChangeCompletion emailChangeCompletion
     ) {
         this.verifier = verifier;
         this.registration = registration;
@@ -53,6 +55,7 @@ public class OtpChallengeApplicationService {
         this.abuse = abuse;
         this.recovery = recovery;
         this.emailChange = emailChange;
+        this.emailChangeCompletion = emailChangeCompletion;
     }
 
     public VerificationResponse verify(
@@ -86,9 +89,12 @@ public class OtpChallengeApplicationService {
         }
     }
 
-    /** Internal authenticated lifecycle entry point; the HTTP workflow remains disabled. */
     public VerificationResponse startEmailChange(AuthenticatedIdentity actor, String proposedEmail, String trustedClientIp) {
         return emailChange.start(actor, proposedEmail, trustedClientIp);
+    }
+
+    public void completeEmailChange(AuthenticatedIdentity actor, String email, UUID challengeId, String trustedClientIp) {
+        emailChangeCompletion.complete(actor, email, challengeId, trustedClientIp);
     }
 
     public VerificationResponse verifyWithEmailChange(UUID challengeId, String code, String trustedClientIp,
@@ -103,13 +109,24 @@ public class OtpChallengeApplicationService {
             var hint = challenges.findByChallengeReference(challengeId);
             OtpPurpose purpose = hint.map(OtpChallenge::getPurpose).orElse(null);
             if (EmailChangeChallengeState.isEmailChangePurpose(purpose)) {
-                return emailChange.verifyAdmitted(emailChangeActor.get(), hint.orElseThrow(), code, context);
+                return verifyEmailChange(emailChangeActor.get(), hint.orElseThrow(), code, context);
             }
             return verified(verifier.verifyAdmittedEnabled(challengeId, code, context, registrationAllowed,
                     recoveryAllowed, passwordOwner, hint));
         } catch (DataAccessException | TransactionException unavailable) {
-            throw new ApexBankException("AUTHENTICATION_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
-                    "Authentication is temporarily unavailable.");
+            if (recoveryAllowed) {
+                throw RecoveryOtpIssuer.recoveryUnavailable();
+            }
+            throw EmailChangeAccountAccess.authenticationUnavailable();
+        }
+    }
+
+    private VerificationResponse verifyEmailChange(AuthenticatedIdentity actor, OtpChallenge hint, String code,
+            OtpRequestContext context) {
+        try {
+            return emailChange.verifyAdmitted(actor, hint, code, context);
+        } catch (DataAccessException | TransactionException unavailable) {
+            throw EmailChangeAccountAccess.authenticationUnavailable();
         } catch (OtpChallengeConsumer.ConsumptionRejectedException rejected) {
             throw OtpVerificationContract.rejected(rejected.reason() == OtpChallengeConsumer.Rejection.CHALLENGE_EXPIRED
                     ? OtpVerificationOutcome.CHALLENGE_EXPIRED : OtpVerificationOutcome.INVALID_CHALLENGE);

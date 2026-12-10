@@ -1045,10 +1045,18 @@ target can be restarted to recover the new-email challenge metadata. Explicit
 resend can rotate a pending code after cooldown while preserving the original
 expiry and attempt count. Verified challenges are never rotated.
 
-The application lifecycle leaves the customer email and authentication
-revision intact. HTTP initiation, email-change dispatch through the shared
-challenge endpoints, and completion stay unavailable until the atomic
-replacement workflow is ready.
+Completion locks the account, customer, and new-email challenge in that
+order. It requires a live verified challenge bound to the same customer,
+original email, target, and authentication revision. The customer email write,
+OTP consumption, and actor audit commit together. PostgreSQL's case-insensitive
+unique index resolves competing claims. The V11 trigger advances the revision,
+and the managed account is refreshed after the customer write. New OTPs use
+the current primary email, and refresh credentials from the earlier revision
+are invalid. Stateless access credentials retain their original expiration.
+
+The HTTP flow requires explicit opt-in, JWT and OTP activation, and direct
+local/test connections. The shared challenge router requires a customer
+bearer and a same-origin browser request for email-change purposes.
 
 ### Customer recovery
 

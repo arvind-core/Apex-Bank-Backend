@@ -285,11 +285,22 @@ class OtpChallengeConsumer {
     }
 
     void consumeVerifiedCurrentEmail(OtpChallenge challenge, UUID ownerId) {
+        markConsumed(challenge, requireVerifiedEmail(challenge, ownerId, OtpPurpose.CUSTOMER_EMAIL_CHANGE_CURRENT));
+    }
+
+    void requireVerifiedNewEmail(OtpChallenge challenge, UUID ownerId) {
+        requireVerifiedEmail(challenge, ownerId, OtpPurpose.CUSTOMER_EMAIL_CHANGE_NEW);
+    }
+
+    void consumeVerifiedNewEmail(OtpChallenge challenge, UUID ownerId) {
+        markConsumed(challenge, requireVerifiedEmail(challenge, ownerId, OtpPurpose.CUSTOMER_EMAIL_CHANGE_NEW));
+    }
+
+    private Instant requireVerifiedEmail(OtpChallenge challenge, UUID ownerId, OtpPurpose purpose) {
         requireWritableTransaction();
-        Instant now = requireConsumable(challenge, ownerId, OtpPurpose.CUSTOMER_EMAIL_CHANGE_CURRENT,
-                ConsumptionMode.OWNED_UNBOUND);
+        Instant now = requireConsumable(challenge, ownerId, purpose, ConsumptionMode.OWNED_UNBOUND);
         validateBinding(challenge, null, null, ConsumptionMode.OWNED_UNBOUND);
-        markConsumed(challenge, now);
+        return now;
     }
 
     private void markConsumed(OtpChallenge challenge, Instant now) {

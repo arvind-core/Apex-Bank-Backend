@@ -91,10 +91,17 @@ public class OtpChallengeController {
             AuthBrowserOrigin.requireSameOrigin(request);
             return actor.userId();
         };
-        VerificationResponse response = recoveryAllowed || passwordChangeAllowed
-                ? applicationService.verifyEnabled(reference, code, clientIp,
-                        AuthHttpActivation.registration(environment), recoveryAllowed, passwordOwner)
-                : applicationService.verify(reference, code, clientIp);
+        boolean registrationAllowed = AuthHttpActivation.registration(environment);
+        VerificationResponse response;
+        if (AuthHttpActivation.customerEmailChange(environment)) {
+            response = applicationService.verifyWithEmailChange(reference, code, clientIp, registrationAllowed,
+                    recoveryAllowed, passwordOwner, () -> emailChangeActor(actor, request));
+        } else if (recoveryAllowed || passwordChangeAllowed) {
+            response = applicationService.verifyEnabled(reference, code, clientIp, registrationAllowed,
+                    recoveryAllowed, passwordOwner);
+        } else {
+            response = applicationService.verify(reference, code, clientIp);
+        }
 
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
@@ -104,6 +111,7 @@ public class OtpChallengeController {
     @PostMapping("/{challengeId}/resend")
     public ResponseEntity<ResendResponse> resend(
             @PathVariable("challengeId") String challengeId,
+            @AuthenticationPrincipal AuthenticatedIdentity actor,
             HttpServletRequest request
     ) {
 
@@ -117,13 +125,28 @@ public class OtpChallengeController {
 
         boolean registrationAllowed = AuthHttpActivation.registration(environment);
         boolean loginAllowed = AuthHttpActivation.login(environment);
-        ResendResponse response = AuthHttpActivation.recovery(environment)
-                ? applicationService.resendWithRecovery(reference, clientIp, registrationAllowed, loginAllowed)
-                : applicationService.resend(reference, clientIp, registrationAllowed, loginAllowed);
+        boolean recoveryAllowed = AuthHttpActivation.recovery(environment);
+        ResendResponse response;
+        if (AuthHttpActivation.customerEmailChange(environment)) {
+            response = applicationService.resendWithEmailChange(reference, clientIp, registrationAllowed, loginAllowed,
+                    recoveryAllowed, () -> emailChangeActor(actor, request));
+        } else if (recoveryAllowed) {
+            response = applicationService.resendWithRecovery(reference, clientIp, registrationAllowed, loginAllowed);
+        } else {
+            response = applicationService.resend(reference, clientIp, registrationAllowed, loginAllowed);
+        }
 
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(response);
+    }
+
+    private static AuthenticatedIdentity emailChangeActor(AuthenticatedIdentity actor, HttpServletRequest request) {
+        if (actor == null || !"CUSTOMER".equals(actor.role())) {
+            return null;
+        }
+        AuthBrowserOrigin.requireSameOrigin(request);
+        return actor;
     }
 
     private static void requireEmptyBody(

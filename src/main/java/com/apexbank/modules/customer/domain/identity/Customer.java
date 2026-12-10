@@ -171,6 +171,16 @@ public class Customer {
         this.nickname = normalized;
     }
 
+    public void replacePrimaryEmail(String email, Instant now) {
+        String normalized = normalizeEmail(email);
+        if (this.email.equals(normalized)) {
+            return;
+        }
+        Instant timestamp = Objects.requireNonNull(now, "now must not be null");
+        this.updatedAt = timestamp.isAfter(updatedAt) ? timestamp : updatedAt;
+        this.email = normalized;
+    }
+
     public static String normalizeEmail(String email) {
         return CustomerProfileValues.normalizeEmail(email);
     }

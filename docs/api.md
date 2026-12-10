@@ -2027,49 +2027,119 @@ The mobile number is never used as a login identifier or OTP-delivery address. I
 
 ## 33.5 Primary Email Change
 
-Implementation status. The two-stage challenge lifecycle is available to the
-authentication application. The HTTP flow remains unavailable until atomic
-email replacement is implemented. The routes below describe the intended
-completed contract.
+The flow is disabled by default. To enable it for a direct connection in
+`local` or `test`, set `CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED=true`,
+`JWT_ENABLED=true`, and `OTP_CRYPTO_ENABLED=true` with
+`server.forward-headers-strategy=none`. An active `prod` profile blocks
+activation. All stages require the customer's access bearer token. Browser
+requests must use the same backend origin. The shared challenge routes
+continue to handle public registration and recovery by challenge purpose.
 
 ### Start primary email change
 
 ```http
 POST /api/v1/customers/me/email/change
+Content-Type: application/json
 ```
 
-Request:
+```json
+{"newEmail":"new-address@example.com"}
+```
+
+The backend normalizes the target and checks case-insensitive uniqueness. A
+fresh request sends a `CUSTOMER_EMAIL_CHANGE_CURRENT` OTP to the current
+primary email and returns `202 Accepted`:
+
+```json
+{"status":"VERIFICATION_REQUIRED","challengeId":"...","expiresAt":"..."}
+```
+
+An unexpired request for the same target returns the existing challenge and
+expiry. An active new-email challenge returns
+`NEW_EMAIL_VERIFICATION_REQUIRED` while pending or `VERIFIED` after
+verification. Starting a different target while an applicable challenge is
+active returns `409 CONCURRENT_PROFILE_CHANGE`.
+
+### Verify both email addresses
+
+Submit `{"code":"<OTP>"}` to
+`POST /api/v1/auth/challenges/{challengeId}/verify` using the current-email
+challenge ID. The backend consumes it and creates the new-email challenge in
+one transaction. The code for that challenge is sent to the exact authorized
+target email. The `200 OK` response identifies the new challenge:
 
 ```json
 {
-  "newEmail": "new-address@example.com"
+  "challengeId":"...",
+  "purpose":"CUSTOMER_EMAIL_CHANGE_NEW",
+  "status":"NEW_EMAIL_VERIFICATION_REQUIRED",
+  "expiresAt":"..."
 }
 ```
 
-The backend normalizes the new email and checks case-insensitive uniqueness before starting the flow. It sends a purpose-bound `CUSTOMER_EMAIL_CHANGE_CURRENT` OTP to the current verified email and stores the normalized new email in the short-lived challenge context. The current profile email does not change at this stage.
+Submit the new email's code to the same verification route using the new
+challenge ID. Its `200 OK` response uses the same fields with
+`status: "VERIFIED"` and an expiry for the short completion window. Both
+stages preserve the stored primary email. Each challenge is bound to the
+authenticated account, customer association, role, original email, normalized
+target, and authentication revision. The new challenge is also bound to the
+consumed current-email challenge.
 
-The public/current-user response returns `202 Accepted`, `status = "VERIFICATION_REQUIRED"`, `challengeId` and `expiresAt`.
+### Resend or recover a pending code
 
-When the customer verifies this first challenge through `POST /api/v1/auth/challenges/{challengeId}/verify`, the backend consumes the current-email challenge and creates a second purpose-bound challenge sent to the new email. The verification response identifies the new challenge and states that verification of the new email is required. The second challenge is marked `VERIFIED` through the same challenge verification endpoint.
+Call `POST /api/v1/auth/challenges/{challengeId}/resend` with the bearer
+token and an empty body. The `200 OK` response contains `challengeId`,
+`status: "RESENT"`, and `expiresAt`. During cooldown it returns existing
+metadata. After cooldown it rotates a pending code without extending expiry
+or resetting attempts. The destination stays bound to the stage. Verified
+challenges cannot be rotated.
+
+After a delivery error or a lost first-stage response, start again with the
+same target to retrieve the active challenge ID. If a code was undelivered,
+resend it after the applicable cooldown.
 
 ### Complete primary email change
 
 ```http
 PUT /api/v1/customers/me/email
+Content-Type: application/json
 ```
-
-Request:
 
 ```json
-{
-  "email": "new-address@example.com",
-  "verificationChallengeId": "..."
-}
+{"email":"new-address@example.com","verificationChallengeId":"..."}
 ```
 
-The backend verifies the authenticated customer, purpose `CUSTOMER_EMAIL_CHANGE_NEW`, verified state, short consumption window and exact normalized target email. It rechecks case-insensitive uniqueness and atomically updates the primary email and consumes the challenge. The email is not changed if any check fails. The new email is used for subsequent OTP and critical communication; the old email is released after the transaction commits.
+Submit the verified new-email challenge and its exact normalized target before
+the returned completion expiry. A successful commit returns
+`204 No Content` with `Cache-Control: no-store`. The email replacement,
+challenge consumption, and security audit commit together. PostgreSQL enforces
+case-insensitive uniqueness even when customers compete for the same address.
+A repeated completion after success returns `409 CHALLENGE_ALREADY_CONSUMED`.
+After a lost completion response, read the profile with GET under §33.1.
 
-Possible errors include `EMAIL_ALREADY_IN_USE`, `INVALID_CHALLENGE`, `CHALLENGE_EXPIRED`, `CHALLENGE_ALREADY_CONSUMED`, `EMAIL_VERIFICATION_REQUIRED` and `CONCURRENT_PROFILE_CHANGE`.
+The successful write advances the account's authentication revision once.
+Refresh credentials and authentication evidence bound to the earlier revision
+become stale. Previously issued stateless access tokens can remain
+cryptographically valid until their five-minute expiry. Protected operations
+continue to check current eligibility. Completion issues no credentials.
+The immutable login ID continues to work, subsequent OTPs use the new email,
+and the former address is released after commit.
+
+| HTTP status | Error | Applies when |
+|---|---|---|
+| 400 | `VALIDATION_FAILED` | The JSON shape, value types, challenge ID, or proposed email are invalid |
+| 400 | `INVALID_CHALLENGE` | The purpose, owner, target, or signed binding does not match |
+| 400 | `INVALID_OTP` | A submitted OTP is incorrect |
+| 401 / 403 | `AUTHENTICATION_REQUIRED` / `ACCESS_DENIED` | The caller lacks eligible customer access or fails the browser-origin check |
+| 409 | `EMAIL_ALREADY_IN_USE` | The target is unavailable, including a concurrent database uniqueness conflict |
+| 409 | `EMAIL_VERIFICATION_REQUIRED` | The new-email challenge is still pending |
+| 409 | `CHALLENGE_EXPIRED` / `CHALLENGE_ALREADY_CONSUMED` | The code or completion window expired, or the challenge was consumed |
+| 409 | `CONCURRENT_PROFILE_CHANGE` | A different live target exists or authoritative identity has changed |
+| 409 / 429 | `OTP_ATTEMPTS_EXCEEDED` / `RATE_LIMIT_EXCEEDED` | The attempt or request budget is exhausted |
+| 503 | `OTP_POLICY_UNAVAILABLE` / `OTP_RATE_LIMIT_UNAVAILABLE` / `EMAIL_DELIVERY_UNAVAILABLE` / `AUTHENTICATION_UNAVAILABLE` | Required policy, abuse protection, SMTP submission, or persistence is unavailable |
+
+When a shared route allows public OTP purposes, anonymous and wrong-role
+email-change verification and resend requests receive `INVALID_CHALLENGE`.
 
 ---
 

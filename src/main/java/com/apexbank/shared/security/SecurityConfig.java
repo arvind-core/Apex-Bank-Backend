@@ -58,6 +58,7 @@ public class SecurityConfig {
         boolean loginHttpEnabled = AuthHttpActivation.login(environment);
         boolean sessionHttpEnabled = AuthHttpActivation.session(environment);
         boolean customerProfileHttpEnabled = AuthHttpActivation.customerProfile(environment);
+        boolean emailChangeHttpEnabled = AuthHttpActivation.customerEmailChange(environment);
 
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -96,6 +97,12 @@ public class SecurityConfig {
                         auth.requestMatchers("/api/v1/customers/me", "/api/v1/customers/me/preferences").denyAll();
                     }
 
+                    if (emailChangeHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/customers/me/email/change").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.PUT, "/api/v1/customers/me/email").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers("/api/v1/customers/me/email/change", "/api/v1/customers/me/email").denyAll();
+
                     auth.requestMatchers(
                             "/api/v1/customers/**"
                     ).hasRole("CUSTOMER");
@@ -124,13 +131,16 @@ public class SecurityConfig {
                     if (registrationHttpEnabled || recoveryHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/challenges/{challengeId}/verify").permitAll();
-                    } else if (passwordChangeHttpEnabled) {
+                    } else if (passwordChangeHttpEnabled || emailChangeHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/challenges/{challengeId}/verify").hasRole("CUSTOMER");
                     }
                     if (loginHttpEnabled || registrationHttpEnabled || recoveryHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/challenges/{challengeId}/resend").permitAll();
+                    } else if (emailChangeHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST,
+                                "/api/v1/auth/challenges/{challengeId}/resend").hasRole("CUSTOMER");
                     }
 
                     if (sessionHttpEnabled) {

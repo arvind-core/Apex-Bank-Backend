@@ -43,6 +43,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
@@ -375,8 +376,12 @@ class CustomerEmailChangeLifecycleIntegrationTest extends LoginCompletionFixture
         var access = "Bearer " + tokens.issueAccessToken(owner.id(), UserRole.CUSTOMER).tokenValue();
         mvc.perform(post("/api/v1/customers/me/email/change").header(HttpHeaders.AUTHORIZATION, access)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"newEmail\":\"" + target + "\"}"))
-                .andExpect(result -> assertThat(result.getHandler())
-                        .isNotInstanceOf(org.springframework.web.method.HandlerMethod.class));
+                .andExpect(status().isForbidden())
+                .andExpect(result -> assertThat(result.getHandler()).isNull());
+        mvc.perform(put("/api/v1/customers/me/email").header(HttpHeaders.AUTHORIZATION, access)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + target + "\",\"verificationChallengeId\":\"" + first.challengeId() + "\"}"))
+                .andExpect(status().isForbidden());
         String challengePath = "/api/v1/auth/challenges/" + first.challengeId();
         mvc.perform(post(challengePath + "/verify").header(HttpHeaders.AUTHORIZATION, access)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"code\":\"" + CURRENT_CODE + "\"}"))

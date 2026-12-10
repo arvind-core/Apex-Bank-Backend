@@ -94,6 +94,15 @@ class OtpAbuseProtection {
         limiter.enforce(counters);
     }
 
+    void admitEmailChangeCompletion(UUID ownerId, UUID reference, OtpRequestContext context) {
+        String prefix = "email-change-completion:";
+        limiter.enforce(List.of(
+                new Counter(Scope.VERIFY_IP, prefix + clientIp(context)),
+                new Counter(Scope.VERIFY_IDENTITY, prefix + accountIdentity(ownerId)),
+                new Counter(Scope.VERIFY_CHALLENGE, prefix + challengeIdentity(reference))
+        ));
+    }
+
     void admitVerification(OtpRequestContext context) {
         admitIp(Scope.VERIFY_IP, context);
     }

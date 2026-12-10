@@ -48,7 +48,9 @@ class AuthHttpBoundaryConfig implements WebMvcConfigurer {
                         "/api/v1/auth/register",
                         "/api/v1/auth/verify-registration",
                         "/api/v1/auth/challenges/{challengeId}/verify",
-                        "/api/v1/auth/challenges/{challengeId}/resend"
+                        "/api/v1/auth/challenges/{challengeId}/resend",
+                        "/api/v1/customers/me/email/change",
+                        "/api/v1/customers/me/email"
                 );
     }
 
@@ -62,7 +64,7 @@ class AuthHttpBoundaryConfig implements WebMvcConfigurer {
                 Object handler
         ) {
 
-            if (!"POST".equals(request.getMethod())) {
+            if (!"POST".equals(request.getMethod()) && !"PUT".equals(request.getMethod())) {
                 return true;
             }
 

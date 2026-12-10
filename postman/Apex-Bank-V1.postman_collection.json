@@ -1556,6 +1556,456 @@
           "response": []
         },
         {
+          "name": "Primary Email Change",
+          "description": "API §33.5. Requires the local email-change switch, JWT, OTP, and the customer access token from login. Enter each OTP from Mailpit before running its verification request.",
+          "item": [
+            {
+              "name": "Start or Resume Primary Email Change",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const target = pm.environment.get(\"emailChangeNewEmail\");",
+                      "if (!target || !target.trim()) throw new Error(\"Set emailChangeNewEmail to a disposable address.\");",
+                      "pm.variables.set(\"emailChangeTargetJson\", JSON.stringify(target));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the active email challenge\", function () {",
+                      "    pm.response.to.have.status(202);",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body.status).to.be.oneOf([\"VERIFICATION_REQUIRED\", \"NEW_EMAIL_VERIFICATION_REQUIRED\", \"VERIFIED\"]);",
+                      "    pm.expect(body.challengeId).to.be.a(\"string\");",
+                      "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "});",
+                      "if (pm.response.code === 202) {",
+                      "    const body = pm.response.json();",
+                      "    if (body.status === \"VERIFICATION_REQUIRED\") {",
+                      "        pm.environment.set(\"emailChangeCurrentChallengeId\", body.challengeId);",
+                      "        pm.environment.unset(\"emailChangeNewChallengeId\");",
+                      "    } else {",
+                      "        pm.environment.set(\"emailChangeNewChallengeId\", body.challengeId);",
+                      "    }",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/email/change",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "email",
+                    "change"
+                  ]
+                },
+                "description": "Fresh requests send the first code to the current email. Repeating the same target can recover an active stage.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"newEmail\":{{emailChangeTargetJson}}}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Verify Current Email",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const code = pm.environment.get(\"emailChangeCurrentOtp\");",
+                      "if (typeof code !== \"string\" || !/^[0-9]{1,12}$/.test(code)) throw new Error(\"Set emailChangeCurrentOtp to the code from Mailpit.\");",
+                      "pm.variables.set(\"emailChangeCodeJson\", JSON.stringify(code));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the expected email challenge state\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body.purpose).to.equal(\"CUSTOMER_EMAIL_CHANGE_NEW\");",
+                      "    pm.expect(body.status).to.equal(\"NEW_EMAIL_VERIFICATION_REQUIRED\");",
+                      "    pm.expect(body.challengeId).to.be.a(\"string\");",
+                      "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "});",
+                      "if (pm.response.code === 200 && pm.response.json().status === \"NEW_EMAIL_VERIFICATION_REQUIRED\") {",
+                      "    pm.environment.set(\"emailChangeNewChallengeId\", pm.response.json().challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/challenges/{{emailChangeCurrentChallengeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "challenges",
+                    "{{emailChangeCurrentChallengeId}}",
+                    "verify"
+                  ]
+                },
+                "description": "Use the OTP from the current inbox. Success saves the new challenge ID.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"code\":{{emailChangeCodeJson}}}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Verify New Email",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const code = pm.environment.get(\"emailChangeNewOtp\");",
+                      "if (typeof code !== \"string\" || !/^[0-9]{1,12}$/.test(code)) throw new Error(\"Set emailChangeNewOtp to the code from Mailpit.\");",
+                      "pm.variables.set(\"emailChangeCodeJson\", JSON.stringify(code));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the expected email challenge state\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body.purpose).to.equal(\"CUSTOMER_EMAIL_CHANGE_NEW\");",
+                      "    pm.expect(body.status).to.equal(\"VERIFIED\");",
+                      "    pm.expect(body.challengeId).to.be.a(\"string\");",
+                      "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/challenges/{{emailChangeNewChallengeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "challenges",
+                    "{{emailChangeNewChallengeId}}",
+                    "verify"
+                  ]
+                },
+                "description": "Use the OTP sent to the new inbox. Complete before the returned expiry.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"code\":{{emailChangeCodeJson}}}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Complete Primary Email Change",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const target = pm.environment.get(\"emailChangeNewEmail\");",
+                      "if (!target || !target.trim()) throw new Error(\"Set emailChangeNewEmail to a disposable address.\");",
+                      "pm.variables.set(\"emailChangeTargetJson\", JSON.stringify(target));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Commits primary email replacement\", function () {",
+                      "    pm.response.to.have.status(204);",
+                      "    pm.expect(pm.response.text()).to.equal(\"\");",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/email",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "email"
+                  ]
+                },
+                "description": "Submits the verified new-email challenge. After 204, use the profile GET request to confirm the stored email.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"email\":{{emailChangeTargetJson}},\"verificationChallengeId\":\"{{emailChangeNewChallengeId}}\"}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Optional Resends",
+              "description": "Run only for a pending challenge. A new code is sent after the resend cooldown.",
+              "item": [
+                {
+                  "name": "Resend Current Email OTP",
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test(\"Returns pending challenge metadata\", function () {",
+                          "    pm.response.to.have.status(200);",
+                          "    const body = pm.response.json();",
+                          "    pm.expect(body.status).to.equal(\"RESENT\");",
+                          "    pm.expect(body.challengeId).to.equal(pm.environment.get(\"emailChangeCurrentChallengeId\"));",
+                          "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                          "});"
+                        ]
+                      }
+                    }
+                  ],
+                  "request": {
+                    "auth": {
+                      "type": "bearer",
+                      "bearer": [
+                        {
+                          "key": "token",
+                          "value": "{{customerAccessToken}}",
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Accept",
+                        "value": "application/json",
+                        "type": "text"
+                      }
+                    ],
+                    "url": {
+                      "raw": "{{baseUrl}}/auth/challenges/{{emailChangeCurrentChallengeId}}/resend",
+                      "host": [
+                        "{{baseUrl}}"
+                      ],
+                      "path": [
+                        "auth",
+                        "challenges",
+                        "{{emailChangeCurrentChallengeId}}",
+                        "resend"
+                      ]
+                    },
+                    "description": "Uses the challenge-bound destination and preserves its original expiry."
+                  },
+                  "response": []
+                },
+                {
+                  "name": "Resend New Email OTP",
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test(\"Returns pending challenge metadata\", function () {",
+                          "    pm.response.to.have.status(200);",
+                          "    const body = pm.response.json();",
+                          "    pm.expect(body.status).to.equal(\"RESENT\");",
+                          "    pm.expect(body.challengeId).to.equal(pm.environment.get(\"emailChangeNewChallengeId\"));",
+                          "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                          "});"
+                        ]
+                      }
+                    }
+                  ],
+                  "request": {
+                    "auth": {
+                      "type": "bearer",
+                      "bearer": [
+                        {
+                          "key": "token",
+                          "value": "{{customerAccessToken}}",
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Accept",
+                        "value": "application/json",
+                        "type": "text"
+                      }
+                    ],
+                    "url": {
+                      "raw": "{{baseUrl}}/auth/challenges/{{emailChangeNewChallengeId}}/resend",
+                      "host": [
+                        "{{baseUrl}}"
+                      ],
+                      "path": [
+                        "auth",
+                        "challenges",
+                        "{{emailChangeNewChallengeId}}",
+                        "resend"
+                      ]
+                    },
+                    "description": "Uses the challenge-bound destination and preserves its original expiry."
+                  },
+                  "response": []
+                }
+              ]
+            }
+          ]
+        },
+        {
           "name": "Create Customer Profile Change Request [CONTRACT - UNIMPLEMENTED]",
           "event": [
             {

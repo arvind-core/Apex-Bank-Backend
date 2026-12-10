@@ -23,5 +23,6 @@ server:
   address: 127.0.0.1
   forward-headers-strategy: none
 apexbank:
+  # Opt in with CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED=true after configuring JWT and OTP.
   email:
     from: no-reply@apexbank.example
