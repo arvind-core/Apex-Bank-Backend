@@ -35,6 +35,10 @@ public class Employee {
     @JoinColumn(name = "user_account_id", nullable = false, unique = true, updatable = false)
     private UserAccount userAccount;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "user_account_role", nullable = false, updatable = false, length = 32)
+    private UserRole userAccountRole;
+
     @Column(name = "employee_number", nullable = false, unique = true, updatable = false, length = 32)
     private String employeeNumber;
 
@@ -70,6 +74,7 @@ public class Employee {
             throw new IllegalArgumentException("Employee userAccount must have role MANAGER or ADMIN");
         }
         this.userAccount = account;
+        this.userAccountRole = account.getRole();
         this.employeeNumber = normalizeRequiredText(employeeNumber, "employeeNumber");
         this.fullName = normalizeRequiredText(fullName, "fullName");
         this.email = normalizeRequiredText(email, "email").toLowerCase(Locale.ROOT);
@@ -97,9 +102,14 @@ public class Employee {
     }
 
     public void scheduleDeactivation(Instant deadline, Instant now) {
-        this.deactivationScheduledAt = Objects.requireNonNull(deadline, "deadline must not be null");
+        if (userAccountRole != UserRole.MANAGER) {
+            throw new IllegalStateException("Only a Manager can be scheduled for deactivation");
+        }
+        Objects.requireNonNull(deadline, "deadline must not be null");
+        Objects.requireNonNull(now, "now must not be null");
+        this.deactivationScheduledAt = deadline;
         this.status = EmployeeStatus.DEACTIVATION_SCHEDULED;
-        this.updatedAt = Objects.requireNonNull(now, "now must not be null");
+        this.updatedAt = now;
     }
 
     public void activate(Instant now) {

@@ -12,7 +12,7 @@ import com.apexbank.modules.finance.domain.ledger.EntrySide;
 import com.apexbank.modules.finance.domain.ledger.LedgerAccount;
 import com.apexbank.modules.finance.domain.ledger.LedgerEntry;
 import com.apexbank.modules.finance.domain.ledger.PostingLine;
-import com.apexbank.modules.finance.domain.money.Money;
+import com.apexbank.shared.money.Money;
 import com.apexbank.modules.finance.domain.transaction.FinancialTransaction;
 import com.apexbank.modules.finance.domain.transaction.TransactionParty;
 import com.apexbank.modules.finance.infrastructure.persistence.LedgerAccountRepository;

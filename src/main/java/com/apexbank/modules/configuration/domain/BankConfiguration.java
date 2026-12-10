@@ -8,6 +8,7 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 
 @Entity
@@ -39,6 +40,12 @@ public class BankConfiguration {
 
     @Column(name = "initial_trust_score")
     private Integer initialTrustScore;
+
+    @Column(name = "initial_branch_funding", precision = 19, scale = 2)
+    private BigDecimal initialBranchFunding;
+
+    @Column(name = "manager_deactivation_grace_days")
+    private Integer managerDeactivationGraceDays;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;

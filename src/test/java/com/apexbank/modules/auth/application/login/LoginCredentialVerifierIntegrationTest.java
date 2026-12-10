@@ -22,6 +22,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -46,6 +47,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
@@ -373,9 +375,16 @@ class LoginCredentialVerifierIntegrationTest {
         PasswordEncoder changingEncoder =
                 spy(passwordEncoder);
 
+        UserAccountRepository revalidationAccounts = "ROLE".equals(change)
+                ? mock(UserAccountRepository.class)
+                : accountRepository;
+        if ("ROLE".equals(change)) {
+            when(revalidationAccounts.findByLoginId(fixture.loginId()))
+                    .thenAnswer(ignored -> accountRepository.findByLoginId(fixture.loginId()));
+        }
         LoginCredentialVerifier changingVerifier =
                 createVerifier(
-                        accountRepository,
+                        revalidationAccounts,
                         changingEncoder
                 );
 
@@ -404,7 +413,16 @@ class LoginCredentialVerifierIntegrationTest {
 
             comparisonCount.incrementAndGet();
 
-            changePersistedState(fixture, change);
+            if ("ROLE".equals(change)) {
+                assertThatThrownBy(() -> changePersistedState(fixture, change))
+                        .isInstanceOf(DataIntegrityViolationException.class)
+                        .hasMessageContaining("fk_employee_user_account_role");
+                UserAccount changedRole = spy(reload(fixture));
+                doReturn(UserRole.ADMIN).when(changedRole).getRole();
+                doReturn(Optional.of(changedRole)).when(revalidationAccounts).findByIdForUpdate(fixture.accountId());
+            } else {
+                changePersistedState(fixture, change);
+            }
 
             return matched;
 

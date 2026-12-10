@@ -9,7 +9,7 @@ import java.util.UUID;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.auth.application.identity.CurrentIdentityService;
-import com.apexbank.modules.finance.domain.money.Money;
+import com.apexbank.shared.money.Money;
 import com.apexbank.modules.finance.infrastructure.persistence.CentralLedgerHistory;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
 import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerprint;

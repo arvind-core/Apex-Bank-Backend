@@ -1,7 +1,10 @@
 package com.apexbank.modules.auth.application.login;
 
 import com.apexbank.modules.auth.application.token.TokenOperations;
+import com.apexbank.modules.auth.domain.identity.Employee;
 import com.apexbank.modules.auth.domain.identity.UserRole;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.EmployeeRepository;
+import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -10,13 +13,18 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.containsString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -30,6 +38,7 @@ class CustomerProfileHttpIntegrationTest extends LoginCompletionFixture {
 
     @Autowired MockMvc mvc;
     @Autowired TokenOperations tokens;
+    @MockitoSpyBean EmployeeRepository employeeLookup;
 
     @Test
     void returnsOnlyTheBearerOwnersProfileAndRepresentsTelegramLinkage() throws Exception {
@@ -117,12 +126,15 @@ class CustomerProfileHttpIntegrationTest extends LoginCompletionFixture {
     @Test
     void rejectsAnInconsistentCustomerAndEmployeeAssociation() throws Exception {
         var owner = create(UserRole.CUSTOMER);
-        jdbc.sql("""
-                INSERT INTO employee (id, user_account_id, employee_number, full_name, email, status,
+        assertThatThrownBy(() -> jdbc.sql("""
+                INSERT INTO employee (id, user_account_id, user_account_role, employee_number, full_name, email, status,
                                       created_at, updated_at)
-                VALUES (:id, :owner, 'PROFILE-TEST', 'Test Employee', :email, 'ACTIVE', now(), now())
+                VALUES (:id, :owner, 'MANAGER', 'PROFILE-TEST', 'Test Employee', :email, 'ACTIVE', now(), now())
                 """).param("id", UUID.randomUUID()).param("owner", owner.id())
-                .param("email", owner.email()).update();
+                .param("email", owner.email()).update())
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("fk_employee_user_account_role");
+        doReturn(Optional.of(mock(Employee.class))).when(employeeLookup).findByUserAccountId(owner.id());
         assertIneligible(access(owner.id(), UserRole.CUSTOMER));
     }
 

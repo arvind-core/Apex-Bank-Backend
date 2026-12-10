@@ -9,6 +9,8 @@ import com.apexbank.modules.auth.domain.identity.UserRole;
 import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
@@ -251,32 +253,32 @@ class CoreIdentityPersistenceIntegrationTest {
 
         assertThatThrownBy(() -> jdbcClient.sql("""
                         INSERT INTO employee (
-                            id, user_account_id, employee_number, full_name, email, status, created_at, updated_at
+                            id, user_account_id, user_account_role, employee_number, full_name, email, status, created_at, updated_at
                         ) VALUES (
-                            :id, :userAccountId, 'EMP-4002', 'Admin Two', 'SECURITY.OFFICER@APEXBANK.COM', 'ACTIVE', :now, :now
+                            :id, :userAccountId, 'ADMIN', 'EMP-4002', 'Admin Two', 'SECURITY.OFFICER@APEXBANK.COM', 'ACTIVE', :now, :now
                         )
                         """)
                 .param("id", UUID.randomUUID())
                 .param("userAccountId", secondAccount.getId())
                 .param("now", java.sql.Timestamp.from(NOW))
                 .update()
-        ).isInstanceOf(DataIntegrityViolationException.class);
+        ).isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("uk_employee_email_lower");
     }
 
     @Test
     void enforcesForeignKeyWhenUserAccountDoesNotExist() {
         assertThatThrownBy(() -> jdbcClient.sql("""
                         INSERT INTO employee (
-                            id, user_account_id, employee_number, full_name, email, status, created_at, updated_at
+                            id, user_account_id, user_account_role, employee_number, full_name, email, status, created_at, updated_at
                         ) VALUES (
-                            :id, :missingUserAccountId, 'EMP-5001', 'Orphan Employee', 'orphan@apexbank.com', 'ACTIVE', :now, :now
+                            :id, :missingUserAccountId, 'MANAGER', 'EMP-5001', 'Orphan Employee', 'orphan@apexbank.com', 'ACTIVE', :now, :now
                         )
                         """)
                 .param("id", UUID.randomUUID())
                 .param("missingUserAccountId", UUID.randomUUID())
                 .param("now", java.sql.Timestamp.from(NOW))
                 .update()
-        ).isInstanceOf(DataIntegrityViolationException.class);
+        ).isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("fk_employee_user_account_role");
     }
 
     @Test
@@ -299,6 +301,42 @@ class CoreIdentityPersistenceIntegrationTest {
                 .param("id", adminAccount.getId())
                 .update()
         ).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "MANAGER, ACTIVE, infinity",
+            "MANAGER, INACTIVE, infinity",
+            "MANAGER, DEACTIVATION_SCHEDULED, infinity",
+            "MANAGER, DEACTIVATION_SCHEDULED, NULL",
+            "ADMIN, DEACTIVATION_SCHEDULED, 2026-12-01T00:00:00Z"
+    })
+    void databaseRejectsInvalidEmployeeLifecycleStates(String role, String status, String deadline) {
+        UserAccount account = userAccountRepository.saveAndFlush(UserAccount.create(
+                "invalid.lifecycle.fixture", "test-only-hash", UserRole.valueOf(role), NOW));
+        employeeRepository.saveAndFlush(Employee.create(
+                account, "EMP-LIFECYCLE", "Lifecycle Employee", "lifecycle@example.test", NOW));
+
+        assertThatThrownBy(() -> jdbcClient.sql("""
+                UPDATE employee SET status = :status,
+                    deactivation_scheduled_at = CAST(NULLIF(:deadline, 'NULL') AS TIMESTAMPTZ)
+                WHERE user_account_id = :id
+                """).param("status", status).param("deadline", deadline).param("id", account.getId()).update())
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("chk_employee_deactivation");
+    }
+
+    @Test
+    void databaseRejectsChangingAnEmployeeNumber() {
+        UserAccount account = userAccountRepository.saveAndFlush(UserAccount.create(
+                "immutable.employee.fixture", "test-only-hash", UserRole.MANAGER, NOW));
+        Employee employee = employeeRepository.saveAndFlush(Employee.create(
+                account, "EMP-ORIGINAL", "Identity Employee", "identity@example.test", NOW));
+
+        assertThatThrownBy(() -> jdbcClient.sql("UPDATE employee SET employee_number = 'EMP-NEW' WHERE id = :id")
+                .param("id", employee.getId()).update())
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("Employee number and account association are immutable");
     }
 
     @Test

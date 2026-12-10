@@ -927,6 +927,27 @@ authorized application components.
 Other business modules must not depend on JWT cryptographic
 implementation classes or directly issue authentication tokens.
 
+### Employee identity and organization policies
+
+Auth owns employee identity and exposes a Manager summary with employee and
+account statuses kept separate. It resolves the account ID from the employee
+ID and acquires the account lock before the employee lock. Manager assignment
+eligibility requires an active account and an eligible employee lifecycle.
+A scheduled employee is eligible strictly before the stored deadline.
+
+Auth's Manager lifecycle transitions participate in the caller's transaction.
+Organization callers must check active assignments under the same locks and
+own the scheduling instance and audit record. Reassignment cancels an
+eligible Manager's deadline. The due identity transition preserves an existing
+account security lock and makes the employee inactive.
+
+Configuration owns the policies for positive initial branch funding and the
+Manager deactivation grace period. Finance and Configuration share the exact
+INR `Money` value type. Typed policy reads fail closed when a required value is
+unavailable. Organization provisioning
+and interactive operation depend on the approved employee authentication and
+initial credential-delivery workflows.
+
 ### Confidentiality and observability
 
 JWT credentials, signing keys, encoded payloads, signatures

@@ -186,7 +186,8 @@ Purpose: employee-specific identity for Managers and Admins.
 Key fields:
 
 - `id` — primary key (`UUID`)
-- `user_account_id` — unique FK to `user_account(id)`
+- `user_account_id` — unique account association
+- `user_account_role` — `MANAGER` or `ADMIN`, part of the FK to `user_account(id, role)`
 - `employee_number` — unique immutable employee identifier
 - `full_name` — required employee full name
 - `email` — required employee communication email, normalized consistently and unique case-insensitively
@@ -197,9 +198,11 @@ Key fields:
 
 Constraints:
 
-- One employee maps to exactly one `user_account`. The application enforces `MANAGER` or `ADMIN` ownership. The foreign key alone cannot enforce that role, which must be addressed before employee-management implementation.
-- `employee_number` is globally unique.
+- V19 validates existing employee ownership and backfills the role from the associated account. The composite foreign key rejects incompatible owners and role changes. Backfilling role metadata preserves authentication revisions.
+- `employee_number` is globally unique and immutable. The employee's account association and role discriminator are also immutable.
 - `email` is unique case-insensitively using a unique index on `LOWER(email)`.
+- Only a Manager can have status `DEACTIVATION_SCHEDULED`, which requires a finite deadline. Active and inactive employee rows have a null deadline.
+- Authentication-account status is stored separately. An account security lock can be applied independently of employee lifecycle status.
 - Managers and Admins do not have a phone-number field.
 
 ---
@@ -1286,6 +1289,15 @@ There is conceptually one active global configuration record containing grouped 
 - cleanup schedules
 
 Fixed rules remain fixed and are not exposed as Admin-configurable settings.
+
+V20 adds two nullable organization policies to the existing singleton.
+
+- `initial_branch_funding` is a positive `NUMERIC(19,2)` INR amount when configured. Validate exact precision with `Money` before writing a value, because PostgreSQL applies the column scale on assignment.
+- `manager_deactivation_grace_days` is an integer from 15 to 90 inclusive when configured.
+
+Both values start unset. Changing either setting applies to future branch
+creation or newly scheduled deactivation deadlines. Existing allocations and
+deadlines retain the values applied when they were created.
 
 ---
 
