@@ -29,7 +29,13 @@ public final class OtpRateLimiter {
         RESEND_IDENTITY,
         RESEND_IP,
         PUBLIC_RECOVERY_IDENTITY,
-        PUBLIC_RECOVERY_IP
+        PUBLIC_RECOVERY_IP,
+        PROTECTED_SUBMISSION_IP,
+        PROTECTED_SUBMISSION_IDENTITY;
+
+        boolean employeeOnly() {
+            return this == PROTECTED_SUBMISSION_IP || this == PROTECTED_SUBMISSION_IDENTITY;
+        }
     }
 
     public record Counter(
@@ -115,21 +121,17 @@ public final class OtpRateLimiter {
                 );
             }
 
-            String key = keyFactory.key(
-                    counter.scope(),
-                    counter.canonicalIdentifier()
-            );
-
-            if (!uniqueKeys.add(key)) {
-                throw new IllegalArgumentException(
-                        "Duplicate OTP rate-limit counter"
-                );
+            var scope = counter.scope();
+            if (scope.employeeOnly() && !employee) {
+                throw new IllegalArgumentException("Protected rate-limit scope requires an employee policy");
             }
-
-            OtpRateLimitProperties.Rule rule =
-                    properties.rule(counter.scope());
-
-            addRule(keys, arguments, key, rule);
+            String key = keyFactory.key(scope, counter.canonicalIdentifier());
+            if (!uniqueKeys.add(key)) {
+                throw new IllegalArgumentException("Duplicate OTP rate-limit counter");
+            }
+            if (!scope.employeeOnly()) {
+                addRule(keys, arguments, key, properties.rule(scope));
+            }
             if (employee) {
                 var protectedRule = employeeRules.limits().get(counter.scope());
                 if (protectedRule == null) {

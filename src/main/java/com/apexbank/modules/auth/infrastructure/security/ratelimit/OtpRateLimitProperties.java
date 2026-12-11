@@ -78,6 +78,8 @@ public record OtpRateLimitProperties(
                     publicRecoveryIdentity;
             case PUBLIC_RECOVERY_IP ->
                     publicRecoveryIp;
+            case PROTECTED_SUBMISSION_IP, PROTECTED_SUBMISSION_IDENTITY ->
+                    throw new IllegalArgumentException("No global rule for a protected submission");
         };
     }
 

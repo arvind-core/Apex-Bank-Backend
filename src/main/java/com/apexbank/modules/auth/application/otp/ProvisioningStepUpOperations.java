@@ -208,6 +208,12 @@ public class ProvisioningStepUpOperations {
         }
     }
 
+    public void admitSubmission(AuthenticatedIdentity actor, String trustedIp) {
+        OtpChallengeIssuer.requireStandaloneTransaction();
+        UUID owner = requireAdminRole(actor);
+        abuse.admitEmployeeSubmission(owner, OtpChallengeApplicationService.requestContext(trustedIp));
+    }
+
     /** A retained replay skips the action. A new claim consumes the OTP in the caller's business transaction. */
     @Transactional(propagation = Propagation.MANDATORY)
     public IdempotencyService.Result executeAuthorized(AuthenticatedIdentity actor, Target target, String key, UUID reference,

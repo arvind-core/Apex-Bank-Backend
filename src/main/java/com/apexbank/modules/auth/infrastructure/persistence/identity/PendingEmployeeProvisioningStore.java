@@ -16,6 +16,14 @@ public class PendingEmployeeProvisioningStore {
         this.jdbc = jdbc;
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public UUID create(UUID employeeId) {
+        UUID id = UUID.randomUUID();
+        jdbc.sql("INSERT INTO pending_employee_provisioning (id, employee_id, generation) VALUES (:id, :employeeId, 1)")
+                .param("id", id).param("employeeId", employeeId).update();
+        return id;
+    }
+
     public Optional<UUID> accountId(UUID employeeId) {
         return jdbc.sql("SELECT user_account_id FROM employee WHERE id = :employeeId")
                 .param("employeeId", employeeId).query(UUID.class).optional();

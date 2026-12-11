@@ -5,6 +5,7 @@ import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerprint;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.email.EmailAddressValidator;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.Email;
 import java.nio.charset.StandardCharsets;
@@ -43,7 +44,7 @@ public class ProvisioningIntent {
         String name = required(fullName, 150);
         String address = required(email, 254).toLowerCase(Locale.ROOT);
         if (address.length() > 254 || address.codePoints().anyMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c))
-                || !validator.validate(new EmailAddress(address)).isEmpty()) {
+                || !validator.validate(new EmailAddress(address)).isEmpty() || !EmailAddressValidator.isValid(address)) {
             throw invalid();
         }
         return new Target(operation, login, number, name, address, null, fingerprint

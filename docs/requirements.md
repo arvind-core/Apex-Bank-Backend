@@ -129,7 +129,11 @@ An eligible Admin provisions a new Manager or Admin using current-password
 verification, purpose-bound email OTP and an idempotency key. A dedicated
 Admin-only step-up challenge binds the exact target and operation. Reissue
 also binds the current pending provisioning instance and generation.
-The Admin's authoritative email receives the step-up code. The provisioned
+The Admin's authoritative email receives the step-up code. Creation commits the
+inactive identity, pending marker, invitation digest, audit, and proof
+consumption together. A matching submission returns the committed result
+within the 24-hour idempotency window. The employee receives a single-use
+setup credential through email submitted after commit. The provisioned
 employee establishes their own password by accepting a single-use email
 invitation. Pending employees are ineligible for login and assignment.
 Invitation acceptance requires subsequent ordinary login. An eligible

@@ -948,6 +948,8 @@ class ArchitectureTest {
         String operations = OTP_APPLICATION + ".ProvisioningStepUpOperations";
         String controller = AUTH + "api.provisioning.ProvisioningStepUpController";
         assertExclusiveCaller(OTP_APPLICATION + ".OtpChallengeConsumer", "consumeVerifiedProvisioning", operations);
+        assertExclusiveCaller(operations, "executeAuthorized", AUTH + "application.provisioning.EmployeeProvisioning");
+        assertExclusiveCaller(operations, "admitSubmission", AUTH + "application.provisioning.EmployeeProvisioning");
         assertExclusiveCaller(operations, "start", controller);
         assertExclusiveCaller(operations, "verify", controller);
         assertExclusiveCaller(operations, "resend", controller);

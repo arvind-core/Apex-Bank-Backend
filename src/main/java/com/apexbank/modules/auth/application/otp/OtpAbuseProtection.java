@@ -71,6 +71,12 @@ class OtpAbuseProtection {
         }
     }
 
+    void admitEmployeeSubmission(UUID actorId, OtpRequestContext context) {
+        limiter.enforceEmployee(List.of(
+                new Counter(Scope.PROTECTED_SUBMISSION_IP, clientIp(context)),
+                new Counter(Scope.PROTECTED_SUBMISSION_IDENTITY, accountIdentity(actorId))));
+    }
+
     void admitEmployeeIssue(OtpRequestContext context) {
         limiter.enforceEmployee(List.of(new Counter(Scope.ISSUE_IP, clientIp(context))));
     }

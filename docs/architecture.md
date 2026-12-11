@@ -1123,6 +1123,22 @@ applies the business callback, and completes idempotency in the same transaction
 The boundary handles proof and durable effects without contacting Redis or SMTP
 inside that transaction.
 
+### Manager and Admin provisioning
+
+The two protected POST routes fix the target role and use the same identity
+normalization as step-up. Redis applies the deployment's protected submission
+limits to the Admin identity and trusted client IP before PostgreSQL work.
+The creation callback writes the inactive account and employee, the pending
+marker and the invitation digest, then records the Admin's action. The
+authorization boundary commits proof consumption and the employee result
+reference with those changes. A replay uses that reference to return the same
+creation snapshot.
+
+A new request generates a one-time setup credential for post-commit SMTP.
+SMTP failure or an ambiguous result leaves the committed identity pending.
+The creation response confirms the commit and replay performs no delivery.
+Pending Managers remain excluded by the existing assignment eligibility check.
+
 ### Atomic second-factor completion
 
 `LoginCompletionService` uses the login-only `LoginOtpOperations` boundary.

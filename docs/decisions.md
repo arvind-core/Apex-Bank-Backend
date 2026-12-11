@@ -917,8 +917,12 @@ challenges require fresh login. The single browser cookie represents the most
 recent successful login on that origin. Increment 16C adds three dedicated
 Admin provisioning step-up purposes, operation-bound authorization, and the
 pending-instance lookup needed for reissue. Proof consumption runs with the
-idempotency claim and business effect. Later increments connect the boundary
-to employee creation and invitation reissue and acceptance.
+idempotency claim and business effect. Increment 16D uses the boundary for
+Manager and additional Admin creation. The creation result retains the
+employee reference for a 24-hour matching replay. The transaction creates
+the inactive identity, pending marker and invitation digest. SMTP receives
+the credential after commit. Invitation reissue and acceptance are scheduled
+for Increment 16E.
 
 # Part IV — Phase 11: Implementation and development workflow decisions
 

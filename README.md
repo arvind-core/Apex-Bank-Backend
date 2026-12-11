@@ -888,9 +888,14 @@ login. Enter the current Admin password and target fields locally. Choose a fres
 `provisioningIdempotencyKey` per intended operation and keep it for matching
 retries. Use the Admin email OTP from Mailpit to verify the returned
 `provisioningChallengeId`. The verified proof has the configured consumption
-window. Step-up issues authorization for the later business transaction.
-The creation and reissue business endpoints and invitation acceptance arrive in
-subsequent increments.
+window. Send **Create Manager** or **Create Admin** from the same folder with
+the same target, key, and verified challenge. A successful request returns
+`201 Created` with the new employee and user IDs, role and
+`PENDING_CREDENTIALS` status. Open Mailpit using the target employee email to
+find the invitation. The creation response confirms the database commit.
+A matching retry within the 24-hour retention window returns the same result.
+Pending employees cannot sign in or be assigned to a branch. Invitation
+acceptance and reissue are scheduled for Increment 16E.
 
 ### Customer login
 

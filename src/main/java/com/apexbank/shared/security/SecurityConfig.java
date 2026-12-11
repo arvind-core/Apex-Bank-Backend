@@ -109,6 +109,12 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers("/api/v1/admin/employee-provisioning/step-up",
                             "/api/v1/admin/employee-provisioning/step-up/**").denyAll();
+                    if (employeeHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/managers", "/api/v1/admin/admins")
+                                .hasRole("ADMIN");
+                    } else {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/managers", "/api/v1/admin/admins").denyAll();
+                    }
                     auth.requestMatchers("/api/v1/admin/**").hasRole("ADMIN");
 
                     auth.requestMatchers(

@@ -1720,12 +1720,11 @@ An Admin who loses eligibility cannot use an earlier challenge.
 
 The verified reference authorizes only the corresponding provisioning request
 using the same normalized fields and key. Employee and customer login OTPs
-cannot authorize provisioning. These requests issue step-up proof. Manager
-creation, Admin creation, and invitation reissue business endpoints are
-introduced in later increments. Their transaction consumes proof for a new
-operation. A retained matching idempotent replay rechecks current Admin
-authorization and returns the original committed result without another
-consumption. A new operation always requires usable proof.
+cannot authorize provisioning. Use the verified challenge as
+`verificationChallengeId` for Manager creation (§131.3) or Admin creation
+(§131.7). The creation transaction consumes proof for a new operation. A
+matching retained replay rechecks current Admin authorization and returns
+the original committed result. Invitation reissue is scheduled for Increment 16E.
 
 # 29. Authentication Authorization Rules
 
@@ -8966,23 +8965,44 @@ and account security separately. The endpoint accepts no query parameters.
 
 ## 131.3 Create Manager
 
-Planned provisioning endpoint. Obtain its dedicated Admin proof using Section 28.14.
-
 ```http
 POST /api/v1/admin/managers
+Idempotency-Key: <key used for step-up>
 ```
 
-The request creates an employee account with Manager role and the required employee identity information.
+Requires a currently eligible Admin bearer, same-origin browser requests and
+explicit local/test employee HTTP activation. Complete the `CREATE_MANAGER`
+step-up described in §28.14 using the same normalized target and key.
 
-Business rules:
+```json
+{
+  "loginId": "<employee login ID>",
+  "employeeNumber": "<employee number>",
+  "fullName": "<employee full name>",
+  "email": "<employee email>",
+  "verificationChallengeId": "<verified challenge UUID>"
+}
+```
 
-- A Manager is an employee, not a Customer.
-- Manager creation does not create a customer account.
-- Manager creation and initial branch assignment can be performed as one controlled operation where the product flow requires it.
-- Employee/Admin authentication policies are stricter than customer authentication policies.
-- The operation is audited.
+The endpoint sets the role. Only these fields are accepted. The login ID and
+employee number must each be globally unique, and employee email uniqueness is
+case-insensitive. The endpoint creates an inactive employee and account with a
+pending credential record. The Manager becomes eligible for branch assignment
+after activation through the employee credential-establishment flow.
 
-The exact employee fields and initial credential-delivery mechanism are finalized in the authentication/security implementation.
+`201 Created` returns `employeeId`, `userId`, `role` (`MANAGER`) and `status`
+(`PENDING_CREDENTIALS`). This is the committed creation snapshot. Apex submits
+the invitation to the employee email after commit. Delivery is independent of
+the response, and the reference and setup credential are available only in the
+invitation email. The response uses `Cache-Control: no-store`.
+
+An equal request with the same key, scoped to the Admin and endpoint, replays
+the original `201` for 24 hours from completion. The challenge may be omitted
+on a retained replay. A new operation requires unused, verified proof. A replay
+skips invitation issuance, email delivery and creation audit writes. Changed
+target fields with the same retained key return `409 IDEMPOTENCY_CONFLICT`.
+Duplicate identities return `409 EMPLOYEE_IDENTITY_CONFLICT`. Protected
+submission limits also apply on replay. Redis unavailability blocks submission.
 
 ---
 
@@ -9064,31 +9084,17 @@ The operation is audited.
 
 ## 131.7 Create Admin
 
-Planned provisioning endpoint. Obtain its dedicated Admin proof using Section 28.14.
-
 ```http
 POST /api/v1/admin/admins
+Idempotency-Key: <key used for step-up>
 ```
 
-Purpose:
-
-Create a new employee account with the `ADMIN` role when an additional bank administrator is required. Managers are never promoted to Admin.
-
-Authentication & Authorization:
-
-`ADMIN` only, with strong authentication (`verificationChallengeId`) and mandatory audit logging.
-
-The backend creates a separate employee identity and assigns the `ADMIN` role. The operation does not create a customer profile or customer payment capabilities.
-
-Idempotency:
-
-Required.
-
-Success:
-
-```http
-201 Created
-```
+Creates a separate employee identity with the `ADMIN` role and initial
+`PENDING_CREDENTIALS` status. Complete the `CREATE_ADMIN` step-up in §28.14.
+Use the same request and response fields, authorization, idempotency,
+invitation delivery and error semantics as §131.3. In the `201 Created`
+response, `role` is `ADMIN`. Manager and Admin creation have separate
+idempotency scopes. Employee creation has no customer or financial effects.
 
 ---
 

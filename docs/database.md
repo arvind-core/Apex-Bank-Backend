@@ -1227,9 +1227,28 @@ identity state. Consumption clears the context and retains the digests.
 V27 creates `pending_employee_provisioning` with a UUID instance, one unique
 employee reference, and a positive generation. The instance is the durable
 marker for initial credential establishment. The employee and owning account
-must both be inactive to authorize reissue. Later provisioning creates the
-instance and later credential establishment removes it. The employee identity
-and its history survive invitation expiry and pending-record removal.
+must both be inactive to authorize reissue. Provisioning creates the instance
+and credential establishment will remove it. The employee identity and its
+history survive invitation expiry and pending-record removal.
+
+### Employee invitations
+
+V28 adds `employee_invitation`. Each row holds a public reference, pending
+instance ID, generation, employee/account/role identity, authoritative email,
+authentication revision, protected secret digest, issuance and expiry, and
+nullable consumption or revocation metadata. A composite foreign key ties the
+employee, account and role to the same employee record. The pending instance
+ID is retained in invitation history after the pending marker is removed.
+Unique indexes enforce one invitation per pending instance and generation
+and at most one open invitation per employee. Usability also requires the
+invitation to be unexpired and bound to current identity and pending state.
+
+The digest is a keyed HMAC over the subject, generation, public reference and
+a randomly generated 32-byte setup credential. The raw credential is held in
+memory for post-commit email. The independently generated placeholder for the
+mandatory account password column is persisted as an Argon2 hash. The inactive
+account and employee, pending marker, invitation digest, creation audit,
+consumed proof and completed idempotency record commit together.
 
 ---
 

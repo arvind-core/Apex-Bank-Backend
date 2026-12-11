@@ -262,15 +262,25 @@ class LoginHttpLifecycleIntegrationTest {
         mvc.perform(get("/api/v1/admin/branches").header(HttpHeaders.AUTHORIZATION, bearer))
                 .andExpect(status().isOk());
         String stepUp = "/api/v1/admin/employee-provisioning/step-up";
+        String provisioningKey = UUID.randomUUID().toString();
         var authorization = response(mvc.perform(jsonPost(stepUp, """
                 {"operation":"CREATE_MANAGER","currentPassword":"local fixture","loginId":"mailpit-manager",
                  "employeeNumber":"MAILPIT-MANAGER","fullName":"Mailpit Manager","email":"target-manager@example.com"}
-                """).header(HttpHeaders.AUTHORIZATION, bearer).header("Idempotency-Key", UUID.randomUUID().toString()))
+                """).header(HttpHeaders.AUTHORIZATION, bearer).header("Idempotency-Key", provisioningKey))
                 .andExpect(status().isAccepted()).andReturn());
         mvc.perform(jsonPost(stepUp + "/" + authorization.path("challengeId").stringValue() + "/verify", codeBody(latestCode(8)))
                         .header(HttpHeaders.AUTHORIZATION, bearer))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("VERIFIED"))
                 .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+        mvc.perform(jsonPost("/api/v1/admin/managers", """
+                {"loginId":"mailpit-manager","employeeNumber":"MAILPIT-MANAGER","fullName":"Mailpit Manager",
+                 "email":"target-manager@example.com","verificationChallengeId":"%s"}
+                """.formatted(authorization.path("challengeId").stringValue()))
+                        .header(HttpHeaders.AUTHORIZATION, bearer).header("Idempotency-Key", provisioningKey))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("PENDING_CREDENTIALS"))
+                .andExpect(jsonPath("$.secret").doesNotExist());
+        assertThat(latestMail()).contains("target-manager@example.com", "Login ID: mailpit-manager",
+                "Invitation reference:", "Setup credential:");
         var refreshed = mvc.perform(employeeSession(employee + "/refresh", refreshCookie(signedIn)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.refreshToken").doesNotExist()).andReturn();
         mvc.perform(employeeSession(employee + "/refresh", refreshCookie(signedIn)))
@@ -288,6 +298,17 @@ class LoginHttpLifecycleIntegrationTest {
 
     private static MockHttpServletRequestBuilder employeeSession(String path, String cookie) {
         return post(path).header("X-ApexBank-Session", "1").header(HttpHeaders.COOKIE, cookie);
+    }
+
+    private String latestMail() throws Exception {
+        URI endpoint = new URI("http", null, MAILPIT.getHost(), MAILPIT.getMappedPort(8025),
+                "/api/v1/message/latest/raw", null, null);
+        try (var client = HttpClient.newHttpClient()) {
+            var result = client.send(HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(3)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(result.statusCode()).isEqualTo(200);
+            return result.body();
+        }
     }
 
     private String latestCode() throws Exception {

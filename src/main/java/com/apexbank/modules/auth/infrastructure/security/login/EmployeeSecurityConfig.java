@@ -2,6 +2,10 @@ package com.apexbank.modules.auth.infrastructure.security.login;
 
 import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.EmployeeRules;
 import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.Scope;
+import com.apexbank.modules.auth.infrastructure.security.invitation.EmployeeInvitationSecrets;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Map;
 import java.util.stream.Stream;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -46,6 +50,18 @@ class EmployeeSecurityConfig {
                 Scope.VERIFY_CHALLENGE, policy.otpVerify().reference(),
                 Scope.RESEND_IP, policy.otpResend().ip(),
                 Scope.RESEND_IDENTITY, policy.otpResend().identity(),
-                Scope.RESEND_CHALLENGE, policy.otpResend().reference()));
+                Scope.RESEND_CHALLENGE, policy.otpResend().reference(),
+                Scope.PROTECTED_SUBMISSION_IP, policy.protectedSubmission().ip(),
+                Scope.PROTECTED_SUBMISSION_IDENTITY, policy.protectedSubmission().identity()));
+    }
+
+    @Bean
+    EmployeeInvitationSecrets employeeInvitationSecrets(EmployeeSecurityProperties policy) {
+        byte[] key = Base64.getDecoder().decode(policy.invitationHmacKey());
+        try {
+            return new EmployeeInvitationSecrets(key, policy.invitationValidity(), new SecureRandom());
+        } finally {
+            Arrays.fill(key, (byte) 0);
+        }
     }
 }

@@ -78,7 +78,9 @@ class OtpRateLimitConfigTest {
             };
 
             OtpRateLimiter.Scope[] scopes =
-                    OtpRateLimiter.Scope.values();
+                    java.util.Arrays.stream(OtpRateLimiter.Scope.values())
+                            .filter(scope -> !scope.employeeOnly())
+                            .toArray(OtpRateLimiter.Scope[]::new);
 
             for (int i = 0; i < scopes.length; i++) {
                 assertThat(properties.rule(scopes[i])
