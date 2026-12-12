@@ -4993,7 +4993,7 @@
     },
     {
       "name": "07 - Money Requests",
-      "description": "Customer UPI money requests (API §74). Configure bank_configuration.money_request_validity_hours before creating. Supply the requester’s receiving UPI UUID and one payer address. Acceptance is planned for Increment 21B.",
+      "description": "Customer UPI money requests (API §74). Configure bank_configuration.money_request_validity_hours before creating. Acceptance uses the existing UPI PIN and OTP configuration. The requester and payer use their own signed-in sessions.",
       "item": [
         {
           "name": "Create Money Request by UPI",
@@ -5205,7 +5205,139 @@
           "response": []
         },
         {
-          "name": "Accept Money Request [CONTRACT - UNIMPLEMENTED]",
+          "name": "Accept Money Request",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get(\"moneyRequestAcceptanceKey\")) {",
+                  "    pm.environment.set(\"moneyRequestAcceptanceKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}",
+                  "const body = { sourceAccountId: pm.environment.get(\"accountId\"), upiPin: pm.environment.get(\"upiPaymentPin\") };",
+                  "const proof = pm.environment.get(\"moneyRequestVerificationChallengeId\");",
+                  "if (proof) { body.verificationChallengeId = proof; }",
+                  "pm.variables.set(\"moneyRequestAcceptanceBody\", JSON.stringify(body));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns a payment receipt or requires an OTP\", function () {",
+                  "    pm.expect([200, 202]).to.include(pm.response.code);",
+                  "    const body = pm.response.json();",
+                  "    if (pm.response.code === 202) {",
+                  "        pm.expect(body.status).to.eql(\"SECOND_FACTOR_REQUIRED\");",
+                  "        pm.expect(body.challengeId).to.be.a(\"string\");",
+                  "        pm.environment.set(\"moneyRequestChallengeId\", body.challengeId);",
+                  "    } else {",
+                  "        pm.expect(body.status).to.eql(\"PAID\");",
+                  "        pm.expect(body.transactionId).to.be.a(\"string\");",
+                  "        pm.environment.set(\"moneyRequestTransactionReference\", body.transactionId);",
+                  "        pm.environment.unset(\"moneyRequestChallengeId\");",
+                  "        pm.environment.unset(\"moneyRequestVerificationChallengeId\");",
+                  "    }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{moneyRequestAcceptanceKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{moneyRequestAcceptanceBody}}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/money-requests/{{moneyRequestId}}/accept",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "money-requests",
+                "{{moneyRequestId}}",
+                "accept"
+              ]
+            },
+            "description": "API §74.4. Send as the requested payer with the selected accountId and current upiPaymentPin. A 202 stores the challenge ID for the verification request. Keep the same key for completion and replay."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Money Request OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Verifies an acceptance OTP\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.status).to.eql(\"VERIFIED\");",
+                  "    pm.environment.set(\"moneyRequestVerificationChallengeId\", body.challengeId);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{moneyRequestOtpCode}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/money-requests/challenges/{{moneyRequestChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "money-requests",
+                "challenges",
+                "{{moneyRequestChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Verify the Mailpit code with the payer session, then repeat acceptance with the saved key and source."
+          },
+          "response": []
+        },
+        {
+          "name": "Decline Money Request",
           "event": [
             {
               "listen": "prerequest",
@@ -5226,18 +5358,9 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: money request paid and removed atomically\", function () {",
-                  "        pm.expect(body).to.have.property(\"status\", \"PAID\");",
-                  "        pm.expect(body).to.have.property(\"transactionId\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"amount\").that.is.a(\"number\");",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Money Requests module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.test(\"Resolves the pending request\", function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
                 ]
               }
             }
@@ -5246,37 +5369,76 @@
             "method": "POST",
             "header": [
               {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              },
-              {
-                "key": "Accept",
-                "value": "application/json",
-                "type": "text"
-              },
-              {
                 "key": "Idempotency-Key",
                 "value": "{{idempotencyKey}}",
                 "type": "text"
               }
             ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"sourceAccountId\": \"{{accountId}}\",\n  \"upiPin\": \"123456\"\n}"
-            },
             "url": {
-              "raw": "{{baseUrl}}/money-requests/{{moneyRequestId}}/accept",
+              "raw": "{{baseUrl}}/money-requests/{{moneyRequestId}}/decline",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "money-requests",
                 "{{moneyRequestId}}",
-                "accept"
+                "decline"
               ]
             },
-            "description": "`docs/api.md` Section 74.4 — Pays an active money request from any eligible active account owned by the requested payer and deletes the temporary request in one PostgreSQL transaction. Requires `Idempotency-Key`."
+            "description": "Send as the payer with an empty body. Pin the key to retry the same resolution."
+          },
+          "response": []
+        },
+        {
+          "name": "Cancel Money Request",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
+                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
+                  "} else {",
+                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Resolves the pending request\", function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/money-requests/{{moneyRequestId}}/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "money-requests",
+                "{{moneyRequestId}}",
+                "cancel"
+              ]
+            },
+            "description": "Send as the requester with an empty body. Pin the key to retry the same resolution."
           },
           "response": []
         }

@@ -836,6 +836,19 @@ for **Get Money Request**, and both participants can use **List Money
 Requests**. The same idempotency key and normalized input replay creation for
 24 hours. The stored deadline determines when the request leaves the lists.
 
+To pay, sign in as the intended payer, select an eligible source `accountId`
+and supply `upiPaymentPin`. Enable the same local OTP and PIN configuration
+as for UPI transfers. A `202` result uses **Verify Money Request OTP** with
+`moneyRequestOtpCode` from Mailpit. Repeat **Accept Money Request** with its
+saved key, source and proof. Clear the saved acceptance key and challenge
+variables before starting another payment. Paid requests
+disappear from both lists and the ordinary UPI transfer appears in both
+participants' transaction histories.
+
+For **Decline Money Request**, sign in as the payer. For **Cancel Money
+Request**, sign in as the requester. Both operations return `204` and use
+the idempotency key supplied by the collection.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

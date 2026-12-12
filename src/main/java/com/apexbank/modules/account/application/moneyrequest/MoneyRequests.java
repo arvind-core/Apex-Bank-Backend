@@ -117,9 +117,42 @@ public class MoneyRequests {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public View get(AuthenticatedIdentity actor, UUID id) {
         UUID customer = access.requireReadableCustomer(actor);
-        var row = requests.find(customer, id).orElseThrow(() -> new ApexBankException("MONEY_REQUEST_NOT_FOUND",
-                HttpStatus.NOT_FOUND, "Money request not found."));
+        var row = requests.find(customer, id).orElseThrow(MoneyRequests::notFound);
         return view(row, customer, time.now());
+    }
+
+    @Transactional
+    public void decline(AuthenticatedIdentity actor, UUID id, String key) {
+        resolve(actor, id, key, Direction.INCOMING, "MONEY_REQUEST_DECLINE", "MONEY_REQUEST_DECLINED");
+    }
+
+    @Transactional
+    public void cancel(AuthenticatedIdentity actor, UUID id, String key) {
+        resolve(actor, id, key, Direction.OUTGOING, "MONEY_REQUEST_CANCELLATION", "MONEY_REQUEST_CANCELLED");
+    }
+
+    private void resolve(AuthenticatedIdentity actor, UUID id, String key, Direction direction,
+                         String operation, String action) {
+        UUID customer = access.lockCustomer(actor);
+        var fingerprint = RequestFingerprint.builder(operation).uuid("moneyRequestId", id).build();
+        idempotency.execute(IdempotencyService.Scope.authenticated(actor.userId(), operation), key, fingerprint,
+                RETENTION, () -> {
+                    var row = requests.lock(customer, id, direction).orElseThrow(MoneyRequests::notFound);
+                    requireUnexpired(row, time.now());
+                    requests.delete(id);
+                    audit.recordActorEvent(actor.userId(), actor.role(), null, action, "MONEY_REQUEST", id.toString());
+                    return id;
+                });
+    }
+
+    public static void requireUnexpired(Stored request, Instant now) {
+        if (!now.isBefore(request.validTill())) {
+            throw new ApexBankException("MONEY_REQUEST_EXPIRED", HttpStatus.CONFLICT, "Money request has expired.");
+        }
+    }
+
+    public static ApexBankException notFound() {
+        return new ApexBankException("MONEY_REQUEST_NOT_FOUND", HttpStatus.NOT_FOUND, "Money request not found.");
     }
 
     private UpiRecipients.Mapping resolvePayer(Address payer) {

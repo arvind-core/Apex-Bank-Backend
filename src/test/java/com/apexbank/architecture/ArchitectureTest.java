@@ -687,6 +687,7 @@ class ArchitectureTest {
 				OTP_APPLICATION + ".CustomerAccountOtp",
 				OTP_APPLICATION + ".CustomerAccountOtp$Challenge",
 				OTP_APPLICATION + ".CustomerAccountOtp$Operation",
+				OTP_APPLICATION + ".CustomerAccountOtp$TransferIntent",
 				OTP_APPLICATION + ".CustomerAccountOtp$VerifiedBeneficiary",
 				OTP_APPLICATION + ".UpiPinOperations",
 				OTP_APPLICATION + ".UpiPinOperations$Operation",

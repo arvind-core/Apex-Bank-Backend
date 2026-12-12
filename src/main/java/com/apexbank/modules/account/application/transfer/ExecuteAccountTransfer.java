@@ -2,14 +2,18 @@ package com.apexbank.modules.account.application.transfer;
 
 import com.apexbank.modules.account.application.beneficiary.Beneficiaries;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
+import com.apexbank.modules.account.application.moneyrequest.MoneyRequests;
+import com.apexbank.modules.account.application.moneyrequest.MoneyRequests.Direction;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.infrastructure.persistence.AccountReadStore;
 import com.apexbank.modules.account.application.query.AccountViews.Recipient;
 import com.apexbank.modules.account.infrastructure.persistence.AccountRepository;
+import com.apexbank.modules.account.infrastructure.persistence.MoneyRequestStore;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp.Challenge;
+import com.apexbank.modules.auth.application.otp.CustomerAccountOtp.TransferIntent;
 import com.apexbank.modules.auth.application.otp.UpiPinOperations;
 import com.apexbank.modules.auth.application.otp.UpiPinOperations.PaymentProof;
 import com.apexbank.modules.finance.application.central.TransferFunds;
@@ -26,6 +30,9 @@ import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
@@ -42,6 +49,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @RequiredArgsConstructor
 public class ExecuteAccountTransfer {
     private static final String OPERATION = "IMMEDIATE_TRANSFER";
+    private static final String ACCEPT = "MONEY_REQUEST_ACCEPTANCE";
     private static final Duration RETENTION = Duration.ofDays(1);
     private final AccountAccess access;
     private final Beneficiaries beneficiaries;
@@ -55,6 +63,7 @@ public class ExecuteAccountTransfer {
     private final ObjectProvider<UpiPinOperations> pins;
     private final UpiRecipients upiRecipients;
     private final PlatformTransactionManager transactions;
+    private final MoneyRequestStore moneyRequests;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Recipient verifyRecipient(AuthenticatedIdentity actor, String number, String ifsc) {
@@ -99,15 +108,105 @@ public class ExecuteAccountTransfer {
                     .execute(tx -> finalizeRequest(actor, request, key, proof, true, pin));
             return new Finalized(result);
         } catch (RequiredProof required) {
-            var challenge = otpService().startTransfer(actor, request.sourceId(), required.fingerprint, key, clientIp);
-            return new NeedsVerification(new Challenge("SECOND_FACTOR_REQUIRED", challenge.challengeId(), challenge.expiresAt()));
+            return challenge(actor, request.sourceId(), required, key, clientIp, TransferIntent.IMMEDIATE, null);
         } catch (TransientDataAccessException conflict) {
             throw new ApexBankException("CONCURRENT_TRANSFER_CONFLICT", HttpStatus.CONFLICT, "A concurrent change interrupted the transfer.");
         }
     }
 
     public Challenge verifyTransfer(AuthenticatedIdentity actor, UUID challengeId, String code, String ip) {
-        return otpService().verifyTransfer(actor, challengeId, code, ip);
+        return otpService().verifyTransfer(actor, challengeId, code, ip, TransferIntent.IMMEDIATE);
+    }
+
+    public Challenge verifyMoneyRequest(AuthenticatedIdentity actor, UUID challengeId, String code, String ip) {
+        return otpService().verifyTransfer(actor, challengeId, code, ip, TransferIntent.MONEY_REQUEST);
+    }
+
+    public Submission submitMoneyRequest(AuthenticatedIdentity actor, UUID requestId, UUID sourceId,
+                                         String pin, String key, UUID proof, String clientIp) {
+        requireStandaloneSubmission();
+        IdempotencyService.digestKey(key);
+        PaymentProof paymentProof = pinService().authenticateForPayment(actor, pin);
+        var fingerprint = RequestFingerprint.builder(ACCEPT).uuid("moneyRequestId", requestId)
+                .uuid("sourceAccountId", sourceId).uuid("payerUserId", actor.userId()).build();
+        try {
+            var result = new TransactionTemplate(transactions).execute(tx ->
+                    finalizeMoneyRequest(actor, requestId, sourceId, key, proof, paymentProof, fingerprint));
+            // An empty result means the transaction removed a request whose destination identity changed.
+            return new Finalized(result.orElseThrow(() -> new ApexBankException("REQUESTER_UPI_CHANGED", HttpStatus.CONFLICT,
+                    "The original receiving UPI relationship changed.")));
+        } catch (RequiredProof required) {
+            return challenge(actor, sourceId, required, key, clientIp, TransferIntent.MONEY_REQUEST, paymentProof);
+        } catch (TransientDataAccessException conflict) {
+            throw new ApexBankException("MONEY_REQUEST_CONCURRENT_CONFLICT", HttpStatus.CONFLICT,
+                    "A concurrent change interrupted money request acceptance.");
+        }
+    }
+
+    private NeedsVerification challenge(AuthenticatedIdentity actor, UUID sourceId, RequiredProof required, String key,
+                                        String clientIp, TransferIntent intent, PaymentProof pin) {
+        var challenge = otpService().startTransfer(actor, sourceId, required.fingerprint, key, clientIp, intent, () -> {
+            if (pin != null) {
+                pinService().requireCurrentPaymentProof(actor, pin);
+            }
+        });
+        return new NeedsVerification(new Challenge("SECOND_FACTOR_REQUIRED", challenge.challengeId(), challenge.expiresAt()));
+    }
+
+    private Optional<Receipt> finalizeMoneyRequest(AuthenticatedIdentity actor, UUID requestId, UUID sourceId, String key,
+                                                  UUID proof, PaymentProof pin, RequestFingerprint fingerprint) {
+        UUID payer = access.lockCustomer(actor);
+        pinService().requireCurrentPaymentProof(actor, pin);
+        var replay = idempotency.replayAuthenticated(actor.userId(), ACCEPT, key, fingerprint);
+        if (replay.isPresent()) {
+            return Optional.of(transfer.read(replay.get().resultReference(), payer));
+        }
+
+        var candidate = moneyRequests.find(payer, requestId).filter(row -> payer.equals(row.payer()))
+                .orElseThrow(MoneyRequests::notFound);
+        MoneyRequests.requireUnexpired(candidate, expiry.now());
+        UUID destinationId = candidate.requesterAccount();
+        var locked = accounts.lockForTransfer(sourceId, destinationId, payer, true);
+        var source = locked.stream().filter(account -> sourceId.equals(account.getId()) && payer.equals(account.getCustomerId()))
+                .findFirst().orElseThrow(ExecuteAccountTransfer::sourceNotFound);
+        var destination = locked.stream().filter(account -> destinationId.equals(account.getId())
+                        && candidate.requester().equals(account.getCustomerId()))
+                .findFirst().orElseThrow(ExecuteAccountTransfer::requesterAccountUnavailable);
+        var accountTime = expiry.now();
+        expiry.reconcile(source, accountTime);
+        requireActiveSource(source);
+        expiry.reconcile(destination, accountTime);
+
+        // UPI deletion can lock the request via SET NULL. Acquire the original UPI before locking the request.
+        boolean mapped = candidate.requesterUpi() != null && upiRecipients.lockOriginalReceivingMapping(candidate.requester(),
+                new Mapping(candidate.requesterUpi(), destinationId), candidate.requesterAddress());
+        var request = moneyRequests.lock(payer, requestId, Direction.INCOMING).orElseThrow(MoneyRequests::notFound);
+        Instant now = expiry.now();
+        MoneyRequests.requireUnexpired(request, now);
+        if (!mapped || !Objects.equals(candidate.requesterUpi(), request.requesterUpi())) {
+            resolveMoneyRequest(actor, requestId, destination, "MONEY_REQUEST_RECEIVING_UPI_CHANGED");
+            return Optional.empty();
+        }
+        if (destination.getStatus() != Account.Status.ACTIVE) {
+            throw requesterAccountUnavailable();
+        }
+
+        var scope = IdempotencyService.Scope.authenticated(actor.userId(), ACCEPT);
+        var instruction = new TransferFunds.Instruction(snapshot(source), snapshot(destination), Method.UPI,
+                Money.positive(request.amount()), request.remark(), now);
+        var result = idempotency.execute(scope, key, fingerprint, RETENTION, () ->
+                postTransfer(actor, source, destination, instruction, new Authorization(key, proof, fingerprint,
+                        pin, request.requesterUpi(), TransferIntent.MONEY_REQUEST, true)));
+        var receipt = transfer.read(result.resultReference(), payer);
+        if ("SUCCESS".equals(receipt.status())) {
+            resolveMoneyRequest(actor, requestId, destination, "MONEY_REQUEST_PAID");
+        }
+        return Optional.of(receipt);
+    }
+
+    private void resolveMoneyRequest(AuthenticatedIdentity actor, UUID id, Account destination, String action) {
+        moneyRequests.delete(id);
+        audit.recordActorEvent(actor.userId(), actor.role(), destination.getBranchId(), action, "MONEY_REQUEST", id.toString());
     }
 
     private Receipt finalizeRequest(AuthenticatedIdentity actor, Request request, String key, UUID proof,
@@ -129,8 +228,7 @@ public class ExecuteAccountTransfer {
         UUID destinationId = mapping == null ? resolveDestination(customer, request) : mapping.accountId();
         var locked = accounts.lockForTransfer(sourceId, destinationId, customer, request.method() != Method.OWN_ACCOUNT);
         var source = locked.stream().filter(a -> a.getId().equals(sourceId) && a.getCustomerId().equals(customer))
-                .findFirst().orElseThrow(() -> new ApexBankException("SOURCE_ACCOUNT_NOT_FOUND", HttpStatus.NOT_FOUND,
-                        "Source account not found."));
+                .findFirst().orElseThrow(ExecuteAccountTransfer::sourceNotFound);
         if (sourceId.equals(destinationId)) {
             throw new ApexBankException("SAME_ACCOUNT_TRANSFER", HttpStatus.BAD_REQUEST, "Select a different destination.");
         }
@@ -139,9 +237,7 @@ public class ExecuteAccountTransfer {
                 .findFirst().orElseThrow(request::unavailableDestination);
         var now = expiry.now();
         expiry.reconcile(source, now);
-        if (source.getStatus() != Account.Status.ACTIVE) {
-            throw new ApexBankException("SOURCE_ACCOUNT_NOT_ELIGIBLE", HttpStatus.CONFLICT, "Source account is unavailable.");
-        }
+        requireActiveSource(source);
         expiry.reconcile(destination, now);
         if (destination.getStatus() != Account.Status.ACTIVE) {
             throw request.unavailableDestination();
@@ -154,30 +250,38 @@ public class ExecuteAccountTransfer {
             throw destinationUnavailable();
         }
         var instruction = new TransferFunds.Instruction(snapshot(source), target, request.method(), request.amount(), request.remark(), now);
-        boolean authorizationRequired = proof != null
-                || mapping != null && otpService().hasActiveTransferChallenge(actor.userId(), key);
+        return postTransfer(actor, source, destination, instruction, new Authorization(key, proof, fingerprint,
+                pin, mapping == null ? null : mapping.upiId(), TransferIntent.IMMEDIATE, allowChallenge));
+    }
+
+    private UUID postTransfer(AuthenticatedIdentity actor, Account source, Account destination,
+                              TransferFunds.Instruction instruction, Authorization auth) {
+        boolean authorizationRequired = auth.proof() != null || auth.upiId() != null
+                && otpService().hasActiveTransferChallenge(actor.userId(), auth.key(), auth.intent());
         UUID event = transfer.execute(instruction, (debit, credit, timestamp) -> {
             source.applyTransferDelta(debit, timestamp);
             destination.applyTransferDelta(credit, timestamp);
         }, authorizationRequired, (fee, settle) -> {
-            var authorization = RequestFingerprint.builder("TransferAuthorization").text("request", fingerprint.digest())
-                    .uuid("destination", destinationId).decimal("fee", fee.value());
-            if (mapping != null) {
-                authorization.uuid("upiIdentity", mapping.upiId()).uuid("pinRevision", pin.revision());
+            var authorization = RequestFingerprint.builder("TransferAuthorization").text("request", auth.fingerprint().digest())
+                    .uuid("destination", destination.getId()).decimal("fee", fee.value());
+            if (auth.upiId() != null) {
+                authorization.uuid("upiIdentity", auth.upiId()).uuid("pinRevision", auth.pin().revision());
             }
             var binding = authorization.build();
-            if (proof == null) {
-                if (allowChallenge) {
+            if (auth.proof() == null) {
+                if (auth.allowChallenge()) {
                     throw new RequiredProof(binding);
                 }
                 throw new ApexBankException("TRANSFER_AUTHENTICATION_REQUIRED", HttpStatus.FORBIDDEN,
                         "Additional transfer authentication is required.");
             }
             try {
-                otpService().authorizeTransfer(actor, sourceId, binding, key, proof, settle);
+                otpService().authorizeTransfer(actor, source.getId(), binding, auth.key(), auth.proof(), settle, auth.intent());
             } catch (ApexBankException invalidProof) {
                 if ("STRONG_AUTHENTICATION_REQUIRED".equals(invalidProof.getErrorCode())) {
-                    throw new ApexBankException("TRANSFER_AUTHENTICATION_REQUIRED", HttpStatus.FORBIDDEN,
+                    String code = auth.intent() == TransferIntent.MONEY_REQUEST
+                            ? "INVALID_TRANSFER_AUTHENTICATION" : "TRANSFER_AUTHENTICATION_REQUIRED";
+                    throw new ApexBankException(code, HttpStatus.FORBIDDEN,
                             "A verified challenge for this transfer is required.");
                 }
                 throw invalidProof;
@@ -247,6 +351,21 @@ public class ExecuteAccountTransfer {
         return remark.strip();
     }
 
+    private static void requireActiveSource(Account source) {
+        if (source.getStatus() != Account.Status.ACTIVE) {
+            throw new ApexBankException("SOURCE_ACCOUNT_NOT_ELIGIBLE", HttpStatus.CONFLICT, "Source account is unavailable.");
+        }
+    }
+
+    private static ApexBankException sourceNotFound() {
+        return new ApexBankException("SOURCE_ACCOUNT_NOT_FOUND", HttpStatus.NOT_FOUND, "Source account not found.");
+    }
+
+    private static ApexBankException requesterAccountUnavailable() {
+        return new ApexBankException("REQUESTER_ACCOUNT_UNAVAILABLE", HttpStatus.CONFLICT,
+                "The receiving account is unavailable.");
+    }
+
     private static ApexBankException destinationUnavailable() {
         return new ApexBankException("DESTINATION_ACCOUNT_NOT_FOUND", HttpStatus.NOT_FOUND, "Destination account is unavailable.");
     }
@@ -281,6 +400,9 @@ public class ExecuteAccountTransfer {
             return request.build();
         }
     }
+
+    private record Authorization(String key, UUID proof, RequestFingerprint fingerprint, PaymentProof pin,
+                                 UUID upiId, TransferIntent intent, boolean allowChallenge) {}
 
     private static final class RequiredProof extends RuntimeException {
         private final RequestFingerprint fingerprint;

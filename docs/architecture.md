@@ -791,7 +791,26 @@ details. Receiving account numbers are visible to the requester.
 
 ### Money request acceptance
 
-The payment and removal/finalization of the accepted money request occur in the same database transaction.
+Account runs PIN authentication in the existing short transaction. Settlement
+revalidates the PIN and locks the authenticated payer and customer. It checks
+for a retained idempotency receipt before reading the temporary request.
+
+For a new attempt, settlement reads the proposed destination and acquires both
+accounts in UUID order. It locks the original receiving UPI by stable ID, then
+locks the money request and rechecks ownership and expiry. UPI deletion can
+update the request through its foreign key, so the request lock follows the
+UPI lock. Decline and cancellation take only the actor and request workflow
+locks. Acceptance reuses the ordinary transfer limit, OTP and financial
+posting path. That path locks the OTP when needed, followed by branch
+positions and ledger accounts.
+
+The transfer OTP purpose distinguishes immediate payments and acceptance by
+generation and fingerprint. Key reuse, resend, challenge verification and
+consumption enforce the same intent. OTP delivery starts only after the
+settlement attempt rolls back. Successful posting, OTP consumption,
+idempotency, audit and request deletion commit together. An invalid original
+UPI commits request deletion before the API returns its conflict. A failed
+transfer receipt leaves a valid request pending.
 
 ### Manager replacement
 

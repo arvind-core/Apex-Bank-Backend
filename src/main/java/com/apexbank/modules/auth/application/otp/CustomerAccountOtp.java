@@ -41,7 +41,6 @@ public class CustomerAccountOtp {
     private static final OtpPurpose TRANSFER = OtpPurpose.CUSTOMER_TRANSFER_AUTHORIZATION;
     private static final OtpPurpose BENEFICIARY = OtpPurpose.CUSTOMER_BENEFICIARY_CREATION;
     private static final OtpPurpose PIN = OtpPurpose.CUSTOMER_UPI_PIN_MANAGEMENT;
-    private static final String TRANSFER_GENERATION = "TRANSFER";
 
     private final CurrentIdentityService identities;
     private final UserAccountRepository users;
@@ -60,26 +59,29 @@ public class CustomerAccountOtp {
     public Challenge start(AuthenticatedIdentity identity, UUID accountId, Operation operation, Integer hours,
                            String key, String ip, Supplier<String> lockEligibleAccount) {
         return startBound(identity, accountId, operation.purpose, fingerprint(accountId, operation, hours), key, ip,
-                lockEligibleAccount);
+                lockEligibleAccount, null);
     }
 
     public Challenge startTransfer(AuthenticatedIdentity identity, UUID sourceId, RequestFingerprint request,
-                                   String key, String ip) {
-        return startBound(identity, sourceId, TRANSFER, request.digest(), key, ip, () -> TRANSFER_GENERATION);
+                                   String key, String ip, TransferIntent intent, Runnable revalidate) {
+        return startBound(identity, sourceId, TRANSFER, request.digest(), key, ip, () -> {
+            revalidate.run();
+            return intent.generation;
+        }, intent);
     }
 
     public Challenge startBeneficiary(AuthenticatedIdentity identity, UUID accountId, String ifsc, String ip) {
         return startBound(identity, accountId, BENEFICIARY, beneficiaryBinding(accountId, ifsc),
-                accountId.toString(), ip, () -> ifsc);
+                accountId.toString(), ip, () -> ifsc, null);
     }
 
     Challenge startPin(AuthenticatedIdentity identity, UUID customerId, String fingerprint,
                        String operation, String ip, Supplier<String> lockCredential) {
-        return startBound(identity, customerId, PIN, fingerprint, operation, ip, lockCredential);
+        return startBound(identity, customerId, PIN, fingerprint, operation, ip, lockCredential, null);
     }
 
     private Challenge startBound(AuthenticatedIdentity identity, UUID subjectId, OtpPurpose purpose, String fingerprint,
-                                 String key, String ip, Supplier<String> lockSubject) {
+                                 String key, String ip, Supplier<String> lockSubject, TransferIntent intent) {
         OtpChallengeIssuer.requireStandaloneTransaction();
         UUID ownerId = identity.userId();
         String digest = IdempotencyService.digestKey(key);
@@ -87,7 +89,8 @@ public class CustomerAccountOtp {
         abuse.admitIssue(false, context);
         var policy = policies.resolve();
         UUID rotation = issuer.plannedRotation(challenges.findByOwnerAndPurpose(ownerId, purpose, ACTIVE).stream()
-                .filter(row -> subjectId.toString().equals(row.getContextPayload().get(subjectKey(purpose)))
+                .filter(row -> inTransferIntent(row, intent)
+                        && subjectId.toString().equals(row.getContextPayload().get(subjectKey(purpose)))
                         && fingerprint.equals(row.getRequestFingerprint()) && digest.equals(row.getIdempotencyKey()))
                 .toList(), policy);
         abuse.issueOwned(ownerId, rotation, context);
@@ -96,7 +99,8 @@ public class CustomerAccountOtp {
             String generation = lockSubject.get();
             String email = emails.resolve(owner).orElseThrow(CustomerAccountOtp::required);
             Instant now = issuer.currentTime();
-            var active = challenges.findByOwnerAndPurposeForUpdate(ownerId, purpose, ACTIVE);
+            var active = challenges.findByOwnerAndPurposeForUpdate(ownerId, purpose, ACTIVE).stream()
+                    .filter(row -> inTransferIntent(row, intent)).toList();
             if (purpose == TRANSFER && active.stream().anyMatch(row -> !row.isExpiredAt(now)
                     && digest.equals(row.getIdempotencyKey()) && !fingerprint.equals(row.getRequestFingerprint()))) {
                 throw new ApexBankException("IDEMPOTENCY_CONFLICT", HttpStatus.CONFLICT,
@@ -156,15 +160,21 @@ public class CustomerAccountOtp {
 
     /** The caller holds the sender's user-account lock. Keep outstanding proof required on an in-flight UPI request. */
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
-    public boolean hasActiveTransferChallenge(UUID owner, String key) {
+    public boolean hasActiveTransferChallenge(UUID owner, String key, TransferIntent intent) {
         String digest = IdempotencyService.digestKey(key);
         Instant now = issuer.currentTime();
         return challenges.findByOwnerAndPurpose(owner, TRANSFER, ACTIVE).stream()
-                .anyMatch(row -> digest.equals(row.getIdempotencyKey()) && !row.isExpiredAt(now));
+                .anyMatch(row -> inTransferIntent(row, intent)
+                        && digest.equals(row.getIdempotencyKey()) && !row.isExpiredAt(now));
     }
 
-    public Challenge verifyTransfer(AuthenticatedIdentity identity, UUID reference, String code, String ip) {
-        return verifyBound(identity, null, reference, code, ip, () -> TRANSFER_GENERATION, TRANSFER::equals);
+    public Challenge verifyTransfer(AuthenticatedIdentity identity, UUID reference, String code, String ip,
+                                    TransferIntent intent) {
+        return verifyBound(identity, null, reference, code, ip, () -> intent.generation, TRANSFER::equals);
+    }
+
+    private static boolean inTransferIntent(OtpChallenge challenge, TransferIntent intent) {
+        return intent == null || intent.generation.equals(challenge.getContextPayload().get("generation"));
     }
 
     public Challenge verifyBeneficiary(AuthenticatedIdentity identity, UUID reference, String code, String ip) {
@@ -222,9 +232,9 @@ public class CustomerAccountOtp {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void authorizeTransfer(AuthenticatedIdentity identity, UUID sourceId, RequestFingerprint request,
-                                  String key, UUID reference, boolean consume) {
+                                  String key, UUID reference, boolean consume, TransferIntent intent) {
         UserAccount owner = lockOwner(identity);
-        var row = lockBound(owner, sourceId, TRANSFER_GENERATION, reference, TRANSFER::equals);
+        var row = lockBound(owner, sourceId, intent.generation, reference, TRANSFER::equals);
         try {
             consumer.authorizeCustomerAction(row, owner.getId(), TRANSFER, request.digest(),
                     IdempotencyService.digestKey(key), consume);
@@ -332,6 +342,16 @@ public class CustomerAccountOtp {
     private static ApexBankException required() {
         return new ApexBankException("STRONG_AUTHENTICATION_REQUIRED", HttpStatus.FORBIDDEN,
                 "Current verification is required for this action.");
+    }
+
+    public enum TransferIntent {
+        IMMEDIATE("TRANSFER"), MONEY_REQUEST("MONEY_REQUEST_ACCEPTANCE");
+
+        private final String generation;
+
+        TransferIntent(String generation) {
+            this.generation = generation;
+        }
     }
 
     public enum Operation {

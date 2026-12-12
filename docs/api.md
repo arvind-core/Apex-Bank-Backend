@@ -5147,7 +5147,17 @@ Request:
 }
 ```
 
-The `verificationChallengeId` is supplied only after the backend has required and verified the purpose-bound OTP challenge. If the payment amount exceeds the active Admin-configured OTP threshold and a verified challenge ID is not yet supplied, the backend automatically triggers the challenge and returns `202 Accepted` with `status = "SECOND_FACTOR_REQUIRED"`, `challengeId` and `expiresAt`.
+Use an eligible payer-owned source account and the payer's six-digit UPI PIN string. The request supplies the amount, original destination and remark.
+
+An amount strictly above the transfer OTP threshold requires an OTP. An outstanding challenge also remains required for the same key. When a challenge is needed, acceptance returns `202 Accepted` with `status=SECOND_FACTOR_REQUIRED`, `challengeId` and `expiresAt`. Verify the email code using the following endpoint with a JSON body containing `code`.
+
+```http
+POST /api/v1/money-requests/challenges/{challengeId}/verify
+```
+
+Repeat acceptance with the same key and source account, the current PIN and `verificationChallengeId`. Repeating acceptance without a proof uses the existing challenge and resend rules. The proof binds the authenticated payer, request ID, source and destination accounts, original receiving UPI, amount, fee, key, authentication revision and PIN revision. Immediate transfers and money-request acceptance use separate authorization intents.
+
+Acceptance and challenge verification require the direct local/test Account and OTP HTTP activation. A challenge has no financial effects.
 
 Before payment, the backend checks atomically:
 
@@ -5160,9 +5170,11 @@ Before payment, the backend checks atomically:
 7. any required UPI/transfer authentication is valid,
 8. no concurrent action has already completed the request.
 
-The payer can choose any eligible active account; it is not required to use an account that existed when the request was created.
+The payer may choose any eligible active account, including one opened after request creation.
 
-Payment and money-request deletion occur in the same PostgreSQL transaction.
+A successful payment credits the full principal and charges the payer the applicable UPI fee in addition. The financial effects, OTP consumption when required, request deletion, audits and replay result commit in one PostgreSQL transaction.
+
+If the original UPI was deleted or remapped, the server commits request deletion and returns `409 REQUESTER_UPI_CHANGED`. If the original mapping is intact and the receiving account is temporarily unavailable, `409 REQUESTER_ACCOUNT_UNAVAILABLE` leaves the request pending.
 
 On successful payment, the response returns the resulting financial transaction information because the temporary money-request record is removed.
 
@@ -5179,11 +5191,11 @@ Example:
 }
 ```
 
-No partial payment is supported.
+The `transactionId` is the public financial transaction reference. History shows a standard `ACCOUNT_TRANSFER` with payment method `UPI`.
 
-The resulting financial transaction does not record that it originated from a money request.
+Insufficient funds finalizes one failed transfer with no financial effects and leaves the request pending. The `409` receipt uses the same fields with `status=FAILED` and `failureReason=INSUFFICIENT_FUNDS`. A new attempt uses a new key.
 
-Idempotency: `Idempotency-Key` is required because accepting a request causes financial movement. Repeated identical requests return the original result and must never create a second debit/credit or ledger movement.
+`Idempotency-Key` is required. The same authenticated payer, key, request ID and source account return the original success or failure receipt for 24 hours. The payer must provide the current PIN. A retained receipt replays after the request is deleted, including when the original challenge has been consumed. A different key after successful payment returns `404 MONEY_REQUEST_NOT_FOUND`. Reusing a retained key for a different request or source returns `409 IDEMPOTENCY_CONFLICT`.
 
 ## 74.5 Decline money request
 
@@ -5191,13 +5203,7 @@ Idempotency: `Idempotency-Key` is required because accepting a request causes fi
 POST /api/v1/money-requests/{moneyRequestId}/decline
 ```
 
-Only the requested payer may decline the request.
-
-The request is deleted after the successful decline operation. No financial movement occurs.
-
-HTTP status: `204 No Content`.
-
-Idempotency is recommended for the state-changing operation so client retries do not create ambiguous results.
+The requested payer can decline an unexpired pending request. Send an empty body and the required `Idempotency-Key`. The server deletes the request and audits the action without moving money. A matching replay returns the original `204 No Content` for 24 hours.
 
 ## 74.6 Cancel money request
 
@@ -5205,13 +5211,7 @@ Idempotency is recommended for the state-changing operation so client retries do
 POST /api/v1/money-requests/{moneyRequestId}/cancel
 ```
 
-Only the requester may cancel while the request is still pending.
-
-The request is deleted. No financial movement occurs.
-
-HTTP status: `204 No Content`.
-
-Idempotency is recommended for the state-changing operation.
+The requester can cancel an unexpired pending request. Send an empty body and the required `Idempotency-Key`. The server deletes the request and audits the action without moving money. A matching replay returns the original `204 No Content` for 24 hours.
 
 ## 74.7 Money request expiry
 
@@ -5229,7 +5229,7 @@ remove stale request when appropriate
 
 A cleanup job may remove expired requests later. Cleanup timing does not determine whether the request is payable.
 
-Attempting to accept an already-expired request returns a business conflict such as:
+An authorized action on an expired request that is still stored returns 409.
 
 ```text
 409 Conflict
@@ -5240,20 +5240,19 @@ MONEY_REQUEST_EXPIRED
 
 | Code | Meaning |
 |---|---|
-| `MONEY_REQUEST_NOT_FOUND` | 404. Missing or unrelated request |
+| `MONEY_REQUEST_NOT_FOUND` | 404. Missing request or caller lacks access to the requested read or action |
 | `MONEY_REQUEST_SELF_REQUEST` | 400. The requester and payer are the same customer |
 | `MONEY_REQUEST_INVALID_AMOUNT` | 400. The amount is invalid, outside the supported range or requires rounding |
 | `MONEY_REQUEST_PAYER_NOT_FOUND` | 404. The requested payer or their addressing relationship is unavailable |
-| `MONEY_REQUEST_EXPIRED` | Request is past `validTill` |
-| `MONEY_REQUEST_NOT_PENDING` | Request is no longer available for the requested action |
-| `MONEY_REQUEST_UNAUTHORIZED_ACTOR` | Caller is not allowed to perform the action |
-| `REQUESTER_UPI_CHANGED` | Requester's stored UPI no longer maps to the original account |
-| `REQUESTER_ACCOUNT_UNAVAILABLE` | 409 on creation when the receiving account is unavailable |
-| `SOURCE_ACCOUNT_NOT_ELIGIBLE` | Payer-selected source account cannot be used |
-| `INSUFFICIENT_FUNDS` | Payer does not have sufficient available funds |
-| `TRANSFER_LIMIT_EXCEEDED` | Payment would exceed configured limits |
-| `TRANSFER_AUTHENTICATION_REQUIRED` | Required additional authentication is missing |
-| `INVALID_TRANSFER_AUTHENTICATION` | Supplied transfer authentication is invalid |
+| `MONEY_REQUEST_EXPIRED` | 409 for the authorized actor at or after `validTill` |
+| `REQUESTER_UPI_CHANGED` | 409 on acceptance after deletion of a request whose original UPI was deleted or remapped |
+| `REQUESTER_ACCOUNT_UNAVAILABLE` | 409 when the receiving account is unavailable |
+| `SOURCE_ACCOUNT_NOT_FOUND` | 404 when the source account is missing or outside the payer's ownership |
+| `SOURCE_ACCOUNT_NOT_ELIGIBLE` | 409 when the payer's source account is unavailable |
+| `INSUFFICIENT_FUNDS` | 409 with a failed transfer receipt and this `failureReason` |
+| `TRANSFER_LIMIT_EXCEEDED` | 409 when payment would exceed configured limits |
+| `INVALID_TRANSFER_AUTHENTICATION` | 403 for an invalid, unverified, expired, consumed or mismatched acceptance challenge |
+| `INVALID_UPI_PIN`, `UPI_PIN_NOT_SET`, `UPI_PIN_TEMPORARILY_BLOCKED` | Existing PIN errors with HTTP 403, 409 and 429 respectively |
 | `MONEY_REQUEST_CONCURRENT_CONFLICT` | 409 on a classified concurrent write conflict |
 | `UPI_NOT_FOUND` | 404 on creation when the selected receiving UPI is unavailable to the requester |
 | `MONEY_REQUEST_POLICY_UNAVAILABLE` | 503 when creation validity is unconfigured |

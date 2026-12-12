@@ -197,6 +197,14 @@ public class IdempotencyService {
         ).map(result -> new Result(result.snapshot().reference(), result.replayed()));
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<Result> replayAuthenticated(UUID userId, String operation, String key, RequestFingerprint fingerprint) {
+        requireWritableTransaction();
+        var scope = Scope.authenticated(userId, operation);
+        return findReplay(scope, digestKey(key), Objects.requireNonNull(fingerprint, "Request fingerprint is required"))
+                .map(result -> new Result(result.snapshot().reference(), result.replayed()));
+    }
+
     private RetainedResult replay(
             Scope scope,
             String keyDigest,

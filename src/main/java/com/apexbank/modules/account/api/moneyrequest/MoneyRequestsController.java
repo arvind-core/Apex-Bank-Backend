@@ -5,17 +5,27 @@ import com.apexbank.modules.account.application.moneyrequest.MoneyRequests;
 import com.apexbank.modules.account.application.moneyrequest.MoneyRequests.Direction;
 import com.apexbank.modules.account.application.moneyrequest.MoneyRequests.Page;
 import com.apexbank.modules.account.application.moneyrequest.MoneyRequests.View;
+import com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer;
+import com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer.Finalized;
+import com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer.NeedsVerification;
 import com.apexbank.modules.upi.application.UpiRecipients;
 import com.apexbank.modules.upi.application.UpiRecipients.Kind;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.security.AuthBrowserOrigin;
+import com.apexbank.shared.security.AuthHttpActivation;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Conditional;
+import org.springframework.core.env.Environment;
 import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -46,6 +56,8 @@ class MoneyRequestsController {
     private final MoneyRequests requests;
     private final UpiRecipients upis;
     private final JsonMapper json;
+    private final ExecuteAccountTransfer transfers;
+    private final Environment environment;
 
     @PostMapping(path = PATH, consumes = JSON, produces = JSON)
     ResponseEntity<View> create(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request,
@@ -62,10 +74,9 @@ class MoneyRequestsController {
             throw MoneyRequests.invalidAmount();
         }
         var address = payerUpi == null ? upis.address(phone, Kind.PHONE) : upis.address(payerUpi, Kind.UPI);
-        var keys = Collections.list(request.getHeaders("Idempotency-Key"));
         try {
             var result = requests.create(actor, requesterUpi, address, amount.decimalValue(),
-                    optionalText(body, "remark"), keys.size() == 1 ? keys.getFirst() : null);
+                    optionalText(body, "remark"), key(request));
             return response(HttpStatus.CREATED, result);
         } catch (TransientDataAccessException conflict) {
             throw new ApexBankException("MONEY_REQUEST_CONCURRENT_CONFLICT", HttpStatus.CONFLICT,
@@ -106,6 +117,72 @@ class MoneyRequestsController {
         }
         return response(HttpStatus.OK, requests.get(actor, uuid(id)));
     }
+
+    @PostMapping(path = PATH + "/{id}/accept", consumes = JSON, produces = JSON)
+    ResponseEntity<?> accept(@AuthenticationPrincipal AuthenticatedIdentity actor, @PathVariable String id,
+                             HttpServletRequest request, InputStream input) {
+        var body = payload(json, request, input, Set.of("sourceAccountId", "upiPin", "verificationChallengeId"));
+        String proof = optionalText(body, "verificationChallengeId");
+        var result = transfers.submitMoneyRequest(actor, uuid(id), uuid(text(body, "sourceAccountId")), text(body, "upiPin"),
+                key(request), proof == null ? null : uuid(proof), AuthHttpActivation.requireDirectClientIp(environment, request));
+        return switch (result) {
+            case NeedsVerification pending -> response(HttpStatus.ACCEPTED, pending.challenge());
+            case Finalized done -> {
+                var receipt = done.receipt();
+                boolean paid = "SUCCESS".equals(receipt.status());
+                yield response(paid ? HttpStatus.OK : HttpStatus.CONFLICT,
+                        new Acceptance(paid ? "PAID" : receipt.status(), receipt.transactionReference(), receipt.amount(),
+                                receipt.transactionAt(), receipt.failureReason()));
+            }
+        };
+    }
+
+    @PostMapping(path = PATH + "/challenges/{challengeId}/verify", consumes = JSON, produces = JSON)
+    ResponseEntity<?> verify(@AuthenticationPrincipal AuthenticatedIdentity actor, @PathVariable String challengeId,
+                             HttpServletRequest request, InputStream input) {
+        var body = payload(json, request, input, Set.of("code"));
+        return response(HttpStatus.OK, transfers.verifyMoneyRequest(actor, uuid(challengeId), text(body, "code"),
+                AuthHttpActivation.requireDirectClientIp(environment, request)));
+    }
+
+    @PostMapping(PATH + "/{id}/decline")
+    ResponseEntity<Void> decline(@AuthenticationPrincipal AuthenticatedIdentity actor, @PathVariable String id,
+                                 HttpServletRequest request) throws IOException {
+        return resolve(actor, id, request, Direction.INCOMING);
+    }
+
+    @PostMapping(PATH + "/{id}/cancel")
+    ResponseEntity<Void> cancel(@AuthenticationPrincipal AuthenticatedIdentity actor, @PathVariable String id,
+                                HttpServletRequest request) throws IOException {
+        return resolve(actor, id, request, Direction.OUTGOING);
+    }
+
+    private ResponseEntity<Void> resolve(AuthenticatedIdentity actor, String id, HttpServletRequest request,
+                                         Direction direction) throws IOException {
+        AuthBrowserOrigin.requireSameOrigin(request);
+        if (request.getQueryString() != null || request.getInputStream().read() != -1) {
+            throw invalid();
+        }
+        try {
+            if (direction == Direction.INCOMING) {
+                requests.decline(actor, uuid(id), key(request));
+            } else {
+                requests.cancel(actor, uuid(id), key(request));
+            }
+            return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+        } catch (TransientDataAccessException conflict) {
+            throw new ApexBankException("MONEY_REQUEST_CONCURRENT_CONFLICT", HttpStatus.CONFLICT,
+                    "A concurrent change interrupted money request resolution.");
+        }
+    }
+
+    private static String key(HttpServletRequest request) {
+        var keys = Collections.list(request.getHeaders("Idempotency-Key"));
+        return keys.size() == 1 ? keys.getFirst() : null;
+    }
+
+    record Acceptance(String status, String transactionId, BigDecimal amount, Instant processedAt,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) String failureReason) {}
 
     private static int integer(String value, int fallback) {
         if (value == null) {

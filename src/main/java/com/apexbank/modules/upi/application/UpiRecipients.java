@@ -81,6 +81,15 @@ public class UpiRecipients {
         return new RequestAddresses(receiver.getUpiAddress(), requestedPayer.getUpiAddress());
     }
 
+    /** The caller holds the destination account lock. A deleted or remapped identity cannot be substituted. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean lockOriginalReceivingMapping(UUID customer, Mapping original, String address) {
+        return upis.lockPaymentMapping(original.upiId())
+                .filter(row -> customer.equals(row.getCustomerId()) && isMapped(row, original)
+                        && address.equals(row.getUpiAddress()))
+                .isPresent();
+    }
+
     private static boolean isMapped(Upi row, Mapping expected) {
         return expected.accountId().equals(row.getAccountId()) && row.getStatus() == UpiStatus.ACTIVE;
     }

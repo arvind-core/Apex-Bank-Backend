@@ -768,7 +768,9 @@ Rules:
 - The current mapping of the requester's stored UPI identity is checked again before payment.
 - The requested payer's customer/user identity is checked before payment, and the payer may choose any of their eligible active accounts as the payment source.
 - The requester's current mapped account must match the account recorded when the request was created. If the requester's mapping no longer matches, the payment is rejected and the request is removed.
-- Payment is completed before the request is deleted when the requested payer accepts.
+- Payment and request deletion commit together after the payer authenticates with the current UPI PIN and any required OTP.
+- The payer pays the applicable UPI fee in addition to the requested principal. The receiver gets the full principal.
+- An insufficient-funds attempt preserves the pending request and records only the ordinary failed transfer.
 - Partial payment is not supported.
 - If no user action is taken, the request remains in the database until its `validTill` time and is later removed by the request cleanup job.
 - Cleanup does not need to happen exactly at `validTill` because request deletion is not time-critical.

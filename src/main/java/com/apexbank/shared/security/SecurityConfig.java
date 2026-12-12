@@ -112,8 +112,13 @@ public class SecurityConfig {
 
                     String moneyRequests = "/api/v1/money-requests";
                     if (customerAccountsHttpEnabled) {
-                        auth.requestMatchers(HttpMethod.POST, moneyRequests).hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.POST, moneyRequests, moneyRequests + "/{id}/decline",
+                                moneyRequests + "/{id}/cancel").hasRole("CUSTOMER");
                         auth.requestMatchers(HttpMethod.GET, moneyRequests, moneyRequests + "/{id}").hasRole("CUSTOMER");
+                    }
+                    if (AuthHttpActivation.customerAccountVerification(environment)) {
+                        auth.requestMatchers(HttpMethod.POST, moneyRequests + "/{id}/accept",
+                                moneyRequests + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
                     }
                     auth.requestMatchers(moneyRequests, moneyRequests + "/**").denyAll();
 

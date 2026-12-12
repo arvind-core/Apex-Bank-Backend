@@ -59,19 +59,34 @@ public class MoneyRequestStore {
                 .param("id", id).param("customer", customer).query(MoneyRequestStore::row).optional();
     }
 
+    public Optional<Stored> lock(UUID customer, UUID id, Direction direction) {
+        return jdbc.sql("SELECT * FROM money_request WHERE id = :id AND " + participant(direction) + " FOR UPDATE")
+                .param("id", id).param("customer", customer).query(MoneyRequestStore::row).optional();
+    }
+
+    /** The caller holds the request row lock. */
+    public void delete(UUID id) {
+        if (jdbc.sql("DELETE FROM money_request WHERE id = :id").param("id", id).update() != 1) {
+            throw new IllegalStateException("Locked money request is missing");
+        }
+    }
+
     public ResultPage list(UUID customer, Direction direction, Instant now, int page, int size) {
-        String owner = switch (direction) {
-            case INCOMING -> "payer_customer_id = :customer";
-            case OUTGOING -> "requester_customer_id = :customer";
-            case BOTH -> PARTICIPANT;
-        };
-        String filter = " FROM money_request WHERE " + owner + " AND valid_till > :now";
+        String filter = " FROM money_request WHERE " + participant(direction) + " AND valid_till > :now";
         var params = Map.of("customer", customer, "now", atUtc(now));
         long total = jdbc.sql("SELECT count(*)" + filter).params(params).query(Long.class).single();
         var items = jdbc.sql("SELECT *" + filter + " ORDER BY created_at DESC, id DESC LIMIT :size OFFSET :offset")
                 .params(params).param("size", size).param("offset", (long) page * size)
                 .query(MoneyRequestStore::row).list();
         return new ResultPage(items, total);
+    }
+
+    private static String participant(Direction direction) {
+        return switch (direction) {
+            case INCOMING -> "payer_customer_id = :customer";
+            case OUTGOING -> "requester_customer_id = :customer";
+            case BOTH -> PARTICIPANT;
+        };
     }
 
     private static OffsetDateTime atUtc(Instant instant) {

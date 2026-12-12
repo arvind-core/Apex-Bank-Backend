@@ -1,6 +1,7 @@
 package com.apexbank.modules.account.api.moneyrequest;
 
 import com.apexbank.modules.account.application.moneyrequest.MoneyRequests;
+import com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer;
 import com.apexbank.modules.upi.application.UpiRecipients;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -14,6 +15,7 @@ import static org.mockito.Mockito.mock;
 class MoneyRequestsHttpActivationTest {
     private final WebApplicationContextRunner runner = new WebApplicationContextRunner()
             .withBean(MoneyRequests.class, () -> mock(MoneyRequests.class))
+            .withBean(ExecuteAccountTransfer.class, () -> mock(ExecuteAccountTransfer.class))
             .withBean(UpiRecipients.class, () -> mock(UpiRecipients.class))
             .withBean(JsonMapper.class, () -> JsonMapper.builder().build())
             .withUserConfiguration(MoneyRequestsController.class)

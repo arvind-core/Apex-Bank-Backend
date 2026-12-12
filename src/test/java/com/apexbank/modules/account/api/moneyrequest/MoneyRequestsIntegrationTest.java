@@ -2,6 +2,8 @@ package com.apexbank.modules.account.api.moneyrequest;
 
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi;
+import com.apexbank.modules.account.application.mapping.ManageCustomUpis;
+import com.apexbank.modules.account.support.OpeningReconciliation;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.Employee;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
@@ -10,6 +12,7 @@ import com.apexbank.modules.customer.application.identity.CustomerIdentityServic
 import com.apexbank.modules.finance.application.central.InjectCentralFunds;
 import com.apexbank.modules.organization.application.branch.CreateBranch;
 import com.apexbank.modules.upi.application.initialization.DefaultUpiReservationService;
+import com.apexbank.shared.email.EmailSender;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
@@ -22,10 +25,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
@@ -36,8 +42,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
@@ -46,17 +55,22 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.containers.GenericContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -68,14 +82,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.account.http-enabled=true", "apexbank.account.opening-retention=PT1H",
         "apexbank.auth.jwt.enabled=true", "server.forward-headers-strategy=none",
         "apexbank.finance.central-ledger.injection-retention=PT1H",
-        "apexbank.organization.branch-creation-retention=PT1H", "apexbank.upi.bank-suffix=money-requests.test"
+        "apexbank.organization.branch-creation-retention=PT1H", "apexbank.upi.bank-suffix=money-requests.test",
+        "apexbank.auth.otp.enabled=true", "apexbank.upi.pin.max-attempts=3",
+        "apexbank.auth.otp.rate-limit.issue-ip.max-requests=200",
+        "apexbank.auth.otp.rate-limit.verify-ip.max-requests=200",
+        "apexbank.auth.otp.rate-limit.issue-identity.max-requests=50",
+        "apexbank.auth.otp.rate-limit.verify-identity.max-requests=50"
 })
 @ActiveProfiles("test")
-@Import(TestcontainersConfiguration.class)
+@Import({TestcontainersConfiguration.class, MoneyRequestsIntegrationTest.RedisInfrastructure.class})
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class MoneyRequestsIntegrationTest {
     private static final String PATH = "/api/v1/money-requests";
+    private static final String PIN_PATH = "/api/v1/upis/pin";
+    private static final String PIN = "064751";
+    private static final String NEXT_PIN = "807429";
+    private static final Pattern OTP_CODE = Pattern.compile("verification code is: ([0-9]{6})");
     @Autowired private MockMvc mvc;
     @Autowired private JdbcClient jdbc;
     @Autowired private DataSource dataSource;
@@ -88,8 +111,12 @@ class MoneyRequestsIntegrationTest {
     @Autowired private InjectCentralFunds inject;
     @Autowired private TokenOperations tokens;
     @Autowired private ChangeDefaultPhoneUpi phoneUpi;
+    @Autowired private ManageCustomUpis customUpis;
+    @MockitoBean private EmailSender email;
+    private final Map<String, String> codes = new ConcurrentHashMap<>();
 
     private UUID branch;
+    private UUID secondBranch;
     private Fixture admin;
     private Fixture manager;
     private int phoneSuffix;
@@ -98,6 +125,8 @@ class MoneyRequestsIntegrationTest {
     static void jwtKeys(DynamicPropertyRegistry registry) {
         registry.add("apexbank.auth.jwt.access-signing-key", () -> JwtKeys.ACCESS);
         registry.add("apexbank.auth.jwt.refresh-signing-key", () -> JwtKeys.REFRESH);
+        registry.add("apexbank.auth.otp.hmac-key", () -> JwtKeys.OTP);
+        registry.add("apexbank.upi.pin.pepper", () -> JwtKeys.PIN_PEPPER);
     }
 
     @BeforeAll
@@ -113,11 +142,26 @@ class MoneyRequestsIntegrationTest {
         inject.inject(admin, key(), new BigDecimal("10000"), "Money request fixtures");
         branch = createBranch.create(admin, key(), "MONEY-REQ", "Money Request Branch", "Fixture Address",
                 manager.employeeId()).branchId();
+        secondBranch = createBranch.create(admin, key(), "MONEY-REQ-B", "Second Money Request Branch", "Fixture Address",
+                actor(UserRole.MANAGER).employeeId()).branchId();
     }
 
     @BeforeEach
-    void configureValidity() {
-        jdbc.sql("UPDATE bank_configuration SET money_request_validity_hours = 24").update();
+    void configurePolicies() {
+        jdbc.sql("""
+                UPDATE bank_configuration SET money_request_validity_hours = 24, transfer_minimum = .01,
+                    transfer_maximum = 100, transfer_daily_maximum = 100, transfer_daily_count = NULL,
+                    transfer_otp_threshold = 100, upi_maximum = 100, upi_fee = .25
+                """).update();
+        codes.clear();
+        doAnswer(invocation -> {
+            String body = invocation.getArgument(2);
+            var matcher = OTP_CODE.matcher(body);
+            if (matcher.find()) {
+                codes.put(invocation.getArgument(0), matcher.group(1));
+            }
+            return null;
+        }).when(email).send(anyString(), anyString(), anyString());
     }
 
     @Test
@@ -345,7 +389,7 @@ class MoneyRequestsIntegrationTest {
             var waiting = new TransactionTemplate(transactions).execute(tx -> {
                 phoneUpi.map(payer.actor(), newDestination);
                 var future = worker.submit(() -> create(requester.actor(), input, key));
-                awaitBlockedCreation();
+                awaitBlockedDatabaseOperation();
                 return future;
             });
             waiting.get(15, TimeUnit.SECONDS).andExpect(status().isNotFound())
@@ -356,7 +400,7 @@ class MoneyRequestsIntegrationTest {
         create(requester.actor(), input, key).andExpect(status().isCreated());
     }
 
-    private void awaitBlockedCreation() {
+    private void awaitBlockedDatabaseOperation() {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
         do {
             boolean blocked = jdbc.sql("""
@@ -370,7 +414,7 @@ class MoneyRequestsIntegrationTest {
             }
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
         } while (System.nanoTime() < deadline);
-        throw new AssertionError("Money request creation did not wait for the payer remap transaction");
+        throw new AssertionError("The competing operation did not wait for the fixture transaction");
     }
 
     @Test
@@ -421,6 +465,534 @@ class MoneyRequestsIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void paysFullPrincipalWithFeeAndReplaysAfterDeletion(boolean crossBranch) throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer(crossBranch ? secondBranch : branch);
+        String amount = crossBranch ? "5.25" : "4.00";
+        jdbc.sql("UPDATE bank_configuration SET transfer_otp_threshold = 5.25").update();
+        UUID id = newRequest(receiver, payer, amount);
+        UUID source = open(payer.actor(), "CURRENT");
+        setPin(payer.actor());
+        var reconciliation = new OpeningReconciliation(jdbc);
+        var before = reconciliation.state(branch);
+        var receiverBefore = reconciliation.state(crossBranch ? secondBranch : branch);
+        BigDecimal payerBalance = balance(source);
+        BigDecimal receiverBalance = balance(receiver.account());
+        String key = key();
+
+        var paid = body(accept(payer.actor(), id, source, PIN, key, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PAID")).andExpect(jsonPath("$.processedAt").isString())
+                .andExpect(jsonPath("$.failureReason").doesNotExist()).andExpect(jsonPath("$.upiPin").doesNotExist()));
+        String transaction = paid.path("transactionId").asString();
+        assertThat(paid.path("amount").decimalValue()).isEqualByComparingTo(amount);
+        assertThat(balance(source)).isEqualByComparingTo(payerBalance.subtract(new BigDecimal(amount)).subtract(new BigDecimal(".25")));
+        assertThat(balance(receiver.account())).isEqualByComparingTo(receiverBalance.add(new BigDecimal(amount)));
+        assertThat(balance(payer.account())).isEqualByComparingTo("20");
+        assertThat(jdbc.sql("""
+                SELECT transaction_type = 'ACCOUNT_TRANSFER' AND payment_method = 'UPI' AND fee_amount = .25
+                    AND amount = :amount AND remark = 'Dinner share'
+                FROM financial_transaction WHERE transaction_reference = :ref
+                """).param("ref", transaction).param("amount", new BigDecimal(amount)).query(Boolean.class).single()).isTrue();
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM transaction_account_effect effect
+                JOIN financial_transaction f ON f.id = effect.financial_transaction_id
+                WHERE f.transaction_reference = :ref
+                """).param("ref", transaction).query(Long.class).single()).isEqualTo(2);
+        assertThat(reconciliation.state(branch).branchMovements()).isEqualTo(before.branchMovements() + (crossBranch ? 2 : 1));
+        assertThat(reconciliation.state(branch).deposits()).isEqualByComparingTo(before.deposits()
+                .subtract(crossBranch ? new BigDecimal(amount).add(new BigDecimal(".25")) : new BigDecimal(".25")));
+        if (crossBranch) {
+            assertThat(reconciliation.state(secondBranch).deposits())
+                    .isEqualByComparingTo(receiverBefore.deposits().add(new BigDecimal(amount)));
+        }
+        assertThat(reconciliation.state(branch).central()).isEqualByComparingTo(before.central());
+        assertThat(reconciliation.state(branch).branchFunds()).isEqualByComparingTo(before.branchFunds());
+        request(receiver.actor(), get(PATH + "/" + id)).andExpect(status().isNotFound());
+        request(receiver.actor(), get("/api/v1/transactions/" + transaction)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.accountEffects[0].direction").value("CREDIT"));
+        request(payer.actor(), get("/api/v1/transactions/" + transaction)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.accountEffects[0].direction").value("DEBIT"));
+
+        assertThat(body(accept(payer.actor(), id, source, PIN, key, null).andExpect(status().isOk()))).isEqualTo(paid);
+        accept(payer.actor(), id, source, PIN, key(), null).andExpect(status().isNotFound());
+        accept(payer.actor(), id, payer.account(), PIN, key, null).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        reconciliation.verifyTransfers();
+    }
+
+    @Test
+    void bindsOtpToTheRequestSourceKeyAndAcceptanceIntent() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer(secondBranch);
+        setPin(payer.actor());
+        UUID otherSource = open(payer.actor(), "CURRENT");
+        UUID id = newRequest(receiver, payer, "5.01");
+        UUID otherId = newRequest(receiver, payer, "5.01");
+        setOtpThreshold("5.00");
+        String key = key();
+        var before = financialCounts();
+        UUID challenge = openAcceptanceChallenge(payer, id, key);
+        String acceptanceCode = latestCode(payer.actor());
+
+        var immediate = directUpi(payer, receiver, "5.01", key, null);
+        UUID immediateChallenge = challenge(body(immediate.andExpect(status().isAccepted())));
+        assertThat(immediateChallenge).isNotEqualTo(challenge);
+        String immediateCode = latestCode(payer.actor());
+        verifyOtp(payer.actor(), "/api/v1/transfers", challenge, acceptanceCode).andExpect(status().isForbidden());
+        verifyOtp(payer.actor(), PATH, immediateChallenge, immediateCode).andExpect(status().isForbidden());
+        accept(payer.actor(), id, payer.account(), PIN, key, challenge).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("INVALID_TRANSFER_AUTHENTICATION"));
+        verifyOtp(payer.actor(), PATH, challenge, wrongCode(acceptanceCode)).andExpect(status().isBadRequest());
+        verifyOtp(payer.actor(), PATH, challenge, acceptanceCode).andExpect(status().isOk());
+        verifyOtp(payer.actor(), "/api/v1/transfers", immediateChallenge, immediateCode).andExpect(status().isOk());
+
+        accept(payer.actor(), id, otherSource, PIN, key, challenge).andExpect(status().isForbidden());
+        accept(payer.actor(), otherId, payer.account(), PIN, key, challenge).andExpect(status().isForbidden());
+        accept(payer.actor(), id, payer.account(), PIN, key(), challenge).andExpect(status().isForbidden());
+        accept(payer.actor(), id, payer.account(), PIN, key, immediateChallenge).andExpect(status().isForbidden());
+        directUpi(payer, receiver, "5.01", key, challenge).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("TRANSFER_AUTHENTICATION_REQUIRED"));
+        assertThat(financialCounts()).isEqualTo(before);
+
+        var paid = body(accept(payer.actor(), id, payer.account(), PIN, key, challenge).andExpect(status().isOk()));
+        assertThat(otpStatus(challenge)).isEqualTo("CONSUMED");
+        assertThat(otpStatus(immediateChallenge)).isEqualTo("VERIFIED");
+        assertThat(body(accept(payer.actor(), id, payer.account(), PIN, key, null).andExpect(status().isOk()))).isEqualTo(paid);
+        accept(payer.actor(), otherId, payer.account(), PIN, key(), challenge).andExpect(status().isForbidden());
+        request(receiver.actor(), get(PATH + "/" + otherId)).andExpect(status().isOk());
+        new OpeningReconciliation(jdbc).verifyTransfers();
+    }
+
+    @Test
+    void rejectsExpiredOtpAndProofsPredatingAuthenticationOrPinChanges() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        setPin(payer.actor());
+        UUID id = newRequest(receiver, payer, "2");
+        setOtpThreshold("1");
+        var before = financialCounts();
+
+        String expiredKey = key();
+        UUID expired = verifiedAcceptanceChallenge(payer, id, expiredKey);
+        jdbc.sql("UPDATE otp_challenge SET expires_at = verified_at + interval '1 microsecond' WHERE challenge_reference = :id")
+                .param("id", expired).update();
+        accept(payer.actor(), id, payer.account(), PIN, expiredKey, expired).andExpect(status().isForbidden());
+
+        String authKey = key();
+        UUID oldAuth = verifiedAcceptanceChallenge(payer, id, authKey);
+        jdbc.sql("UPDATE user_account SET auth_revision = auth_revision + 1 WHERE id = :id")
+                .param("id", payer.actor().userId()).update();
+        accept(payer.actor(), id, payer.account(), PIN, authKey, oldAuth).andExpect(status().isForbidden());
+
+        String pinKey = key();
+        UUID oldPin = verifiedAcceptanceChallenge(payer, id, pinKey);
+        configurePin(payer.actor(), "change", Map.of("currentPin", PIN, "newPin", NEXT_PIN));
+        accept(payer.actor(), id, payer.account(), NEXT_PIN, pinKey, oldPin).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("INVALID_TRANSFER_AUTHENTICATION"));
+        assertThat(financialCounts()).isEqualTo(before);
+        request(payer.actor(), get(PATH + "/" + id)).andExpect(status().isOk());
+    }
+
+    @Test
+    void usesTheExistingPinAttemptBlockBeforeAnyFinancialWork() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        setPin(payer.actor());
+        UUID id = newRequest(receiver, payer, "2");
+        var before = financialCounts();
+        for (int i = 0; i < 2; i++) {
+            accept(payer.actor(), id, payer.account(), NEXT_PIN, key(), null).andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("INVALID_UPI_PIN"));
+        }
+        accept(payer.actor(), id, payer.account(), NEXT_PIN, key(), null).andExpect(status().isTooManyRequests());
+        accept(payer.actor(), id, payer.account(), PIN, key(), null).andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("UPI_PIN_TEMPORARILY_BLOCKED"));
+        assertThat(financialCounts()).isEqualTo(before);
+    }
+
+    @Test
+    void verifiesOwnershipAndDoesNotResolveAnUnavailableOrExpiredRequest() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        var stranger = openedCustomer();
+        setPin(payer.actor());
+        setPin(receiver.actor());
+        setPin(stranger.actor());
+        UUID id = newRequest(receiver, payer, "2");
+        var before = financialCounts();
+        accept(receiver.actor(), id, receiver.account(), PIN, key(), null).andExpect(status().isNotFound());
+        accept(stranger.actor(), id, stranger.account(), PIN, key(), null).andExpect(status().isNotFound());
+        accept(payer.actor(), id, receiver.account(), PIN, key(), null).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("SOURCE_ACCOUNT_NOT_FOUND"));
+
+        suspend(payer.account());
+        accept(payer.actor(), id, payer.account(), PIN, key(), null).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SOURCE_ACCOUNT_NOT_ELIGIBLE"));
+        jdbc.sql("UPDATE account SET status = 'ACTIVE', suspended_until = NULL, updated_at = now() WHERE id = :id")
+                .param("id", payer.account()).update();
+        suspend(receiver.account());
+        accept(payer.actor(), id, payer.account(), PIN, key(), null).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("REQUESTER_ACCOUNT_UNAVAILABLE"));
+        request(payer.actor(), get(PATH + "/" + id)).andExpect(status().isOk());
+        expireRequest(id);
+        accept(payer.actor(), id, payer.account(), PIN, key(), null).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("MONEY_REQUEST_EXPIRED"));
+        accept(stranger.actor(), id, stranger.account(), PIN, key(), null).andExpect(status().isNotFound());
+        assertThat(financialCounts()).isEqualTo(before);
+    }
+
+    @Test
+    void keepsAnInsufficientFundsRequestPendingAndReplaysTheFailedEvent() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        setPin(payer.actor());
+        UUID current = open(payer.actor(), "CURRENT");
+        UUID id = newRequest(receiver, payer, "21");
+        String key = key();
+        var reconciliation = new OpeningReconciliation(jdbc);
+        var before = reconciliation.state(branch);
+        var failed = body(accept(payer.actor(), id, payer.account(), PIN, key, null).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value("FAILED")).andExpect(jsonPath("$.failureReason").value("INSUFFICIENT_FUNDS")));
+        request(receiver.actor(), get(PATH + "/" + id)).andExpect(status().isOk());
+        assertThat(reconciliation.state(branch)).isEqualTo(before);
+        assertThat(body(accept(payer.actor(), id, payer.account(), PIN, key, null).andExpect(status().isConflict()))).isEqualTo(failed);
+        ownTransfer(payer, current, payer.account(), "2").andExpect(status().isCreated());
+        assertThat(body(accept(payer.actor(), id, payer.account(), PIN, key, null).andExpect(status().isConflict()))).isEqualTo(failed);
+        accept(payer.actor(), id, payer.account(), PIN, key(), null).andExpect(status().isOk());
+        jdbc.sql("SELECT id FROM financial_transaction WHERE transaction_reference = :ref AND status = 'FAILED'")
+                .param("ref", failed.path("transactionId").asString()).query(UUID.class).single();
+        reconciliation.verifyTransfers();
+    }
+
+    @Test
+    void rollsBackPostingOtpConsumptionAndDeletionWhenResolutionAuditFails() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer(secondBranch);
+        setPin(payer.actor());
+        UUID id = newRequest(receiver, payer, "2");
+        setOtpThreshold("1");
+        String key = key();
+        UUID proof = verifiedAcceptanceChallenge(payer, id, key);
+        var before = financialCounts();
+        var balances = balances(payer.account(), receiver.account());
+        jdbc.sql("""
+                CREATE FUNCTION fixture_reject_request_resolution() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NEW.action = 'MONEY_REQUEST_PAID' THEN
+                        RAISE EXCEPTION 'fixture rejection of money request resolution audit';
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$
+                """).update();
+        jdbc.sql("""
+                CREATE TRIGGER fixture_reject_request_resolution BEFORE INSERT ON audit_log
+                FOR EACH ROW EXECUTE FUNCTION fixture_reject_request_resolution()
+                """).update();
+        try {
+            accept(payer.actor(), id, payer.account(), PIN, key, proof).andExpect(status().is5xxServerError());
+        } finally {
+            jdbc.sql("DROP TRIGGER fixture_reject_request_resolution ON audit_log").update();
+            jdbc.sql("DROP FUNCTION fixture_reject_request_resolution()").update();
+        }
+        assertThat(financialCounts()).isEqualTo(before);
+        assertThat(balances(payer.account(), receiver.account())).isEqualTo(balances);
+        assertThat(otpStatus(proof)).isEqualTo("VERIFIED");
+        request(receiver.actor(), get(PATH + "/" + id)).andExpect(status().isOk());
+        accept(payer.actor(), id, payer.account(), PIN, key, proof).andExpect(status().isOk());
+        assertThat(otpStatus(proof)).isEqualTo("CONSUMED");
+        new OpeningReconciliation(jdbc).verifyTransfers();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"cancel", "decline"})
+    void resolvesOnlyForTheAuthorizedActorAndReplaysWithoutFinancialEffects(String action) throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        Fixture actor = "cancel".equals(action) ? receiver.actor() : payer.actor();
+        Fixture other = actor == receiver.actor() ? payer.actor() : receiver.actor();
+        UUID id = newRequest(receiver, payer, "2");
+        UUID second = newRequest(receiver, payer, "2");
+        var before = financialCounts();
+        String key = key();
+
+        terminal(other, id, action, key()).andExpect(status().isNotFound());
+        terminal(actor, id, action, key).andExpect(status().isNoContent());
+        terminal(actor, id, action, key).andExpect(status().isNoContent());
+        terminal(actor, id, action, key()).andExpect(status().isNotFound());
+        terminal(actor, second, action, key).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        assertThat(financialCounts()).isEqualTo(before);
+        request(actor, get(PATH + "/" + id)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void aPayerMappingChangeDoesNotChangeWhoMayPay() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        UUID id = newRequest(receiver, payer, "2");
+        UUID newAccount = open(payer.actor(), "CURRENT");
+        phoneUpi.map(payer.actor(), newAccount);
+        setPin(payer.actor());
+        accept(payer.actor(), id, payer.account(), PIN, key(), null).andExpect(status().isOk());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void waitsForTheReceivingUpiChangeThenCommitsInvalidation(boolean delete) throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        setPin(payer.actor());
+        UUID target = open(receiver.actor(), "CURRENT");
+        String prefix = "reuse-" + key().substring(0, 12);
+        UUID oldUpi = delete ? customUpi(receiver.actor(), receiver.account(), prefix) : receiver.upi();
+        UUID id = id(body(create(receiver.actor(), upiPayload(oldUpi, payer.address()), key()).andExpect(status().isCreated())));
+        var before = financialCounts();
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            var accepting = new TransactionTemplate(transactions).execute(tx -> {
+                if (delete) {
+                    customUpis.delete(receiver.actor(), oldUpi);
+                } else {
+                    phoneUpi.map(receiver.actor(), target);
+                }
+                var pending = workers.submit(() -> accept(payer.actor(), id, payer.account(), PIN, key(), null));
+                awaitBlockedDatabaseOperation();
+                return pending;
+            });
+            accepting.get(15, TimeUnit.SECONDS).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("REQUESTER_UPI_CHANGED"));
+        }
+        request(payer.actor(), get(PATH + "/" + id)).andExpect(status().isNotFound());
+        assertThat(financialCounts()).isEqualTo(before);
+    }
+
+    @Test
+    void cannotRedirectAnOldRequestByReusingTheExactUpiAddress() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        var other = openedCustomer();
+        setPin(payer.actor());
+        String prefix = "reused-" + key().substring(0, 12);
+        UUID original = customUpi(receiver.actor(), receiver.account(), prefix);
+        UUID id = id(body(create(receiver.actor(), upiPayload(original, payer.address()), key()).andExpect(status().isCreated())));
+        customUpis.delete(receiver.actor(), original);
+        assertThat(customUpi(other.actor(), other.account(), prefix)).isNotEqualTo(original);
+        var before = financialCounts();
+        accept(payer.actor(), id, payer.account(), PIN, key(), null).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("REQUESTER_UPI_CHANGED"));
+        request(receiver.actor(), get(PATH + "/" + id)).andExpect(status().isNotFound());
+        assertThat(financialCounts()).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"accept", "decline", "cancel"})
+    void exactlyOneConcurrentTerminalActionWins(String competingAction) throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        setPin(payer.actor());
+        UUID id = newRequest(receiver, payer, "2");
+        long before = successfulTransfers();
+        var results = race(() -> accept(payer.actor(), id, payer.account(), PIN, key(), null).andReturn(), () -> {
+            if ("accept".equals(competingAction)) {
+                return accept(payer.actor(), id, payer.account(), PIN, key(), null).andReturn();
+            }
+            Fixture actor = "cancel".equals(competingAction) ? receiver.actor() : payer.actor();
+            return terminal(actor, id, competingAction, key()).andReturn();
+        });
+        var codes = results.stream().map(result -> result.getResponse().getStatus()).toList();
+        assertThat(codes).contains(404);
+        assertThat(codes.stream().filter(code -> code == 200 || code == 204)).hasSize(1);
+        assertThat(successfulTransfers()).isEqualTo(before + (codes.contains(200) ? 1 : 0));
+        request(receiver.actor(), get(PATH + "/" + id)).andExpect(status().isNotFound());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void acceptanceAndOrdinaryTransferShareTheCustomerLimit(boolean countLimit) throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        setPin(payer.actor());
+        UUID id = newRequest(receiver, payer, "3");
+        if (countLimit) {
+            jdbc.sql("UPDATE bank_configuration SET transfer_daily_count = 1").update();
+        } else {
+            jdbc.sql("UPDATE bank_configuration SET transfer_daily_maximum = 5").update();
+        }
+        long before = successfulTransfers();
+        var results = race(() -> accept(payer.actor(), id, payer.account(), PIN, key(), null).andReturn(),
+                () -> directUpi(payer, receiver, "3", key(), null).andReturn());
+        int acceptance = results.getFirst().getResponse().getStatus();
+        int transfer = results.getLast().getResponse().getStatus();
+        assertThat(List.of(acceptance, transfer)).contains(409);
+        assertThat((acceptance == 200) ^ (transfer == 201)).isTrue();
+        assertThat(body(results.stream().filter(result -> result.getResponse().getStatus() == 409).findFirst().orElseThrow())
+                .path("code").asString()).isEqualTo("TRANSFER_LIMIT_EXCEEDED");
+        assertThat(successfulTransfers()).isEqualTo(before + 1);
+        assertThat(balance(payer.account())).isEqualByComparingTo("16.75");
+        assertThat(balance(receiver.account())).isEqualByComparingTo("23");
+        new OpeningReconciliation(jdbc).verifyTransfers();
+    }
+
+    @Test
+    void concurrentAcceptanceAndTransferCannotOverdrawTheSameAccount() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        setPin(payer.actor());
+        UUID id = newRequest(receiver, payer, "11");
+        long before = successfulTransfers();
+        var results = race(() -> accept(payer.actor(), id, payer.account(), PIN, key(), null).andReturn(),
+                () -> directUpi(payer, receiver, "11", key(), null).andReturn());
+        int acceptance = results.getFirst().getResponse().getStatus();
+        int transfer = results.getLast().getResponse().getStatus();
+        assertThat(List.of(acceptance, transfer)).contains(409);
+        assertThat((acceptance == 200) ^ (transfer == 201)).isTrue();
+        assertThat(body(results.stream().filter(result -> result.getResponse().getStatus() == 409).findFirst().orElseThrow())
+                .path("failureReason").asString()).isEqualTo("INSUFFICIENT_FUNDS");
+        assertThat(successfulTransfers()).isEqualTo(before + 1);
+        assertThat(balance(payer.account())).isEqualByComparingTo("8.75");
+        assertThat(balance(receiver.account())).isEqualByComparingTo("31");
+        request(receiver.actor(), get(PATH + "/" + id)).andExpect(acceptance == 200 ? status().isNotFound() : status().isOk());
+        new OpeningReconciliation(jdbc).verifyTransfers();
+    }
+
+    @Test
+    void requiresCustomerAuthenticationOnAllResolutionAndVerificationRoutes() throws Exception {
+        for (String endpoint : List.of("/" + key() + "/accept", "/" + key() + "/decline",
+                "/" + key() + "/cancel", "/challenges/" + key() + "/verify")) {
+            mvc.perform(post(PATH + endpoint)).andExpect(status().isUnauthorized());
+            for (Fixture employee : List.of(admin, manager)) {
+                request(employee, post(PATH + endpoint)).andExpect(status().isForbidden());
+            }
+        }
+    }
+
+    private long successfulTransfers() {
+        return jdbc.sql("SELECT count(*) FROM financial_transaction WHERE transaction_type = 'ACCOUNT_TRANSFER' AND status = 'SUCCESS'")
+                .query(Long.class).single();
+    }
+
+    private static List<MvcResult> race(Callable<MvcResult> first, Callable<MvcResult> second) throws Exception {
+        var start = new CountDownLatch(1);
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var left = workers.submit(() -> {
+                assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
+                return first.call();
+            });
+            var right = workers.submit(() -> {
+                assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
+                return second.call();
+            });
+            start.countDown();
+            return List.of(left.get(15, TimeUnit.SECONDS), right.get(15, TimeUnit.SECONDS));
+        }
+    }
+
+    private void expireRequest(UUID id) {
+        jdbc.sql("UPDATE money_request SET created_at = now() - interval '2 days', valid_till = now() WHERE id = :id")
+                .param("id", id).update();
+    }
+
+    private void setOtpThreshold(String amount) {
+        jdbc.sql("UPDATE bank_configuration SET transfer_otp_threshold = :threshold")
+                .param("threshold", new BigDecimal(amount)).update();
+    }
+
+    private BigDecimal balance(UUID account) {
+        return jdbc.sql("SELECT balance FROM account WHERE id = :id").param("id", account).query(BigDecimal.class).single();
+    }
+
+    private UUID newRequest(Participant receiver, Participant payer, String amount) throws Exception {
+        var input = upiPayload(receiver.upi(), payer.address()).put("amount", new BigDecimal(amount));
+        return id(body(create(receiver.actor(), input, key()).andExpect(status().isCreated())));
+    }
+
+    private ResultActions accept(Fixture actor, UUID id, UUID source, String pin, String key, UUID proof) throws Exception {
+        var fields = json.createObjectNode().put("sourceAccountId", source.toString()).put("upiPin", pin);
+        if (proof != null) {
+            fields.put("verificationChallengeId", proof.toString());
+        }
+        return request(actor, jsonPost(PATH + "/" + id + "/accept", fields).header("Idempotency-Key", key));
+    }
+
+    private ResultActions terminal(Fixture actor, UUID id, String action, String key) throws Exception {
+        return request(actor, post(PATH + "/" + id + "/" + action).header("Idempotency-Key", key));
+    }
+
+    private ResultActions directUpi(Participant payer, Participant recipient, String amount, String key, UUID proof) throws Exception {
+        var fields = json.createObjectNode().put("sourceAccountId", payer.account().toString())
+                .put("destinationUpiAddress", recipient.address()).put("upiPin", PIN)
+                .put("amount", new BigDecimal(amount));
+        if (proof != null) {
+            fields.put("verificationChallengeId", proof.toString());
+        }
+        return request(payer.actor(), jsonPost("/api/v1/transfers/upi", fields).header("Idempotency-Key", key));
+    }
+
+    private ResultActions ownTransfer(Participant payer, UUID source, UUID destination, String amount) throws Exception {
+        return request(payer.actor(), jsonPost("/api/v1/transfers/own-account",
+                Map.of("sourceAccountId", source, "destinationAccountId", destination, "amount", new BigDecimal(amount)))
+                .header("Idempotency-Key", key()));
+    }
+
+    private void setPin(Fixture actor) throws Exception {
+        configurePin(actor, "setup", Map.of("newPin", PIN));
+    }
+
+    private void configurePin(Fixture actor, String operation, Map<String, String> fields) throws Exception {
+        String path = PIN_PATH + "/" + operation;
+        UUID proof = challenge(body(request(actor, jsonPost(path, fields)).andExpect(status().isAccepted())));
+        verifyOtp(actor, PIN_PATH, proof, latestCode(actor)).andExpect(status().isOk());
+        var submission = new java.util.HashMap<>(fields);
+        submission.put("verificationChallengeId", proof.toString());
+        request(actor, jsonPost(path, submission)).andExpect(status().isNoContent());
+    }
+
+    private UUID openAcceptanceChallenge(Participant payer, UUID id, String key) throws Exception {
+        return challenge(body(accept(payer.actor(), id, payer.account(), PIN, key, null).andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("SECOND_FACTOR_REQUIRED")).andExpect(jsonPath("$.expiresAt").isString())));
+    }
+
+    private UUID verifiedAcceptanceChallenge(Participant payer, UUID id, String key) throws Exception {
+        UUID challenge = openAcceptanceChallenge(payer, id, key);
+        verifyOtp(payer.actor(), PATH, challenge, latestCode(payer.actor())).andExpect(status().isOk());
+        return challenge;
+    }
+
+    private ResultActions verifyOtp(Fixture actor, String path, UUID challenge, String code) throws Exception {
+        return request(actor, jsonPost(path + "/challenges/" + challenge + "/verify", Map.of("code", code)));
+    }
+
+    private String latestCode(Fixture actor) {
+        String address = jdbc.sql("SELECT email FROM customer WHERE id = :id").param("id", actor.customerId())
+                .query(String.class).single();
+        String code = codes.get(address);
+        assertThat(code).as("verification email captured").isNotNull();
+        return code;
+    }
+
+    private String otpStatus(UUID challenge) {
+        return jdbc.sql("SELECT status FROM otp_challenge WHERE challenge_reference = :id")
+                .param("id", challenge).query(String.class).single();
+    }
+
+    private MockHttpServletRequestBuilder jsonPost(String path, Object payload) {
+        return post(path).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(payload));
+    }
+
+    private JsonNode body(MvcResult result) {
+        return json.readTree(result.getResponse().getContentAsByteArray());
+    }
+
+    private static UUID challenge(JsonNode response) {
+        return UUID.fromString(response.path("challengeId").asString());
+    }
+
+    private static String wrongCode(String code) {
+        return (code.startsWith("0") ? "1" : "0") + code.substring(1);
+    }
+
     private void suspend(UUID account) {
         jdbc.sql("""
                 UPDATE account SET status = 'SUSPENDED', suspended_until = now() + interval '1 day', updated_at = now()
@@ -466,23 +1038,35 @@ class MoneyRequestsIntegrationTest {
     }
 
     private Participant openedCustomer() throws Exception {
+        return openedCustomer(branch);
+    }
+
+    private Participant openedCustomer(UUID branchId) throws Exception {
         var customer = actor(UserRole.CUSTOMER);
-        UUID account = open(customer, "SAVINGS");
+        UUID account = open(customer, "SAVINGS", branchId);
         return jdbc.sql("SELECT id, upi_address FROM upi WHERE customer_id = :id AND type = 'DEFAULT_PHONE'")
                 .param("id", customer.customerId()).query((row, index) -> new Participant(customer, account,
                         row.getObject("id", UUID.class), row.getString("upi_address"))).single();
     }
 
     private UUID open(Fixture actor, String accountType) throws Exception {
+        return open(actor, accountType, branch);
+    }
+
+    private UUID open(Fixture actor, String accountType, UUID branchId) throws Exception {
         var result = body(request(actor, post("/api/v1/accounts").contentType(MediaType.APPLICATION_JSON)
-                .header("Idempotency-Key", key()).content(json.writeValueAsBytes(Map.of("accountType", accountType, "branchId", branch))))
+                .header("Idempotency-Key", key()).content(json.writeValueAsBytes(Map.of("accountType", accountType, "branchId", branchId))))
                 .andExpect(status().isCreated()));
         return UUID.fromString(result.path("accountId").asString());
     }
 
     private UUID customUpi(Fixture actor, UUID account) throws Exception {
+        return customUpi(actor, account, "fixture-" + key().substring(0, 12));
+    }
+
+    private UUID customUpi(Fixture actor, UUID account, String prefix) throws Exception {
         var result = body(request(actor, post("/api/v1/accounts/" + account + "/upis").contentType(MediaType.APPLICATION_JSON)
-                .header("Idempotency-Key", key()).content(json.writeValueAsBytes(Map.of("prefix", "fixture-" + key().substring(0, 12)))))
+                .header("Idempotency-Key", key()).content(json.writeValueAsBytes(Map.of("prefix", prefix))))
                 .andExpect(status().isCreated()));
         return UUID.fromString(result.path("upiId").asString());
     }
@@ -523,6 +1107,17 @@ class MoneyRequestsIntegrationTest {
     private static final class JwtKeys {
         private static final String ACCESS = signingKey();
         private static final String REFRESH = signingKey();
+        private static final String OTP = signingKey();
+        private static final String PIN_PEPPER = signingKey();
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class RedisInfrastructure {
+        @Bean
+        @ServiceConnection(name = "redis")
+        GenericContainer<?> moneyRequestRedis() {
+            return new GenericContainer<>("redis:7.4-alpine").withExposedPorts(6379);
+        }
     }
 
     private record Participant(Fixture actor, UUID account, UUID upi, String address) {}
