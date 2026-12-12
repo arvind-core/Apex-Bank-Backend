@@ -5,6 +5,7 @@ import com.apexbank.modules.account.domain.Account.Status;
 import com.apexbank.modules.account.infrastructure.persistence.AccountRepository;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
+import com.apexbank.modules.upi.application.opening.DefaultUpiForOpening;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.UUID;
@@ -22,6 +23,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class AccountExpiry {
     private final AccountRepository accounts;
     private final AuditRecorder audit;
+    private final DefaultUpiForOpening upi;
     private final JdbcClient jdbc;
     private final PlatformTransactionManager transactions;
 
@@ -37,6 +39,9 @@ public class AccountExpiry {
         }
         Status before = account.getStatus();
         if (account.expireLifecycle(now)) {
+            if (account.getStatus() == Status.CLOSED) {
+                upi.clearClosedAccount(account.getCustomerId(), account.getId(), now);
+            }
             String event = before == Status.SUSPENDED ? "ACCOUNT_SUSPENSION_EXPIRED" : "ACCOUNT_CLOSURE_COMPLETED";
             audit.recordSystemEvent(event, "ACCOUNT", account.getId().toString(),
                     AuditState.status(before.name()), AuditState.status(account.getStatus().name()), null);

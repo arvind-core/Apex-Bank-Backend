@@ -3012,8 +3012,8 @@ and primary-UPI flag, even if policy, branch details or UPI mapping have changed
 # 38. Suspend Account
 
 Customer suspension and reactivation and the Manager account-state APIs in §112
-are available through local/test HTTP activation. Closure requests and branch
-transfer remain planned in this increment.
+are available through local/test HTTP activation, along with closure requests
+and Manager review. Branch transfer remains planned.
 
 ```http
 POST /api/v1/accounts/{accountId}/suspend
@@ -3194,6 +3194,10 @@ The backend uses the stored lifecycle end time as authoritative state. If a sche
 # 40. Account Closure Request APIs
 
 Account closure is a Manager-approved workflow, so creation of the request does not itself close or freeze the account.
+These routes use local/test account HTTP activation. The bank configuration must
+provide a positive closure request validity in hours before requests can be
+created. The default cooling period is 90 days and is applied at approval.
+Stored request and cooling deadlines remain fixed when the policy changes.
 
 ## 40.1 Create Closure Request
 
@@ -3281,6 +3285,11 @@ Success:
 ```
 
 The endpoint returns requests visible to the authenticated customer only.
+The response includes `items`, `page`, `pageSize`, `totalElements` and `totalPages`.
+The supported states are `PENDING`, `APPROVED` and `REJECTED`. Resolved requests
+remain visible until the original `validTill`. Expired requests are hidden
+and removed by bounded cleanup. Decision history remains in the audit log.
+
 
 ## 40.3 Get Closure Request
 
@@ -8051,6 +8060,15 @@ The stored lifecycle timestamps remain authoritative for scheduled operations.
 # 113. Manager Account Closure Review APIs
 
 Customer closure requests are reviewed by the Manager assigned to the account's current branch.
+Manager actions also require local/test organization HTTP activation. Review
+requires an `Idempotency-Key`. It returns the resulting request, including
+the review timestamp and Manager ID. The optional reason is limited to
+500 characters, as is the customer request reason. Retained replay keys
+prevent duplicate actions. A resolved or expired request cannot be reviewed
+again with a new key. Use `sort=createdAt,desc` or `sort=validTill,asc` for
+the queue. Final closure reserves any default phone UPI still mapped to
+the account and preserves the address for the customer.
+
 
 ## 113.1 List closure requests
 

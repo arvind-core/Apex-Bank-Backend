@@ -46,7 +46,7 @@ public class ManagerBranchAccess {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public void lockAuthorizedBranch(AuthenticatedIdentity identity, UUID branchId) {
+    public UUID lockAuthorizedBranch(AuthenticatedIdentity identity, UUID branchId) {
         UUID managerId = managers.lockEligibleCurrentManager(identity);
         branches.lockBranch(branchId)
                 .filter(branch -> branch.getStatus() == Branch.Status.ACTIVE
@@ -55,6 +55,7 @@ public class ManagerBranchAccess {
         branches.lockCurrentAssignment(branchId)
                 .filter(assignment -> managerId.equals(assignment.getManagerId()))
                 .orElseThrow(ManagerBranchAccess::denied);
+        return managerId;
     }
 
     private static ApexBankException denied() {

@@ -5,6 +5,7 @@ import com.apexbank.modules.upi.domain.identity.UpiType;
 import com.apexbank.modules.upi.infrastructure.persistence.identity.UpiRepository;
 import com.apexbank.shared.exception.ApexBankException;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -34,6 +35,12 @@ public class DefaultUpiForOpening {
     public void activate(UUID upiId, UUID accountId) {
         var upi = upis.findById(upiId).orElseThrow(DefaultUpiForOpening::unavailable);
         upi.activateDefaultForOpening(accountId, clock.instant().truncatedTo(ChronoUnit.MICROS));
+    }
+
+    /** The caller holds the closed account lock. An intervening remap must be preserved. */
+    public void clearClosedAccount(UUID customerId, UUID accountId, Instant now) {
+        upis.lockByCustomerAndType(customerId, UpiType.DEFAULT_PHONE)
+                .ifPresent(upi -> upi.reserveAfterClosure(accountId, now));
     }
 
     private static ApexBankException unavailable() {

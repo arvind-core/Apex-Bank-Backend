@@ -108,6 +108,14 @@ public class Upi {
         this.updatedAt = now.isAfter(updatedAt) ? now : updatedAt;
     }
 
+    public void reserveAfterClosure(UUID closedAccountId, Instant now) {
+        if (type == UpiType.DEFAULT_PHONE && closedAccountId.equals(accountId)) {
+            accountId = null;
+            status = UpiStatus.RESERVED;
+            updatedAt = now.isAfter(updatedAt) ? now : updatedAt;
+        }
+    }
+
     public static Upi reserveDefault(
             UUID customerId,
             String phoneNumber,

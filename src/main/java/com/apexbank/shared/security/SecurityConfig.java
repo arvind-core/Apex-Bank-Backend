@@ -112,6 +112,21 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(managerLifecycle).denyAll();
 
+                    String customerClosures = "/api/v1/account-closure-requests";
+                    String managerClosures = "/api/v1/manager/branches/{branchId}/account-closure-requests";
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, customerClosures).hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.GET, customerClosures, customerClosures + "/{requestId}")
+                                .hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.DELETE, customerClosures + "/{requestId}").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(customerClosures, customerClosures + "/**").denyAll();
+                    if (customerAccountsHttpEnabled && organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, managerClosures, managerClosures + "/{requestId}").hasRole("MANAGER");
+                        auth.requestMatchers(HttpMethod.POST, managerClosures + "/{requestId}/decision").hasRole("MANAGER");
+                    }
+                    auth.requestMatchers(managerClosures, managerClosures + "/**").denyAll();
+
                     if (!centralLedgerHttpEnabled) {
                         auth.requestMatchers("/api/v1/admin/ledger/central/**").denyAll();
                     }

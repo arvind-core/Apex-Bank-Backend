@@ -106,6 +106,15 @@ public class Account {
         activate(now);
     }
 
+    public void beginClosureCooling(Instant now, Instant deadline) {
+        if (status != Status.ACTIVE || balance.signum() != 0 || !now.isBefore(deadline)) {
+            throw new IllegalStateException("Closure cooling requires an active account with zero balance");
+        }
+        status = Status.CLOSURE_COOLING;
+        closureCoolingEndsAt = deadline;
+        advanceLifecycleTime(now);
+    }
+
     public Instant lifecycleDeadline() {
         return switch (status) {
             case SUSPENDED -> suspendedUntil;

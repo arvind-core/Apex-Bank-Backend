@@ -446,9 +446,15 @@ class ArchitectureTest {
         assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository",
                 "findOwnedForUpdate", "com.apexbank.modules.account.application.query.AccountAccess");
         assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository",
-                "findAtBranchForUpdate", "com.apexbank.modules.account.application.lifecycle.AccountLifecycle");
+                "findAtBranchForUpdate", "com.apexbank.modules.account.application.query.AccountAccess");
         assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository",
                 "findByIdForUpdate", "com.apexbank.modules.account.application.lifecycle.AccountExpiry");
+        assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "beginClosureCooling",
+                "com.apexbank.modules.account.application.closure.AccountClosures");
+        assertExclusiveCaller("com.apexbank.modules.upi.application.opening.DefaultUpiForOpening", "clearClosedAccount",
+                "com.apexbank.modules.account.application.lifecycle.AccountExpiry");
+        assertExclusiveCaller("com.apexbank.modules.upi.domain.identity.Upi", "reserveAfterClosure",
+                "com.apexbank.modules.upi.application.opening.DefaultUpiForOpening");
     }
 
     @Test

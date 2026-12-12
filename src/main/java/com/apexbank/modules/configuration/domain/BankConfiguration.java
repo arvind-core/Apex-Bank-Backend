@@ -53,6 +53,10 @@ public class BankConfiguration {
     @Column(name = "manager_deactivation_grace_days")
     private Integer managerDeactivationGraceDays;
 
+    private Integer accountClosureRequestValidityHours;
+
+    private int accountClosureCoolingDays;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 

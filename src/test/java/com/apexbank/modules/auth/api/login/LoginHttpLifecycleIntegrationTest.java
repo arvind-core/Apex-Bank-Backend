@@ -623,18 +623,33 @@ class LoginHttpLifecycleIntegrationTest {
         assertDefaultUpi(jdbc, owner, savings);
         reconciliation.verify();
 
+        jdbc.sql("UPDATE bank_configuration SET account_closure_request_validity_hours = 72").update();
         UUID cooling = jdbc.sql("""
-                INSERT INTO account (id, customer_id, branch_id, account_type, status, balance,
-                                     created_at, updated_at, closure_cooling_ends_at)
-                SELECT :id, c.id, :branch, 'CURRENT', 'CLOSURE_COOLING', 0,
-                       clock_timestamp() - interval '2 days', clock_timestamp(), clock_timestamp() + interval '1 day'
+                INSERT INTO account (id, customer_id, branch_id, account_type, status, balance, created_at, updated_at)
+                SELECT :id, c.id, :branch, 'CURRENT', 'ACTIVE', 0,
+                       clock_timestamp() - interval '2 days', clock_timestamp()
                 FROM customer c WHERE c.user_account_id = :user
                 RETURNING id
                 """).param("id", UUID.randomUUID()).param("branch", branch).param("user", other.userId())
                 .query(UUID.class).single();
+        requestAndApproveClosure(other, manager, branch, cooling);
+        assertThat(accountState(jdbc, cooling)).isEqualTo("CLOSURE_COOLING");
+        assertThat(jdbc.sql("""
+                SELECT closure_cooling_ends_at - updated_at = interval '90 days' FROM account WHERE id = :id
+                """).param("id", cooling).query(Boolean.class).single()).isTrue();
+
         String managerCooling = "/api/v1/manager/branches/" + branch + "/accounts/" + cooling + "/reactivation";
         mvc.perform(lifecyclePost(managerCooling, manager, UUID.randomUUID(), "{}"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ACCOUNT_NOT_REACTIVATABLE"));
+        String coolingPath = ACCOUNTS + "/" + cooling;
+        mvc.perform(get(coolingPath).header(HttpHeaders.AUTHORIZATION, other.bearer())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CLOSURE_COOLING"))
+                .andExpect(jsonPath("$.closureCoolingEndsAt").isNotEmpty());
+        UUID coolingKey = UUID.randomUUID();
+        String cancellation = lifecycleProof(other, coolingPath, coolingKey, "{\"operation\":\"REACTIVATE\"}");
+        mvc.perform(lifecyclePost(coolingPath + "/reactivate", other.bearer(), coolingKey, lifecycleSubmission(cancellation, null)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACTIVE"));
+        requestAndApproveClosure(other, manager, branch, cooling);
         jdbc.sql("UPDATE account SET closure_cooling_ends_at = created_at + interval '1 day' WHERE id = :account")
                 .param("account", cooling).update();
         expiry.expireBatch();
@@ -645,8 +660,18 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ACCOUNT_CLOSED"));
     }
 
+    private void requestAndApproveClosure(Session owner, String manager, UUID branch, UUID account) throws Exception {
+        String request = response(mvc.perform(lifecyclePost("/api/v1/account-closure-requests", owner.bearer(), UUID.randomUUID(),
+                        json.writeValueAsString(Map.of("accountId", account))))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("PENDING")).andReturn())
+                .path("requestId").asString();
+        String path = "/api/v1/manager/branches/" + branch + "/account-closure-requests/" + request + "/decision";
+        mvc.perform(lifecyclePost(path, manager, UUID.randomUUID(), "{\"decision\":\"APPROVE\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPROVED"));
+    }
+
     private String lifecycleProof(Session owner, String accountPath, UUID key, String operation) throws Exception {
-        String email = "opening-owner@example.com";
+        String email = owner.email();
         String previousMail = latestMail();
         String path = accountPath + "/lifecycle-verification";
         String proof = response(mvc.perform(lifecyclePost(path, owner.bearer(), key, operation))
@@ -707,7 +732,7 @@ class LoginHttpLifecycleIntegrationTest {
         String loginChallenge = pending.path("challengeId").stringValue();
         var session = mvc.perform(jsonPost(COMPLETE, challengeBody(loginChallenge, latestCode(6, email, lastMail))))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.user.role").value("CUSTOMER")).andReturn();
-        return new Session(bearer(session), UUID.fromString(response(session).path("user").path("userId").stringValue()));
+        return new Session(bearer(session), UUID.fromString(response(session).path("user").path("userId").stringValue()), email);
     }
 
     private MockHttpServletRequestBuilder openAccount(String bearer, UUID key, String type, UUID branchId) {
@@ -722,7 +747,7 @@ class LoginHttpLifecycleIntegrationTest {
                 """).param("owner", owner.userId()).query(UUID.class).single()).isEqualTo(account);
     }
 
-    private record Session(String bearer, UUID userId) {
+    private record Session(String bearer, UUID userId, String email) {
         @Override public String toString() { return "Session[REDACTED]"; }
     }
 

@@ -491,6 +491,21 @@ Constraint:
 
 The request is temporary. The Account itself is permanent historical data.
 
+V34 adds the request table and a partial unique index for one pending request
+per account. The account and customer pair must match the existing account
+owner. Pending requests can be deleted by the owner. Manager reviews store
+`APPROVED` or `REJECTED` with the reviewer, timestamp and optional reason.
+Cleanup removes expired rows in batches, including resolved rows whose
+original validity ended. The permanent audit record retains the account ID
+and decision.
+
+`bank_configuration.account_closure_request_validity_hours` is required for
+new requests. `account_closure_cooling_days` defaults to 90. The request
+stores `valid_till` at creation and the account stores the cooling end time
+at approval. Final closure and clearing the matching default phone UPI
+destination commit in the same transaction.
+
+
 ---
 
 ## 6.4 `branch_transfer_request`

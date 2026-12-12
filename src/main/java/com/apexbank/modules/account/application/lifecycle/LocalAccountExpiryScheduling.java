@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.lifecycle;
 
+import com.apexbank.modules.account.application.closure.AccountClosures;
 import com.apexbank.shared.security.AuthHttpActivation;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -18,12 +19,14 @@ import org.springframework.scheduling.annotation.Scheduled;
 @RequiredArgsConstructor
 class LocalAccountExpiryScheduling {
     private final AccountExpiry expiry;
+    private final AccountClosures closures;
     private final Environment environment;
 
     @Scheduled(fixedDelay = 30_000)
     void process() {
         if (AuthHttpActivation.customerAccounts(environment)) {
             expiry.expireBatch();
+            closures.removeExpiredBatch();
         }
     }
 }

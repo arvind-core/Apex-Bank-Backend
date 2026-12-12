@@ -36,6 +36,14 @@ public final class AuditStatePolicy {
             return null;
         }
 
+        if (state.keySet().equals(Set.of("accountId", "status"))) {
+            if (!matches(state.get("accountId"), UUID_TEXT)
+                    || !Set.of("PENDING", "APPROVED", "REJECTED", "CANCELLED").contains(state.get("status"))) {
+                throw new IllegalArgumentException("Invalid closure request audit state");
+            }
+            return Map.copyOf(state);
+        }
+
         if (state.keySet().equals(Set.of("branchName", "branchAddress"))) {
             if (!isOperationalText(state.get("branchName"), 150) || !isOperationalText(state.get("branchAddress"), 255)) {
                 throw new IllegalArgumentException("Invalid branch operational audit state");

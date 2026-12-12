@@ -68,6 +68,11 @@ public class AccountAccess {
         return accounts.findOwnedForUpdate(accountId, customerId).orElseThrow(AccountAccess::notFound);
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Account lockAccountAtBranch(UUID branchId, UUID accountId) {
+        return accounts.findAtBranchForUpdate(accountId, branchId).orElseThrow(AccountAccess::notFound);
+    }
+
     private UUID readableCustomer(AuthenticatedIdentity identity) {
         Integer isolation = TransactionSynchronizationManager.getCurrentTransactionIsolationLevel();
         if (!TransactionSynchronizationManager.isCurrentTransactionReadOnly() || isolation == null

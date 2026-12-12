@@ -92,6 +92,25 @@ public class BankConfigurationService {
         return Duration.ofDays(days);
     }
 
+    public Duration getAccountClosureRequestValidity() {
+        Integer hours = readConfiguration(BankConfigurationService::closurePolicyUnavailable)
+                .getAccountClosureRequestValidityHours();
+        if (hours == null || hours < 1) {
+            throw closurePolicyUnavailable();
+        }
+        return Duration.ofHours(hours);
+    }
+
+    public Duration getAccountClosureCoolingPeriod() {
+        return Duration.ofDays(readConfiguration(BankConfigurationService::closurePolicyUnavailable)
+                .getAccountClosureCoolingDays());
+    }
+
+    private static ApexBankException closurePolicyUnavailable() {
+        return new ApexBankException("ACCOUNT_CLOSURE_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "Account closure policy is temporarily unavailable.");
+    }
+
     private BankConfiguration readConfiguration(Supplier<ApexBankException> unavailable) {
         return findConfiguration(unavailable).orElseThrow(unavailable);
     }

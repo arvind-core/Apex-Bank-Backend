@@ -3,7 +3,6 @@ package com.apexbank.modules.account.application.lifecycle;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.domain.Account.Status;
-import com.apexbank.modules.account.infrastructure.persistence.AccountRepository;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp;
@@ -29,9 +28,8 @@ public class AccountLifecycle {
     private static final Duration RETENTION = Duration.ofDays(1);
 
     private final AccountAccess access;
-    private final AccountRepository accounts;
-    private final ManagerBranchAccess managerBranches;
     private final AccountExpiry expiry;
+    private final ManagerBranchAccess managerBranches;
     private final IdempotencyService idempotency;
     private final ObjectProvider<CustomerAccountOtp> otpProvider;
     private final AuditRecorder audit;
@@ -92,8 +90,7 @@ public class AccountLifecycle {
             reason = requireReason(reason);
         }
         managerBranches.lockAuthorizedBranch(identity, branchId);
-        var account = accounts.findAtBranchForUpdate(accountId, branchId).orElseThrow(() ->
-                new ApexBankException("ACCOUNT_NOT_FOUND", HttpStatus.NOT_FOUND, "Account not found."));
+        var account = access.lockAccountAtBranch(branchId, accountId);
         String action = action(operation);
         String auditReason = reason;
         var request = RequestFingerprint.builder(action).uuid("accountId", accountId).uuid("branchId", branchId);

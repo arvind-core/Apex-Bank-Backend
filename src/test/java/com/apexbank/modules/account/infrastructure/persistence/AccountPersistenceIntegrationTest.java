@@ -253,7 +253,7 @@ class AccountPersistenceIntegrationTest {
     }
 
     @Test
-    void upgradesV29ThroughV33WithoutChangingFinancialHistoryOrExistingIdentities() {
+    void upgradesV29ThroughV34WithoutChangingFinancialHistoryOrExistingIdentities() {
         String schema = "account_upgrade_" + UUID.randomUUID().toString().replace("-", "");
         var flyway = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema);
         try {
@@ -291,14 +291,14 @@ class AccountPersistenceIntegrationTest {
             });
             var originalRecords = upgradeSnapshot(schema);
 
-            var current = flyway.target("33").load();
-            assertThat(current.migrate().migrationsExecuted).isEqualTo(4);
+            var current = flyway.target("34").load();
+            assertThat(current.migrate().migrationsExecuted).isEqualTo(5);
             current.validate();
-            assertThat(current.info().current().getVersion().getVersion()).isEqualTo("33");
+            assertThat(current.info().current().getVersion().getVersion()).isEqualTo("34");
             assertThat(jdbc.sql(history).query().listOfRows().subList(0, 29)).isEqualTo(migrationChecksums);
             assertThat(upgradeSnapshot(schema)).isEqualTo(originalRecords);
             for (String table : List.of("account", "transaction_account_effect", "account_opening_funding",
-                    "account_opening_result")) {
+                    "account_opening_result", "account_closure_request")) {
                 assertThat(jdbc.sql("SELECT count(*) FROM " + schema + "." + table)
                         .query(Long.class).single()).isZero();
             }
@@ -309,6 +309,7 @@ class AccountPersistenceIntegrationTest {
                     SELECT count(*) FROM %s.bank_configuration
                     WHERE otp_length = 7 AND initial_branch_funding = 25.00 AND manager_deactivation_grace_days = 21
                       AND initial_savings_account_funding IS NULL AND initial_current_account_funding IS NULL
+                      AND account_closure_request_validity_hours IS NULL AND account_closure_cooling_days = 90
                     """.formatted(schema)).query(Long.class).single()).isOne();
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
