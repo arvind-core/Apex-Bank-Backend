@@ -573,7 +573,7 @@ class ArchitectureTest {
 				"RegistrationOtpIssuer", "LoginChallengeState", "LoginOtpPolicyResolver", "EmployeeLoginOtpProperties",
 				"RecoveryChallengeState", "PasswordChangeChallengeState",
 				"CustomerEmailChangeOperations", "CustomerEmailChangeCompletion",
-				"EmailChangeAccountAccess", "EmailChangeChallengeState")) {
+				"EmailChangeAccountAccess", "EmailChangeChallengeState", "ProvisioningChallengeBinding")) {
 			assertOwnedType(OTP_APPLICATION, name, false);
 		}
 		assertOwnedType(OTP_APPLICATION, "OtpChallengeApplicationService", true);
@@ -581,6 +581,7 @@ class ArchitectureTest {
 		assertOwnedType(OTP_APPLICATION, "LoginOtpOperations", true);
 		assertOwnedType(OTP_APPLICATION, "RecoveryOtpIssuer", true);
 		assertOwnedType(OTP_APPLICATION, "PasswordChangeOperations", true);
+		assertOwnedType(OTP_APPLICATION, "ProvisioningStepUpOperations", true);
 		var allowed = java.util.Set.of(
 				OTP_APPLICATION + ".OtpChallengeApplicationService",
 				OTP_APPLICATION + ".OtpChallengeApplicationService$VerificationResponse",
@@ -594,7 +595,9 @@ class ArchitectureTest {
 				OTP_APPLICATION + ".RecoveryOtpIssuer",
 				OTP_APPLICATION + ".RecoveryOtpIssuer$Challenge",
 				OTP_APPLICATION + ".PasswordChangeOperations",
-				OTP_APPLICATION + ".PasswordChangeOperations$Challenge"
+				OTP_APPLICATION + ".PasswordChangeOperations$Challenge",
+				OTP_APPLICATION + ".ProvisioningStepUpOperations",
+				OTP_APPLICATION + ".ProvisioningStepUpOperations$Challenge"
 		);
 		for (JavaClass type : PRODUCTION_CLASSES) {
 			if (inPackageTree(type, OTP_APPLICATION) && type.getModifiers().contains(JavaModifier.PUBLIC)) {
@@ -835,7 +838,8 @@ class ArchitectureTest {
 		var allowedPublicTypes = java.util.Set.of(application + ".LoginHttpOperations",
 				application + ".LoginHttpOperations$Challenge", application + ".LoginHttpOperations$Session",
 				application + ".LoginAbuseProtection",
-				application + ".LoginAbuseProtection$Reservation", application + ".LoginAbuseProtection$Outcome");
+				application + ".LoginAbuseProtection$Reservation", application + ".LoginAbuseProtection$Outcome",
+				application + ".EmployeeCurrentPasswordVerification", application + ".EmployeeCurrentPasswordVerification$Evidence");
 		for (JavaClass type : PRODUCTION_CLASSES) {
 			if (inPackageTree(type, application) && type.getModifiers().contains(JavaModifier.PUBLIC)) {
 				assertThat(allowedPublicTypes).as("Public login application type: %s", type.getName())
@@ -860,7 +864,9 @@ class ArchitectureTest {
 					boolean authHttp = inPackageTree(origin, AUTH + "api.login")
 							&& (target.getName().equals(application + ".LoginHttpOperations")
 							|| target.getName().startsWith(application + ".LoginHttpOperations$"));
-					assertThat(authHttp || (loginInfrastructure && (target.getName().equals(boundary)
+					boolean provisioning = isEmployeePrivilegedOtpBoundary(origin)
+							&& isEmployeeCurrentPasswordVerification(target, application);
+					assertThat(authHttp || provisioning || (loginInfrastructure && (target.getName().equals(boundary)
 							|| target.getName().startsWith(boundary + "$"))))
 							.as(dependency.getDescription()).isTrue();
 				}
@@ -901,7 +907,11 @@ class ArchitectureTest {
                             .as(dependency.getDescription()).isFalse();
                 }
                 if (inPackageTree(origin, OTP_APPLICATION)) {
-                    assertThat(inPackageTree(target, login)).as(dependency.getDescription()).isFalse();
+                    if (inPackageTree(target, login)) {
+                        assertThat(isEmployeePrivilegedOtpBoundary(origin)
+                                && isEmployeeCurrentPasswordVerification(target, login))
+                                .as(dependency.getDescription()).isTrue();
+                    }
                 }
             }
         }
@@ -934,6 +944,22 @@ class ArchitectureTest {
     }
 
     @Test
+    void adminProvisioningProofUsesOnlyTheBoundWorkflow() {
+        String operations = OTP_APPLICATION + ".ProvisioningStepUpOperations";
+        String controller = AUTH + "api.provisioning.ProvisioningStepUpController";
+        assertExclusiveCaller(OTP_APPLICATION + ".OtpChallengeConsumer", "consumeVerifiedProvisioning", operations);
+        assertExclusiveCaller(operations, "executeAuthorized", AUTH + "application.provisioning.EmployeeProvisioning");
+        assertExclusiveCaller(operations, "admitSubmission", AUTH + "application.provisioning.EmployeeProvisioning");
+        assertExclusiveCaller(operations, "start", controller);
+        assertExclusiveCaller(operations, "verify", controller);
+        assertExclusiveCaller(operations, "resend", controller);
+        String passwords = OTP_APPLICATION + ".PasswordChangeOperations";
+        String employeePasswordController = AUTH + "api.password.EmployeePasswordChangeController";
+        assertExclusiveCaller(passwords, "verifyEmployee", employeePasswordController);
+        assertExclusiveCaller(passwords, "changeEmployee", employeePasswordController);
+    }
+
+    @Test
     void customerEmailChangesUseOnlyTheGuardedEntryPoints() {
         String application = OTP_APPLICATION + ".OtpChallengeApplicationService";
         String completion = OTP_APPLICATION + ".CustomerEmailChangeCompletion";
@@ -957,6 +983,17 @@ class ArchitectureTest {
                 .toList();
 
         assertThat(callers).as("Callers of %s.%s", target, method).containsExactly(expectedCaller);
+    }
+
+    private static boolean isEmployeePrivilegedOtpBoundary(JavaClass origin) {
+        return origin.getName().equals(OTP_APPLICATION + ".ProvisioningStepUpOperations")
+                || origin.getName().equals(OTP_APPLICATION + ".PasswordChangeOperations")
+                || origin.getName().equals(OTP_APPLICATION + ".PasswordChangeOperations$CredentialEvidence");
+    }
+
+    private static boolean isEmployeeCurrentPasswordVerification(JavaClass target, String login) {
+        return target.getName().equals(login + ".EmployeeCurrentPasswordVerification")
+                || target.getName().equals(login + ".EmployeeCurrentPasswordVerification$Evidence");
     }
 
     private static boolean isLoginOtpBoundary(JavaClass type) {

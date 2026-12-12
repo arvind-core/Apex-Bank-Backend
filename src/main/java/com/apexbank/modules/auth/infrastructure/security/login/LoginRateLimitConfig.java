@@ -3,6 +3,7 @@ package com.apexbank.modules.auth.infrastructure.security.login;
 import com.apexbank.modules.auth.application.login.LoginAbuseProtection;
 import com.apexbank.modules.auth.infrastructure.security.ratelimit.AuthRateLimitRedisConfig;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -26,7 +27,7 @@ import java.util.Arrays;
 @EnableConfigurationProperties(
         LoginRateLimitProperties.class
 )
-@Import(AuthRateLimitRedisConfig.class)
+@Import({AuthRateLimitRedisConfig.class, EmployeeSecurityConfig.class})
 class LoginRateLimitConfig {
 
     @Bean
@@ -50,13 +51,12 @@ class LoginRateLimitConfig {
     LoginAbuseProtection loginAbuseProtection(
             StringRedisTemplate redisTemplate,
             LoginRateLimitProperties properties,
-            LoginRateLimitKeyFactory keyFactory
+            LoginRateLimitKeyFactory keyFactory,
+            ObjectProvider<EmployeeSecurityProperties> employeeProperties
     ) {
 
-        return new LoginRateLimiter(
-                redisTemplate,
-                properties,
-                keyFactory
-        );
+        var employee = employeeProperties.getIfAvailable();
+        return new LoginRateLimiter(redisTemplate, properties, keyFactory,
+                employee == null ? null : employee.login().rateLimits());
     }
 }

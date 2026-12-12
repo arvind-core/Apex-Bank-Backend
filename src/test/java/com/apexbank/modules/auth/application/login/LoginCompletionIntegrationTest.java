@@ -18,6 +18,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -104,9 +105,9 @@ class LoginCompletionIntegrationTest extends LoginCompletionFixture {
     void unknownReferenceIsThrottledBeforeProtectedVerification() {
         UUID unknown = UUID.randomUUID();
         for (int i = 0; i < 10; i++) {
-            assertError("INVALID_CHALLENGE", () -> completion.complete(unknown, "123456", ip()));
+            assertError("INVALID_CHALLENGE", () -> completion.completeCustomer(unknown, "123456", ip()));
         }
-        assertError("RATE_LIMIT_EXCEEDED", () -> completion.complete(unknown, "123456", ip()));
+        assertError("RATE_LIMIT_EXCEEDED", () -> completion.completeCustomer(unknown, "123456", ip()));
     }
 
     @ParameterizedTest
@@ -122,7 +123,7 @@ class LoginCompletionIntegrationTest extends LoginCompletionFixture {
                     Map.of("testContext", "test-only"), hasher.hash(reference, purpose, code),
                     null, null, clock.instant().plusSeconds(300), clock.instant()));
         });
-        assertError("INVALID_CHALLENGE", () -> completion.complete(reference, code, ip()));
+        assertError("INVALID_CHALLENGE", () -> completion.completeCustomer(reference, code, ip()));
         var stored = challenges.findByChallengeReference(reference).orElseThrow();
         assertThat(stored.getStatus()).isEqualTo(OtpChallengeStatus.PENDING);
         assertThat(stored.getAttemptCount()).isZero();
@@ -142,7 +143,7 @@ class LoginCompletionIntegrationTest extends LoginCompletionFixture {
     void wrongAttemptsCommitBeforeRejectionAndExhaustTheEffectivePolicy() {
         var started = start(UserRole.CUSTOMER);
         for (int i = 1; i <= 3; i++) {
-            assertError("INVALID_OTP", () -> completion.complete(started.reference(), wrongCode(started.code()), ip()));
+            assertError("INVALID_OTP", () -> completion.completeCustomer(started.reference(), wrongCode(started.code()), ip()));
             assertThat(reload(started).getAttemptCount()).isEqualTo(i);
             assertThat(audit("OTP_VERIFICATION_FAILED", reload(started).getId())).isEqualTo(i);
             assertNotAuthenticated(started);
@@ -156,7 +157,7 @@ class LoginCompletionIntegrationTest extends LoginCompletionFixture {
     void employeeAttemptLimitIsNotCustomerPolicy() {
         var started = start(UserRole.ADMIN);
         for (int i = 0; i < 2; i++) {
-            assertError("INVALID_OTP", () -> completion.complete(started.reference(), wrongCode(started.code()), ip()));
+            assertError("INVALID_OTP", () -> completion.completeEmployee(started.reference(), wrongCode(started.code()), ip()));
         }
         assertError("OTP_ATTEMPTS_EXCEEDED", () -> complete(started));
         assertThat(reload(started).getAttemptCount()).isEqualTo(2);
@@ -233,9 +234,9 @@ class LoginCompletionIntegrationTest extends LoginCompletionFixture {
     @Test
     void missingPolicyAndMalformedInputFailClosed() {
         var started = start(UserRole.CUSTOMER);
-        assertError("VALIDATION_FAILED", () -> completion.complete(null, started.code(), ip()));
-        assertError("VALIDATION_FAILED", () -> completion.complete(started.reference(), "not-an-otp", ip()));
-        assertError("OTP_CLIENT_IP_UNAVAILABLE", () -> completion.complete(started.reference(), started.code(), "untrusted"));
+        assertError("VALIDATION_FAILED", () -> completion.completeCustomer(null, started.code(), ip()));
+        assertError("VALIDATION_FAILED", () -> completion.completeCustomer(started.reference(), "not-an-otp", ip()));
+        assertError("OTP_CLIENT_IP_UNAVAILABLE", () -> completion.completeCustomer(started.reference(), started.code(), "untrusted"));
         jdbc.sql("DELETE FROM bank_configuration WHERE id = 1").update();
         assertError("OTP_POLICY_UNAVAILABLE", () -> complete(started));
         assertRolledBack(started);
@@ -249,7 +250,7 @@ class LoginCompletionIntegrationTest extends LoginCompletionFixture {
         clock.advance(5);
         var second = start(first.owner());
         assertThat(second.reference()).isNotEqualTo(first.reference());
-        assertError("INVALID_OTP", () -> completion.complete(second.reference(), wrongCode(second.code()), ip()));
+        assertError("INVALID_OTP", () -> completion.completeCustomer(second.reference(), wrongCode(second.code()), ip()));
         assertThat(account(second).getLastLoginAt()).isEqualTo(previous);
         assertThat(audit("LOGIN_SUCCEEDED", first.owner().id())).isEqualTo(1);
         complete(second);
@@ -257,9 +258,10 @@ class LoginCompletionIntegrationTest extends LoginCompletionFixture {
         assertThat(audit("LOGIN_SUCCEEDED", first.owner().id())).isEqualTo(2);
     }
 
-    @Test
-    void concurrentCompletionReturnsOnlyOneTokenPair() throws Exception {
-        var started = start(UserRole.CUSTOMER);
+    @ParameterizedTest
+    @EnumSource(value = UserRole.class, names = {"CUSTOMER", "MANAGER"})
+    void concurrentCompletionReturnsOnlyOneTokenPair(UserRole role) throws Exception {
+        var started = start(role);
         var gate = new CountDownLatch(1);
         try (var executor = Executors.newFixedThreadPool(2)) {
             java.util.concurrent.Callable<String> operation = () -> {

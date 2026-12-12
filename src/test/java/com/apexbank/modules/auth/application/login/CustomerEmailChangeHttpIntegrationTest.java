@@ -464,7 +464,8 @@ class CustomerEmailChangeHttpIntegrationTest extends LoginCompletionFixture {
                         json.writeValueAsString(Map.of("verificationChallengeId", challenge.toString())))
                         .header("Idempotency-Key", UUID.randomUUID().toString()))
                 .andExpect(status().isCreated());
-        return new Fixture(accounts.findByLoginId(loginId).orElseThrow().getId(), loginId, address);
+        var account = accounts.findByLoginId(loginId).orElseThrow();
+        return new Fixture(account.getId(), loginId, address, account.getRole());
     }
 
     private Session login(Fixture owner) throws Exception {

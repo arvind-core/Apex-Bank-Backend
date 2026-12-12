@@ -4,11 +4,9 @@ import com.apexbank.shared.security.AuthBrowserOrigin;
 import com.apexbank.modules.auth.api.security.ChallengeReferenceParser;
 import com.apexbank.modules.auth.api.security.OtpClientIpResolver;
 import com.apexbank.modules.auth.api.security.RefreshTokenCookie;
-import com.apexbank.modules.auth.application.identity.CurrentIdentityService;
 import com.apexbank.modules.auth.application.login.LoginHttpOperations;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.shared.exception.ApexBankException;
-import com.apexbank.shared.security.AuthenticatedIdentity;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
@@ -20,8 +18,6 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -35,12 +31,10 @@ import tools.jackson.databind.JsonNode;
         "apexbank.auth.jwt.enabled", "apexbank.auth.login.http-enabled"}, havingValue = "true")
 class LoginController {
     private final LoginHttpOperations login;
-    private final CurrentIdentityService identities;
     private final OtpClientIpResolver clientIp;
 
-    LoginController(LoginHttpOperations login, CurrentIdentityService identities, OtpClientIpResolver clientIp) {
+    LoginController(LoginHttpOperations login, OtpClientIpResolver clientIp) {
         this.login = login;
-        this.identities = identities;
         this.clientIp = clientIp;
     }
 
@@ -55,24 +49,26 @@ class LoginController {
     @PostMapping(path = "/verify-second-factor", consumes = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<AuthenticationResponse> complete(@RequestBody SecondFactor body, HttpServletRequest request) {
         AuthBrowserOrigin.requireSameOrigin(request);
-        String reference = requiredString(body.challengeId());
+        return authenticated(login.complete(reference(requiredString(body.challengeId())), requiredString(body.code()),
+                clientIp.resolve(request)));
+    }
+
+    static UUID reference(String reference) {
         UUID id = ChallengeReferenceParser.parse(reference);
         if (!id.toString().equals(reference)) {
             throw invalidBody();
         }
-        var result = login.complete(id, requiredString(body.code()), clientIp.resolve(request));
+        return id;
+    }
+
+    static ResponseEntity<AuthenticationResponse> authenticated(LoginHttpOperations.Session session) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .header(HttpHeaders.SET_COOKIE, RefreshTokenCookie.issue(result.refreshToken()).toString())
-                .body(new AuthenticationResponse("AUTHENTICATED", result.accessToken(), "Bearer",
-                        result.expiresAt(), new User(result.userId(), result.role())));
+                .header(HttpHeaders.SET_COOKIE, RefreshTokenCookie.issue(session.refreshToken()).toString())
+                .body(new AuthenticationResponse("AUTHENTICATED", session.accessToken(), "Bearer",
+                        session.expiresAt(), new User(session.userId(), session.role())));
     }
 
-    @GetMapping("/me")
-    ResponseEntity<CurrentIdentityService.Identity> me(@AuthenticationPrincipal AuthenticatedIdentity identity) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(identities.current(identity));
-    }
-
-    private static String requiredString(JsonNode value) {
+    static String requiredString(JsonNode value) {
         if (value == null || !value.isString()) {
             throw invalidBody();
         }

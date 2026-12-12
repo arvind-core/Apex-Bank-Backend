@@ -13,6 +13,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @Slf4j
@@ -28,7 +29,19 @@ public final class OtpRateLimiter {
         RESEND_IDENTITY,
         RESEND_IP,
         PUBLIC_RECOVERY_IDENTITY,
-        PUBLIC_RECOVERY_IP
+        PUBLIC_RECOVERY_IP,
+        PROTECTED_SUBMISSION_IP,
+        PROTECTED_SUBMISSION_IDENTITY,
+        INVITATION_ACCEPT_IP,
+        INVITATION_ACCEPT_REFERENCE;
+
+        boolean employeeOnly() {
+            return switch (this) {
+                case PROTECTED_SUBMISSION_IP, PROTECTED_SUBMISSION_IDENTITY, INVITATION_ACCEPT_IP,
+                        INVITATION_ACCEPT_REFERENCE -> true;
+                default -> false;
+            };
+        }
     }
 
     public record Counter(
@@ -46,12 +59,25 @@ public final class OtpRateLimiter {
     private final StringRedisTemplate redisTemplate;
     private final OtpRateLimitProperties properties;
     private final OtpRateLimitKeyFactory keyFactory;
+    private final EmployeeRules employeeRules;
+
+    public record EmployeeRules(Map<Scope, OtpRateLimitProperties.Rule> limits) {
+        public EmployeeRules {
+            limits = Map.copyOf(limits);
+        }
+    }
 
     OtpRateLimiter(
             StringRedisTemplate redisTemplate,
             OtpRateLimitProperties properties,
             OtpRateLimitKeyFactory keyFactory
     ) {
+        this(redisTemplate, properties, keyFactory, null);
+    }
+
+    OtpRateLimiter(StringRedisTemplate redisTemplate, OtpRateLimitProperties properties,
+                   OtpRateLimitKeyFactory keyFactory, EmployeeRules employeeRules) {
+        this.employeeRules = employeeRules;
         this.redisTemplate = redisTemplate;
         this.properties = properties;
         this.keyFactory = keyFactory;
@@ -66,6 +92,15 @@ public final class OtpRateLimiter {
     }
 
     public void enforce(List<Counter> counters) {
+        enforce(counters, false);
+    }
+
+    /** Charges the applicable global and protected counters in the same Redis operation. */
+    public void enforceEmployee(List<Counter> counters) {
+        enforce(counters, true);
+    }
+
+    private void enforce(List<Counter> counters, boolean employee) {
 
         requireStandaloneExecution();
 
@@ -81,6 +116,9 @@ public final class OtpRateLimiter {
         List<String> arguments = new ArrayList<>();
         Set<String> uniqueKeys = new HashSet<>();
 
+        if (employee && employeeRules == null) {
+            throw unavailable(counters);
+        }
         for (Counter counter : counters) {
 
             if (counter == null || counter.scope() == null) {
@@ -89,29 +127,25 @@ public final class OtpRateLimiter {
                 );
             }
 
-            String key = keyFactory.key(
-                    counter.scope(),
-                    counter.canonicalIdentifier()
-            );
-
-            if (!uniqueKeys.add(key)) {
-                throw new IllegalArgumentException(
-                        "Duplicate OTP rate-limit counter"
-                );
+            var scope = counter.scope();
+            if (scope.employeeOnly() && !employee) {
+                throw new IllegalArgumentException("Protected rate-limit scope requires an employee policy");
             }
-
-            OtpRateLimitProperties.Rule rule =
-                    properties.rule(counter.scope());
-
-            keys.add(key);
-
-            arguments.add(
-                    Integer.toString(rule.maxRequests())
-            );
-
-            arguments.add(
-                    Long.toString(rule.window().toMillis())
-            );
+            String key = keyFactory.key(scope, counter.canonicalIdentifier());
+            if (!uniqueKeys.add(key)) {
+                throw new IllegalArgumentException("Duplicate OTP rate-limit counter");
+            }
+            if (!scope.employeeOnly()) {
+                addRule(keys, arguments, key, properties.rule(scope));
+            }
+            if (employee) {
+                var protectedRule = employeeRules.limits().get(counter.scope());
+                if (protectedRule == null) {
+                    throw unavailable(counters);
+                }
+                addRule(keys, arguments, keyFactory.key(counter.scope(), counter.canonicalIdentifier(), true),
+                        protectedRule);
+            }
         }
 
         Long result;
@@ -147,6 +181,13 @@ public final class OtpRateLimiter {
         }
 
         throw unavailable(counters);
+    }
+
+    private static void addRule(List<String> keys, List<String> arguments, String key,
+                                OtpRateLimitProperties.Rule rule) {
+        keys.add(key);
+        arguments.add(Integer.toString(rule.maxRequests()));
+        arguments.add(Long.toString(rule.window().toMillis()));
     }
 
     private static void requireStandaloneExecution() {

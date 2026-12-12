@@ -81,8 +81,7 @@ class OtpChallengeIssuerIntegrationTest {
 
     @org.junit.jupiter.api.BeforeEach
     void configureLoginDestinationFixture() {
-        org.mockito.Mockito.when(loginEmailResolver.resolve(org.mockito.ArgumentMatchers.any()))
-                .thenReturn(java.util.Optional.of(EMAIL));
+        OtpIssuanceTestSupport.customerDestination(loginEmailResolver, java.util.Optional.of(EMAIL));
     }
 
 
@@ -516,8 +515,7 @@ class OtpChallengeIssuerIntegrationTest {
         var original = issuer.issueLogin(OtpIssuanceTestSupport.evidence(userAccountRepository, ownerId),
                 REQUEST_CONTEXT);
         OtpChallenge before = reload(original.challengeReference());
-        org.mockito.Mockito.when(loginEmailResolver.resolve(org.mockito.ArgumentMatchers.any()))
-                .thenReturn(java.util.Optional.of("different@example.com"));
+        OtpIssuanceTestSupport.customerDestination(loginEmailResolver, java.util.Optional.of("different@example.com"));
         clearInvocations(generator);
 
         var replacement = issuer.issueLogin(OtpIssuanceTestSupport.evidence(userAccountRepository, ownerId),
@@ -2107,8 +2105,7 @@ class OtpChallengeIssuerIntegrationTest {
     @Test
     void rejectsMissingAuthoritativeDestination() {
         UUID ownerId = createOwner().getId();
-        org.mockito.Mockito.when(loginEmailResolver.resolve(org.mockito.ArgumentMatchers.any()))
-                .thenReturn(java.util.Optional.empty());
+        OtpIssuanceTestSupport.customerDestination(loginEmailResolver, java.util.Optional.empty());
         assertThatThrownBy(() -> issuer.issueLogin(
                 OtpIssuanceTestSupport.evidence(userAccountRepository, ownerId), REQUEST_CONTEXT))
                 .isInstanceOfSatisfying(com.apexbank.shared.exception.ApexBankException.class,

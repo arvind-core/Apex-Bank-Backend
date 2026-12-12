@@ -78,8 +78,7 @@ class OtpSecurityPipelineIntegrationTest {
 
     @org.junit.jupiter.api.BeforeEach
     void configureLoginDestinationFixture() {
-        org.mockito.Mockito.when(loginEmailResolver.resolve(org.mockito.ArgumentMatchers.any()))
-                .thenReturn(java.util.Optional.of(EMAIL));
+        OtpIssuanceTestSupport.customerDestination(loginEmailResolver, java.util.Optional.of(EMAIL));
     }
 
 
@@ -1175,8 +1174,8 @@ class OtpSecurityPipelineIntegrationTest {
                     EMAIL,
                     OtpIssuanceTestSupport.context(owner, purpose),
                     hasher.hash(reference, purpose, "004729"),
-                    null,
-                    null,
+                    purpose.isProvisioningStepUp() ? "a".repeat(64) : null,
+                    purpose.isProvisioningStepUp() ? "b".repeat(64) : null,
                     NOW.plusSeconds(300),
                     NOW.minusSeconds(30)
             );
@@ -1184,6 +1183,10 @@ class OtpSecurityPipelineIntegrationTest {
             challenges.saveAndFlush(challenge);
 
             assertGenericChallengeRejected(reference);
+            if (purpose.isProvisioningStepUp()) {
+                assertThat(verifier.verifyOwned(owner.getId(), reference, purpose, "004729",
+                        new OtpRequestContext("192.0.2.89"))).isEqualTo(OtpVerificationOutcome.INVALID_CHALLENGE);
+            }
 
             assertChallengeRemainsUnchanged(challenge);
         }

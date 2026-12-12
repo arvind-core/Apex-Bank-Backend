@@ -40,18 +40,18 @@ final class LoginCompletionService {
         this.clock = clock;
     }
 
-    Result complete(UUID challengeId, String code, String trustedClientIp) {
-        return complete(challengeId, code, trustedClientIp, null);
-    }
-
     Result completeCustomer(UUID challengeId, String code, String trustedClientIp) {
-        return complete(challengeId, code, trustedClientIp, UserRole.CUSTOMER);
+        return complete(challengeId, code, trustedClientIp, false);
     }
 
-    private Result complete(UUID challengeId, String code, String trustedClientIp, UserRole requiredRole) {
+    Result completeEmployee(UUID challengeId, String code, String trustedClientIp) {
+        return complete(challengeId, code, trustedClientIp, true);
+    }
+
+    private Result complete(UUID challengeId, String code, String trustedClientIp, boolean employee) {
         Result result;
         try {
-            result = otp.complete(challengeId, code, trustedClientIp, requiredRole, this::issue);
+            result = otp.complete(challengeId, code, trustedClientIp, employee, this::issue);
         } catch (ApexBankException rejected) {
             throw rejected;
         } catch (RuntimeException failure) {

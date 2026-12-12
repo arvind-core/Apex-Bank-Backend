@@ -56,6 +56,7 @@ public class SecurityConfig {
         boolean passwordChangeHttpEnabled = AuthHttpActivation.passwordChange(environment);
         boolean recoveryHttpEnabled = AuthHttpActivation.recovery(environment);
         boolean loginHttpEnabled = AuthHttpActivation.login(environment);
+        boolean employeeHttpEnabled = AuthHttpActivation.employee(environment);
         boolean sessionHttpEnabled = AuthHttpActivation.session(environment);
         boolean customerProfileHttpEnabled = AuthHttpActivation.customerProfile(environment);
         boolean emailChangeHttpEnabled = AuthHttpActivation.customerEmailChange(environment);
@@ -101,9 +102,22 @@ public class SecurityConfig {
                                 "/api/v1/manager/branches").denyAll();
                         auth.requestMatchers(HttpMethod.PATCH, "/api/v1/admin/branches/{branchId}").denyAll();
                     }
-                    auth.requestMatchers(
-                            "/api/v1/admin/**"
-                    ).hasRole("ADMIN");
+                    if (employeeHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/employee-provisioning/step-up",
+                                "/api/v1/admin/employee-provisioning/step-up/{challengeId}/verify",
+                                "/api/v1/admin/employee-provisioning/step-up/{challengeId}/resend").hasRole("ADMIN");
+                    }
+                    auth.requestMatchers("/api/v1/admin/employee-provisioning/step-up",
+                            "/api/v1/admin/employee-provisioning/step-up/**").denyAll();
+                    if (employeeHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/managers", "/api/v1/admin/admins",
+                                "/api/v1/admin/employees/{employeeId}/invitation/reissue")
+                                .hasRole("ADMIN");
+                    } else {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/managers", "/api/v1/admin/admins",
+                                "/api/v1/admin/employees/{employeeId}/invitation/reissue").denyAll();
+                    }
+                    auth.requestMatchers("/api/v1/admin/**").hasRole("ADMIN");
 
                     auth.requestMatchers(
                             "/api/v1/manager/**"
@@ -137,6 +151,18 @@ public class SecurityConfig {
                                 "/api/v1/auth/login", "/api/v1/auth/verify-second-factor").permitAll();
                         auth.requestMatchers(HttpMethod.GET, "/api/v1/auth/me").authenticated();
                     }
+                    if (employeeHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/auth/employee/login",
+                                "/api/v1/auth/employee/verify-second-factor", "/api/v1/auth/employee/challenges/{challengeId}/resend",
+                                "/api/v1/auth/employee/refresh", "/api/v1/auth/employee/logout",
+                                "/api/v1/auth/employee/accept-invitation").permitAll();
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/auth/employee/change-password",
+                                "/api/v1/auth/employee/change-password/{challengeId}/verify").hasAnyRole("MANAGER", "ADMIN");
+                        if (!loginHttpEnabled) {
+                            auth.requestMatchers(HttpMethod.GET, "/api/v1/auth/me").hasAnyRole("MANAGER", "ADMIN");
+                        }
+                    }
+                    auth.requestMatchers("/api/v1/auth/employee/**").denyAll();
                     if (recoveryHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST, "/api/v1/auth/forgot-user-id",
                                 "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password").permitAll();

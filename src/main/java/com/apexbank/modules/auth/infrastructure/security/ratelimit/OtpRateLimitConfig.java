@@ -1,6 +1,7 @@
 package com.apexbank.modules.auth.infrastructure.security.ratelimit;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -45,13 +46,10 @@ class OtpRateLimitConfig {
     OtpRateLimiter otpRateLimiter(
             StringRedisTemplate redisTemplate,
             OtpRateLimitProperties properties,
-            OtpRateLimitKeyFactory keyFactory
+            OtpRateLimitKeyFactory keyFactory,
+            ObjectProvider<OtpRateLimiter.EmployeeRules> employeeRules
     ) {
 
-        return new OtpRateLimiter(
-                redisTemplate,
-                properties,
-                keyFactory
-        );
+        return new OtpRateLimiter(redisTemplate, properties, keyFactory, employeeRules.getIfAvailable());
     }
 }

@@ -151,6 +151,16 @@ The authentication-state revision advances on changes to login ID, password hash
 
 All application writers must lock the owning `user_account` before updating the related identity; when multiple owners are involved, lock them in UUID order. The triggers are a persistence integrity guard, not a replacement for lock ordering. Authentication readers use fresh authoritative state under the account lock; an already managed JPA entity must be refreshed after related-identity writes. LOGIN challenge issuance, resend, internal verification and consumption compare the durable revision, role, eligibility and authoritative email under the account lock before locking the challenge. No password-derived value is persisted in LOGIN context. Second-factor completion updates `last_login_at` and `updated_at` only in the transaction that freshly verifies and consumes the LOGIN challenge, records successful authentication and generates the token pair. These timestamp updates do not advance `auth_revision`. No new migration or token storage is required.
 
+The approved employee provisioning design keeps the account and employee inactive
+while a distinct pending provisioning record exists. The mandatory hash column
+uses a supported Argon2id hash of a freshly generated random value discarded
+at creation. Invitation acceptance establishes the employee-chosen credential and
+consumes the invitation in the same transaction as eligibility changes and audit.
+The employee milestone adds V27–V29. Versions V1–V26 are preserved. The V26
+upgrade fixture checks existing employee roles, credentials, customer
+identities, authentication revisions and customer OTP evidence before and
+after all three migrations.
+
 ---
 
 ## 3.2 `customer`
@@ -1161,11 +1171,17 @@ Key fields:
 
 A check constraint enforces the permitted nullable-user purposes. Registration snapshots do not create identity rows before OTP verification and are deleted during successful consumption or expiry cleanup.
 
-`max_attempts` is intentionally not stored here. The current Admin configuration is the source of truth.
+The applicable policy supplies `max_attempts`. Customer rules come from bank
+configuration and employee rules come from protected deployment configuration.
 
 Redis contains the active fast-path OTP; PostgreSQL remains the durable record for status, expiry, consumption and fallback verification.
 
-LOGIN context uses exactly the versioned JSON fields `version` (currently 1), `authRevision` (positive integral account revision) and `role`. The existing `user_account_id` and `target_email` columns complete the binding. Legacy unbound/malformed LOGIN rows are rejected by application verification, resend and consumption; fresh credential-verified initiation may delete an active stale row and create a new one in the same transaction, with an invalidation audit record. V11 does not rewrite legacy challenge contexts or add a new OTP status. The original expiry and attempt count remain unchanged on valid rotation. Expired rows remain subject to normal cleanup. Successful LOGIN completion performs both PENDING → VERIFIED and VERIFIED → CONSUMED in the same transaction as the account timestamp and successful authentication audit. A prior VERIFIED challenge cannot complete login; failed OTP attempts retain their durable count and audit before rejection.
+Customer LOGIN context uses the versioned JSON fields `version` (1),
+`authRevision` (positive integral account revision), and `role`. Employee LOGIN
+uses version 2 and adds the owning employee UUID in `employeeId`. The
+`user_account_id` and `target_email` columns complete both bindings. Employee
+challenges issued before version 2 require fresh credential verification.
+Legacy unbound or malformed LOGIN rows are rejected by application verification, resend and consumption; fresh credential-verified initiation may delete an active stale row and create a new one in the same transaction, with an invalidation audit record. V11 does not rewrite legacy challenge contexts or add a new OTP status. The original expiry and attempt count remain unchanged on valid rotation. Expired rows remain subject to normal cleanup. Successful LOGIN completion performs both PENDING → VERIFIED and VERIFIED → CONSUMED in the same transaction as the account timestamp and successful authentication audit. A prior VERIFIED challenge cannot complete login; failed OTP attempts retain their durable count and audit before rejection.
 
 Customer recovery binds a real challenge to its purpose, owner, authoritative
 email and positive authentication revision. Its context contains
@@ -1198,6 +1214,67 @@ transaction. The new challenge's JSON context signs the consumed reference,
 owner, customer association, role, revision, and exact email addresses.
 Completion updates the customer email and consumes the verified challenge in
 the same transaction as the audit. V11 advances the authentication revision.
+
+### Admin provisioning step-up
+
+V27 adds `ADMIN_CREATE_MANAGER`, `ADMIN_CREATE_ADMIN` and
+`ADMIN_REISSUE_INVITATION` OTP purposes. Each requires an account owner,
+a request fingerprint and an idempotency-key digest. The active challenge
+context stores a binding version, current Admin authentication revision,
+target role and HMAC. A reissue challenge also stores the target employee UUID.
+The HMAC binds the challenge, Admin account and employee identity,
+authoritative Admin email, purpose, request fingerprint and key digest.
+For reissue it also binds the current pending instance, generation and target
+identity state. Consumption clears the context and retains the digests.
+
+V27 creates `pending_employee_provisioning` with a UUID instance, one unique
+employee reference, and a positive generation. The instance is the durable
+marker for initial credential establishment. The employee and owning account
+must both be inactive to authorize reissue. Provisioning creates the instance
+and credential establishment will remove it. The employee identity and its
+history survive invitation expiry and pending-record removal.
+
+### Employee invitations
+
+V28 adds `employee_invitation`. Each row holds a public reference, pending
+instance ID, generation, employee/account/role identity, authoritative email,
+authentication revision, protected secret digest, issuance and expiry, and
+nullable consumption or revocation metadata. A composite foreign key ties the
+employee, account and role to the same employee record. The pending instance
+ID is retained in invitation history after the pending marker is removed, until authentication cleanup removes the
+expired temporary invitation.
+Unique indexes enforce one invitation per pending instance and generation
+and at most one open invitation per employee. Usability also requires the
+invitation to be unexpired and bound to current identity and pending state.
+
+The digest is a keyed HMAC over the subject, generation, public reference and
+a randomly generated 32-byte setup credential. The raw credential is held in
+memory for post-commit email. The independently generated placeholder for the
+mandatory account password column is persisted as an Argon2 hash. The inactive
+account and employee, pending marker, invitation digest, creation audit,
+consumed proof and completed idempotency record commit together.
+
+Acceptance locks the account, employee, pending marker and invitation, then
+rechecks the binding and expiry. It consumes the invitation, removes the pending
+marker, and persists the password and eligible identity state with the audit.
+Manager acceptance writes `DEACTIVATION_SCHEDULED` with the configured deadline.
+The V24 trigger supplies the scheduling UUID. V11 advances the authentication
+revision for both account and employee changes.
+
+Reissue increases the pending generation and revokes any open invitation in the
+same transaction as the replacement digest, step-up consumption and audit.
+V29 indexes expiry for bounded authentication cleanup. Cleanup skips locked
+rows and deletes expired invitation records only. The pending marker, employee
+and audit history are preserved.
+
+### Employee password-change challenges
+
+V29 adds the dedicated `EMPLOYEE_CHANGE_PASSWORD` OTP purpose and enforces a
+single pending or verified row per owning account. Its versioned context holds
+the revision, employee UUID, role and keyed password binding. The HMAC scope
+also includes authoritative email, account and challenge reference. Consumption
+clears the context. The account hash, consumed challenge and actor audit commit
+together, and V11 invalidates prior refresh credentials by revision.
 
 ---
 

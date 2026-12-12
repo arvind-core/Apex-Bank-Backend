@@ -51,5 +51,7 @@ class LoginOtpPolicyResolverTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new EmployeeLoginOtpProperties(true, 3, Duration.ofMinutes(2), 2,
                 Duration.ofSeconds(60), Duration.ofSeconds(60))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new EmployeeLoginOtpProperties(true, 8, Duration.ofSeconds(40), 3,
+                Duration.ofSeconds(60), Duration.ofSeconds(30))).isInstanceOf(IllegalArgumentException.class);
     }
 }

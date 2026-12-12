@@ -17,6 +17,8 @@ final class LoginRateLimitKeyFactory {
     private static final String PREFIX =
             "apexbank:auth:login:rl:v1:{login-rl}:";
 
+    private static final String EMPLOYEE_PREFIX = "apexbank:auth:login:rl:v1:{login-rl}:employee:";
+
     private static final int KEY_LENGTH_BYTES = 32;
 
     private static final int MAX_IDENTIFIER_LENGTH = 64;
@@ -61,6 +63,10 @@ final class LoginRateLimitKeyFactory {
             Scope scope,
             String canonicalIdentifier
     ) {
+        return key(scope, canonicalIdentifier, false);
+    }
+
+    String key(Scope scope, String canonicalIdentifier, boolean employee) {
 
         if (scope == null
                 || canonicalIdentifier == null
@@ -80,7 +86,8 @@ final class LoginRateLimitKeyFactory {
                 .toLowerCase(Locale.ROOT)
                 .replace('_', ':');
 
-        String message = PREFIX
+        String prefix = employee ? EMPLOYEE_PREFIX : PREFIX;
+        String message = prefix
                 + scopeName
                 + "\0"
                 + canonicalIdentifier;
@@ -97,7 +104,7 @@ final class LoginRateLimitKeyFactory {
                     )
             );
 
-            return PREFIX
+            return prefix
                     + scopeName
                     + ":"
                     + HexFormat.of().formatHex(digest);

@@ -37,6 +37,9 @@ class PublicLoginRestrictionIntegrationTest extends LoginCompletionFixture {
                 .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
 
         var started = start(employee);
+        mvc.perform(post(AUTH + "/employee/verify-second-factor").contentType(MediaType.APPLICATION_JSON)
+                .content(secondFactor(started)))
+                .andExpect(status().isUnauthorized()).andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
         clock.advance(61);
         mvc.perform(post(AUTH + "/challenges/" + started.reference() + "/resend"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_CHALLENGE"));

@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -25,9 +26,10 @@ class LoginCompletionFailureIntegrationTest extends LoginCompletionFixture {
     @MockitoSpyBean RedisStringStore redis;
     @MockitoSpyBean SecureRandomOtpGenerator generator;
 
-    @Test
-    void refreshSigningFailureRollsBackEvenAfterAccessSigning() {
-        var started = start(UserRole.CUSTOMER);
+    @ParameterizedTest
+    @EnumSource(value = UserRole.class, names = {"CUSTOMER", "ADMIN"})
+    void refreshSigningFailureRollsBackEvenAfterAccessSigning(UserRole role) {
+        var started = start(role);
         doThrow(new IllegalStateException("test-private-signing-diagnostic"))
                 .when(tokens).issueRefreshToken(started.owner().id(), account(started).getAuthRevision());
         assertThatThrownBy(() -> complete(started)).isInstanceOfSatisfying(ApexBankException.class,
@@ -36,14 +38,15 @@ class LoginCompletionFailureIntegrationTest extends LoginCompletionFixture {
                     assertThat(failure.getMessage()).doesNotContain("test-private-signing-diagnostic");
                     assertThat(failure.getCause()).isNull();
                 });
-        verify(tokens).issueAccessToken(started.owner().id(), UserRole.CUSTOMER);
+        verify(tokens).issueAccessToken(started.owner().id(), role);
         assertRolledBack(started);
         assertThat(redis.get(cacheKey(started))).isPresent();
     }
 
-    @Test
-    void successfulLoginAuditInsertFailureRollsBackAllPriorWrites() {
-        var started = start(UserRole.CUSTOMER);
+    @ParameterizedTest
+    @EnumSource(value = UserRole.class, names = {"CUSTOMER", "ADMIN"})
+    void successfulLoginAuditInsertFailureRollsBackAllPriorWrites(UserRole role) {
+        var started = start(role);
         jdbc.sql("""
                 ALTER TABLE audit_log ADD CONSTRAINT chk_test_9c_login_audit
                 CHECK (action <> 'LOGIN_SUCCEEDED') NOT VALID
@@ -117,12 +120,13 @@ class LoginCompletionFailureIntegrationTest extends LoginCompletionFixture {
         assertThat(reload(started).getStatus()).isEqualTo(OtpChallengeStatus.CONSUMED);
     }
 
-    @Test
-    void mandatoryRealRedisFailureDoesNotEnterVerificationOrSign() throws Exception {
-        var started = start(UserRole.CUSTOMER);
+    @ParameterizedTest
+    @EnumSource(value = UserRole.class, names = {"CUSTOMER", "ADMIN"})
+    void mandatoryRealRedisFailureDoesNotEnterVerificationOrSign(UserRole role) throws Exception {
+        var started = start(role);
         clearInvocations(redis, tokens);
         try {
-            var pause = redisContainer.execInContainer("redis-cli", "CLIENT", "PAUSE", "60000", "ALL");
+            var pause = redisContainer.execInContainer("redis-cli", "CLIENT", "PAUSE", "5000", "ALL");
             assertThat(pause.getExitCode()).isZero();
             assertThat(pause.getStdout().trim()).isEqualTo("OK");
             assertError("OTP_RATE_LIMIT_UNAVAILABLE", () -> complete(started));
@@ -183,7 +187,7 @@ class LoginCompletionFailureIntegrationTest extends LoginCompletionFixture {
             });
             await(read);
             clock.advance(61);
-            assertThat(login.resend(started.reference(), ip()).challengeId()).isEqualTo(started.reference());
+            assertThat(login.resend(started.reference(), ip(), false).challengeId()).isEqualTo(started.reference());
             assertThat(deliveredCode()).isEqualTo(replacement);
             resume.countDown();
             assertThat(attempt.get(15, TimeUnit.SECONDS)).isEqualTo("INVALID_OTP");
@@ -191,7 +195,7 @@ class LoginCompletionFailureIntegrationTest extends LoginCompletionFixture {
             assertThat(reload(started).getAttemptCount()).isEqualTo(1);
             assertNotAuthenticated(started);
             doCallRealMethod().when(redis).get(cacheKey(started));
-            assertThat(completion.complete(started.reference(), replacement, ip()).status()).isEqualTo("AUTHENTICATED");
+            assertThat(completion.completeCustomer(started.reference(), replacement, ip()).status()).isEqualTo("AUTHENTICATED");
             assertThat(reload(started).getStatus()).isEqualTo(OtpChallengeStatus.CONSUMED);
         } finally {
             resume.countDown();

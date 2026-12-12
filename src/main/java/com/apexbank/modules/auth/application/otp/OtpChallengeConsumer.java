@@ -6,6 +6,7 @@ import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
+import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver.Destination;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
@@ -225,12 +226,12 @@ class OtpChallengeConsumer {
         }
 
         UserAccount loginOwner = null;
-        String loginEmail = null;
+        Destination loginDestination = null;
         if (expectedPurpose == OtpPurpose.LOGIN) {
             loginOwner = accounts.findByIdForUpdate(ownerId)
                     .orElseThrow(() -> rejected(Rejection.INVALID_CHALLENGE));
             entityManager.refresh(loginOwner, LockModeType.PESSIMISTIC_WRITE);
-            loginEmail = emailResolver.resolve(loginOwner).orElse(null);
+            loginDestination = emailResolver.resolveDestination(loginOwner).orElse(null);
         }
         OtpChallenge challenge = lockAndRefresh(reference);
         if ((expectedPurpose == OtpPurpose.FORGOT_PASSWORD && RecoveryChallengeState.isBound(challenge))
@@ -238,7 +239,7 @@ class OtpChallengeConsumer {
             throw rejected(Rejection.INVALID_CHALLENGE);
         }
         if (expectedPurpose == OtpPurpose.LOGIN
-                && !LoginChallengeState.matches(challenge, loginOwner, loginEmail)) {
+                && !LoginChallengeState.matches(challenge, loginOwner, loginDestination)) {
             throw rejected(Rejection.INVALID_CHALLENGE);
         }
 
@@ -273,15 +274,29 @@ class OtpChallengeConsumer {
         markConsumed(lockedChallenge, requireVerifiedRecovery(lockedChallenge, ownerId, purpose));
     }
 
-    Instant requireVerifiedPasswordChange(OtpChallenge lockedChallenge, UUID ownerId) {
+    Instant requireVerifiedPasswordChange(OtpChallenge lockedChallenge, UUID ownerId, OtpPurpose purpose) {
         requireWritableTransaction();
-        Instant now = requireConsumable(lockedChallenge, ownerId, OtpPurpose.CHANGE_PASSWORD, ConsumptionMode.OWNED_UNBOUND);
+        if (purpose != OtpPurpose.CHANGE_PASSWORD && purpose != OtpPurpose.EMPLOYEE_CHANGE_PASSWORD) {
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
+        Instant now = requireConsumable(lockedChallenge, ownerId, purpose, ConsumptionMode.OWNED_UNBOUND);
         validateBinding(lockedChallenge, null, null, ConsumptionMode.OWNED_UNBOUND);
         return now;
     }
 
-    void consumeVerifiedPasswordChange(OtpChallenge lockedChallenge, UUID ownerId) {
-        markConsumed(lockedChallenge, requireVerifiedPasswordChange(lockedChallenge, ownerId));
+    void consumeVerifiedPasswordChange(OtpChallenge lockedChallenge, UUID ownerId, OtpPurpose purpose) {
+        markConsumed(lockedChallenge, requireVerifiedPasswordChange(lockedChallenge, ownerId, purpose));
+    }
+
+    void consumeVerifiedProvisioning(OtpChallenge challenge, UUID adminId, OtpPurpose purpose,
+                                      String fingerprint, String keyDigest) {
+        requireWritableTransaction();
+        if (!purpose.isProvisioningStepUp()) {
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
+        Instant now = requireConsumable(challenge, adminId, purpose, ConsumptionMode.OWNED_BOUND);
+        validateBinding(challenge, fingerprint, keyDigest, ConsumptionMode.OWNED_BOUND);
+        markConsumed(challenge, now);
     }
 
     void consumeVerifiedCurrentEmail(OtpChallenge challenge, UUID ownerId) {

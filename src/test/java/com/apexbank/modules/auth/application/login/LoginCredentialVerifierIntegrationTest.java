@@ -129,8 +129,7 @@ class LoginCredentialVerifierIntegrationTest {
                         .getAuthentication();
 
         var result = verifier.verify(
-                credentials(fixture)
-        );
+                credentials(fixture), fixture.audience());
 
         assertThat(result).isPresent();
 
@@ -195,7 +194,7 @@ class LoginCredentialVerifierIntegrationTest {
                 createAccount(role, false);
 
         assertThat(
-                verifier.verify(credentials(fixture))
+                verifier.verify(credentials(fixture), fixture.audience())
         ).isEmpty();
     }
 
@@ -231,7 +230,7 @@ class LoginCredentialVerifierIntegrationTest {
         });
 
         assertThat(
-                verifier.verify(credentials(fixture))
+                verifier.verify(credentials(fixture), fixture.audience())
         ).isEmpty();
 
         assertThat(reload(fixture).getStatus())
@@ -255,12 +254,28 @@ class LoginCredentialVerifierIntegrationTest {
                                 fixture.loginId(),
 
                                 "incorrect-password"
-                        )
+                        ), LoginAudience.CUSTOMER
                 )
         ).isEmpty();
 
         assertThat(reload(fixture).getLastLoginAt())
                 .isNull();
+    }
+
+    @ParameterizedTest
+    @EnumSource(UserRole.class)
+    void wrongAudienceUsesDummyVerificationWithoutCheckingStoredHash(UserRole role) {
+        AccountFixture fixture = createAccount(role, true);
+        PasswordEncoder encoder = spy(passwordEncoder);
+        LoginCredentialVerifier scopedVerifier = createVerifier(accountRepository, encoder);
+        String storedHash = reload(fixture).getPasswordHash();
+        LoginAudience wrongAudience = role == UserRole.CUSTOMER ? LoginAudience.EMPLOYEE : LoginAudience.CUSTOMER;
+
+        assertThat(scopedVerifier.verify(credentials(fixture), wrongAudience)).isEmpty();
+
+        var checkedHash = org.mockito.ArgumentCaptor.forClass(String.class);
+        org.mockito.Mockito.verify(encoder).matches(org.mockito.ArgumentMatchers.eq(PASSWORD), checkedHash.capture());
+        assertThat(checkedHash.getValue()).isNotEqualTo(storedHash);
     }
 
     @Test
@@ -274,7 +289,7 @@ class LoginCredentialVerifierIntegrationTest {
                                 "unknown-" + UUID.randomUUID(),
 
                                 PASSWORD
-                        )
+                        ), LoginAudience.CUSTOMER
                 )
         ).isEmpty();
 
@@ -318,7 +333,7 @@ class LoginCredentialVerifierIntegrationTest {
         });
 
         var result =
-                verifier.verify(credentials(fixture));
+                verifier.verify(credentials(fixture), fixture.audience());
 
         if (deadlineExpired) {
 
@@ -434,8 +449,7 @@ class LoginCredentialVerifierIntegrationTest {
         assertThat(
 
                 changingVerifier.verify(
-                        credentials(fixture)
-                )
+                        credentials(fixture), fixture.audience())
 
         ).isEmpty();
 
@@ -484,7 +498,7 @@ class LoginCredentialVerifierIntegrationTest {
     @EnumSource(UserRole.class)
     void emailChangeAndRestorationInvalidatePreviouslyVerifiedEvidence(UserRole role) {
         AccountFixture fixture = createAccount(role, true);
-        var verified = verifier.verify(credentials(fixture)).orElseThrow();
+        var verified = verifier.verify(credentials(fixture), fixture.audience()).orElseThrow();
         String table = role == UserRole.CUSTOMER ? "customer" : "employee";
         String original = jdbc.sql("SELECT email FROM " + table + " WHERE user_account_id = :id")
                 .param("id", fixture.accountId()).query(String.class).single();
@@ -501,7 +515,7 @@ class LoginCredentialVerifierIntegrationTest {
         UserAccount after = reload(fixture);
         assertThat(after.getAuthRevision()).isEqualTo(revision + 2);
         assertThat(verified.matchesCurrentState(after)).isFalse();
-        assertThat(verifier.verify(credentials(fixture))).isPresent();
+        assertThat(verifier.verify(credentials(fixture), fixture.audience())).isPresent();
     }
 
     @Test
@@ -517,7 +531,7 @@ class LoginCredentialVerifierIntegrationTest {
             status.setRollbackOnly();
         });
         assertThat(reload(fixture).getAuthRevision()).isEqualTo(revision);
-        assertThat(verifier.verify(credentials(fixture))).isPresent();
+        assertThat(verifier.verify(credentials(fixture), fixture.audience())).isPresent();
     }
 
     @Test
@@ -531,8 +545,7 @@ class LoginCredentialVerifierIntegrationTest {
                 transaction.executeWithoutResult(ignored ->
 
                         verifier.verify(
-                                credentials(fixture)
-                        )
+                                credentials(fixture), fixture.audience())
                 )
         ).isInstanceOf(
                 IllegalTransactionStateException.class
@@ -597,8 +610,7 @@ class LoginCredentialVerifierIntegrationTest {
         assertThatThrownBy(() ->
 
                 failingVerifier.verify(
-                        credentials(fixture)
-                )
+                        credentials(fixture), fixture.audience())
 
         ).isInstanceOfSatisfying(
 
@@ -726,7 +738,9 @@ class LoginCredentialVerifierIntegrationTest {
 
                             account.getId(),
 
-                            loginId
+                            loginId,
+
+                            role == UserRole.CUSTOMER ? LoginAudience.CUSTOMER : LoginAudience.EMPLOYEE
                     );
                 })
         );
@@ -907,7 +921,9 @@ class LoginCredentialVerifierIntegrationTest {
 
             UUID accountId,
 
-            String loginId
+            String loginId,
+
+            LoginAudience audience
 
     ) {
 

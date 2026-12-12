@@ -29,6 +29,9 @@ public interface LoginAbuseProtection {
             String trustedClientIp
     );
 
+    /** Reserves capacity in both global and employee scopes atomically. */
+    Reservation admitEmployee(String normalizedLoginId, String trustedClientIp);
+
     void settle(
             Reservation reservation,
             Outcome outcome

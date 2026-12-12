@@ -8,6 +8,7 @@ import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
+import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver.Destination;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPolicy;
@@ -20,6 +21,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import com.apexbank.shared.exception.ApexBankException;
 import org.springframework.dao.DataAccessException;
@@ -302,24 +304,32 @@ class OtpChallengeVerifier {
 
     /** Completion resolves the owner from durable state, not caller input. */
     OtpVerificationOutcome verifyLoginForCompletion(
-            UUID reference, String code, OtpRequestContext context, UserRole requiredRole,
+            UUID reference, String code, OtpRequestContext context, boolean employee,
             BiConsumer<UUID, UserRole> completeFreshVerification
     ) {
         requireStandaloneTransaction();
         java.util.Objects.requireNonNull(completeFreshVerification);
-        abuseProtection.admitVerification(context);
+        if (employee) {
+            abuseProtection.admitEmployeeVerification(reference, context);
+        } else {
+            abuseProtection.admitVerification(context);
+        }
         UUID ownerId = repository.findByChallengeReference(reference)
                 .filter(challenge -> challenge.getPurpose() == OtpPurpose.LOGIN)
                 .filter(challenge -> challenge.getUserAccount() != null)
                 .map(challenge -> challenge.getUserAccount().getId()).orElse(null);
         if (ownerId == null) {
-            abuseProtection.throttleInvalidVerification(reference, context);
+            if (!employee) abuseProtection.throttleInvalidVerification(reference, context);
             return logEarlyRejection();
         }
-        // Charge both challenge and owner even for stale/malformed contexts.
-        abuseProtection.verifyOwned(ownerId, reference, context);
+        // Charge the challenge and owner even for stale/malformed contexts.
+        if (employee) {
+            abuseProtection.verifyEmployee(ownerId);
+        } else {
+            abuseProtection.verifyOwned(ownerId, reference, context);
+        }
         return verify(ownerId, reference, OtpPurpose.LOGIN, code, null,
-                VerificationFlow.OWNED, null, null, requiredRole,
+                VerificationFlow.OWNED, null, null, role -> employee ? role.isEmployee() : role == UserRole.CUSTOMER,
                 completeFreshVerification).outcome();
     }
 
@@ -337,14 +347,14 @@ class OtpChallengeVerifier {
             UserRole loginRole
     ) {
         return verify(ownerId, reference, expectedPurpose, code, policy, flow,
-                expectedRecoveryIdentity, expectedRegistrationEmail, loginRole, null);
+                expectedRecoveryIdentity, expectedRegistrationEmail, role -> loginRole == null || role == loginRole, null);
     }
 
     private VerificationResult verify(
             UUID ownerId, UUID reference, OtpPurpose expectedPurpose,
             String code, OtpPolicy policy, VerificationFlow flow,
             OtpRecoveryIdentity expectedRecoveryIdentity,
-            String expectedRegistrationEmail, UserRole loginRole,
+            String expectedRegistrationEmail, Predicate<UserRole> allowedRole,
             BiConsumer<UUID, UserRole> loginCompletion
     ) {
         if (reference == null) {
@@ -360,13 +370,18 @@ class OtpChallengeVerifier {
         VerificationResult result = transaction.execute(status -> {
             UserAccount lockedOwner = null;
             String ownerEmail = null;
+            Destination loginDestination = null;
             if (expectedPurpose == OtpPurpose.LOGIN || expectedPurpose == OtpPurpose.CHANGE_PASSWORD) {
                 lockedOwner = accounts.findByIdForUpdate(ownerId).orElse(null);
-                if (lockedOwner == null || (loginRole != null && lockedOwner.getRole() != loginRole)
+                if (lockedOwner == null || !allowedRole.test(lockedOwner.getRole())
                         || (expectedPurpose == OtpPurpose.CHANGE_PASSWORD && lockedOwner.getRole() != UserRole.CUSTOMER)) {
                     return VerificationResult.keep(OtpVerificationOutcome.INVALID_CHALLENGE);
                 }
-                ownerEmail = emailResolver.resolve(lockedOwner).orElse(null);
+                if (expectedPurpose == OtpPurpose.LOGIN) {
+                    loginDestination = emailResolver.resolveDestination(lockedOwner).orElse(null);
+                } else {
+                    ownerEmail = emailResolver.resolve(lockedOwner).orElse(null);
+                }
             }
             UserAccount recoveryOwner = null;
             String recoveryEmail = null;
@@ -397,7 +412,7 @@ class OtpChallengeVerifier {
             }
 
             if (expectedPurpose == OtpPurpose.LOGIN
-                    && !LoginChallengeState.matches(challenge, lockedOwner, ownerEmail)) {
+                    && !LoginChallengeState.matches(challenge, lockedOwner, loginDestination)) {
                 return VerificationResult.remove(OtpVerificationOutcome.INVALID_CHALLENGE);
             }
 
@@ -653,6 +668,8 @@ class OtpChallengeVerifier {
         return purpose != null
                 && purpose != OtpPurpose.REGISTER_CUSTOMER
                 && !isRecoveryPurpose(purpose)
+                && !purpose.isProvisioningStepUp()
+                && purpose != OtpPurpose.EMPLOYEE_CHANGE_PASSWORD
                 && purpose != OtpPurpose.CUSTOMER_EMAIL_CHANGE_CURRENT
                 && purpose != OtpPurpose.CUSTOMER_EMAIL_CHANGE_NEW;
     }

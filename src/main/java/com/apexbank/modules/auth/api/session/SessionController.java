@@ -2,11 +2,10 @@ package com.apexbank.modules.auth.api.session;
 
 import com.apexbank.shared.security.AuthBrowserOrigin;
 import com.apexbank.modules.auth.api.security.RefreshTokenCookie;
+import com.apexbank.modules.auth.api.security.AuthRequestBody;
 import com.apexbank.modules.auth.application.session.SessionService;
-import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.servlet.http.HttpServletRequest;
-import java.io.IOException;
 import java.time.Instant;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -14,7 +13,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplicat
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -40,9 +38,7 @@ class SessionController {
                                            HttpServletRequest request) {
         String credential = readCredential(request);
         var rotated = sessions.rotateCustomer(credential, expectedUserId(actor), request.getRemoteAddr());
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .header(HttpHeaders.SET_COOKIE, RefreshTokenCookie.issue(rotated.refreshToken()).toString())
-                .body(new AccessResponse(rotated.accessToken(), "Bearer", rotated.expiresAt()));
+        return rotationResponse(rotated);
     }
 
     @PostMapping("/logout")
@@ -50,26 +46,28 @@ class SessionController {
                                 HttpServletRequest request) {
         String credential = readCredential(request);
         sessions.revoke(credential, expectedUserId(actor), request.getRemoteAddr());
+        return logoutResponse();
+    }
+
+    static ResponseEntity<AccessResponse> rotationResponse(SessionService.Rotation rotated) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.SET_COOKIE, RefreshTokenCookie.issue(rotated.refreshToken()).toString())
+                .body(new AccessResponse(rotated.accessToken(), "Bearer", rotated.expiresAt()));
+    }
+
+    static ResponseEntity<Void> logoutResponse() {
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore())
                 .header(HttpHeaders.SET_COOKIE, RefreshTokenCookie.clear().toString())
                 .build();
     }
 
-    private static String readCredential(HttpServletRequest request) {
+    static String readCredential(HttpServletRequest request) {
         AuthBrowserOrigin.requireSessionRequest(request);
-        try {
-            if (request.getContentLengthLong() > 0 || request.getInputStream().read() != -1) {
-                throw new ApexBankException("VALIDATION_FAILED", HttpStatus.BAD_REQUEST,
-                        "Session endpoints do not accept a request body.");
-            }
-        } catch (IOException failure) {
-            throw new ApexBankException("MALFORMED_REQUEST_BODY", HttpStatus.BAD_REQUEST,
-                    "Request body could not be read.");
-        }
+        AuthRequestBody.requireEmpty(request, "Session endpoints do not accept a request body.");
         return RefreshTokenCookie.read(request);
     }
 
-    private static UUID expectedUserId(AuthenticatedIdentity actor) {
+    static UUID expectedUserId(AuthenticatedIdentity actor) {
         return actor == null ? null : actor.userId();
     }
 

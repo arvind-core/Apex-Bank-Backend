@@ -26,6 +26,75 @@ apexbank:
   # Opt in with CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED=true after configuring JWT and OTP.
   email:
     from: no-reply@apexbank.example
+  auth:
+    login:
+      employee-otp:
+        enabled: false
+        length: 8
+        validity-duration: 180s
+        max-attempts: 3
+        consumption-duration: 60s
+        resend-cooldown: 60s
+    employee-security:
+      enabled: false
+      http-enabled: ${EMPLOYEE_AUTH_HTTP_ENABLED:false}
+      invitation-validity: 24h
+      invitation-hmac-key: ${EMPLOYEE_INVITATION_HMAC_KEY:}
+      login:
+        request-ip:
+          max-attempts: 10
+          window: 5m
+        request-identity:
+          max-attempts: 5
+          window: 15m
+        failure-ip:
+          max-attempts: 10
+          window: 15m
+        failure-identity:
+          max-attempts: 3
+          window: 15m
+        block-duration: 15m
+      otp-issue:
+        ip:
+          max-requests: 10
+          window: 5m
+        identity:
+          max-requests: 3
+          window: 15m
+      otp-verify:
+        ip:
+          max-requests: 20
+          window: 5m
+        identity:
+          max-requests: 6
+          window: 15m
+        reference:
+          max-requests: 3
+          window: 3m
+      otp-resend:
+        ip:
+          max-requests: 5
+          window: 5m
+        identity:
+          max-requests: 3
+          window: 15m
+        reference:
+          max-requests: 3
+          window: 3m
+      invitation-acceptance:
+        ip:
+          max-requests: 10
+          window: 5m
+        reference:
+          max-requests: 5
+          window: 15m
+      protected-submission:
+        ip:
+          max-requests: 10
+          window: 5m
+        identity:
+          max-requests: 5
+          window: 15m
   finance:
     central-ledger:
       # Opt in with CENTRAL_LEDGER_HTTP_ENABLED=true and JWT_ENABLED=true.

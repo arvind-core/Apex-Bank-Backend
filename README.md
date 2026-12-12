@@ -561,13 +561,11 @@ key replays the original transaction reference and resulting balance. Reuse
 after expiry and cleanup can create a new injection. The Postman Admin group
 contains the request and keeps its bearer variable blank.
 
-Public employee login is deferred. The First Admin bootstrap establishes an
-identity. Integration tests use the existing JWT issuer inside test code with a
-real Admin account and employee record. A manual Postman run requires an Admin
-bearer obtained through separately authorized local testing infrastructure.
-
-For a local Postman verification, populate `adminAccessToken` in your local
-Postman values and follow this sequence in the Admin group.
+For a local Postman verification, bootstrap the First Admin and complete
+**Start Employee Login** and **Verify Employee Login OTP** in the
+**Employee Authentication** folder. The completion request stores the genuine
+Admin bearer in the local `adminAccessToken` variable. Follow this sequence in
+the Admin group while the token is current.
 
 1. Send **Get Central Ledger Position** and record the balance.
 2. Clear `pinnedIdempotencyKey` and send **Inject Simulated Central Ledger Funds**.
@@ -592,11 +590,10 @@ use `server.forward-headers-strategy=none`. Configure
 `bank_configuration.initial_branch_funding` with the exact positive INR
 allocation for new branches and ensure Central Ledger can cover it.
 
-In Postman, use **Create Branch (With Manager & Initial Funding)** with your
-local Admin test bearer and an eligible Manager's employee UUID. Keep the same
-body and set `pinnedIdempotencyKey` to the original key to verify that the
-original creation response is replayed. Public employee login and initial
-credential delivery still require their separately approved workflows.
+In Postman, use **Create Branch (With Manager & Initial Funding)** after the
+Manager accepts their invitation. Use the Admin bearer obtained through
+employee login and the Manager's employee UUID in `managerId`. Keep the same
+body and set `pinnedIdempotencyKey` to the original key to verify the replay.
 See [the API contract](docs/api.md#1303-create-branch).
 
 ## Manager Replacement and Deactivation
@@ -623,7 +620,8 @@ history. PATCH accepts a name, a location address, or both, and audits material
 changes. Manager branch selection returns the active branches assigned to the
 authenticated Manager.
 
-Use the Admin and Manager groups in Postman with local test bearer values. See
+Use the Admin and Manager groups in Postman with the role-specific bearers
+saved by employee login. See
 the [Admin Branch API](docs/api.md#130-admin-branch-apis),
 [Admin Manager API](docs/api.md#131-admin-manager--employee-apis), and
 [Manager assigned branches API](docs/api.md#1091-list-assigned-branches).
@@ -752,7 +750,9 @@ server:
 
 ### Local bank policy initialization
 
-Registration requires an existing `bank_configuration` singleton with valid OTP policy values and an initial Trust Score.
+Registration requires a `bank_configuration` singleton with customer OTP
+settings and an initial Trust Score. Manager onboarding reads the grace duration
+from the same row. Funded branch creation reads the initial funding amount.
 
 For a fresh local database, start the application once to apply the Flyway migrations:
 
@@ -779,11 +779,13 @@ INSERT INTO bank_configuration (
     otp_consumption_seconds,
     otp_resend_cooldown_seconds,
     initial_trust_score,
+    manager_deactivation_grace_days,
+    initial_branch_funding,
     created_at,
     updated_at
 )
 VALUES (
-    1, 6, 300, 3, 120, 60, 47,
+    1, 6, 300, 3, 120, 60, 47, 30, 25.00,
     CURRENT_TIMESTAMP,
     CURRENT_TIMESTAMP
 )
@@ -796,15 +798,27 @@ SELECT
     otp_max_attempts,
     otp_consumption_seconds,
     otp_resend_cooldown_seconds,
-    initial_trust_score
+    initial_trust_score,
+    manager_deactivation_grace_days,
+    initial_branch_funding
 FROM bank_configuration
 WHERE id = 1;
 SQL
 ```
 
-This command does not overwrite an existing bank configuration. Inspect the returned policy and ensure the initial Trust Score is configured.
+The insert preserves any existing configuration. For a disposable local
+database with missing organization settings, fill only the unset values.
 
-The example values are not production defaults. Do not run this initialization against a production database.
+```bash
+docker compose exec -T postgres \
+    psql -U apexbank -d apexbank -v ON_ERROR_STOP=1 <<'SQL'
+UPDATE bank_configuration
+SET manager_deactivation_grace_days = COALESCE(manager_deactivation_grace_days, 30),
+    initial_branch_funding = COALESCE(initial_branch_funding, 25.00),
+    updated_at = CURRENT_TIMESTAMP
+WHERE id = 1 AND (manager_deactivation_grace_days IS NULL OR initial_branch_funding IS NULL);
+SQL
+```
 
 ### Run with registration enabled
 
@@ -842,6 +856,101 @@ The following synthetic settings are suitable for a disposable local environment
 | `LOGIN_RL_FAILURE_IP_MAX` / `LOGIN_RL_FAILURE_IP_WINDOW` | `15` / `10m` |
 | `LOGIN_RL_FAILURE_IDENTITY_MAX` / `LOGIN_RL_FAILURE_IDENTITY_WINDOW` | `5` / `8m` |
 | `LOGIN_RL_BLOCK_DURATION` | `20m` |
+
+### Protected employee security foundation
+
+The local configuration example lists the approved employee settings under
+`apexbank.auth.login.employee-otp` and `apexbank.auth.employee-security`.
+For an internal local or test run, enable both policy groups alongside login
+and OTP and provide a dedicated Base64-encoded 32-byte
+`EMPLOYEE_INVITATION_HMAC_KEY`. Keep it independent of the existing authentication
+secrets. The example supplies the approved local/test values and leaves both
+policy groups disabled. The working configuration belongs in the ignored
+`application-local.yml`.
+
+### Employee login and sessions
+
+In your ignored `application-local.yml`, set `enabled: true` in both employee
+policy groups and keep `server.forward-headers-strategy: none`. Supply the
+existing JWT, login, OTP and Redis settings described above. Enable
+`JWT_ENABLED`, `OTP_CRYPTO_ENABLED`, `LOGIN_ENABLED`, `SESSION_ENABLED` and
+`EMPLOYEE_AUTH_HTTP_ENABLED` and configure the independent session HMAC key and
+limits described below. Customer HTTP switches are independent.
+
+1. Bootstrap the First Admin using the bootstrap instructions above. Keep the
+   credentials in local configuration or a local Postman environment.
+2. Send the Admin login ID and password to `POST /api/v1/auth/employee/login`.
+   Read the eight-digit code from the local Mailpit inbox.
+3. Submit the returned challenge ID and code as JSON strings to
+   `POST /api/v1/auth/employee/verify-second-factor`. Send the access token to
+   `GET /api/v1/auth/me` to check the role before using Admin requests.
+4. Send the refresh cookie with `X-ApexBank-Session: 1` to
+   `POST /api/v1/auth/employee/refresh` or `POST /api/v1/auth/employee/logout`.
+   Use the cookie jar over HTTPS loopback if the client withholds
+   `Secure` cookies over HTTP. Signing into another account may replace the
+   browser's current refresh cookie.
+
+The Postman **Employee Authentication** folder saves the current employee
+bearer and the Admin or Manager bearer for the matching portal requests.
+To resend a pending OTP, use **Resend Employee Login OTP**, which preserves
+the challenge expiry and attempts.
+
+### Admin provisioning authorization
+
+Use the **Admin Provisioning Step-Up** Postman folder after genuine First Admin
+login. Enter the current Admin password and target fields locally. Choose a fresh
+`provisioningIdempotencyKey` per intended operation and keep it for matching
+retries. Use the Admin email OTP from Mailpit to verify the returned
+`provisioningChallengeId`. The verified proof has the configured consumption
+window. Send **Create Manager** or **Create Admin** from the same folder with
+the same target, key, and verified challenge. A successful request returns
+`201 Created` with the new employee and user IDs, role and
+`PENDING_CREDENTIALS` status. Open Mailpit using the target employee email to
+find the invitation. The creation response confirms the database commit.
+A matching retry within the 24-hour retention window returns the same result.
+In **Employee Authentication**, use **Accept Employee Invitation** with the
+reference and setup credential from the employee's Mailpit message. Set a new
+password of 16–128 Unicode code points. A successful `204` establishes the
+credential. Sign in normally using the employee's login ID and new password.
+A newly activated Manager is eligible for assignment during the configured
+15–90-day deactivation grace period. Configure that policy before onboarding.
+
+When delivery is unconfirmed or the invitation expires, an Admin can use
+**Start Invitation Reissue Step-Up**, **Verify Admin Provisioning OTP**, then
+**Reissue Employee Invitation**. Set `provisioningEmployeeId` to the pending
+employee UUID and use one fresh key throughout the reissue workflow.
+
+### Verify Manager onboarding and branch scope locally
+
+1. Enable Central Ledger and Organization HTTP for the direct local profile.
+   Configure the local bank policy above. Complete First Admin login in Postman
+   and confirm the role with **Get Current Employee Identity**.
+2. Read the Central Ledger position and inject enough simulated funds to cover
+   the configured branch allocation. Check the increase in the ledger position.
+3. Complete the Manager provisioning and invitation steps above, then sign in
+   as that Manager with the newly established credential.
+4. Use the Admin bearer to create a funded branch with that Manager's employee
+   UUID. **Create Manager** saves the UUID in `managerId` in the local
+   environment. Record the branch UUID from the creation response.
+5. Send **List Manager Assigned Branches** with the Manager bearer and check
+   that its list contains the new branch and excludes branches assigned to
+   another Manager. Reauthenticate if the role-specific bearer has expired.
+
+The automated flow uses disposable PostgreSQL, Redis and Mailpit containers
+and exercises the same HTTP routes with genuine JWTs. The production branch
+authorization service enforces cross-branch scope. Branch-specific Manager
+banking endpoints are outside this milestone.
+
+### Employee password change
+
+With the employee's bearer, use **Start Employee Password Change** and
+**Verify Employee Password Change OTP**. Get the OTP from the employee's
+Mailpit inbox. Use **Complete Employee Password Change** with the same current
+and new passwords and verified challenge. A successful `204` requires a fresh
+employee login to obtain a new session. An existing access token can remain
+valid until its five-minute expiry, subject to current identity eligibility.
+
+### Customer login
 
 Use `POST /api/v1/auth/login` with the registered customer credentials, retrieve
 the code from Mailpit, and submit it to `POST /api/v1/auth/verify-second-factor`.
@@ -995,7 +1104,8 @@ Before production activation, verify:
 
 MockMvc tests establish application-level HTTP boundary behavior, not network-level request-smuggling resistance.
 
-Keep public employee authentication and recovery disabled while their policies
-are unresolved. Verify Redis durability, eviction and failover before
-activating session endpoints in production. Production SMTP and scheduled
+Employee HTTP authentication is available with explicit direct local or test
+opt-in. Production activation and employee recovery require separate approval.
+Verify Redis durability, eviction and failover before activating session
+endpoints in production. Production SMTP and scheduled
 cleanup infrastructure require separate deployment.

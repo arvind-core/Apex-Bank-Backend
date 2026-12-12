@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 215 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer login, refresh, logout, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, and Manager branch selection. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 227 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning and credential lifecycle, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, and Manager branch selection. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -700,6 +700,652 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Employee Authentication",
+          "description": "Enable direct local/test employee HTTP. Bootstrap the First Admin, then use Start Employee Login and Verify Employee Login OTP with the Mailpit code. Completion saves a role-specific bearer for the portal folders. Refresh and logout use the Secure cookie from OTP completion.",
+          "item": [
+            {
+              "name": "Start Employee Login",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.variables.set(\"employeeLoginBody\", JSON.stringify({",
+                      "    loginId: pm.environment.get(\"employeeLoginId\") || \"\",",
+                      "    password: pm.environment.get(\"employeePassword\") || \"\"",
+                      "}));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "",
+                      "if (pm.response.code === 200) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Contract 200 OK: returns SECOND_FACTOR_REQUIRED and challengeId\", function () {",
+                      "        pm.expect(body).to.have.property(\"status\", \"SECOND_FACTOR_REQUIRED\");",
+                      "        pm.expect(body).to.have.property(\"challengeId\").that.is.a(\"string\");",
+                      "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
+                      "    });",
+                      "    pm.environment.set(\"employeeChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{employeeLoginBody}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/login",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "login"
+                  ]
+                },
+                "description": "Verifies local Manager or Admin credentials and saves employeeChallengeId."
+              },
+              "response": []
+            },
+            {
+              "name": "Verify Employee Login OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "",
+                      "if (pm.response.code === 200) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Contract 200 OK: returns AUTHENTICATED, Bearer accessToken, and user summary\", function () {",
+                      "        pm.expect(body).to.have.property(\"status\", \"AUTHENTICATED\");",
+                      "        pm.expect(body).to.have.property(\"accessToken\").that.is.a(\"string\").and.not.empty;",
+                      "        pm.expect(body).to.have.property(\"tokenType\", \"Bearer\");",
+                      "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
+                      "        pm.expect(body).to.have.property(\"user\").that.is.an(\"object\");",
+                      "        pm.expect(body.user).to.have.property(\"userId\").that.is.a(\"string\");",
+                      "        pm.expect(body.user.role).to.be.oneOf([\"MANAGER\", \"ADMIN\"]);",
+                      "    });",
+                      "    pm.environment.set(\"employeeAccessToken\", body.accessToken);",
+                      "    pm.environment.set(\"employeeSessionRole\", body.user.role);",
+                      "    if (body.user.role === \"ADMIN\") pm.environment.set(\"adminAccessToken\", body.accessToken);",
+                      "    if (body.user.role === \"MANAGER\") pm.environment.set(\"managerAccessToken\", body.accessToken);",
+                      "    const cookie = pm.response.headers.get(\"Set-Cookie\") || \"\";",
+                      "    pm.test(\"Refresh cookie is host-only, Secure, HttpOnly and SameSite=Lax\", function () {",
+                      "        pm.expect(cookie.startsWith(\"apexbank_refresh_token=\")).to.equal(true);",
+                      "        pm.expect(cookie).to.include(\"Path=/api/v1/auth\");",
+                      "        pm.expect(cookie).to.include(\"Secure\");",
+                      "        pm.expect(cookie).to.include(\"HttpOnly\");",
+                      "        pm.expect(cookie).to.include(\"SameSite=Lax\");",
+                      "        pm.expect(cookie.toLowerCase()).not.to.include(\"domain=\");",
+                      "    });",
+                      "    pm.test(\"Refresh credential stays in the session cookie\", function () {",
+                      "        pm.expect(body).not.to.have.property(\"refreshToken\");",
+                      "        pm.expect(cookie).not.to.include(\"Max-Age\");",
+                      "        pm.expect(cookie).not.to.include(\"Expires=\");",
+                      "    });",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"challengeId\": \"{{employeeChallengeId}}\",\n  \"code\": \"{{employeeOtpCode}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/verify-second-factor",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "verify-second-factor"
+                  ]
+                },
+                "description": "Completes employee login with the code from Mailpit and sets the Secure refresh cookie."
+              },
+              "response": []
+            },
+            {
+              "name": "Get Current Employee Identity",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "",
+                      "if (pm.response.code === 200) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Contract 200 OK: returns userId, role, and status\", function () {",
+                      "        pm.expect(body).to.have.property(\"userId\").that.is.a(\"string\");",
+                      "        pm.expect(body).to.have.property(\"role\").that.is.oneOf([\"MANAGER\", \"ADMIN\"]);",
+                      "        pm.expect(body).to.have.property(\"status\").that.is.a(\"string\");",
+                      "    });",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/me",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "me"
+                  ]
+                },
+                "description": "Returns the currently eligible employee identified by employeeAccessToken.",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{employeeAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Resend Employee Login OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "if (pm.response.code === 200) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Returns retained challenge metadata\", function () {",
+                      "        pm.expect(body.status).to.equal(\"SECOND_FACTOR_REQUIRED\");",
+                      "        pm.expect(body.challengeId).to.equal(pm.environment.get(\"employeeChallengeId\"));",
+                      "        pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "    });",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/challenges/{{employeeChallengeId}}/resend",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "challenges",
+                    "{{employeeChallengeId}}",
+                    "resend"
+                  ]
+                },
+                "description": "Uses the dedicated employee resend boundary and preserves expiry and attempts. Mailpit receives a new email only after cooldown."
+              },
+              "response": []
+            },
+            {
+              "name": "Refresh Employee Access Token",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Cache-Control includes no-store\", function () { pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"); });",
+                      "if (pm.response.code === 200) {",
+                      "    const cookie = pm.response.headers.get(\"Set-Cookie\") || \"\";",
+                      "    pm.test(\"Refresh cookie is host-only, Secure, HttpOnly and SameSite=Lax\", function () {",
+                      "        pm.expect(cookie.startsWith(\"apexbank_refresh_token=\")).to.equal(true);",
+                      "        pm.expect(cookie).to.include(\"Path=/api/v1/auth\");",
+                      "        pm.expect(cookie).to.include(\"Secure\");",
+                      "        pm.expect(cookie).to.include(\"HttpOnly\");",
+                      "        pm.expect(cookie).to.include(\"SameSite=Lax\");",
+                      "        pm.expect(cookie.toLowerCase()).not.to.include(\"domain=\");",
+                      "    });",
+                      "    pm.test(\"Rotation sets a session cookie\", function () {",
+                      "        pm.expect(cookie).not.to.include(\"Max-Age\");",
+                      "        pm.expect(cookie).not.to.include(\"Expires=\");",
+                      "    });",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Returns the renewed access credential\", function () {",
+                      "        pm.expect(body).to.have.property(\"accessToken\").that.is.a(\"string\").and.not.empty;",
+                      "        pm.expect(body).to.have.property(\"tokenType\", \"Bearer\");",
+                      "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
+                      "        pm.expect(body).not.to.have.property(\"refreshToken\");",
+                      "    });",
+                      "    pm.environment.set(\"employeeAccessToken\", body.accessToken);",
+                      "    const role = pm.environment.get(\"employeeSessionRole\");",
+                      "    if (role === \"ADMIN\") pm.environment.set(\"adminAccessToken\", body.accessToken);",
+                      "    if (role === \"MANAGER\") pm.environment.set(\"managerAccessToken\", body.accessToken);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "X-ApexBank-Session",
+                    "value": "1",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/refresh",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "refresh"
+                  ]
+                },
+                "description": "Uses the cookie jar with the required session header. Send without Authorization."
+              },
+              "response": []
+            },
+            {
+              "name": "Logout Employee",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 204\", function () { pm.response.to.have.status(204); });",
+                      "pm.test(\"Cache-Control includes no-store\", function () { pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"); });",
+                      "if (pm.response.code === 204) {",
+                      "    const cookie = pm.response.headers.get(\"Set-Cookie\") || \"\";",
+                      "    pm.test(\"Refresh cookie is host-only, Secure, HttpOnly and SameSite=Lax\", function () {",
+                      "        pm.expect(cookie.startsWith(\"apexbank_refresh_token=\")).to.equal(true);",
+                      "        pm.expect(cookie).to.include(\"Path=/api/v1/auth\");",
+                      "        pm.expect(cookie).to.include(\"Secure\");",
+                      "        pm.expect(cookie).to.include(\"HttpOnly\");",
+                      "        pm.expect(cookie).to.include(\"SameSite=Lax\");",
+                      "        pm.expect(cookie.toLowerCase()).not.to.include(\"domain=\");",
+                      "    });",
+                      "    pm.test(\"Clears the refresh cookie\", function () { pm.expect(cookie.includes(\"Max-Age=0\")).to.equal(true); });",
+                      "    pm.environment.unset(\"employeeAccessToken\");",
+                      "    const role = pm.environment.get(\"employeeSessionRole\");",
+                      "    if (role === \"ADMIN\") pm.environment.unset(\"adminAccessToken\");",
+                      "    if (role === \"MANAGER\") pm.environment.unset(\"managerAccessToken\");",
+                      "    pm.environment.unset(\"employeeSessionRole\");",
+                      "    pm.test(\"Logout returns an empty body\", function () {",
+                      "        pm.expect(pm.response.text()).to.equal(\"\");",
+                      "    });",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "X-ApexBank-Session",
+                    "value": "1",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/logout",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "logout"
+                  ]
+                },
+                "description": "Revokes the current employee refresh cookie and clears the employee bearer variables.",
+                "auth": {
+                  "type": "noauth"
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Accept Employee Invitation",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const body = {};",
+                      "body.invitationReference = pm.environment.get(\"employeeInvitationReference\") || \"\";",
+                      "body.invitationSecret = pm.environment.get(\"employeeInvitationSecret\") || \"\";",
+                      "body.newPassword = pm.environment.get(\"employeeNewPassword\") || \"\";",
+                      "pm.variables.set(\"employeeCredentialRequest\", JSON.stringify(body));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 204\", function () { pm.response.to.have.status(204); });",
+                      "if (pm.response.code === 204) pm.environment.unset(\"employeeInvitationSecret\");"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{employeeCredentialRequest}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/accept-invitation",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "accept-invitation"
+                  ]
+                },
+                "description": "Use the credential from the employee Mailpit message. Sign in normally after acceptance."
+              },
+              "response": []
+            },
+            {
+              "name": "Start Employee Password Change",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const body = {};",
+                      "body.currentPassword = pm.environment.get(\"employeePassword\") || \"\";",
+                      "body.newPassword = pm.environment.get(\"employeeNewPassword\") || \"\";",
+                      "pm.variables.set(\"employeeCredentialRequest\", JSON.stringify(body));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 202\", function () { pm.response.to.have.status(202); });",
+                      "if (pm.response.code === 202) pm.environment.set(\"employeePasswordChallengeId\", pm.response.json().challengeId);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{employeeAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{employeeCredentialRequest}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/change-password",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "change-password"
+                  ]
+                },
+                "description": "With the employee bearer, request an OTP for the exact proposed new password. Repeat with the same passwords to resend after cooldown."
+              },
+              "response": []
+            },
+            {
+              "name": "Verify Employee Password Change OTP",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const body = {};",
+                      "body.code = pm.environment.get(\"employeePasswordOtpCode\") || \"\";",
+                      "pm.variables.set(\"employeeCredentialRequest\", JSON.stringify(body));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "if (pm.response.code === 200) pm.environment.unset(\"employeePasswordOtpCode\");"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{employeeAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{employeeCredentialRequest}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/change-password/{{employeePasswordChallengeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "change-password",
+                    "{{employeePasswordChallengeId}}",
+                    "verify"
+                  ]
+                },
+                "description": "Use the OTP sent to the employee email."
+              },
+              "response": []
+            },
+            {
+              "name": "Complete Employee Password Change",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const body = {};",
+                      "body.currentPassword = pm.environment.get(\"employeePassword\") || \"\";",
+                      "body.newPassword = pm.environment.get(\"employeeNewPassword\") || \"\";",
+                      "body.verificationChallengeId = pm.environment.get(\"employeePasswordChallengeId\") || \"\";",
+                      "pm.variables.set(\"employeeCredentialRequest\", JSON.stringify(body));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 204\", function () { pm.response.to.have.status(204); });",
+                      "if (pm.response.code === 204) pm.environment.unset(\"employeePasswordChallengeId\");"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{employeeAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{employeeCredentialRequest}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/change-password",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "change-password"
+                  ]
+                },
+                "description": "Submit the same passwords and the verified employee password-change challenge. Sign in again to obtain a new session."
+              },
+              "response": []
+            }
+          ]
         },
         {
           "name": "Start Forgot User ID",
@@ -3818,7 +4464,7 @@
     },
     {
       "name": "13 - Admin Portal (Bank-Wide)",
-      "description": "**Domain Group:** Bank-Wide Administration: Branches, Managers, Central Ledger, Funding Decisions, Loan Products, Dashboards, Configuration & Audit (`docs/api.md` Sections 128–143)\n**Planning Group Total:** 36 endpoints.\n**Required Role:** `ADMIN` (uses `{{adminAccessToken}}`)\n\n[CONTRACT - UNIMPLEMENTED] Branch decommissioning, Create Manager, standalone Manager reactivation, and Create Admin.\n\n### Documented V1 Endpoints (36)\n1. `GET /api/v1/admin/branches` (130.1 — Paginated)\n2. `GET /api/v1/admin/branches/{branchId}` (130.2)\n3. `POST /api/v1/admin/branches` (130.3 — `Idempotency-Key` required)\n4. `PATCH /api/v1/admin/branches/{branchId}` (130.4)\n5. `GET /api/v1/admin/branches/{branchId}/manager` (130.5)\n6. `POST /api/v1/admin/branches/{branchId}/manager` (130.6)\n7. `GET /api/v1/admin/branches/{branchId}/manager-assignments` (130.7 — Paginated)\n8. `POST /api/v1/admin/branches/{branchId}/decommission` (130.8 — returns `202 Accepted`)\n9. `GET /api/v1/admin/managers` (131.1 — Paginated)\n10. `GET /api/v1/admin/managers/{managerId}` (131.2)\n11. `POST /api/v1/admin/managers` (131.3)\n12. `GET /api/v1/admin/managers/{managerId}/branches` (131.4)\n13. `POST /api/v1/admin/managers/{managerId}/deactivation` (131.5)\n14. `POST /api/v1/admin/managers/{managerId}/activation` (131.6)\n15. `POST /api/v1/admin/admins` (131.7 — `Idempotency-Key` required)\n16. `GET /api/v1/admin/ledger/central/position` (132.1)\n17. `GET /api/v1/admin/ledger/central/movements` (132.2 — Paginated)\n18. `POST /api/v1/admin/ledger/central/injections` (132.3 — `Idempotency-Key` required)\n19. `GET /api/v1/admin/funding-requests` (133.1 — Paginated)\n20. `GET /api/v1/admin/funding-requests/{requestId}` (133.2)\n21. `POST /api/v1/admin/funding-requests/{requestId}/decision` (133.3 — `Idempotency-Key` required)\n22. `GET /api/v1/admin/loan-products` (134.1)\n23. `GET /api/v1/admin/loan-products/{productId}` (134.2)\n24. `POST /api/v1/admin/loan-products` (134.3 — `Idempotency-Key` required)\n25. `PATCH /api/v1/admin/loan-products/{productId}` (134.4)\n26. `GET /api/v1/admin/dashboard/financial-summary` (135.1)\n27. `GET /api/v1/admin/dashboard/branches/{branchId}/financial` (135.2)\n28. `GET /api/v1/admin/dashboard/financial-activity` (135.3 — Paginated)\n29. `GET /api/v1/admin/configuration/categories` (136.1)\n30. `GET /api/v1/admin/configuration/categories/{category}/settings` (136.2)\n31. `GET /api/v1/admin/configuration/settings/{settingKey}` (136.3)\n32. `PATCH /api/v1/admin/configuration/settings/{settingKey}` (136.4 — optimistic `expectedVersion`)\n33. `GET /api/v1/admin/configuration/history` (136.5 — Paginated)\n34. `GET /api/v1/admin/audit-logs` (137.1 — Paginated)\n35. `GET /api/v1/admin/audit-logs/{auditLogId}` (137.2)\n36. `POST /api/v1/admin/audit-logs/export` (137.3 — returns `202 Accepted`)",
+      "description": "**Domain Group:** Bank-Wide Administration: Branches, Managers, Central Ledger, Funding Decisions, Loan Products, Dashboards, Configuration & Audit (`docs/api.md` Sections 128–143)\n**Planning Group Total:** 37 endpoints.\n**Required Role:** `ADMIN` (uses `{{adminAccessToken}}`)\n\n[CONTRACT - UNIMPLEMENTED] Branch decommissioning and standalone Manager reactivation.\n\n### Documented V1 Endpoints (37)\n1. `GET /api/v1/admin/branches` (130.1 — Paginated)\n2. `GET /api/v1/admin/branches/{branchId}` (130.2)\n3. `POST /api/v1/admin/branches` (130.3 — `Idempotency-Key` required)\n4. `PATCH /api/v1/admin/branches/{branchId}` (130.4)\n5. `GET /api/v1/admin/branches/{branchId}/manager` (130.5)\n6. `POST /api/v1/admin/branches/{branchId}/manager` (130.6)\n7. `GET /api/v1/admin/branches/{branchId}/manager-assignments` (130.7 — Paginated)\n8. `POST /api/v1/admin/branches/{branchId}/decommission` (130.8 — returns `202 Accepted`)\n9. `GET /api/v1/admin/managers` (131.1 — Paginated)\n10. `GET /api/v1/admin/managers/{managerId}` (131.2)\n11. `POST /api/v1/admin/managers` (131.3 — `Idempotency-Key` required)\n12. `GET /api/v1/admin/managers/{managerId}/branches` (131.4)\n13. `POST /api/v1/admin/managers/{managerId}/deactivation` (131.5)\n14. `POST /api/v1/admin/managers/{managerId}/activation` (131.6)\n15. `POST /api/v1/admin/admins` (131.7 — `Idempotency-Key` required)\n16. `GET /api/v1/admin/ledger/central/position` (132.1)\n17. `GET /api/v1/admin/ledger/central/movements` (132.2 — Paginated)\n18. `POST /api/v1/admin/ledger/central/injections` (132.3 — `Idempotency-Key` required)\n19. `GET /api/v1/admin/funding-requests` (133.1 — Paginated)\n20. `GET /api/v1/admin/funding-requests/{requestId}` (133.2)\n21. `POST /api/v1/admin/funding-requests/{requestId}/decision` (133.3 — `Idempotency-Key` required)\n22. `GET /api/v1/admin/loan-products` (134.1)\n23. `GET /api/v1/admin/loan-products/{productId}` (134.2)\n24. `POST /api/v1/admin/loan-products` (134.3 — `Idempotency-Key` required)\n25. `PATCH /api/v1/admin/loan-products/{productId}` (134.4)\n26. `GET /api/v1/admin/dashboard/financial-summary` (135.1)\n27. `GET /api/v1/admin/dashboard/branches/{branchId}/financial` (135.2)\n28. `GET /api/v1/admin/dashboard/financial-activity` (135.3 — Paginated)\n29. `GET /api/v1/admin/configuration/categories` (136.1)\n30. `GET /api/v1/admin/configuration/categories/{category}/settings` (136.2)\n31. `GET /api/v1/admin/configuration/settings/{settingKey}` (136.3)\n32. `PATCH /api/v1/admin/configuration/settings/{settingKey}` (136.4 — optimistic `expectedVersion`)\n33. `GET /api/v1/admin/configuration/history` (136.5 — Paginated)\n34. `GET /api/v1/admin/audit-logs` (137.1 — Paginated)\n35. `GET /api/v1/admin/audit-logs/{auditLogId}` (137.2)\n36. `POST /api/v1/admin/audit-logs/export` (137.3 — returns `202 Accepted`)\n37. `POST /api/v1/admin/employees/{employeeId}/invitation/reissue` (131.8 — `Idempotency-Key` required)",
       "auth": {
         "type": "bearer",
         "bearer": [
@@ -3830,6 +4476,577 @@
         ]
       },
       "item": [
+        {
+          "name": "Admin Provisioning Step-Up",
+          "description": "Sign in as an Admin using Employee Authentication. Use the Admin password and Mailpit OTP to authorize the exact target. Submit the matching creation or reissue request with the same key. The employee can then use Accept Employee Invitation with the credential from their own Mailpit message.",
+          "item": [
+            {
+              "name": "Start Create Manager Step-Up",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.variables.set(\"provisioningStartBody\", JSON.stringify({",
+                      "    operation: \"CREATE_MANAGER\",",
+                      "    currentPassword: pm.environment.get(\"employeePassword\") || \"\",",
+                      "    loginId: pm.environment.get(\"provisioningLoginId\") || \"\",",
+                      "    employeeNumber: pm.environment.get(\"provisioningEmployeeNumber\") || \"\",",
+                      "    fullName: pm.environment.get(\"provisioningFullName\") || \"\",",
+                      "    email: pm.environment.get(\"provisioningEmail\") || \"\"",
+                      "}));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 202\", function () { pm.response.to.have.status(202); });",
+                      "if (pm.response.code === 202) {",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body.status).to.be.oneOf([\"SECOND_FACTOR_REQUIRED\", \"VERIFIED\"]);",
+                      "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "    pm.environment.set(\"provisioningChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{provisioningIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{provisioningStartBody}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/employee-provisioning/step-up",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "employee-provisioning",
+                    "step-up"
+                  ]
+                },
+                "description": "Starts authorization for the normalized employee target. Reuse the same Idempotency-Key for a matching retry."
+              },
+              "response": []
+            },
+            {
+              "name": "Start Create Admin Step-Up",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.variables.set(\"provisioningStartBody\", JSON.stringify({",
+                      "    operation: \"CREATE_ADMIN\",",
+                      "    currentPassword: pm.environment.get(\"employeePassword\") || \"\",",
+                      "    loginId: pm.environment.get(\"provisioningLoginId\") || \"\",",
+                      "    employeeNumber: pm.environment.get(\"provisioningEmployeeNumber\") || \"\",",
+                      "    fullName: pm.environment.get(\"provisioningFullName\") || \"\",",
+                      "    email: pm.environment.get(\"provisioningEmail\") || \"\"",
+                      "}));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 202\", function () { pm.response.to.have.status(202); });",
+                      "if (pm.response.code === 202) {",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body.status).to.be.oneOf([\"SECOND_FACTOR_REQUIRED\", \"VERIFIED\"]);",
+                      "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "    pm.environment.set(\"provisioningChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{provisioningIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{provisioningStartBody}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/employee-provisioning/step-up",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "employee-provisioning",
+                    "step-up"
+                  ]
+                },
+                "description": "Starts authorization for the normalized employee target. Reuse the same Idempotency-Key for a matching retry."
+              },
+              "response": []
+            },
+            {
+              "name": "Start Invitation Reissue Step-Up",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.variables.set(\"provisioningStartBody\", JSON.stringify({",
+                      "    operation: \"REISSUE_INVITATION\",",
+                      "    currentPassword: pm.environment.get(\"employeePassword\") || \"\",",
+                      "    employeeId: pm.environment.get(\"provisioningEmployeeId\") || \"\"",
+                      "}));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 202\", function () { pm.response.to.have.status(202); });",
+                      "if (pm.response.code === 202) {",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body.status).to.be.oneOf([\"SECOND_FACTOR_REQUIRED\", \"VERIFIED\"]);",
+                      "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "    pm.environment.set(\"provisioningChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{provisioningIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{provisioningStartBody}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/employee-provisioning/step-up",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "employee-provisioning",
+                    "step-up"
+                  ]
+                },
+                "description": "Starts authorization for an existing pending employee."
+              },
+              "response": []
+            },
+            {
+              "name": "Verify Admin Provisioning OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "if (pm.response.code === 200) pm.expect(pm.response.json().status).to.equal(\"VERIFIED\");"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"code\": \"{{provisioningOtpCode}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/employee-provisioning/step-up/{{provisioningChallengeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "employee-provisioning",
+                    "step-up",
+                    "{{provisioningChallengeId}}",
+                    "verify"
+                  ]
+                },
+                "description": "Verifies the OTP sent to the Admin. The returned expiry is the proof consumption deadline."
+              },
+              "response": []
+            },
+            {
+              "name": "Resend Admin Provisioning OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "if (pm.response.code === 200) pm.expect(pm.response.json().status).to.equal(\"SECOND_FACTOR_REQUIRED\");"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/employee-provisioning/step-up/{{provisioningChallengeId}}/resend",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "employee-provisioning",
+                    "step-up",
+                    "{{provisioningChallengeId}}",
+                    "resend"
+                  ]
+                },
+                "description": "Applies the cooldown and preserves the reference, expiry and failed attempts."
+              },
+              "response": []
+            },
+            {
+              "name": "Create Manager",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const body = {",
+                      "    loginId: pm.environment.get(\"provisioningLoginId\") || \"\",",
+                      "    employeeNumber: pm.environment.get(\"provisioningEmployeeNumber\") || \"\",",
+                      "    fullName: pm.environment.get(\"provisioningFullName\") || \"\",",
+                      "    email: pm.environment.get(\"provisioningEmail\") || \"\"",
+                      "};",
+                      "const challenge = pm.environment.get(\"provisioningChallengeId\");",
+                      "if (challenge) body.verificationChallengeId = challenge;",
+                      "pm.variables.set(\"provisioningCreateBody\", JSON.stringify(body));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 201 and committed provisioning result\", function () {",
+                      "    pm.response.to.have.status(201);",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body).to.have.all.keys(\"employeeId\", \"userId\", \"role\", \"status\");",
+                      "    pm.expect(body.employeeId).to.be.a(\"string\");",
+                      "    pm.expect(body.userId).to.be.a(\"string\");",
+                      "    pm.expect(body.role).to.equal(\"MANAGER\");",
+                      "    pm.expect(body.status).to.equal(\"PENDING_CREDENTIALS\");",
+                      "});",
+                      "if (pm.response.code === 201) {",
+                      "    const employeeId = pm.response.json().employeeId;",
+                      "    pm.environment.set(\"provisioningEmployeeId\", employeeId);",
+                      "    pm.environment.set(\"managerId\", employeeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{provisioningIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{provisioningCreateBody}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/managers",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "managers"
+                  ]
+                },
+                "description": "Use the exact target, key and verified Create Manager challenge. A 201 confirms the pending employee identity. The employee invitation is submitted after commit. Keep the same key and target for a matching retained retry."
+              },
+              "response": []
+            },
+            {
+              "name": "Create Admin",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const body = {",
+                      "    loginId: pm.environment.get(\"provisioningLoginId\") || \"\",",
+                      "    employeeNumber: pm.environment.get(\"provisioningEmployeeNumber\") || \"\",",
+                      "    fullName: pm.environment.get(\"provisioningFullName\") || \"\",",
+                      "    email: pm.environment.get(\"provisioningEmail\") || \"\"",
+                      "};",
+                      "const challenge = pm.environment.get(\"provisioningChallengeId\");",
+                      "if (challenge) body.verificationChallengeId = challenge;",
+                      "pm.variables.set(\"provisioningCreateBody\", JSON.stringify(body));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 201 and committed provisioning result\", function () {",
+                      "    pm.response.to.have.status(201);",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body).to.have.all.keys(\"employeeId\", \"userId\", \"role\", \"status\");",
+                      "    pm.expect(body.employeeId).to.be.a(\"string\");",
+                      "    pm.expect(body.userId).to.be.a(\"string\");",
+                      "    pm.expect(body.role).to.equal(\"ADMIN\");",
+                      "    pm.expect(body.status).to.equal(\"PENDING_CREDENTIALS\");",
+                      "});",
+                      "if (pm.response.code === 201) pm.environment.set(\"provisioningEmployeeId\", pm.response.json().employeeId);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{provisioningIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{provisioningCreateBody}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/admins",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "admins"
+                  ]
+                },
+                "description": "Use the exact target, key and verified Create Admin challenge. A 201 confirms the pending employee identity. The employee invitation is submitted after commit. Keep the same key and target for a matching retained retry."
+              },
+              "response": []
+            },
+            {
+              "name": "Reissue Employee Invitation",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const body = {};",
+                      "const challenge = pm.environment.get(\"provisioningChallengeId\");",
+                      "if (challenge) body.verificationChallengeId = challenge;",
+                      "pm.variables.set(\"employeeCredentialRequest\", JSON.stringify(body));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 204\", function () { pm.response.to.have.status(204); });"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{provisioningIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{employeeCredentialRequest}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/employees/{{provisioningEmployeeId}}/invitation/reissue",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "employees",
+                    "{{provisioningEmployeeId}}",
+                    "invitation",
+                    "reissue"
+                  ]
+                },
+                "description": "Use the target employee UUID, the verified reissue challenge and the same key. The replacement invitation is submitted after commit."
+              },
+              "response": []
+            }
+          ]
+        },
         {
           "name": "Get Central Ledger Position",
           "event": [

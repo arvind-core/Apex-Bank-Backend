@@ -130,6 +130,19 @@ public final class HmacOtpCodeHasher {
                 + "\0" + revision + "\0" + newPassword);
     }
 
+    public String bindEmployeePasswordChange(String subject, String newPassword) {
+        return HEX.formatHex(employeePasswordChangeDigest(subject, newPassword));
+    }
+
+    public boolean matchesEmployeePasswordChange(String subject, String newPassword, String binding) {
+        return isValidVerifier(binding) && MessageDigest.isEqual(HEX.parseHex(binding),
+                employeePasswordChangeDigest(subject, newPassword));
+    }
+
+    private byte[] employeePasswordChangeDigest(String subject, String newPassword) {
+        return computeMac("apexbank:employee-password-change:v1\0" + subject + "\0" + newPassword);
+    }
+
     public String bindEmailChange(String authorization) {
         return HEX.formatHex(computeMac("apexbank:customer-email-change:v1\0" + authorization));
     }
@@ -137,6 +150,18 @@ public final class HmacOtpCodeHasher {
     public boolean matchesEmailChange(String authorization, String binding) {
         return isValidVerifier(binding) && MessageDigest.isEqual(
                 HEX.parseHex(binding), computeMac("apexbank:customer-email-change:v1\0" + authorization));
+    }
+
+    public String bindProvisioningStepUp(String authorization) {
+        return HEX.formatHex(provisioningDigest(authorization));
+    }
+
+    public boolean matchesProvisioningStepUp(String authorization, String binding) {
+        return isValidVerifier(binding) && MessageDigest.isEqual(HEX.parseHex(binding), provisioningDigest(authorization));
+    }
+
+    private byte[] provisioningDigest(String authorization) {
+        return computeMac("apexbank:admin-provisioning-step-up:v1\0" + authorization);
     }
 
     public String generateSyntheticVerifier() {

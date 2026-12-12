@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.cleanup;
 
+import com.apexbank.modules.auth.infrastructure.persistence.identity.EmployeeInvitationStore;
 import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.recovery.RecoveredLoginIdDeliveryRepository;
 import com.apexbank.modules.idempotency.application.cleanup.IdempotencyRetentionCleanup;
@@ -21,15 +22,17 @@ public class AuthenticationDataCleanup {
     private final OtpChallengeRepository challenges;
     private final RecoveredLoginIdDeliveryRepository deliveries;
     private final IdempotencyRetentionCleanup idempotency;
+    private final EmployeeInvitationStore invitations;
     private final TransactionTemplate transaction;
 
     AuthenticationDataCleanup(Clock clock, OtpChallengeRepository challenges,
                               RecoveredLoginIdDeliveryRepository deliveries, IdempotencyRetentionCleanup idempotency,
-                              PlatformTransactionManager transactions) {
+                              EmployeeInvitationStore invitations, PlatformTransactionManager transactions) {
         this.clock = clock;
         this.challenges = challenges;
         this.deliveries = deliveries;
         this.idempotency = idempotency;
+        this.invitations = invitations;
         this.transaction = new TransactionTemplate(transactions);
         this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
@@ -53,16 +56,18 @@ public class AuthenticationDataCleanup {
             int records = idempotency.deleteExpiredBatch(cutoff, batchSize);
             int intents = deliveries.deleteExpiredBatch(cutoff, batchSize);
             int otp = challenges.deleteExpiredBatch(cutoff, batchSize);
-            return new Result(otp, records, intents);
+            int expiredInvitations = invitations.deleteExpiredBatch(cutoff, batchSize);
+            return new Result(otp, records, intents, expiredInvitations);
         });
         log.atInfo().addKeyValue("event", "AUTHENTICATION_CLEANUP_COMMITTED")
                 .addKeyValue("operation", "AUTHENTICATION_CLEANUP").addKeyValue("outcome", "SUCCEEDED")
                 .addKeyValue("otpChallenges", result.otpChallenges())
                 .addKeyValue("idempotencyRecords", result.idempotencyRecords())
                 .addKeyValue("recoveryDeliveryIntents", result.recoveryDeliveryIntents())
+                .addKeyValue("employeeInvitations", result.employeeInvitations())
                 .log("Authentication cleanup batch committed");
         return result;
     }
 
-    public record Result(int otpChallenges, int idempotencyRecords, int recoveryDeliveryIntents) { }
+    public record Result(int otpChallenges, int idempotencyRecords, int recoveryDeliveryIntents, int employeeInvitations) { }
 }

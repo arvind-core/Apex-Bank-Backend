@@ -3,12 +3,12 @@ package com.apexbank.shared.email;
 import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
 
-final class EmailAddressValidator {
+public final class EmailAddressValidator {
 
     private EmailAddressValidator() {
     }
 
-    static boolean isValid(String address) {
+    public static boolean isValid(String address) {
         if (address == null
                 || address.isBlank()
                 || containsControlCharacters(address)) {

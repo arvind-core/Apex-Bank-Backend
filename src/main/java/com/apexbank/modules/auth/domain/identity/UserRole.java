@@ -3,5 +3,9 @@ package com.apexbank.modules.auth.domain.identity;
 public enum UserRole {
     CUSTOMER,
     MANAGER,
-    ADMIN
+    ADMIN;
+
+    public boolean isEmployee() {
+        return this == MANAGER || this == ADMIN;
+    }
 }

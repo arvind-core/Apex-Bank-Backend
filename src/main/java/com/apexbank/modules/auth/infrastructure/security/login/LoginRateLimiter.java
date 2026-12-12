@@ -16,6 +16,7 @@ import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.net.InetAddress;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -44,12 +45,20 @@ final class LoginRateLimiter implements LoginAbuseProtection {
 
     private final LoginRateLimitKeyFactory keyFactory;
 
+    private final LoginRateLimitProperties employeeProperties;
+
     LoginRateLimiter(
             StringRedisTemplate redisTemplate,
             LoginRateLimitProperties properties,
             LoginRateLimitKeyFactory keyFactory
     ) {
+        this(redisTemplate, properties, keyFactory, null);
+    }
 
+    LoginRateLimiter(StringRedisTemplate redisTemplate, LoginRateLimitProperties properties,
+                     LoginRateLimitKeyFactory keyFactory, LoginRateLimitProperties employeeProperties) {
+
+        this.employeeProperties = employeeProperties;
         this.redisTemplate =
                 Objects.requireNonNull(redisTemplate);
 
@@ -65,6 +74,18 @@ final class LoginRateLimiter implements LoginAbuseProtection {
             String normalizedLoginId,
             String trustedClientIp
     ) {
+        return admit(normalizedLoginId, trustedClientIp, false);
+    }
+
+    @Override
+    public Reservation admitEmployee(String normalizedLoginId, String trustedClientIp) {
+        if (employeeProperties == null) {
+            throw unavailable("ADMISSION", "EMPLOYEE_POLICY_DISABLED");
+        }
+        return admit(normalizedLoginId, trustedClientIp, true);
+    }
+
+    private Reservation admit(String normalizedLoginId, String trustedClientIp, boolean employee) {
 
         requireStandaloneExecution();
 
@@ -77,10 +98,14 @@ final class LoginRateLimiter implements LoginAbuseProtection {
 
         try {
 
-            keys = createKeys(
-                    normalizedLoginId,
-                    canonicalIp
-            );
+            var globalKeys = createKeys(normalizedLoginId, canonicalIp, false);
+            if (employee) {
+                var combined = new ArrayList<>(globalKeys);
+                combined.addAll(createKeys(normalizedLoginId, canonicalIp, true));
+                keys = List.copyOf(combined);
+            } else {
+                keys = globalKeys;
+            }
 
         } catch (IllegalStateException exception) {
 
@@ -93,14 +118,15 @@ final class LoginRateLimiter implements LoginAbuseProtection {
         Long result = execute(
                 keys,
                 "ADMIT",
-                "ADMISSION"
+                "ADMISSION", employee
         );
 
         if (Long.valueOf(COMPLETED).equals(result)) {
 
             return new RedisReservation(
                     this,
-                    keys
+                    keys,
+                    employee
             );
         }
 
@@ -147,7 +173,7 @@ final class LoginRateLimiter implements LoginAbuseProtection {
         Long result = execute(
                 handle.keys(),
                 operation,
-                "SETTLEMENT"
+                "SETTLEMENT", handle.employee()
         );
 
         if (Long.valueOf(COMPLETED).equals(result)) {
@@ -171,90 +197,74 @@ final class LoginRateLimiter implements LoginAbuseProtection {
 
     private List<String> createKeys(
             String normalizedLoginId,
-            String canonicalIp
+            String canonicalIp,
+            boolean employee
     ) {
 
         return List.of(
 
                 keyFactory.key(
                         Scope.REQUEST_IP,
-                        canonicalIp
+                        canonicalIp, employee
                 ),
 
                 keyFactory.key(
                         Scope.REQUEST_IDENTITY,
-                        normalizedLoginId
+                        normalizedLoginId, employee
                 ),
 
                 keyFactory.key(
                         Scope.FAILURE_IP,
-                        canonicalIp
+                        canonicalIp, employee
                 ),
 
                 keyFactory.key(
                         Scope.FAILURE_IDENTITY,
-                        normalizedLoginId
+                        normalizedLoginId, employee
                 ),
 
                 keyFactory.key(
                         Scope.BLOCK_IP,
-                        canonicalIp
+                        canonicalIp, employee
                 ),
 
                 keyFactory.key(
                         Scope.BLOCK_IDENTITY,
-                        normalizedLoginId
+                        normalizedLoginId, employee
                 ),
 
                 keyFactory.key(
                         Scope.RESERVATION,
-                        UUID.randomUUID().toString()
+                        UUID.randomUUID().toString(), employee
                 )
         );
     }
 
-    private Long execute(
-            List<String> keys,
-            String operation,
-            String phase
-    ) {
+    private Long execute(List<String> keys, String operation, String phase, boolean employee) {
+        var arguments = new ArrayList<String>();
+        arguments.add(operation);
+        addRules(arguments, properties);
+        if (employee) {
+            addRules(arguments, employeeProperties);
+        }
 
         try {
-
-            return redisTemplate.execute(
-
-                    SCRIPT,
-
-                    keys,
-
-                    operation,
-
-                    threshold(properties.requestIp()),
-                    window(properties.requestIp()),
-
-                    threshold(properties.requestIdentity()),
-                    window(properties.requestIdentity()),
-
-                    threshold(properties.failureIp()),
-                    window(properties.failureIp()),
-
-                    threshold(properties.failureIdentity()),
-                    window(properties.failureIdentity()),
-
-                    Long.toString(
-                            properties.blockDuration()
-                                    .toMillis()
-                    )
-            );
-
-        } catch (DataAccessException
-                 | IllegalStateException exception) {
-
-            throw unavailable(
-                    phase,
-                    "REDIS_EXECUTION_FAILED"
-            );
+            return redisTemplate.execute(SCRIPT, keys, arguments.toArray());
+        } catch (DataAccessException | IllegalStateException exception) {
+            throw unavailable(phase, "REDIS_EXECUTION_FAILED");
         }
+    }
+
+    private static void addRules(List<String> arguments, LoginRateLimitProperties policy) {
+        arguments.add(threshold(policy.requestIp()));
+        arguments.add(window(policy.requestIp()));
+        arguments.add(threshold(policy.requestIdentity()));
+        arguments.add(window(policy.requestIdentity()));
+        arguments.add(threshold(policy.failureIp()));
+        arguments.add(window(policy.failureIp()));
+        arguments.add(threshold(policy.failureIdentity()));
+        arguments.add(window(policy.failureIdentity()));
+        arguments.add(Long.toString(policy.blockDuration().toMillis()));
     }
 
     private static String threshold(
@@ -455,7 +465,9 @@ final class LoginRateLimiter implements LoginAbuseProtection {
 
             LoginRateLimiter issuer,
 
-            List<String> keys
+            List<String> keys,
+
+            boolean employee
 
     ) implements Reservation {
 

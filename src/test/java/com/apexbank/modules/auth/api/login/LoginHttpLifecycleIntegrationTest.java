@@ -1,8 +1,13 @@
 package com.apexbank.modules.auth.api.login;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.auth.application.bootstrap.FirstAdminProvisioningService;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.UserRole;
+import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
+import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.security.AuthenticatedIdentity;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -11,6 +16,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -30,13 +36,20 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
@@ -45,6 +58,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -56,6 +70,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.auth.otp.enabled=true",
         "apexbank.auth.otp.http-enabled=true",
         "apexbank.auth.jwt.enabled=true",
+        "apexbank.auth.employee-security.http-enabled=true",
+        "apexbank.organization.http-enabled=true",
+        "apexbank.organization.branch-creation-retention=24h",
+        "apexbank.finance.central-ledger.http-enabled=true",
+        "apexbank.finance.central-ledger.injection-retention=24h",
+        "apexbank.auth.session.enabled=true",
+        "apexbank.auth.session.rate-limit.hmac-key=R0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0c=",
+        "apexbank.auth.session.rate-limit.max-requests=30",
+        "apexbank.auth.session.rate-limit.window=1m",
         "apexbank.auth.otp.hmac-key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
         "apexbank.auth.jwt.access-signing-key=AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
         "apexbank.auth.jwt.refresh-signing-key=QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A=",
@@ -75,8 +98,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.upi.bank-suffix=upi-test"
 })
 @ActiveProfiles("test")
+@TestPropertySource("/employee-security-test.properties")
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
-@Import({TestcontainersConfiguration.class, LoginHttpLifecycleIntegrationTest.Infrastructure.class})
+@Import({TestcontainersConfiguration.class, LoginHttpLifecycleIntegrationTest.Infrastructure.class,
+        FirstAdminProvisioningService.class})
 @DirtiesContext
 class LoginHttpLifecycleIntegrationTest {
     private static final String AUTH = "/api/v1/auth";
@@ -84,6 +109,17 @@ class LoginHttpLifecycleIntegrationTest {
     private static final String LOGIN = AUTH + "/login";
     private static final String COMPLETE = AUTH + "/verify-second-factor";
     private static final String ME = AUTH + "/me";
+    private static final String EMPLOYEE = AUTH + "/employee";
+    private static final String STEP_UP = "/api/v1/admin/employee-provisioning/step-up";
+    private static final String LEDGER = "/api/v1/admin/ledger/central";
+    private static final Staff FIRST_ADMIN = new Staff("http-first-admin", "HTTP-FIRST-ADMIN",
+            "Synthetic Administrator", "admin-http@example.com", "local fixture");
+    private static final Staff FIRST_MANAGER = new Staff("mailpit-manager", "MAILPIT-MANAGER",
+            "Mailpit Manager", "target-manager@example.com", "Mailpit Synthetic Manager Credential");
+    private static final Staff ADDITIONAL_ADMIN = new Staff("mailpit-admin", "MAILPIT-ADMIN",
+            "Mailpit Additional Admin", "target-admin@example.com", "Mailpit Synthetic Admin Credential");
+    private static final Staff SECOND_MANAGER = new Staff("mailpit-second-manager", "MAILPIT-SECOND-MGR",
+            "Mailpit Other Manager", "other-manager@example.com", "Mailpit Other Manager Credential");
     private static final String CREDENTIALS = """
             {"loginId":"http-test-customer","password":"Synthetic Customer Password 9!"}
             """;
@@ -102,13 +138,18 @@ class LoginHttpLifecycleIntegrationTest {
     @Autowired JsonMapper json;
     @Autowired TestClock clock;
     @Autowired TokenOperations tokens;
+    @Autowired JwtDecoder accessJwtDecoder;
+    @Autowired JwtAuthenticationConverter jwtConverter;
+    @Autowired ManagerBranchAccess branchAccess;
+    @Autowired PlatformTransactionManager transactions;
 
     @BeforeAll
     static void setPolicy(@Autowired JdbcClient jdbc) {
         jdbc.sql("""
                 INSERT INTO bank_configuration (id, otp_length, otp_validity_seconds, otp_max_attempts,
-                    otp_consumption_seconds, otp_resend_cooldown_seconds, initial_trust_score, created_at, updated_at)
-                VALUES (1, 6, 300, 3, 120, 60, 50, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    otp_consumption_seconds, otp_resend_cooldown_seconds, initial_trust_score,
+                    manager_deactivation_grace_days, initial_branch_funding, created_at, updated_at)
+                VALUES (1, 6, 300, 3, 120, 60, 50, 30, 25.00, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """).update();
     }
 
@@ -185,6 +226,9 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(jsonPath("$.userId").value(userId)).andExpect(jsonPath("$.role").value("CUSTOMER"))
                 .andExpect(jsonPath("$.status").value("ACTIVE"));
 
+        mvc.perform(jsonPost("/api/v1/admin/admins", json.writeValueAsString(ADDITIONAL_ADMIN.fields()))
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + access).header("Idempotency-Key", UUID.randomUUID().toString()))
+                .andExpect(status().isForbidden());
         mvc.perform(post(AUTH + "/refresh")
                 .header("X-ApexBank-Session", "1")
                 .header(HttpHeaders.COOKIE, cookie.substring(0, cookie.indexOf(';')))
@@ -222,7 +266,223 @@ class LoginHttpLifecycleIntegrationTest {
                 + tokens.issueRefreshToken(UUID.randomUUID(), 7L).tokenValue())).andExpect(status().isUnauthorized());
     }
 
+    @Test
+    void bootstrappedAdminUsesLedgerAndProvisionsStaffWithBranchScope(
+            @Autowired FirstAdminProvisioningService bootstrap, @Autowired JdbcClient jdbc) throws Exception {
+        UUID firstAdminId = bootstrap.provision(FIRST_ADMIN.loginId(), FIRST_ADMIN.password(), FIRST_ADMIN.fullName(),
+                FIRST_ADMIN.number(), FIRST_ADMIN.email());
+        String pending = startEmployeeLogin(FIRST_ADMIN);
+        String code = latestCode(8, FIRST_ADMIN.email());
+        mvc.perform(jsonPost(COMPLETE, challengeBody(pending, code)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_CHALLENGE"));
+        mvc.perform(post(CHALLENGES + pending + "/resend"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_CHALLENGE"));
+        MvcResult signedIn = completeEmployee(pending, code, UserRole.ADMIN);
+        assertThat(response(signedIn).path("user").path("userId").asString()).isEqualTo(firstAdminId.toString());
+        String adminBearer = bearer(signedIn);
+        mvc.perform(get(ME).header(HttpHeaders.AUTHORIZATION, adminBearer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.role").value("ADMIN"));
+        BigDecimal opening = position(adminBearer);
+        mvc.perform(jsonPost(LEDGER + "/injections", """
+                {"amount":75,"reason":"Employee onboarding fixture"}
+                """).header(HttpHeaders.AUTHORIZATION, adminBearer).header("Idempotency-Key", UUID.randomUUID().toString()))
+                .andExpect(status().isCreated());
+        assertThat(position(adminBearer)).isEqualByComparingTo(opening.add(BigDecimal.valueOf(75)));
+
+        var unrelatedProof = new java.util.HashMap<>(FIRST_MANAGER.fields());
+        unrelatedProof.put("verificationChallengeId", pending);
+        mvc.perform(provisioningPost("/api/v1/admin/managers", json.writeValueAsString(unrelatedProof),
+                adminBearer, UUID.randomUUID().toString()))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_CHALLENGE"));
+        Provisioned manager = provision(FIRST_ADMIN, adminBearer, FIRST_MANAGER, UserRole.MANAGER, false);
+        String managerBearer = bearer(loginEmployee(FIRST_MANAGER, UserRole.MANAGER));
+        var assigned = createBranch(adminBearer, manager, "MAILPIT-TEST");
+        mvc.perform(get("/api/v1/manager/branches").header(HttpHeaders.AUTHORIZATION, managerBearer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.branches.length()").value(1))
+                .andExpect(jsonPath("$.branches[0].branchId").value(assigned.toString()));
+        mvc.perform(jsonPost("/api/v1/admin/admins", json.writeValueAsString(ADDITIONAL_ADMIN.fields()))
+                .header(HttpHeaders.AUTHORIZATION, managerBearer).header("Idempotency-Key", UUID.randomUUID().toString()))
+                .andExpect(status().isForbidden());
+
+        Provisioned secondAdmin = provision(FIRST_ADMIN, adminBearer, ADDITIONAL_ADMIN, UserRole.ADMIN, true);
+        String secondaryBearer = bearer(loginEmployee(ADDITIONAL_ADMIN, UserRole.ADMIN));
+        var secondary = jwtAuthentication(secondaryBearer);
+        var secondaryPrincipal = (AuthenticatedIdentity) secondary.getPrincipal();
+        assertThat(secondaryPrincipal.userId()).isEqualTo(secondAdmin.userId());
+        assertThat(secondary.getAuthorities()).extracting(GrantedAuthority::getAuthority)
+                .filteredOn(authority -> authority.startsWith("ROLE_")).containsExactly("ROLE_ADMIN");
+        mvc.perform(get("/api/v1/manager/branches").header(HttpHeaders.AUTHORIZATION, secondaryBearer))
+                .andExpect(status().isForbidden());
+        assertThat(position(secondaryBearer)).isEqualByComparingTo(opening.add(BigDecimal.valueOf(50)));
+        assertThat(jdbc.sql("SELECT role FROM user_account WHERE id = :id").param("id", manager.userId())
+                .query(String.class).single()).isEqualTo("MANAGER");
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM employee e JOIN user_account u ON u.id = e.user_account_id
+                WHERE u.login_id = :login AND u.role = 'ADMIN' AND e.user_account_role = 'ADMIN'
+                """).param("login", ADDITIONAL_ADMIN.loginId()).query(Long.class).single()).isOne();
+
+        Provisioned otherManager = provision(ADDITIONAL_ADMIN, secondaryBearer, SECOND_MANAGER, UserRole.MANAGER, false);
+        var other = createBranch(secondaryBearer, otherManager, "MAILPIT-OTHER");
+        mvc.perform(get("/api/v1/manager/branches").header(HttpHeaders.AUTHORIZATION, managerBearer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.branches.length()").value(1))
+                .andExpect(jsonPath("$.branches[0].branchId").value(assigned.toString()));
+        var managerIdentity = (AuthenticatedIdentity) jwtAuthentication(managerBearer).getPrincipal();
+        var read = new TransactionTemplate(transactions);
+        read.setReadOnly(true);
+        read.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        // Branch-specific Manager routes are outside this milestone. Exercise the production scope boundary.
+        read.executeWithoutResult(status -> branchAccess.requireAuthorizedBranch(managerIdentity, assigned));
+        assertThatThrownBy(() -> read.executeWithoutResult(status -> branchAccess.requireAuthorizedBranch(managerIdentity, other)))
+                .isInstanceOfSatisfying(ApexBankException.class, failure -> assertThat(failure.getErrorCode()).isEqualTo("ACCESS_DENIED"));
+        mvc.perform(get("/api/v1/admin/branches/" + other).header(HttpHeaders.AUTHORIZATION, managerBearer))
+                .andExpect(status().isForbidden());
+
+        var refreshed = mvc.perform(employeeSession(EMPLOYEE + "/refresh", refreshCookie(signedIn)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.refreshToken").doesNotExist()).andReturn();
+        mvc.perform(employeeSession(EMPLOYEE + "/refresh", refreshCookie(signedIn))).andExpect(status().isUnauthorized());
+        mvc.perform(employeeSession(EMPLOYEE + "/logout", refreshCookie(refreshed)))
+                .andExpect(status().isNoContent()).andExpect(header().string(HttpHeaders.SET_COOKIE,
+                        org.hamcrest.Matchers.containsString("Max-Age=0")));
+        mvc.perform(employeeSession(EMPLOYEE + "/refresh", refreshCookie(refreshed))).andExpect(status().isUnauthorized());
+    }
+
+    private BigDecimal position(String adminBearer) throws Exception {
+        var result = mvc.perform(get(LEDGER + "/position").header(HttpHeaders.AUTHORIZATION, adminBearer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.currency").value("INR")).andReturn();
+        return response(result).path("balance").decimalValue();
+    }
+
+    private UUID createBranch(String adminBearer, Provisioned manager, String code) throws Exception {
+        var result = mvc.perform(jsonPost("/api/v1/admin/branches", """
+                {"branchCode":"%s","name":"Mailpit Test Branch","location":{"address":"10 Test Road"},"managerId":"%s"}
+                """.formatted(code, manager.employeeId()))
+                .header(HttpHeaders.AUTHORIZATION, adminBearer).header("Idempotency-Key", UUID.randomUUID().toString()))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.managerId").value(manager.employeeId().toString()))
+                .andExpect(jsonPath("$.initialBranchFunds").value(25)).andReturn();
+        return UUID.fromString(response(result).path("branchId").asString());
+    }
+
+    private Provisioned provision(Staff author, String adminBearer, Staff target, UserRole role, boolean verifyReplay)
+            throws Exception {
+        String key = UUID.randomUUID().toString();
+        String endpoint = role == UserRole.MANAGER ? "/api/v1/admin/managers" : "/api/v1/admin/admins";
+        var stepUp = new java.util.HashMap<>(target.fields());
+        stepUp.put("operation", "CREATE_" + role.name());
+        stepUp.put("currentPassword", author.password());
+        var start = mvc.perform(jsonPost(STEP_UP, json.writeValueAsString(stepUp))
+                .header(HttpHeaders.AUTHORIZATION, adminBearer).header("Idempotency-Key", key))
+                .andExpect(status().isAccepted()).andReturn();
+        String reference = response(start).path("challengeId").asString();
+        String proofCode = latestCode(8, author.email());
+        var creation = new java.util.HashMap<>(target.fields());
+        creation.put("verificationChallengeId", reference);
+        String request = json.writeValueAsString(creation);
+        if (verifyReplay) {
+            mvc.perform(provisioningPost(endpoint, request, adminBearer, key))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_CHALLENGE"));
+            mvc.perform(jsonPost(EMPLOYEE + "/verify-second-factor", challengeBody(reference, proofCode)))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_CHALLENGE"))
+                    .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+        }
+        mvc.perform(jsonPost(STEP_UP + "/" + reference + "/verify", codeBody(proofCode))
+                .header(HttpHeaders.AUTHORIZATION, adminBearer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("VERIFIED"))
+                .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+        var created = mvc.perform(provisioningPost(endpoint, request, adminBearer, key))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("PENDING_CREDENTIALS"))
+                .andExpect(jsonPath("$.role").value(role.name())).andExpect(jsonPath("$.secret").doesNotExist()).andReturn();
+        String mail = latestMail();
+        assertThat(mail.contains(target.email()) && mail.contains("Login ID: " + target.loginId())).isTrue();
+        var invitation = Pattern.compile("Invitation reference: ([a-f0-9-]{36})").matcher(mail);
+        var setup = Pattern.compile("Setup credential: ([A-Za-z0-9_-]{43})").matcher(mail);
+        assertThat(invitation.find() && setup.find()).isTrue();
+        if (verifyReplay) {
+            var replay = mvc.perform(provisioningPost(endpoint, json.writeValueAsString(target.fields()), adminBearer, key))
+                    .andExpect(status().isCreated()).andReturn();
+            assertThat(response(replay)).isEqualTo(response(created));
+            assertThat(latestMail().equals(mail)).isTrue();
+            mvc.perform(jsonPost(EMPLOYEE + "/login", target.credentials(json)))
+                    .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"))
+                    .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+        }
+        mvc.perform(jsonPost(EMPLOYEE + "/accept-invitation", json.writeValueAsString(Map.of(
+                "invitationReference", invitation.group(1), "invitationSecret", setup.group(1),
+                "newPassword", target.password())))).andExpect(status().isNoContent())
+                .andExpect(content().string("")).andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+        var result = response(created);
+        return new Provisioned(UUID.fromString(result.path("employeeId").asString()), UUID.fromString(result.path("userId").asString()));
+    }
+
+    private static MockHttpServletRequestBuilder provisioningPost(String endpoint, String body, String bearer, String key) {
+        return jsonPost(endpoint, body).header(HttpHeaders.AUTHORIZATION, bearer).header("Idempotency-Key", key);
+    }
+
+    private String startEmployeeLogin(Staff employee) throws Exception {
+        var pending = mvc.perform(jsonPost(EMPLOYEE + "/login", employee.credentials(json)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SECOND_FACTOR_REQUIRED"))
+                .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE))
+                .andExpect(jsonPath("$.accessToken").doesNotExist()).andReturn();
+        return response(pending).path("challengeId").asString();
+    }
+
+    private MvcResult loginEmployee(Staff employee, UserRole role) throws Exception {
+        String challenge = startEmployeeLogin(employee);
+        return completeEmployee(challenge, latestCode(8, employee.email()), role);
+    }
+
+    private MvcResult completeEmployee(String challenge, String code, UserRole role) throws Exception {
+        return mvc.perform(jsonPost(EMPLOYEE + "/verify-second-factor", challengeBody(challenge, code)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.user.role").value(role.name()))
+                .andExpect(jsonPath("$.refreshToken").doesNotExist())
+                .andExpect(header().exists(HttpHeaders.SET_COOKIE)).andReturn();
+    }
+
+    private String bearer(MvcResult session) {
+        return "Bearer " + response(session).path("accessToken").asString();
+    }
+
+    private org.springframework.security.authentication.AbstractAuthenticationToken jwtAuthentication(String bearer) {
+        return jwtConverter.convert(accessJwtDecoder.decode(bearer.substring("Bearer ".length())));
+    }
+
+    private record Provisioned(UUID employeeId, UUID userId) { }
+
+    private record Staff(String loginId, String number, String fullName, String email, String password) {
+        Map<String, String> fields() {
+            return Map.of("loginId", loginId, "employeeNumber", number, "fullName", fullName, "email", email);
+        }
+
+        String credentials(JsonMapper json) {
+            return json.writeValueAsString(Map.of("loginId", loginId, "password", password));
+        }
+
+        @Override public String toString() { return "Staff[REDACTED]"; }
+    }
+
+    private static String refreshCookie(MvcResult result) {
+        return result.getResponse().getHeader(HttpHeaders.SET_COOKIE).split(";", 2)[0];
+    }
+
+    private static MockHttpServletRequestBuilder employeeSession(String path, String cookie) {
+        return post(path).header("X-ApexBank-Session", "1").header(HttpHeaders.COOKIE, cookie);
+    }
+
+    private String latestMail() throws Exception {
+        URI endpoint = new URI("http", null, MAILPIT.getHost(), MAILPIT.getMappedPort(8025),
+                "/api/v1/message/latest/raw", null, null);
+        try (var client = HttpClient.newHttpClient()) {
+            var result = client.send(HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(3)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(result.statusCode()).isEqualTo(200);
+            return result.body();
+        }
+    }
+
     private String latestCode() throws Exception {
+        return latestCode(6, null);
+    }
+
+    private String latestCode(int length, String recipient) throws Exception {
         URI endpoint = new URI("http", null, MAILPIT.getHost(), MAILPIT.getMappedPort(8025),
                 "/api/v1/message/latest/raw", null, null);
         try (var client = HttpClient.newHttpClient()) {
@@ -230,8 +490,8 @@ class LoginHttpLifecycleIntegrationTest {
             long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
             do {
                 var result = client.send(request, HttpResponse.BodyHandlers.ofString());
-                var code = Pattern.compile("verification code is: ([0-9]{6})").matcher(result.body());
-                if (result.statusCode() == 200 && code.find()) {
+                var code = Pattern.compile("verification code is: ([0-9]{" + length + "})(?![0-9])").matcher(result.body());
+                if (result.statusCode() == 200 && (recipient == null || result.body().contains(recipient)) && code.find()) {
                     return code.group(1);
                 }
                 Thread.sleep(50);

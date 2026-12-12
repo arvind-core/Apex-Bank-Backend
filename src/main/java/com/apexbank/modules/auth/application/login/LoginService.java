@@ -3,8 +3,10 @@ package com.apexbank.modules.auth.application.login;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.login.LoginAbuseProtection.Outcome;
 import com.apexbank.modules.auth.application.login.LoginCredentialVerifier.VerifiedIdentity;
-import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.shared.exception.ApexBankException;
+import java.util.UUID;
+import java.util.function.Predicate;
+import com.apexbank.modules.auth.domain.identity.UserRole;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
@@ -49,38 +51,16 @@ final class LoginService {
      */
     VerifiedIdentity verifyCredentials(String loginId, String password,
                                        String trustedClientIp) {
-        return verifyCredentials(loginId, password, trustedClientIp, null);
+        return verifyCredentials(loginId, password, trustedClientIp, LoginAudience.CUSTOMER);
     }
 
-    VerifiedIdentity verifyCredentials(String loginId, String password, String trustedClientIp,
-                                       UserRole requiredRole) {
-        requireStandaloneExecution();
-        LoginCredentials credentials = new LoginCredentials(loginId, password);
-        var reservation = abuseProtection.admit(credentials.loginId(), trustedClientIp);
+    VerifiedIdentity verifyEmployeeCredentials(String loginId, String password, String trustedClientIp) {
+        return verifyCredentials(loginId, password, trustedClientIp, LoginAudience.EMPLOYEE);
+    }
 
-        if (reservation == null) {
-            throw new ApexBankException("LOGIN_RATE_LIMIT_UNAVAILABLE",
-                    HttpStatus.SERVICE_UNAVAILABLE, "Authentication is temporarily unavailable.");
-        }
-
-        // On a technical failure, leave the reservation charged until expiry.
-        // Do not count an infrastructure failure as an incorrect password or retry
-        // an ambiguous Redis operation. No acceptance result can escape that path.
-        var verified = credentialVerifier.verify(credentials)
-                .filter(identity -> requiredRole == null || identity.role() == requiredRole);
-        abuseProtection.settle(reservation, verified.isPresent()
-                ? Outcome.CREDENTIALS_ACCEPTED : Outcome.CREDENTIALS_REJECTED);
-
-        if (verified.isEmpty()) {
-            log.atWarn().addKeyValue("event", "LOGIN_CREDENTIALS_REJECTED")
-                    .addKeyValue("operation", "LOGIN_CREDENTIAL_VERIFICATION")
-                    .addKeyValue("outcome", "REJECTED")
-                    .addKeyValue("errorCode", "AUTHENTICATION_FAILED")
-                    .log("Login credentials rejected");
-            throw authenticationFailed();
-        }
-
-        VerifiedIdentity identity = verified.orElseThrow();
+    private VerifiedIdentity verifyCredentials(String loginId, String password, String trustedClientIp,
+                                               LoginAudience audience) {
+        VerifiedIdentity identity = verifyAdmitted(loginId, password, trustedClientIp, audience, ignored -> true);
         try {
             // A historical first-stage event, not a successful login or an actor event.
             auditTransaction.executeWithoutResult(status -> auditRecorder.recordSystemEvent(
@@ -101,6 +81,46 @@ final class LoginService {
                 .addKeyValue("outcome", "CREDENTIALS_ACCEPTED")
                 .log("Login credentials accepted; authentication incomplete");
         return identity;
+    }
+
+    VerifiedIdentity verifyEmployeePassword(UUID actorId, UserRole role, String loginId, String password, String trustedClientIp) {
+        if (!role.isEmployee()) {
+            throw new IllegalArgumentException("An employee role is required");
+        }
+        return verifyAdmitted(loginId, password, trustedClientIp, LoginAudience.EMPLOYEE,
+                identity -> identity.role() == role && identity.accountId().equals(actorId));
+    }
+
+    private VerifiedIdentity verifyAdmitted(String loginId, String password, String trustedClientIp,
+                                            LoginAudience audience, Predicate<VerifiedIdentity> allowedIdentity) {
+        requireStandaloneExecution();
+        LoginCredentials credentials = new LoginCredentials(loginId, password);
+        var reservation = audience == LoginAudience.EMPLOYEE
+                ? abuseProtection.admitEmployee(credentials.loginId(), trustedClientIp)
+                : abuseProtection.admit(credentials.loginId(), trustedClientIp);
+
+        if (reservation == null) {
+            throw new ApexBankException("LOGIN_RATE_LIMIT_UNAVAILABLE",
+                    HttpStatus.SERVICE_UNAVAILABLE, "Authentication is temporarily unavailable.");
+        }
+
+        // On a technical failure, leave the reservation charged until expiry.
+        // Do not count an infrastructure failure as an incorrect password or retry
+        // an ambiguous Redis operation. No acceptance result can escape that path.
+        var verified = credentialVerifier.verify(credentials, audience).filter(allowedIdentity);
+        abuseProtection.settle(reservation, verified.isPresent()
+                ? Outcome.CREDENTIALS_ACCEPTED : Outcome.CREDENTIALS_REJECTED);
+
+        if (verified.isEmpty()) {
+            log.atWarn().addKeyValue("event", "LOGIN_CREDENTIALS_REJECTED")
+                    .addKeyValue("operation", "LOGIN_CREDENTIAL_VERIFICATION")
+                    .addKeyValue("outcome", "REJECTED")
+                    .addKeyValue("errorCode", "AUTHENTICATION_FAILED")
+                    .log("Login credentials rejected");
+            throw authenticationFailed();
+        }
+
+        return verified.orElseThrow();
     }
 
     private static ApexBankException authenticationFailed() {

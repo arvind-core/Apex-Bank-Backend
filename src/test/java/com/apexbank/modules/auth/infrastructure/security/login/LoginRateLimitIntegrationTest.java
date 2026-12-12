@@ -23,6 +23,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -81,6 +82,7 @@ import static org.mockito.Mockito.when;
         "apexbank.auth.login.rate-limit.block-duration=20m"
 })
 @ActiveProfiles("test")
+@TestPropertySource("/employee-security-test.properties")
 @Import({
         TestcontainersConfiguration.class,
         LoginRateLimitIntegrationTest.RedisTestConfig.class
@@ -146,6 +148,101 @@ class LoginRateLimitIntegrationTest {
         script.setResultType(Long.class);
 
         return script;
+    }
+
+    @Test
+    void employeeAdmissionAndSettlementChargeBothPolicies() {
+        String identity = "unknown-" + UUID.randomUUID();
+        String ip = "192.0.2.211";
+        var globalRequest = keyFactory.key(LoginRateLimitKeyFactory.Scope.REQUEST_IDENTITY, identity);
+        var employeeRequest = keyFactory.key(LoginRateLimitKeyFactory.Scope.REQUEST_IDENTITY, identity, true);
+        assertThat(employeeRequest).doesNotContain(identity).contains("{login-rl}");
+
+        for (int i = 0; i < 3; i++) {
+            var reservation = abuseProtection.admitEmployee(identity, ip);
+            abuseProtection.settle(reservation, Outcome.CREDENTIALS_REJECTED);
+        }
+
+        assertThat(redisTemplate.opsForValue().get(globalRequest)).isEqualTo("3");
+        assertThat(redisTemplate.opsForValue().get(employeeRequest)).isEqualTo("3");
+        assertThatThrownBy(() -> abuseProtection.admitEmployee(identity, ip))
+                .isInstanceOfSatisfying(ApexBankException.class, failure ->
+                        assertThat(failure.getErrorCode()).isEqualTo("AUTHENTICATION_TEMPORARILY_BLOCKED"));
+        assertThat(redisTemplate.opsForValue().get(globalRequest)).isEqualTo("3");
+
+        var customerReservation = abuseProtection.admit(identity, ip);
+        abuseProtection.settle(customerReservation, Outcome.CREDENTIALS_ACCEPTED);
+        assertThat(redisTemplate.opsForValue().get(globalRequest)).isEqualTo("4");
+        assertThat(redisTemplate.opsForValue().get(employeeRequest)).isEqualTo("3");
+    }
+
+    @Test
+    void concurrentEmployeeAdmissionsCannotOverbookAndUnusedFailureCapacityIsReleased() throws Exception {
+        String identity = "unknown-" + UUID.randomUUID();
+        String ip = "192.0.2.212";
+        var ready = new CountDownLatch(1);
+        var attempts = new ArrayList<Future<LoginAbuseProtection.Reservation>>();
+
+        try (var executor = Executors.newFixedThreadPool(8)) {
+            for (int i = 0; i < 8; i++) {
+                attempts.add(executor.submit(() -> {
+                    ready.await();
+                    try {
+                        return abuseProtection.admitEmployee(identity, ip);
+                    } catch (ApexBankException failure) {
+                        assertThat(failure.getErrorCode()).isEqualTo("RATE_LIMIT_EXCEEDED");
+                        return null;
+                    }
+                }));
+            }
+            ready.countDown();
+            var admitted = new ArrayList<LoginAbuseProtection.Reservation>();
+            for (var attempt : attempts) {
+                var reservation = attempt.get(10, TimeUnit.SECONDS);
+                if (reservation != null) {
+                    admitted.add(reservation);
+                }
+            }
+            assertThat(admitted).hasSize(3);
+            admitted.forEach(reservation -> abuseProtection.settle(reservation, Outcome.CREDENTIALS_ACCEPTED));
+        }
+
+        var next = abuseProtection.admitEmployee(identity, ip);
+        abuseProtection.settle(next, Outcome.CREDENTIALS_ACCEPTED);
+        assertThatThrownBy(() -> abuseProtection.settle(next, Outcome.CREDENTIALS_ACCEPTED))
+                .isInstanceOfSatisfying(ApexBankException.class, failure ->
+                        assertThat(failure.getErrorCode()).isEqualTo("LOGIN_RATE_LIMIT_UNAVAILABLE"));
+    }
+
+    @Test
+    void globalExhaustionPreventsEmployeeAdmissionWithoutChargingEmployeeCounters() {
+        String identity = "unknown-" + UUID.randomUUID();
+        String ip = "192.0.2.214";
+        var globalRequest = keyFactory.key(LoginRateLimitKeyFactory.Scope.REQUEST_IDENTITY, identity);
+        var employeeRequest = keyFactory.key(LoginRateLimitKeyFactory.Scope.REQUEST_IDENTITY, identity, true);
+        redisTemplate.opsForValue().set(globalRequest, "10", Duration.ofMinutes(4));
+
+        assertThatThrownBy(() -> abuseProtection.admitEmployee(identity, ip))
+                .isInstanceOfSatisfying(ApexBankException.class, failure ->
+                        assertThat(failure.getErrorCode()).isEqualTo("RATE_LIMIT_EXCEEDED"));
+        assertThat(redisTemplate.opsForValue().get(employeeRequest)).isNull();
+    }
+
+    @Test
+    void invalidEmployeeStateCannotPartiallySettleGlobalReservation() {
+        String identity = "unknown-" + UUID.randomUUID();
+        String ip = "192.0.2.213";
+        var globalFailure = keyFactory.key(LoginRateLimitKeyFactory.Scope.FAILURE_IDENTITY, identity);
+        var employeeFailure = keyFactory.key(LoginRateLimitKeyFactory.Scope.FAILURE_IDENTITY, identity, true);
+        var reservation = abuseProtection.admitEmployee(identity, ip);
+        String before = redisTemplate.opsForValue().get(globalFailure);
+        assertThat(before).endsWith(":1:0");
+        redisTemplate.delete(employeeFailure);
+
+        assertThatThrownBy(() -> abuseProtection.settle(reservation, Outcome.CREDENTIALS_ACCEPTED))
+                .isInstanceOfSatisfying(ApexBankException.class, failure ->
+                        assertThat(failure.getErrorCode()).isEqualTo("LOGIN_RATE_LIMIT_UNAVAILABLE"));
+        assertThat(redisTemplate.opsForValue().get(globalFailure)).isEqualTo(before);
     }
 
     @Test

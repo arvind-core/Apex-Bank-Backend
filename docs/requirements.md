@@ -119,9 +119,42 @@ OTP rules include:
 
 Customer security policies may be configurable by Admin where explicitly provided. Employee/Admin authentication has a stricter protected policy.
 
-LOGIN challenges are bound to the current authentication-state revision, role, owner and authoritative email. Authentication-relevant mutations invalidate earlier challenges even if the prior values are later restored. Fresh initiation must verify credentials again; resend cannot change the destination or restore a stale challenge. Employee login OTP policy must be explicitly configured outside the Admin Control Center, and public employee login remains disabled until its stricter production policy is finalized.
+LOGIN challenges are bound to the current authentication-state revision, role, owner and authoritative email. Employee LOGIN challenges also bind the employee record. Authentication-relevant mutations invalidate earlier challenges even if the prior values are later restored. Fresh initiation must verify credentials again; resend cannot change the destination or restore a stale challenge. Employee login OTP policy must be explicitly configured outside the Admin Control Center, and employee HTTP authentication requires separate direct local or test opt-in. Production activation requires separate approval.
 
 Login input accepts nonempty passwords within a defensive limit of 4096 UTF-16 code units and requires valid Unicode. Passwords are never trimmed, normalized or truncated. This defensive input bound is not the customer password creation policy. Newly bootstrapped First Admin passwords also must fit this boundary and retain the existing nonblank requirement; the customer creation length policy is not applied to employee bootstrap. Previously provisioned credentials outside this bound require an approved recovery procedure.
+
+### Employee security
+
+An eligible Admin provisions a new Manager or Admin using current-password
+verification, purpose-bound email OTP and an idempotency key. A dedicated
+Admin-only step-up challenge binds the exact target and operation. Reissue
+also binds the current pending provisioning instance and generation.
+The Admin's authoritative email receives the step-up code. Creation commits the
+inactive identity, pending marker, invitation digest, audit, and proof
+consumption together. A matching submission returns the committed result
+within the 24-hour idempotency window. The employee receives a single-use
+setup credential through email submitted after commit. The provisioned
+employee establishes their own password by accepting a single-use email
+invitation. Pending employees are ineligible for login and assignment.
+Invitation acceptance requires subsequent ordinary login. An eligible
+unassigned Manager then has the configured 15–90-day grace period to receive
+an assignment. An eligible Admin can reissue an invitation only while initial
+credential establishment is pending. Reissue advances the pending generation
+and invalidates the previous invitation. Changing an active employee password
+requires the current password and a dedicated OTP bound to the exact new
+password. Completion invalidates earlier refresh credentials and requires
+ordinary login to obtain a new session.
+
+New employee credentials and password changes require a nonblank valid Unicode
+password of 16–128 code points, preserved exactly. First Admin bootstrap
+continues to use its bootstrap policy. Protected employee OTP and mandatory
+abuse limits are set by the deployment, including the additional admission
+layer before any employee credential lookup. Login, OTP completion, resend,
+refresh and logout use employee-specific routes. Existing access tokens remain
+subject to current role, eligibility and branch-scope checks. They can remain
+valid for up to five minutes after a credential change while their owner
+remains eligible. Production employee HTTP activation requires separate approval. See the approved policy in the decisions
+document.
 
 ### Session and JWT token architecture
 

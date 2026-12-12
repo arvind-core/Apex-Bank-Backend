@@ -1055,19 +1055,34 @@ The `LoginInitiationService` orchestration remains in `application.login` and
 uses the narrow `LoginOtpOperations` boundary. Its credential evidence interface
 has only one production implementation, the verifier's privately constructed
 `VerifiedIdentity`; ArchUnit enforces the dependency direction and implementation
-ownership. PostgreSQL JSON context stores only version, revision and role.
+ownership. Customer PostgreSQL JSON context stores version, revision and role.
+Employee LOGIN version 2 adds the employee UUID resolved under the account lock.
 
 Customer login uses the existing effective customer OTP settings. Manager/Admin
 login OTP policy is disabled unless explicitly configured through trusted
 `apexbank.auth.login.employee-otp` properties: `enabled`, `length`,
 `validity-duration`, `max-attempts`, `consumption-duration` and `resend-cooldown`.
 When enabled, all values are required and validated through `OtpPolicy`. Missing
-employee policy fails closed, with no fallback to customer settings. Existing
-Redis login/OTP rate-limit settings are deployment-owned rather than customer
-Admin settings. Exact production employee policy and additional role-specific
-abuse thresholds remain unresolved; public employee login must stay disabled
-until those decisions are finalized. No public login endpoint or token issuance
-is activated by 9B.
+employee policy fails closed, with no fallback to customer settings.
+Increment 16A adds `apexbank.auth.employee-security` for deployment-owned
+settings, including employee login admission, invitation validity
+and digest key, and the limits for subsequent protected employee actions.
+The policy requires the local or test profile, login and protected OTP settings.
+Production employee HTTP activation requires a separate decision.
+
+Login entry points fix the allowed audience before consulting account state.
+They use dummy verification for unknown or out-of-audience identities. Employee
+credential checks reserve and settle both global and employee capacity in a
+single Redis script call per phase. Both scopes share a Redis hash slot and
+use distinct HMAC key domains. Redis validates both groups before writing
+either, including validating that both reservations belong to the current
+failure windows. Admission and settlement occur outside the database
+transactions. As with global admission, a technical failure leaves reserved
+capacity charged until the relevant windows expire. Employee OTP issue,
+verification and resend also enforce their dedicated limits together with the
+corresponding global counters, in a separate HMAC key domain. Verification and
+resend apply trusted-IP and reference admission before challenge lookup and
+charge account-level limits before acquiring database locks.
 
 Challenge creation and audit are atomic; valid reuse/rotation is serialized by
 the account and challenge locks. Invalidated stale challenges are removed with
@@ -1084,6 +1099,77 @@ Unicode; it is distinct from customer password creation policy. First Admin
 bootstrap shares this bound while retaining its nonblank requirement. Existing
 credentials created beyond the bound or with malformed Unicode may require an
 approved administrative recovery procedure; do not truncate or normalize them.
+
+### Admin provisioning step-up
+
+A dedicated Admin boundary requires a current employee bearer and re-verifies
+the Admin password under both global and employee credential limits before
+issuing a purpose-specific challenge. Password matching and mandatory Redis
+admission run outside PostgreSQL transactions. Locked account and authoritative
+destination state are checked again before issue. The post-commit delivery
+guard rechecks the durable binding and current OTP generation before SMTP.
+
+The binding protects the Admin, normalized request fingerprint, intended role,
+idempotency-key digest, and current pending generation for a reissue. Only the
+dedicated Admin OTP routes may verify or resend these purposes. Account locks
+precede pending and OTP locks. When the Admin and target account both exist,
+account locks are acquired in canonical UUID order.
+
+The final provisioning workflow calls the transaction-mandatory authorization
+boundary inside its PostgreSQL transaction. The boundary checks current Admin
+eligibility before the scoped idempotency check. A matching replay skips the
+business callback. A new request verifies and consumes its exact bound proof,
+applies the business callback, and completes idempotency in the same transaction.
+The boundary handles proof and durable effects without contacting Redis or SMTP
+inside that transaction.
+
+### Manager and Admin provisioning
+
+The two protected POST routes fix the target role and use the same identity
+normalization as step-up. Redis applies the deployment's protected submission
+limits to the Admin identity and trusted client IP before PostgreSQL work.
+The creation callback writes the inactive account and employee, the pending
+marker and the invitation digest, then records the Admin's action. The
+authorization boundary commits proof consumption and the employee result
+reference with those changes. A replay uses that reference to return the same
+creation snapshot.
+
+A new request generates a one-time setup credential for post-commit SMTP.
+SMTP failure or an ambiguous result leaves the committed identity pending.
+The creation response confirms the commit and replay performs no delivery.
+Pending Managers remain excluded by the existing assignment eligibility check.
+
+### Credential establishment and reissue
+
+Acceptance charges the trusted client IP and invitation reference in Redis
+before database lookup. It checks the digest before Argon2 work and checks it
+again under account, employee, pending-marker and invitation locks. Invitation
+consumption, password and eligibility updates, and audit commit together.
+Auth reads the Manager grace duration through the Configuration application
+service and uses the existing employee schedule operation and V24 trigger.
+Organization owns assignment and deactivation processing. It rechecks Manager
+eligibility and current assignment in the same transaction as a protected branch
+operation. Assignment cancels the initial grace schedule and advances the
+authentication revision. A refresh issued before that change becomes stale.
+
+Reissue uses the same target account and employee locks before pending and
+invitation locks. It consumes exact reissue proof, advances the generation and
+changes the open invitation in a single transaction. Acceptance and reissue
+can therefore commit only one effect against the previous generation.
+Authentication cleanup selects expired invitations with `SKIP LOCKED` and
+retains permanent identities, pending markers and audits.
+
+### Employee password change
+
+The employee HTTP routes use a distinct OTP purpose, the protected employee
+policy, and the existing global and employee admission budgets. The current
+password checker shares the protected login verification path. The password
+binding covers the exact new value and authoritative employee identity,
+including the current authentication revision. It is rechecked under account
+and OTP locks after Argon2 hashing outside the transaction. The password
+update consumes the proof and records audit atomically. V11 invalidates
+prior refresh credentials and revision-bound challenges. Ordinary stateless
+access-token expiry remains five minutes.
 
 ### Atomic second-factor completion
 
@@ -1113,9 +1199,12 @@ revocation of already-issued stateless JWTs.
 `Path=/api/v1/auth`, no Domain, Max-Age or Expires on issuance. Clearing uses the
 same attributes and Max-Age=0. Public customer login and current identity use a
 separate disabled-by-default switch with local/test and direct-connection guards.
-Shared resend checks the persisted challenge purpose after applying early IP
-admission. Login resend and completion enforce the customer role under the
-account lock before changing OTP state. Only the completion endpoint can turn a
+Shared customer resend checks the persisted purpose after early IP admission.
+Customer and employee completion and resend enforce their respective audiences
+under the account lock before changing OTP state. Employee HTTP activation
+requires the employee security and OTP policies alongside JWT, login, OTP and
+sessions in a direct local or test environment. The authentication filter chain
+opens only the explicit employee routes. Only the completion endpoint can turn a
 LOGIN challenge into credentials.
 
 ### Session rotation and revocation

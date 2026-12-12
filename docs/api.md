@@ -874,8 +874,11 @@ Possible errors include:
 Repeated initiation verifies the password again. A valid pending challenge may be
 reused within cooldown; rotation preserves expiry and attempts. Stale bindings
 are rejected; a fresh credential-verified initiation may replace a stale row.
-Manager/Admin OTP policy is separately configured in trusted runtime settings;
-public employee authentication remains disabled pending finalized production policy.
+The customer login route uses dummy password verification for employee
+identities and returns the same generic authentication rejection. Employee
+OTP and abuse policies use separate deployment settings. Section 28.13 defines
+the explicitly enabled employee login and session routes for direct local and
+test environments.
 
 ## 28.2 Verify Second Factor
 
@@ -984,6 +987,9 @@ Example:
 ```
 
 The API reads current account status and rejects missing or ineligible accounts and access tokens with a stale role.
+Customer login HTTP activation preserves the existing identity route. With only
+employee HTTP authentication enabled, the route requires a Manager or Admin
+bearer token.
 
 ## 28.4 Forgot User ID
 
@@ -1309,7 +1315,7 @@ The protected operation must still validate the challenge owner, purpose, `VERIF
 
 ## 28.11 Resend OTP Challenge
 
-Pending `REGISTER_CUSTOMER`, customer `LOGIN`, `FORGOT_USER_ID` and `FORGOT_PASSWORD` challenges are supported when their respective HTTP workflows are enabled. The server applies abuse admission before resolving the persisted purpose and owner. Unsupported purposes and employee login challenges return `400 INVALID_CHALLENGE`. For password change, repeat initiation with the same passwords to request resend after cooldown.
+Pending `REGISTER_CUSTOMER`, customer `LOGIN`, `FORGOT_USER_ID` and `FORGOT_PASSWORD` challenges are supported when their respective HTTP workflows are enabled. The server applies abuse admission before resolving the persisted purpose and owner. Unsupported purposes, employee login challenges, and employee password-change challenges return `400 INVALID_CHALLENGE`. For customer password change, repeat initiation with the same passwords to request resend after cooldown. Employee password change uses the dedicated route in §28.16.
 
 ```http
 POST /api/v1/auth/challenges/{challengeId}/resend
@@ -1600,6 +1606,179 @@ cleanup runs.
 ### Current scope restrictions
 
 Production activation requires separate verification of the trusted ingress chain, client-IP extraction, HTTP framing and request-size controls.
+
+## 28.13 Employee login, OTP and sessions
+
+Explicitly enable `apexbank.auth.employee-security.http-enabled` in a direct
+`local` or `test` servlet environment with `server.forward-headers-strategy=none`.
+The `prod` profile disables these routes. JWT, login, OTP, the protected employee
+OTP policy, the employee security policy and session enforcement must be
+enabled and fully configured. The customer login and session HTTP switches are
+independent. Mandatory Redis admission is enforced at request time.
+
+| Method and path | Request | Success |
+|---|---|---|
+| `POST /api/v1/auth/employee/login` | JSON strings `loginId` and `password` | `200 SECOND_FACTOR_REQUIRED` with `challengeId` and `expiresAt` |
+| `POST /api/v1/auth/employee/verify-second-factor` | JSON strings `challengeId` and `code` | `200 AUTHENTICATED` with bearer token, expiry and employee identity, plus the refresh cookie |
+| `POST /api/v1/auth/employee/challenges/{challengeId}/resend` | Empty body | `200 SECOND_FACTOR_REQUIRED` with the same reference and expiry |
+| `POST /api/v1/auth/employee/refresh` | Empty body, refresh cookie and `X-ApexBank-Session: 1` | `200` with `accessToken`, `tokenType` and `expiresAt`, plus the rotated cookie |
+| `POST /api/v1/auth/employee/logout` | Empty body and `X-ApexBank-Session: 1`, with cookie when present | `204` and cookie clearing after enforcement |
+
+The credential route rejects unknown accounts, wrong passwords and accounts
+outside the eligible employee audience with the same `401 AUTHENTICATION_FAILED`.
+Only an eligible Manager or Admin can initiate an employee challenge. The
+backend selects the role and destination. A Manager remains eligible during
+an unexpired deactivation grace period. Password verification alone returns
+challenge metadata. The OTP and challenge reference are JSON strings,
+preserving leading zeroes and requiring a canonical UUID reference.
+
+Only the employee completion route authenticates an employee LOGIN
+challenge. It rechecks purpose, user account, employee record, role,
+authoritative email and authentication revision. Verification, consumption,
+login timestamp, audit and signing commit before credentials are returned.
+An invalid OTP consumes a durable attempt and returns `400 INVALID_OTP`.
+A stale or cross-audience challenge returns `400 INVALID_CHALLENGE` and an
+expired challenge returns `409 CHALLENGE_EXPIRED`. The attempt ceiling can
+return `409 OTP_ATTEMPTS_EXCEEDED`. When the rate limit is reached first,
+the request returns `429 RATE_LIMIT_EXCEEDED`.
+
+Resend uses the existing pending challenge while it is within cooldown.
+After cooldown, a permitted resend rotates the code and preserves the original
+attempt count and expiry. A successful response within cooldown does not
+indicate a fresh email. Stale, exhausted, verified and expired challenges
+cannot be rotated. Redis and email delivery errors return service
+unavailability. The employee challenge remains subject to expiry and
+admission rules after a committed challenge encounters email failure.
+
+Employee refresh and logout follow the browser origin, cookie and
+`no-store` contracts in Sections 28.8 and 28.9. A supplied bearer must identify
+the same account. Refresh rejects a wrong audience before consuming rotation
+capacity for the token, then checks current eligibility, expiry and the
+durable revision under lock before issuing replacements. Employee logout
+requires the employee audience and checks current eligibility and revision
+for an unexpired credential. A missing cookie or a correctly signed, expired
+employee cookie may be cleared after admission. Redis failure returns
+`503 SESSION_UNAVAILABLE` and leaves the cookie available for retry.
+
+The access token lasts five minutes and the refresh token lasts two hours.
+The `Secure`, `HttpOnly`, host-only `apexbank_refresh_token` cookie uses
+`Path=/api/v1/auth` and `SameSite=Lax`. Refresh credentials stay out of JSON.
+A successful login as another identity may replace the existing refresh cookie
+in the same browser. Use `GET /api/v1/auth/me` with the access token to query
+the current eligible identity. Use the role-specific bearer on the corresponding
+portal routes. An eligible Manager sees only their active assignments in
+§109.1. Admins can use Central Ledger and branch creation when their respective
+direct local/test switches are enabled (§§130.3 and 132).
+
+## 28.14 Admin provisioning step-up
+
+These routes use the same explicit direct local/test activation as the employee
+authentication routes in Section 28.13. Each requires a bearer for a currently
+eligible Admin and same-origin checks for browser requests. Responses use
+`Cache-Control: no-store`.
+
+| Method and path | Request | Success |
+|---|---|---|
+| `POST /api/v1/admin/employee-provisioning/step-up` | Operation and current Admin password, with `Idempotency-Key` | `202` with `status`, `challengeId` and `expiresAt` |
+| `POST /api/v1/admin/employee-provisioning/step-up/{challengeId}/verify` | JSON string `code` | `200 VERIFIED` with the same challenge and its consumption deadline |
+| `POST /api/v1/admin/employee-provisioning/step-up/{challengeId}/resend` | Empty body | `200 SECOND_FACTOR_REQUIRED` with the same challenge and expiry |
+
+Start accepts one of these bodies. Values shown are placeholders.
+
+```json
+{
+  "operation": "CREATE_MANAGER",
+  "currentPassword": "<current Admin password>",
+  "loginId": "<employee login ID>",
+  "employeeNumber": "<employee number>",
+  "fullName": "<employee full name>",
+  "email": "<employee email>"
+}
+```
+
+Use the same shape with `CREATE_ADMIN` for an additional Admin. The operation
+sets the target role. Login ID, employee number and name are trimmed and
+bounded. Email is trimmed, lowercased and validated. For reissue use only
+`operation: "REISSUE_INVITATION"`, `currentPassword` and `employeeId` as a
+canonical UUID. Reissue requires a still-inactive identity with a durable
+pending provisioning instance. The HTTP request supplies neither an employee
+role nor the pending generation.
+
+A start normally returns `SECOND_FACTOR_REQUIRED`. A matching retained
+verified challenge returns `VERIFIED` until its consumption deadline. Starting
+again requires the current password and the same operation payload and key to
+reuse the challenge. A competing active request for the same purpose returns
+`409 PROVISIONING_CHALLENGE_IN_PROGRESS`. Resend works only on a pending
+challenge and preserves its original expiry and attempts. It can return
+metadata during cooldown without emailing again. The OTP goes to the Admin's
+authoritative email. Delivery failure returns service unavailability after
+the challenge commits. A matching retry can recover its metadata.
+
+Wrong passwords return `400 CURRENT_PASSWORD_INVALID`. Unowned, mismatched
+or stale proof returns `400 INVALID_CHALLENGE`. An incorrect code returns
+`400 INVALID_OTP` and counts as an attempt. Expiry and exhaustion can return
+`409 CHALLENGE_EXPIRED` or `409 OTP_ATTEMPTS_EXCEEDED`. Mandatory admission
+can return `429` for a reached limit or `503` for unavailable Redis.
+An Admin who loses eligibility cannot use an earlier challenge.
+
+The verified reference authorizes only the corresponding provisioning request
+using the same normalized fields and key. Employee and customer login OTPs
+cannot authorize provisioning. Use the verified challenge as
+`verificationChallengeId` for Manager creation (§131.3) or Admin creation
+(§131.7). The creation transaction consumes proof for a new operation. A
+matching retained replay rechecks current Admin authorization and returns
+the original committed result. For invitation reissue, use the verified
+`REISSUE_INVITATION` challenge on the endpoint in §131.8.
+
+## 28.15 Accept Employee Invitation
+
+```http
+POST /api/v1/auth/employee/accept-invitation
+```
+
+Uses the employee HTTP activation and same-origin browser rules in §28.13.
+Send the canonical UUID `invitationReference` and the `invitationSecret` from
+the employee's email with `newPassword`. All three fields are JSON strings.
+The password must be nonblank, valid Unicode and 16–128 code points. Spaces
+and all other supplied characters are preserved.
+
+`204 No Content` confirms that credential establishment committed. Sign in
+through the ordinary employee login flow to obtain a session. An activated
+Manager receives the configured 15–90-day grace period and can be assigned
+during that time. A missing grace policy returns
+`503 MANAGER_DEACTIVATION_POLICY_UNAVAILABLE` and leaves the invitation usable
+until its expiry. Additional Admins become active without a Manager deadline.
+
+Wrong, expired, revoked, consumed or stale credentials return
+`400 INVALID_EMPLOYEE_INVITATION`. A password outside policy returns
+`400 PASSWORD_POLICY_VIOLATION`. Mandatory IP and invitation-reference
+limits can return `429`, and Redis unavailability returns `503`.
+
+## 28.16 Change Employee Password
+
+All requests require a currently eligible Manager or Admin bearer, same-origin
+browser requests and the employee HTTP activation in §28.13.
+
+| Method and path | Request | Success |
+|---|---|---|
+| `POST /api/v1/auth/employee/change-password` | JSON strings `currentPassword` and `newPassword` | `202` with `status`, `challengeId` and `expiresAt` |
+| `POST /api/v1/auth/employee/change-password/{challengeId}/verify` | JSON string `code` | `200 VERIFIED` with the same reference and consumption deadline |
+| `POST /api/v1/auth/employee/change-password` | Same two passwords plus JSON string `verificationChallengeId` | `204 No Content` |
+
+The OTP goes to the employee's authoritative email. Retry the initiation with
+the same passwords to request a resend after cooldown. A still-verified match
+returns `202 VERIFIED`. Starting with a different new password replaces the
+previous authorization. Completion with a mismatched password fails with
+`400 INVALID_CHALLENGE`. Standard OTP attempt, expiry and protected admission
+limits apply. An incorrect current password returns `400 CURRENT_PASSWORD_INVALID`.
+The new password follows §28.15.
+
+Successful completion revokes prior refresh credentials through the durable
+authentication revision and invalidates outstanding authentication challenges.
+The response has an empty body and sets no cookie. Existing stateless access
+tokens can remain valid until their five-minute expiry, subject to current
+identity eligibility. Complete a fresh employee login to obtain new credentials.
+All employee credential lifecycle responses use `Cache-Control: no-store`.
 
 # 29. Authentication Authorization Rules
 
@@ -8840,23 +9019,44 @@ and account security separately. The endpoint accepts no query parameters.
 
 ## 131.3 Create Manager
 
-Planned endpoint.
-
 ```http
 POST /api/v1/admin/managers
+Idempotency-Key: <key used for step-up>
 ```
 
-The request creates an employee account with Manager role and the required employee identity information.
+Requires a currently eligible Admin bearer, same-origin browser requests and
+explicit local/test employee HTTP activation. Complete the `CREATE_MANAGER`
+step-up described in §28.14 using the same normalized target and key.
 
-Business rules:
+```json
+{
+  "loginId": "<employee login ID>",
+  "employeeNumber": "<employee number>",
+  "fullName": "<employee full name>",
+  "email": "<employee email>",
+  "verificationChallengeId": "<verified challenge UUID>"
+}
+```
 
-- A Manager is an employee, not a Customer.
-- Manager creation does not create a customer account.
-- Manager creation and initial branch assignment can be performed as one controlled operation where the product flow requires it.
-- Employee/Admin authentication policies are stricter than customer authentication policies.
-- The operation is audited.
+The endpoint sets the role. Only these fields are accepted. The login ID and
+employee number must each be globally unique, and employee email uniqueness is
+case-insensitive. The endpoint creates an inactive employee and account with a
+pending credential record. The Manager becomes eligible for branch assignment
+after activation through the employee credential-establishment flow.
 
-The exact employee fields and initial credential-delivery mechanism are finalized in the authentication/security implementation.
+`201 Created` returns `employeeId`, `userId`, `role` (`MANAGER`) and `status`
+(`PENDING_CREDENTIALS`). This is the committed creation snapshot. Apex submits
+the invitation to the employee email after commit. Delivery is independent of
+the response, and the reference and setup credential are available only in the
+invitation email. The response uses `Cache-Control: no-store`.
+
+An equal request with the same key, scoped to the Admin and endpoint, replays
+the original `201` for 24 hours from completion. The challenge may be omitted
+on a retained replay. A new operation requires unused, verified proof. A replay
+skips invitation issuance, email delivery and creation audit writes. Changed
+target fields with the same retained key return `409 IDEMPOTENCY_CONFLICT`.
+Duplicate identities return `409 EMPLOYEE_IDENTITY_CONFLICT`. Protected
+submission limits also apply on replay. Redis unavailability blocks submission.
 
 ---
 
@@ -8938,31 +9138,39 @@ The operation is audited.
 
 ## 131.7 Create Admin
 
-Planned endpoint.
-
 ```http
 POST /api/v1/admin/admins
+Idempotency-Key: <key used for step-up>
 ```
 
-Purpose:
+Creates a separate employee identity with the `ADMIN` role and initial
+`PENDING_CREDENTIALS` status. Complete the `CREATE_ADMIN` step-up in §28.14.
+Use the same request and response fields, authorization, idempotency,
+invitation delivery and error semantics as §131.3. In the `201 Created`
+response, `role` is `ADMIN`. Manager and Admin creation have separate
+idempotency scopes. Employee creation has no customer or financial effects.
 
-Create a new employee account with the `ADMIN` role when an additional bank administrator is required. Managers are never promoted to Admin.
+---
 
-Authentication & Authorization:
-
-`ADMIN` only, with strong authentication (`verificationChallengeId`) and mandatory audit logging.
-
-The backend creates a separate employee identity and assigns the `ADMIN` role. The operation does not create a customer profile or customer payment capabilities.
-
-Idempotency:
-
-Required.
-
-Success:
+## 131.8 Reissue Employee Invitation
 
 ```http
-201 Created
+POST /api/v1/admin/employees/{employeeId}/invitation/reissue
+Idempotency-Key: <key used for step-up>
 ```
+
+Requires an eligible Admin bearer and `REISSUE_INVITATION` authorization from
+§28.14 for this exact employee UUID and key. Send a JSON object with
+`verificationChallengeId`. The existing employee must still be pending initial
+credential establishment. The backend uses the authoritative current email.
+
+`204 No Content` confirms that the previous invitation was revoked and a
+replacement committed. The replacement is submitted by email after commit.
+A matching retry within 24 hours returns the original `204` and may omit the
+challenge field. It performs no delivery. A new operation requires a new key
+and usable reissue proof for the current pending generation. After activation,
+an earlier retained replay still returns its original result. A new reissue
+requires a pending employee and fails with `400 INVALID_CHALLENGE` otherwise.
 
 ---
 
@@ -9709,6 +9917,7 @@ Application logging and audit logging remain separate concerns.
 | Schedule Manager deactivation | `POST` | `/api/v1/admin/managers/{managerId}/deactivation` | `200 OK` |
 | Activate Manager | `POST` | `/api/v1/admin/managers/{managerId}/activation` | `200 OK` |
 | Create Admin | `POST` | `/api/v1/admin/admins` | `201 Created` |
+| Reissue employee invitation | `POST` | `/api/v1/admin/employees/{employeeId}/invitation/reissue` | `204 No Content` |
 | Central Ledger position | `GET` | `/api/v1/admin/ledger/central/position` | `200 OK` |
 | Central Ledger movements | `GET` | `/api/v1/admin/ledger/central/movements` | `200 OK` |
 | Inject Central Ledger funds | `POST` | `/api/v1/admin/ledger/central/injections` | `201 Created` |
