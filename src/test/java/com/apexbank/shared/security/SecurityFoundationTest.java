@@ -128,12 +128,15 @@ class SecurityFoundationTest {
 
     @Test
     @WithMockUser(roles = "CUSTOMER")
-    void customUpiRoutesAreDeniedWhenAccountHttpIsDisabled() throws Exception {
+    void upiRoutesAreDeniedWhenAccountHttpIsDisabled() throws Exception {
         String id = "00000000-0000-0000-0000-000000000000";
         mockMvc.perform(get("/api/v1/upis")).andExpect(status().isForbidden());
         mockMvc.perform(post("/api/v1/accounts/" + id + "/upis")).andExpect(status().isForbidden());
         mockMvc.perform(delete("/api/v1/upis/" + id)).andExpect(status().isForbidden());
         mockMvc.perform(post("/api/v1/upis/" + id + "/set-primary")).andExpect(status().isForbidden());
+        for (String action : java.util.List.of("setup", "change", "reset", "challenges/" + id + "/verify")) {
+            mockMvc.perform(post("/api/v1/upis/pin/" + action)).andExpect(status().isForbidden());
+        }
     }
 
     @Test

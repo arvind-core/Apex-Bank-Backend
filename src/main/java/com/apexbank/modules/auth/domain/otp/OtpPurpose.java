@@ -18,10 +18,12 @@ public enum OtpPurpose {
     CUSTOMER_ACCOUNT_SUSPENSION,
     CUSTOMER_ACCOUNT_REACTIVATION,
     CUSTOMER_TRANSFER_AUTHORIZATION,
-    CUSTOMER_BENEFICIARY_CREATION;
+    CUSTOMER_BENEFICIARY_CREATION,
+    CUSTOMER_UPI_PIN_MANAGEMENT;
 
     public boolean isCustomerBoundAction() {
-        return isCustomerAccountAction() || this == CUSTOMER_TRANSFER_AUTHORIZATION || this == CUSTOMER_BENEFICIARY_CREATION;
+        return isCustomerAccountAction() || this == CUSTOMER_TRANSFER_AUTHORIZATION
+                || this == CUSTOMER_BENEFICIARY_CREATION || this == CUSTOMER_UPI_PIN_MANAGEMENT;
     }
 
     public boolean isCustomerAccountAction() {

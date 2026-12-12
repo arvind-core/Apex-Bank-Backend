@@ -662,6 +662,7 @@ class ArchitectureTest {
 		assertOwnedType(OTP_APPLICATION, "PasswordChangeOperations", true);
 		assertOwnedType(OTP_APPLICATION, "ProvisioningStepUpOperations", true);
 		assertOwnedType(OTP_APPLICATION, "CustomerAccountOtp", true);
+		assertOwnedType(OTP_APPLICATION, "UpiPinOperations", true);
 		var allowed = java.util.Set.of(
 				OTP_APPLICATION + ".OtpChallengeApplicationService",
 				OTP_APPLICATION + ".OtpChallengeApplicationService$VerificationResponse",
@@ -681,6 +682,9 @@ class ArchitectureTest {
 				OTP_APPLICATION + ".CustomerAccountOtp$Challenge",
 				OTP_APPLICATION + ".CustomerAccountOtp$Operation",
 				OTP_APPLICATION + ".CustomerAccountOtp$VerifiedBeneficiary",
+				OTP_APPLICATION + ".UpiPinOperations",
+				OTP_APPLICATION + ".UpiPinOperations$Operation",
+				OTP_APPLICATION + ".UpiPinOperations$PaymentProof",
 				OTP_APPLICATION + ".ProvisioningStepUpOperations$Challenge"
 		);
 		for (JavaClass type : PRODUCTION_CLASSES) {

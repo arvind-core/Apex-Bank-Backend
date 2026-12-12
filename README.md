@@ -783,6 +783,21 @@ mapping remains independent. Final account closure releases its custom
 addresses. Scheduled-payment deletion warnings are deferred until scheduled
 payments are implemented.
 
+## UPI PIN Management
+
+Enable the local Account and OTP HTTP stack described above. Provide
+`UPI_PIN_PEPPER` as a separate Base64-encoded random 32-byte secret through
+the environment. The default block activates after five wrong PINs and
+lasts 900 seconds. Local overrides use `UPI_PIN_MAX_ATTEMPTS` and
+`UPI_PIN_BLOCK_SECONDS`.
+
+In **UPI Management & PIN**, enter a six-digit string in `upiNewPin`. For a
+change, also enter the current PIN in `upiCurrentPin`. Run the appropriate
+setup, change, or reset request, enter the Mailpit code in `upiPinOtpCode`,
+and run **Verify UPI PIN OTP**. Repeat the same operation with the stored
+challenge UUID to complete it. A new operation starts with a blank
+`upiPinChallengeId`.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

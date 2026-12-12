@@ -4165,6 +4165,253 @@
             "description": "Release a custom address using the identity UUID."
           },
           "response": []
+        },
+        {
+          "name": "Set Up UPI PIN",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = {newPin: pm.environment.get(\"upiNewPin\") || \"\"};",
+                  "const challenge = pm.environment.get(\"upiPinChallengeId\");",
+                  "if (challenge) { body.verificationChallengeId = challenge; }",
+                  "pm.variables.set(\"upiPinRequestJson\", JSON.stringify(body));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Requests OTP or completes the PIN action\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([202, 204]);",
+                  "});",
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"upiPinChallengeId\", pm.response.json().challengeId);",
+                  "} else if (pm.response.code === 204) {",
+                  "    pm.environment.set(\"upiPinChallengeId\", \"\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{upiPinRequestJson}}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/upis/pin/setup",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "upis",
+                "pin",
+                "setup"
+              ]
+            },
+            "description": "Start with an empty upiPinChallengeId. After verifying the email OTP, repeat with the same PIN inputs."
+          },
+          "response": []
+        },
+        {
+          "name": "Change UPI PIN",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = {newPin: pm.environment.get(\"upiNewPin\") || \"\"};",
+                  "body.currentPin = pm.environment.get(\"upiCurrentPin\") || \"\";",
+                  "const challenge = pm.environment.get(\"upiPinChallengeId\");",
+                  "if (challenge) { body.verificationChallengeId = challenge; }",
+                  "pm.variables.set(\"upiPinRequestJson\", JSON.stringify(body));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Requests OTP or completes the PIN action\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([202, 204]);",
+                  "});",
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"upiPinChallengeId\", pm.response.json().challengeId);",
+                  "} else if (pm.response.code === 204) {",
+                  "    pm.environment.set(\"upiPinChallengeId\", \"\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{upiPinRequestJson}}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/upis/pin/change",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "upis",
+                "pin",
+                "change"
+              ]
+            },
+            "description": "Start with an empty upiPinChallengeId. After verifying the email OTP, repeat with the same PIN inputs."
+          },
+          "response": []
+        },
+        {
+          "name": "Reset UPI PIN",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = {newPin: pm.environment.get(\"upiNewPin\") || \"\"};",
+                  "const challenge = pm.environment.get(\"upiPinChallengeId\");",
+                  "if (challenge) { body.verificationChallengeId = challenge; }",
+                  "pm.variables.set(\"upiPinRequestJson\", JSON.stringify(body));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Requests OTP or completes the PIN action\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([202, 204]);",
+                  "});",
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"upiPinChallengeId\", pm.response.json().challengeId);",
+                  "} else if (pm.response.code === 204) {",
+                  "    pm.environment.set(\"upiPinChallengeId\", \"\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{upiPinRequestJson}}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/upis/pin/reset",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "upis",
+                "pin",
+                "reset"
+              ]
+            },
+            "description": "Start with an empty upiPinChallengeId. After verifying the email OTP, repeat with the same PIN inputs."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify UPI PIN OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Verifies the email OTP\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json()).to.have.property(\"status\", \"VERIFIED\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{upiPinOtpCode}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/upis/pin/challenges/{{upiPinChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "upis",
+                "pin",
+                "challenges",
+                "{{upiPinChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Enter the code delivered to the registered email before completing setup, change or reset."
+          },
+          "response": []
         }
       ]
     },

@@ -401,6 +401,19 @@ defaults to three. The current count excludes the default phone UPI.
 
 ---
 
+## 5.2.1 `customer_upi_pin`
+
+V40 stores a single credential per customer. `customer_id` is the primary key
+and ownership foreign key, `pin_hash` holds the Argon2id hash of the
+customer-scoped HMAC value, and `revision` changes on every successful PIN
+update. `updated_at` records the most recent update. PIN rows have no
+association with individual addresses or accounts.
+
+The existing OTP challenge stores the PIN management purpose and the
+customer, current credential generation and authentication revision. Its
+fingerprint is keyed with a dedicated secret and binds the intended action
+and new PIN. Credential mutation and proof consumption commit together.
+
 ## 5.3 `beneficiary`
 
 Purpose: a customer's saved recipient account.

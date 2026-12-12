@@ -209,6 +209,11 @@ public class SecurityConfig {
                         auth.requestMatchers(HttpMethod.POST, accountUpis, upis + "/{upiId}/set-primary").hasRole("CUSTOMER");
                         auth.requestMatchers(HttpMethod.DELETE, upis + "/{upiId}").hasRole("CUSTOMER");
                     }
+                    if (AuthHttpActivation.customerAccountVerification(environment)) {
+                        String pin = upis + "/pin";
+                        auth.requestMatchers(HttpMethod.POST, pin + "/setup", pin + "/change", pin + "/reset",
+                                pin + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                    }
                     auth.requestMatchers(upis, upis + "/**", accountUpis).denyAll();
 
                     auth.requestMatchers(

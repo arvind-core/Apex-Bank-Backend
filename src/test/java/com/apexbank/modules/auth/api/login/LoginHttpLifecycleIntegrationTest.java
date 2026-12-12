@@ -6,6 +6,7 @@ import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.support.OpeningReconciliation;
 import com.apexbank.modules.auth.application.bootstrap.FirstAdminProvisioningService;
+import com.apexbank.modules.auth.application.otp.UpiPinOperations;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.idempotency.application.cleanup.IdempotencyRetentionCleanup;
@@ -31,15 +32,19 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -110,7 +115,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.auth.registration.initial-marketing-email-enabled=false",
         "apexbank.auth.registration.initial-non-critical-telegram-enabled=false",
         "apexbank.auth.registration.idempotency-retention=10m",
-        "apexbank.upi.bank-suffix=upi-test"
+        "apexbank.upi.bank-suffix=upi-test",
+        "apexbank.upi.pin.pepper=" + LoginHttpLifecycleIntegrationTest.PIN_TEST_PEPPER,
+        "apexbank.upi.pin.max-attempts=3"
 })
 @ActiveProfiles("test")
 @TestPropertySource("/employee-security-test.properties")
@@ -128,6 +135,8 @@ class LoginHttpLifecycleIntegrationTest {
     private static final String STEP_UP = "/api/v1/admin/employee-provisioning/step-up";
     private static final String LEDGER = "/api/v1/admin/ledger/central";
     private static final String ACCOUNTS = "/api/v1/accounts";
+    private static final String PINS = "/api/v1/upis/pin";
+    static final String PIN_TEST_PEPPER = "UFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFA=";
     private static final Staff FIRST_ADMIN = new Staff("http-first-admin", "HTTP-FIRST-ADMIN",
             "Synthetic Administrator", "admin-http@example.com", "local fixture");
     private static final Staff FIRST_MANAGER = new Staff("mailpit-manager", "MAILPIT-MANAGER",
@@ -280,6 +289,201 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(status().isUnauthorized());
         mvc.perform(get(ME).header(HttpHeaders.AUTHORIZATION, "Bearer "
                 + tokens.issueRefreshToken(UUID.randomUUID(), 7L).tokenValue())).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void managesUpiPinWithBoundEmailOtpAndSharedAttemptLimit(@Autowired UpiPinOperations pins,
+            @Autowired JdbcClient jdbc, @Autowired StringRedisTemplate redis, CapturedOutput output) throws Exception {
+        var owner = registerAndSignIn("upi-pin-owner", "9500000136");
+        var other = registerAndSignIn("upi-pin-other", "9500000137");
+        var actor = (AuthenticatedIdentity) jwtAuthentication(owner.bearer()).getPrincipal();
+        String initialPin = "047163";
+        String changedPin = "905137";
+        String resetPin = "761038";
+
+        mvc.perform(jsonPost(PINS + "/setup", pinBody(null, initialPin, null))).andExpect(status().isUnauthorized());
+        mvc.perform(pinRequest(owner, "setup", null, initialPin, null)
+                        .header(HttpHeaders.ORIGIN, "https://untrusted.example")).andExpect(status().isForbidden());
+        for (String invalid : List.of("12345", "1234567", " 047163", "０４７１６３", "aaaaaa")) {
+            mvc.perform(pinRequest(owner, "setup", null, invalid, null)).andExpect(status().isBadRequest());
+        }
+        mvc.perform(jsonPost(PINS + "/setup", """
+                        {"newPin":471630}
+                        """).header(HttpHeaders.AUTHORIZATION, owner.bearer())).andExpect(status().isBadRequest());
+        mvc.perform(pinRequest(owner, "reset", null, initialPin, null))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("UPI_PIN_NOT_SET"));
+        assertThatThrownBy(() -> pins.authenticateForPayment(actor, initialPin))
+                .isInstanceOfSatisfying(ApexBankException.class, error -> assertThat(error.getErrorCode()).isEqualTo("UPI_PIN_NOT_SET"));
+
+        String beforeMail = latestMail();
+        String setup = openPinChallenge(owner, "setup", null, initialPin);
+        String setupCode = latestCode(6, owner.email(), beforeMail);
+        mvc.perform(verifyPinRequest(other, setup, setupCode)).andExpect(status().isForbidden());
+        mvc.perform(jsonPost(CHALLENGES + setup + "/verify", codeBody(setupCode)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_CHALLENGE"));
+        String wrongCode = (setupCode.startsWith("0") ? "1" : "0") + setupCode.substring(1);
+        mvc.perform(verifyPinRequest(owner, setup, wrongCode)).andExpect(status().isBadRequest());
+        mvc.perform(verifyPinRequest(owner, setup, setupCode)).andExpect(status().isOk());
+        mvc.perform(pinRequest(other, "setup", null, initialPin, setup)).andExpect(status().isForbidden());
+        mvc.perform(pinRequest(owner, "setup", null, changedPin, setup)).andExpect(status().isForbidden());
+        mvc.perform(pinRequest(owner, "setup", null, initialPin, setup))
+                .andExpect(status().isNoContent()).andExpect(content().string(""));
+        mvc.perform(pinRequest(owner, "setup", null, initialPin, setup))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("UPI_PIN_ALREADY_SET"));
+        var credential = pinCredential(jdbc, owner);
+        assertThat(credential.hash()).startsWith("$argon2id$").doesNotContain(initialPin, PIN_TEST_PEPPER);
+        var challenge = jdbc.sql("""
+                SELECT request_fingerprint, context_payload::text AS context FROM otp_challenge
+                WHERE challenge_reference = :reference AND purpose = 'CUSTOMER_UPI_PIN_MANAGEMENT'
+                """).param("reference", UUID.fromString(setup)).query().singleRow();
+        assertThat(challenge.get("context")).isNull();
+        assertThat(challenge.get("request_fingerprint").toString()).matches("[0-9a-f]{64}");
+        assertThat(paymentProofState(jdbc, setup)).isEqualTo("CONSUMED");
+
+        var initialProof = pins.authenticateForPayment(actor, initialPin);
+        assertThat(initialProof.revision()).isEqualTo(credential.revision());
+        String change = verifiedPinChallenge(owner, "change", initialPin, changedPin);
+        mvc.perform(pinRequest(owner, "reset", null, changedPin, change))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("STRONG_AUTHENTICATION_REQUIRED"));
+        jdbc.sql("""
+                CREATE FUNCTION fixture_reject_upi_pin_change() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NEW.action = 'UPI_PIN_CHANGE' THEN
+                        RAISE EXCEPTION 'fixture rejected PIN audit';
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$
+                """).update();
+        jdbc.sql("""
+                CREATE TRIGGER fixture_reject_upi_pin_change BEFORE INSERT ON audit_log
+                FOR EACH ROW EXECUTE FUNCTION fixture_reject_upi_pin_change()
+                """).update();
+        try {
+            mvc.perform(pinRequest(owner, "change", initialPin, changedPin, change))
+                    .andExpect(status().is5xxServerError());
+        } finally {
+            jdbc.sql("DROP TRIGGER fixture_reject_upi_pin_change ON audit_log").update();
+            jdbc.sql("DROP FUNCTION fixture_reject_upi_pin_change()").update();
+        }
+        assertThat(pinCredential(jdbc, owner)).isEqualTo(credential);
+        assertThat(paymentProofState(jdbc, change)).isEqualTo("VERIFIED");
+        mvc.perform(pinRequest(owner, "change", initialPin, changedPin, change)).andExpect(status().isNoContent());
+        assertThat(pinCredential(jdbc, owner).revision()).isNotEqualTo(credential.revision());
+        assertThatThrownBy(() -> new TransactionTemplate(transactions)
+                .executeWithoutResult(tx -> pins.requireCurrentPaymentProof(actor, initialProof)))
+                .isInstanceOfSatisfying(ApexBankException.class, error -> assertThat(error.getErrorCode()).isEqualTo("INVALID_UPI_PIN"));
+        mvc.perform(pinRequest(owner, "change", changedPin, resetPin, change))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("STRONG_AUTHENTICATION_REQUIRED"));
+
+        String expired = verifiedPinChallenge(owner, "reset", null, resetPin);
+        clock.advance(Duration.ofSeconds(121));
+        mvc.perform(pinRequest(owner, "reset", null, resetPin, expired))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("STRONG_AUTHENTICATION_REQUIRED"));
+        assertThat(paymentProofState(jdbc, expired)).isEqualTo("VERIFIED");
+
+        try (var executor = Executors.newFixedThreadPool(5)) {
+            var start = new CountDownLatch(1);
+            var outcomes = new java.util.ArrayList<java.util.concurrent.Future<String>>();
+            for (int i = 0; i < 5; i++) {
+                boolean changeAttempt = i % 2 == 0;
+                outcomes.add(executor.submit(() -> {
+                    assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
+                    if (changeAttempt) {
+                        return response(mvc.perform(pinRequest(owner, "change", initialPin, resetPin, null))
+                                .andReturn()).path("code").asString();
+                    }
+                    try {
+                        pins.authenticateForPayment(actor, initialPin);
+                        return "ACCEPTED";
+                    } catch (ApexBankException error) {
+                        return error.getErrorCode();
+                    }
+                }));
+            }
+            var errors = new java.util.ArrayList<String>();
+            start.countDown();
+            for (var outcome : outcomes) {
+                errors.add(outcome.get(15, TimeUnit.SECONDS));
+            }
+            assertThat(errors).containsExactlyInAnyOrder("INVALID_UPI_PIN", "INVALID_UPI_PIN",
+                    "UPI_PIN_TEMPORARILY_BLOCKED", "UPI_PIN_TEMPORARILY_BLOCKED", "UPI_PIN_TEMPORARILY_BLOCKED");
+        }
+        assertThat(pinAudit(jdbc, owner, "UPI_PIN_ATTEMPT_FAILED")).isEqualTo(3);
+        assertThat(pinAudit(jdbc, owner, "UPI_PIN_TEMPORARILY_BLOCKED")).isOne();
+        mvc.perform(pinRequest(owner, "change", changedPin, resetPin, null))
+                .andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value("UPI_PIN_TEMPORARILY_BLOCKED"));
+
+        String reset = verifiedPinChallenge(owner, "reset", null, resetPin);
+        mvc.perform(pinRequest(owner, "reset", null, resetPin, reset)).andExpect(status().isNoContent());
+        mvc.perform(pinRequest(owner, "reset", null, resetPin, reset)).andExpect(status().isForbidden());
+        assertThatThrownBy(() -> pins.authenticateForPayment(actor, resetPin))
+                .isInstanceOfSatisfying(ApexBankException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo("UPI_PIN_TEMPORARILY_BLOCKED"));
+        var counters = redis.keys("apexbank:auth:otp:rl:v1:{otp-rl}:upi:pin:failures:*");
+        assertThat(counters).hasSize(1);
+        redis.expire(counters.iterator().next(), Duration.ZERO);
+        assertThat(pins.authenticateForPayment(actor, resetPin).revision()).isEqualTo(pinCredential(jdbc, owner).revision());
+        assertThat(pinAudit(jdbc, owner, "UPI_PIN_CHANGE")).isOne();
+        assertThat(pinAudit(jdbc, owner, "UPI_PIN_RESET")).isOne();
+        assertThat(output.getAll()).doesNotContain(credential.hash(), pinCredential(jdbc, owner).hash(), PIN_TEST_PEPPER,
+                "newPin=" + initialPin, "currentPin=" + changedPin, pinBody(null, resetPin, null));
+    }
+
+    private MockHttpServletRequestBuilder pinRequest(Session owner, String operation, String currentPin,
+                                                     String newPin, String challenge) {
+        return jsonPost(PINS + "/" + operation, pinBody(currentPin, newPin, challenge))
+                .header(HttpHeaders.AUTHORIZATION, owner.bearer());
+    }
+
+    private String pinBody(String currentPin, String newPin, String challenge) {
+        var body = new java.util.LinkedHashMap<String, String>();
+        body.put("newPin", newPin);
+        if (currentPin != null) {
+            body.put("currentPin", currentPin);
+        }
+        if (challenge != null) {
+            body.put("verificationChallengeId", challenge);
+        }
+        return json.writeValueAsString(body);
+    }
+
+    private MockHttpServletRequestBuilder verifyPinRequest(Session owner, String challenge, String code) {
+        return jsonPost(PINS + "/challenges/" + challenge + "/verify", codeBody(code))
+                .header(HttpHeaders.AUTHORIZATION, owner.bearer());
+    }
+
+    private String openPinChallenge(Session owner, String operation, String currentPin, String newPin) throws Exception {
+        return response(mvc.perform(pinRequest(owner, operation, currentPin, newPin, null))
+                .andExpect(status().isAccepted()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.status").value("SECOND_FACTOR_REQUIRED"))
+                .andExpect(jsonPath("$.newPin").doesNotExist()).andReturn()).path("challengeId").asString();
+    }
+
+    private String verifiedPinChallenge(Session owner, String operation, String currentPin, String newPin) throws Exception {
+        String beforeMail = latestMail();
+        String challenge = openPinChallenge(owner, operation, currentPin, newPin);
+        mvc.perform(verifyPinRequest(owner, challenge, latestCode(6, owner.email(), beforeMail)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("VERIFIED"));
+        return challenge;
+    }
+
+    private PinCredential pinCredential(JdbcClient jdbc, Session owner) {
+        return jdbc.sql("""
+                SELECT p.revision, p.pin_hash FROM customer_upi_pin p JOIN customer c ON c.id = p.customer_id
+                WHERE c.user_account_id = :owner
+                """).param("owner", owner.userId()).query((rs, row) ->
+                new PinCredential(rs.getObject("revision", UUID.class), rs.getString("pin_hash"))).single();
+    }
+
+    private long pinAudit(JdbcClient jdbc, Session owner, String action) {
+        return jdbc.sql("SELECT count(*) FROM audit_log WHERE user_account_id = :owner AND action = :action")
+                .param("owner", owner.userId()).param("action", action).query(Long.class).single();
+    }
+
+    private record PinCredential(UUID revision, String hash) {
+        @Override public String toString() { return "PinCredential[REDACTED]"; }
     }
 
     @Test

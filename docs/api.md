@@ -4500,7 +4500,9 @@ can assign a reserved UPI to an eligible account using this route.
 
 # 64. UPI PIN APIs
 
-UPI PIN management is part of the UPI/security boundary.
+Use an eligible customer bearer session with the local/test Account and OTP
+activation. Submit PINs as six-character strings of ASCII digits, including
+any leading zero. These routes return `Cache-Control: no-store`.
 
 ## 64.1 Setup UPI PIN
 
@@ -4508,7 +4510,7 @@ UPI PIN management is part of the UPI/security boundary.
 POST /api/v1/upis/pin/setup
 ```
 
-Requires strong authentication.
+Send `newPin`. An existing credential returns `409 UPI_PIN_ALREADY_SET`.
 
 ## 64.2 Change UPI PIN
 
@@ -4516,7 +4518,7 @@ Requires strong authentication.
 POST /api/v1/upis/pin/change
 ```
 
-Requires the existing PIN plus the configured strong authentication flow.
+Send `currentPin` and `newPin`. The current PIN is required on both requests.
 
 ## 64.3 Reset UPI PIN
 
@@ -4524,15 +4526,26 @@ Requires the existing PIN plus the configured strong authentication flow.
 POST /api/v1/upis/pin/reset
 ```
 
-Requires the configured strong authentication flow.
+Send `newPin`. Change and reset return `409 UPI_PIN_NOT_SET` until setup is
+complete.
 
-The exact request fields and verification sequence will be finalized with the security-hardening work, but the API contract must guarantee:
+## 64.4 Email OTP and completion
 
-- PIN is never stored in plaintext.
-- PIN material is never returned in a normal response.
-- Wrong attempts are limited by policy.
-- Repeated failures can temporarily block the relevant operation.
-- Reset/change/setup does not use the customer's phone number as an authentication channel.
+1. Submit the action to get `202 Accepted` with `status`, `challengeId`,
+   and `expiresAt`. Use the code delivered to the current registered email.
+2. Send `{"code":"<email code>"}` to
+   `POST /api/v1/upis/pin/challenges/{challengeId}/verify`.
+   Successful verification returns `200 OK` with status `VERIFIED`.
+3. Resubmit the same action and PIN inputs with the verified UUID in
+   `verificationChallengeId`. The credential update consumes the proof and
+   returns `204 No Content`. A missing, mismatched, expired, or consumed
+   proof cannot complete a change.
+
+The proof binds the customer, action, current authentication and credential
+revisions, and intended new PIN. A wrong current PIN returns
+`403 INVALID_UPI_PIN`. The failed-attempt threshold triggers
+`429 UPI_PIN_TEMPORARILY_BLOCKED`. The temporary window is shared with
+payments and continues to expire normally after an email OTP reset.
 
 ---
 

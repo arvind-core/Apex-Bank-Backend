@@ -23,6 +23,10 @@ server:
   address: 127.0.0.1
   forward-headers-strategy: none
 apexbank:
+  upi:
+    pin:
+      # Supply a separate Base64-encoded 32-byte secret through the environment.
+      pepper: ${UPI_PIN_PEPPER:}
   # Opt in with CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED=true after configuring JWT and OTP.
   email:
     from: no-reply@apexbank.example

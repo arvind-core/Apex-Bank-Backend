@@ -834,15 +834,14 @@ Rules:
 
 ## 14.3 UPI PIN
 
-UPI PIN setup, change and reset require strong authentication.
+Each customer can set one six-digit UPI PIN for payments. The PIN is a string
+and can start with zero. Setup, change and reset require a verified email OTP.
+Changing the PIN also requires the current PIN.
 
-Wrong attempts are limited by policy.
-
-Repeated failures temporarily block the relevant payment/PIN operation.
-
-Attempt and block events are recorded as required for security/audit purposes.
-
-UPI PIN is never stored in plain text.
+Wrong PIN attempts share a per-customer limit across payments and changes.
+Reaching the limit temporarily blocks operations that require the PIN.
+The bank audits failed attempts and block activation. The PIN is never stored
+in plaintext.
 
 ---
 

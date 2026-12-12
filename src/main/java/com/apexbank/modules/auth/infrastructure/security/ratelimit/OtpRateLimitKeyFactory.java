@@ -8,6 +8,7 @@ import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Locale;
+import java.util.UUID;
 
 final class OtpRateLimitKeyFactory {
 
@@ -54,10 +55,15 @@ final class OtpRateLimitKeyFactory {
                 .replace('_', ':');
 
         String namespace = employee ? "employee:" + scopeName : scopeName;
-        return PREFIX
-                + namespace
-                + ":"
-                + digest(namespace, canonicalIdentifier);
+        return scopedKey(namespace, canonicalIdentifier);
+    }
+
+    String upiPinKey(UUID owner) {
+        return scopedKey("upi:pin:failures", owner.toString());
+    }
+
+    private String scopedKey(String namespace, String canonicalIdentifier) {
+        return PREFIX + namespace + ":" + digest(namespace, canonicalIdentifier);
     }
 
     String recoveryIdentityDigest(

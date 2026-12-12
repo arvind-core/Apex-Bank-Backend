@@ -1015,6 +1015,19 @@ client-IP extraction, and HTTP framing and request-size validation.
   account’s custom addresses in the same transaction. The default phone UPI
   keeps its independent reservation and mapping.
 
+## Customer UPI PIN (Increment 20B)
+
+- Use one six-digit payment credential per customer. The existing Argon2id
+  encoder hashes a customer-scoped HMAC value under a dedicated external
+  secret. A separate HMAC purpose binds the new PIN intent to the OTP.
+- Reuse the email challenge for setup, change and reset. Require the current
+  PIN for each change submission. The credential revision advances when
+  verified proof is consumed.
+- Apply one Redis failed-attempt window across every current-PIN operation.
+  A successful OTP reset leaves the temporary block on its configured expiry.
+  Payment proof is request-local and checked against the latest credential
+  revision under the user lock.
+
 # Part IV — Phase 11: Implementation and development workflow decisions
 
 ## 17. Implementation workflow (Decisions 11.1–11.12)

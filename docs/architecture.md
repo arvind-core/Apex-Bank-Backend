@@ -726,6 +726,20 @@ previous custom selection before setting its replacement. Creation replays
 resolve the original owner-scoped UUID. Final closure releases custom UPI
 rows under the account lock that governs lifecycle changes.
 
+### UPI PIN
+
+Auth owns the customer payment credential and uses the existing customer
+email OTP pipeline for setup, change, and reset. A dedicated external secret
+keys the HMAC input to Argon2id and the separately scoped OTP intent binding.
+A short transaction locks the eligible user and customer to validate the
+current PIN. Redis records failed attempts independently of any payment
+transaction. The user lock serializes attempts from every PIN-protected route.
+
+Payment verification provides in-process evidence of the customer and both
+credential and authentication revisions. The financial transaction checks
+current revisions under the user lock before acquiring the affected account
+rows. PIN updates acquire the same user lock.
+
 ### Transfer
 
 Account locks the eligible user and customer, then the two eligible account
