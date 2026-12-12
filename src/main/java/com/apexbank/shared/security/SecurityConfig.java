@@ -202,6 +202,15 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(defaultPhoneUpi, defaultPhoneUpi + "/**").denyAll();
 
+                    String upis = "/api/v1/upis";
+                    String accountUpis = "/api/v1/accounts/{accountId}/upis";
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, upis).hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.POST, accountUpis, upis + "/{upiId}/set-primary").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.DELETE, upis + "/{upiId}").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(upis, upis + "/**", accountUpis).denyAll();
+
                     auth.requestMatchers(
                             "/api/v1/customers/**"
                     ).hasRole("CUSTOMER");

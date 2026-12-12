@@ -37,10 +37,11 @@ public class DefaultPhoneUpi {
         upi.activateDefaultForOpening(accountId, clock.instant().truncatedTo(ChronoUnit.MICROS));
     }
 
-    /** The caller holds the closed account lock. An intervening remap must be preserved. */
+    /** The caller holds the closed account lock. An intervening default remap must be preserved. */
     public void clearClosedAccount(UUID customerId, UUID accountId, Instant now) {
         upis.lockByCustomerAndType(customerId, UpiType.DEFAULT_PHONE)
                 .ifPresent(upi -> upi.reserveAfterClosure(accountId, now));
+        upis.deleteCustomForClosedAccount(accountId, customerId);
     }
 
     /** The caller holds the customer's eligible target account lock. */

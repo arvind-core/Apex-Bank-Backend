@@ -488,6 +488,143 @@ class LoginHttpLifecycleIntegrationTest {
         exerciseClosure(other, manager, branch, jdbc, expiry);
         exerciseTransfers(owner, other, savingsId, currentId, branch, jdbc);
         exerciseSavedRecipients(owner, other, admin, currentId, branch, otherBranch, jdbc);
+        exerciseCustomUpis(owner, other, manager, branch, savingsId, currentId, jdbc);
+    }
+
+    private void exerciseCustomUpis(Session owner, Session other, String manager, UUID branch,
+                                    UUID savings, UUID current, JdbcClient jdbc) throws Exception {
+        String route = "/api/v1/upis";
+        var reconciliation = new OpeningReconciliation(jdbc);
+        var before = reconciliation.state(branch);
+        String history = "/api/v1/transactions";
+        var originalHistory = response(mvc.perform(get(history).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andReturn());
+
+        mvc.perform(get(route)).andExpect(status().isUnauthorized());
+        mvc.perform(get(route).header(HttpHeaders.AUTHORIZATION, manager)).andExpect(status().isForbidden());
+        String defaultId = response(mvc.perform(get(route).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].type").value("DEFAULT_PHONE"))
+                .andExpect(jsonPath("$.items[0].accountId").value(current.toString())).andReturn())
+                .path("items").get(0).path("upiId").asString();
+        mvc.perform(delete(route + "/" + defaultId).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("DEFAULT_UPI_MANAGED_BY_BANK"));
+
+        for (String invalid : List.of("ab", "a".repeat(31), "_prefix", "space name", "abc@bank", "naïve",
+                "01234567", "9876543210", "987654321012")) {
+            mvc.perform(createCustomUpi(owner, savings, UUID.randomUUID(), invalid))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_UPI_PREFIX"));
+        }
+        mvc.perform(createCustomUpi(other, savings, UUID.randomUUID(), "foreign"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("ACCOUNT_NOT_FOUND"));
+        mvc.perform(createCustomUpi(owner, savings, UUID.randomUUID(), "foreign")
+                        .header(HttpHeaders.ORIGIN, "https://untrusted.example"))
+                .andExpect(status().isForbidden());
+        mvc.perform(createCustomUpi(owner, savings, UUID.randomUUID(), "duplicate")
+                        .header("Idempotency-Key", UUID.randomUUID()))
+                .andExpect(status().isBadRequest());
+
+        UUID firstKey = UUID.randomUUID();
+        var first = response(mvc.perform(createCustomUpi(owner, savings, firstKey, "Apex.Pay"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.upiAddress").value("apex.pay@upi-test"))
+                .andExpect(jsonPath("$.type").value("CUSTOM")).andExpect(jsonPath("$.isPrimary").value(false)).andReturn());
+        String firstId = first.path("upiId").asString();
+        assertThat(response(mvc.perform(createCustomUpi(owner, savings, firstKey, "apex.pay"))
+                .andExpect(status().isCreated()).andReturn())).isEqualTo(first);
+        mvc.perform(createCustomUpi(owner, savings, firstKey, "changed"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        UUID otherAccount = jdbc.sql("""
+                SELECT a.id FROM account a JOIN customer c ON a.customer_id = c.id
+                WHERE c.user_account_id = :owner AND a.account_type = 'SAVINGS'
+                """).param("owner", other.userId()).query(UUID.class).single();
+        mvc.perform(createCustomUpi(other, otherAccount, UUID.randomUUID(), "APEX.PAY"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("UPI_ADDRESS_UNAVAILABLE"));
+        mvc.perform(post(route + "/" + firstId + "/set-primary").header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                .andExpect(status().isNotFound());
+        mvc.perform(delete(route + "/" + firstId).header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                .andExpect(status().isNotFound());
+        assertThat(response(mvc.perform(get(route).header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                .andExpect(status().isOk()).andReturn()).path("items").valueStream()
+                .map(upi -> upi.path("upiId").asString())).doesNotContain(firstId);
+
+        String secondId = response(mvc.perform(createCustomUpi(owner, savings, UUID.randomUUID(), "second-upi"))
+                .andExpect(status().isCreated()).andReturn()).path("upiId").asString();
+        assertThat(jdbc.sql("SELECT max_custom_upis_per_account FROM bank_configuration WHERE id = 1")
+                .query(Integer.class).single()).isEqualTo(3);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            var third = executor.submit(() -> createAtLimit(owner, savings, start, "third-upi"));
+            var fourth = executor.submit(() -> createAtLimit(owner, savings, start, "fourth-upi"));
+            start.countDown();
+            assertThat(List.of(third.get(10, TimeUnit.SECONDS), fourth.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(201, 409);
+        }
+
+        for (String id : List.of(firstId, secondId, secondId)) {
+            mvc.perform(post(route + "/" + id + "/set-primary").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.isPrimary").value(true));
+        }
+        var selections = response(mvc.perform(get(route).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(4)).andReturn()).path("items");
+        assertThat(selections.valueStream().filter(upi -> upi.path("isPrimary").asBoolean())
+                .map(upi -> upi.path("upiId").asString())).containsExactly(secondId);
+        assertThatThrownBy(() -> jdbc.sql("UPDATE upi SET custom_primary = TRUE WHERE id = :id")
+                .param("id", UUID.fromString(firstId)).update()).hasStackTraceContaining("uk_upi_custom_primary_account");
+        assertThatThrownBy(() -> jdbc.sql("UPDATE upi SET account_id = :account WHERE id = :id")
+                .param("account", current).param("id", UUID.fromString(firstId)).update())
+                .hasStackTraceContaining("UPI identity and custom account mapping are immutable");
+        assertDefaultUpi(jdbc, owner, current);
+
+        String managerPath = "/api/v1/manager/branches/" + branch + "/accounts/" + savings;
+        mvc.perform(lifecyclePost(managerPath + "/suspension", manager, UUID.randomUUID(),
+                """
+                {"duration":{"value":1,"unit":"HOURS"},"reason":"UPI lifecycle test"}
+                """))
+                .andExpect(status().isOk());
+        mvc.perform(post(route + "/" + firstId + "/set-primary").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ACCOUNT_NOT_ACTIVE"));
+        mvc.perform(createCustomUpi(owner, savings, UUID.randomUUID(), "suspended"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ACCOUNT_NOT_ACTIVE"));
+        mvc.perform(lifecyclePost(managerPath + "/reactivation", manager, UUID.randomUUID(), "{}"))
+                .andExpect(status().isOk());
+        mvc.perform(post(route + "/" + firstId + "/set-primary").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk());
+
+        jdbc.sql("UPDATE bank_configuration SET max_custom_upis_per_account = 1 WHERE id = 1").update();
+        try {
+            mvc.perform(get(route).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(4));
+            mvc.perform(createCustomUpi(owner, savings, UUID.randomUUID(), "over-limit"))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CUSTOM_UPI_LIMIT_REACHED"));
+            mvc.perform(createCustomUpi(owner, current, UUID.randomUUID(), "default-excluded"))
+                    .andExpect(status().isCreated()).andExpect(jsonPath("$.accountId").value(current.toString()));
+            mvc.perform(delete(route + "/" + firstId).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                    .andExpect(status().isNoContent());
+            mvc.perform(createCustomUpi(owner, savings, firstKey, "apex.pay"))
+                    .andExpect(status().isGone()).andExpect(jsonPath("$.code").value("UPI_REMOVED"));
+            var reused = response(mvc.perform(createCustomUpi(other, otherAccount, UUID.randomUUID(), "apex.pay"))
+                    .andExpect(status().isCreated()).andReturn());
+            assertThat(reused.path("upiId").asString()).isNotEqualTo(firstId);
+            mvc.perform(createCustomUpi(owner, savings, firstKey, "apex.pay")).andExpect(status().isGone());
+        } finally {
+            jdbc.sql("UPDATE bank_configuration SET max_custom_upis_per_account = 3 WHERE id = 1").update();
+        }
+
+        assertThat(response(mvc.perform(get(history).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andReturn())).isEqualTo(originalHistory);
+        assertThat(reconciliation.state(branch)).isEqualTo(before);
+        reconciliation.verify();
+    }
+
+    private int createAtLimit(Session owner, UUID account, CountDownLatch start, String prefix) throws Exception {
+        assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
+        return mvc.perform(createCustomUpi(owner, account, UUID.randomUUID(), prefix)).andReturn().getResponse().getStatus();
+    }
+
+    private MockHttpServletRequestBuilder createCustomUpi(Session owner, UUID account, UUID key, String prefix) {
+        return lifecyclePost(ACCOUNTS + "/" + account + "/upis", owner.bearer(), key,
+                json.writeValueAsString(Map.of("prefix", prefix)));
     }
 
     private void exerciseTransfers(Session owner, Session other, UUID savings, UUID current, UUID branch, JdbcClient jdbc)
@@ -951,6 +1088,9 @@ class LoginHttpLifecycleIntegrationTest {
                 """).param("id", UUID.randomUUID()).param("branch", branch).param("user", other.userId())
                 .query(UUID.class).single();
         remapDefaultUpi(other, cooling);
+        UUID upiKey = UUID.randomUUID();
+        String closureUpi = response(mvc.perform(createCustomUpi(other, cooling, upiKey, "closure-release"))
+                .andExpect(status().isCreated()).andReturn()).path("upiId").asString();
         var reconciliation = new OpeningReconciliation(jdbc);
         var before = reconciliation.state(branch);
         var original = mvc.perform(get(ACCOUNTS + "/" + cooling).header(HttpHeaders.AUTHORIZATION, other.bearer()))
@@ -959,6 +1099,10 @@ class LoginHttpLifecycleIntegrationTest {
 
         requestAndApproveClosure(other, manager, branch, cooling);
         assertThat(accountState(jdbc, cooling)).isEqualTo("CLOSURE_COOLING");
+        mvc.perform(createCustomUpi(other, cooling, UUID.randomUUID(), "cooling-account"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ACCOUNT_NOT_ACTIVE"));
+        mvc.perform(post("/api/v1/upis/" + closureUpi + "/set-primary").header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ACCOUNT_NOT_ACTIVE"));
         assertThat(jdbc.sql("""
                 SELECT closure_cooling_ends_at - updated_at = interval '90 days' FROM account WHERE id = :id
                 """).param("id", cooling).query(Boolean.class).single()).isTrue();
@@ -975,6 +1119,8 @@ class LoginHttpLifecycleIntegrationTest {
         mvc.perform(lifecyclePost(coolingPath + "/reactivate", other.bearer(), coolingKey, lifecycleSubmission(cancellation, null)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACTIVE"));
         assertDefaultUpi(jdbc, other, cooling);
+        mvc.perform(post("/api/v1/upis/" + closureUpi + "/set-primary").header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.isPrimary").value(true));
         requestAndApproveClosure(other, manager, branch, cooling);
         jdbc.sql("UPDATE account SET closure_cooling_ends_at = created_at + interval '1 day' WHERE id = :account")
                 .param("account", cooling).update();
@@ -982,6 +1128,12 @@ class LoginHttpLifecycleIntegrationTest {
         expiry.expireBatch();
         assertThat(accountState(jdbc, cooling)).isEqualTo("CLOSED");
         assertThat(auditCount(jdbc, cooling, "ACCOUNT_CLOSURE_COMPLETED")).isOne();
+        assertThat(jdbc.sql("SELECT count(*) FROM upi WHERE id = :id")
+                .param("id", UUID.fromString(closureUpi)).query(Long.class).single()).isZero();
+        mvc.perform(createCustomUpi(other, cooling, UUID.randomUUID(), "closed-account"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ACCOUNT_NOT_ACTIVE"));
+        mvc.perform(createCustomUpi(other, cooling, upiKey, "closure-release"))
+                .andExpect(status().isGone()).andExpect(jsonPath("$.code").value("UPI_REMOVED"));
         mvc.perform(lifecyclePost(ACCOUNTS + "/" + cooling + "/reactivate", other.bearer(), UUID.randomUUID(), "{}"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ACCOUNT_CLOSED"));
         mvc.perform(get(coolingPath).header(HttpHeaders.AUTHORIZATION, other.bearer())).andExpect(status().isOk())

@@ -818,7 +818,9 @@ Rules:
 
 - Customer chooses the prefix.
 - Bank suffix/domain is added by the backend.
-- Prefix character and length rules are fixed product rules unless explicitly changed later.
+- A prefix contains 3–30 ASCII characters. The first is a letter or digit.
+  Subsequent characters may also include period, underscore, and hyphen.
+  The backend normalizes letters to lowercase.
 - UPI ID must be unique.
 - One UPI ID points to exactly one account at a time.
 - A custom UPI cannot be moved from one account to another.
@@ -827,6 +829,8 @@ Rules:
 - A custom UPI cannot use an entirely numeric 8–12 digit prefix before the bank domain because that pattern is reserved for phone-number payment addressing.
 - Default phone UPI is not counted in the custom UPI limit.
 - When the default phone UPI is mapped to an account, that account can therefore have up to 3 custom UPI IDs plus the default phone UPI.
+- A lower limit applies to future creations. Existing addresses and the selected primary continue to work on an eligible account.
+- Suspension and closure cooling make mapped addresses unavailable for payments. Timely account reactivation restores eligibility. Final closure releases the account’s custom addresses and preserves its permanent financial history.
 
 ## 14.3 UPI PIN
 

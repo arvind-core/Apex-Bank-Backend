@@ -768,6 +768,21 @@ The Mailpit-backed integration test above covers same-branch, cross-branch
 and own-account transfers, exact OTP binding, cooling and reconciliation.
 Transaction notification delivery is deferred and remains outside posting.
 
+## Custom UPI Management
+
+Use the same local Account HTTP activation. In Postman, select an owned,
+active `accountId` and run **Create Custom UPI ID** with `customUpiPrefix`.
+The backend appends the configured suffix. The response saves `customUpiId`
+for **Set Custom Primary UPI** and **Delete Custom UPI ID**. Clear
+`customUpiIdempotencyKey` before starting a new creation request.
+
+**List Customer UPI IDs** includes the default phone identity and the
+customer’s custom addresses. Each account can have up to three custom
+addresses by default and can select one as custom primary. The default phone
+mapping remains independent. Final account closure releases its custom
+addresses. Scheduled-payment deletion warnings are deferred until scheduled
+payments are implemented.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

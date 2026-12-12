@@ -3981,23 +3981,17 @@
           "response": []
         },
         {
-          "name": "List Customer UPI IDs [CONTRACT - UNIMPLEMENTED]",
+          "name": "List Customer UPI IDs",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: returns items array of UPI identities\", function () {",
-                  "        pm.expect(body).to.have.property(\"items\").that.is.an(\"array\");",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until UPI module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.test(\"Responds with 200 and a UPI list\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().items).to.be.an(\"array\");",
+                  "});"
                 ]
               }
             }
@@ -4020,23 +4014,20 @@
                 "upis"
               ]
             },
-            "description": "`docs/api.md` Section 59 — Lists the customer's `DEFAULT_PHONE` UPI and `CUSTOM` UPI identities."
+            "description": "List the customer's default phone and custom UPI identities. Use upiId for management and upiAddress for addressing."
           },
           "response": []
         },
         {
-          "name": "Create Custom UPI ID [CONTRACT - UNIMPLEMENTED]",
+          "name": "Create Custom UPI ID",
           "event": [
             {
               "listen": "prerequest",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
-                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
-                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
-                  "} else {",
-                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "if (!pm.environment.get(\"customUpiIdempotencyKey\")) {",
+                  "    pm.environment.set(\"customUpiIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
                   "}"
                 ]
               }
@@ -4046,17 +4037,14 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"Responds with 201 and the custom UPI\", function () {",
+                  "    pm.response.to.have.status(201);",
+                  "    pm.expect(pm.response.json()).to.have.property(\"type\", \"CUSTOM\");",
+                  "});",
                   "if (pm.response.code === 201) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 201 Created: custom UPI created\", function () {",
-                  "        pm.expect(body).to.have.property(\"upiId\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"type\", \"CUSTOM\");",
-                  "    });",
-                  "    pm.environment.set(\"upiId\", body.upiId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until UPI module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
+                  "    const upi = pm.response.json();",
+                  "    pm.environment.set(\"customUpiId\", upi.upiId);",
+                  "    pm.environment.set(\"customUpiAddress\", upi.upiAddress);",
                   "}"
                 ]
               }
@@ -4077,13 +4065,13 @@
               },
               {
                 "key": "Idempotency-Key",
-                "value": "{{idempotencyKey}}",
+                "value": "{{customUpiIdempotencyKey}}",
                 "type": "text"
               }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"prefix\": \"arvind.savings\"\n}"
+              "raw": "{\n  \"prefix\": \"{{customUpiPrefix}}\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/accounts/{{accountId}}/upis",
@@ -4096,7 +4084,85 @@
                 "upis"
               ]
             },
-            "description": "`docs/api.md` Section 60 — Creates a custom UPI ID for the specified customer account. Requires `Idempotency-Key`."
+            "description": "Create a custom UPI on an active owned account. Reuse the key for a retry and clear it before a new creation."
+          },
+          "response": []
+        },
+        {
+          "name": "Set Custom Primary UPI",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200 and the selected custom primary\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json()).to.have.property(\"isPrimary\", true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/upis/{{customUpiId}}/set-primary",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "upis",
+                "{{customUpiId}}",
+                "set-primary"
+              ]
+            },
+            "description": "Select the custom primary for its account."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete Custom UPI ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 204\", function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/upis/{{customUpiId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "upis",
+                "{{customUpiId}}"
+              ]
+            },
+            "description": "Release a custom address using the identity UUID."
           },
           "response": []
         }

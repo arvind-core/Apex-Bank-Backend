@@ -366,6 +366,7 @@ Key fields:
 - `customer_id`
 - `type` — `DEFAULT_PHONE` or `CUSTOM`
 - lifecycle/status fields, including `RESERVED` and `ACTIVE` where applicable
+- `custom_primary` — true only for a selected custom UPI
 - timestamps
 
 Rules:
@@ -388,7 +389,14 @@ The partial unique index keeps one default phone UPI per customer.
 An `ACTIVE` UPI row identifies a current account mapping. Routing
 eligibility also requires the destination account to be `ACTIVE`.
 Remapping changes only the destination on the same UPI row. Final closure
-clears the mapping only if that row still points to the closing account.
+reserves the default UPI if it still points to the closing account.
+
+V39 adds `CUSTOM` rows with permanent account ownership, one optional
+custom primary per account enforced by a partial unique index, and immutable
+identity fields. Custom mappings require an account and persist through
+suspension or cooling. Final closure deletes those custom rows in the same
+transaction. `bank_configuration.max_custom_upis_per_account` is positive and
+defaults to three. The current count excludes the default phone UPI.
 
 
 ---

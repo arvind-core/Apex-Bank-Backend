@@ -4300,7 +4300,9 @@ CUSTOM
 
 The default phone UPI is controlled by the customer's phone-number lifecycle and account mapping rules.
 
-Custom UPI IDs are created and deleted by the customer.
+Custom UPI IDs are created and deleted by the customer. Sections 59–62 use
+the local/test customer Account HTTP activation and eligible customer bearer
+sessions. Responses use `Cache-Control: no-store`.
 
 ---
 
@@ -4324,15 +4326,18 @@ Example:
 {
   "items": [
     {
-      "upiId": "9876543210@bank-domain",
+      "upiId": "b42c5d63-1194-46fa-954f-4b0b3e0b9827",
+      "upiAddress": "9876543210@bank-domain",
       "type": "DEFAULT_PHONE",
-      "accountId": "acc-123",
-      "status": "ACTIVE"
+      "accountId": "4cfa245c-4cbf-4657-9ae0-55fc9ea7bd2a",
+      "status": "ACTIVE",
+      "isPrimary": false
     },
     {
-      "upiId": "arvind@bank-domain",
+      "upiId": "0b88cbf1-0f37-4846-9f8c-1a40833e2713",
+      "upiAddress": "arvind@bank-domain",
       "type": "CUSTOM",
-      "accountId": "acc-123",
+      "accountId": "4cfa245c-4cbf-4657-9ae0-55fc9ea7bd2a",
       "status": "ACTIVE",
       "isPrimary": true
     }
@@ -4340,7 +4345,10 @@ Example:
 }
 ```
 
-The default phone UPI may remain reserved for the customer while temporarily having no active account destination.
+The default phone UPI may remain reserved with `accountId: null`. The
+`ACTIVE` status describes a stored mapping. Payment eligibility also
+requires an active destination account. Use the stable `upiId` UUID for
+management routes and the textual `upiAddress` for addressing.
 
 ---
 
@@ -4376,7 +4384,7 @@ Validation includes:
 
 - Account belongs to the caller.
 - Account is eligible for UPI creation.
-- Prefix satisfies fixed character/length rules.
+- Prefix has 3–30 ASCII characters, starts with a letter or digit, and can contain letters, digits, periods, underscores or hyphens. The backend stores it in lowercase.
 - Prefix is not an entirely numeric 8–12 digit value reserved for phone-addressing semantics.
 - Resulting UPI address is unique.
 - The configured custom UPI limit for the account is not exceeded.
@@ -4388,6 +4396,9 @@ The API returns the newly created UPI resource.
 ```
 
 The default phone UPI is excluded from the custom UPI count.
+A retained creation replay uses the original resource UUID. If that identity
+has been deleted, it returns `410 UPI_REMOVED`. The address can be reused
+through a new request with a fresh key.
 
 ---
 
@@ -4403,7 +4414,14 @@ Authentication:
 
 Custom UPI records are physically deleted in V1.
 
-Before deletion, the backend checks for future scheduled payments that use the UPI as a source. The customer-facing flow must show the warning required by the scheduled-payment rules before deletion is finally confirmed.
+The eligible owner can remove a saved custom UPI even when its account is
+suspended or cooling. Requests to delete the owner’s default phone identity
+return `409 DEFAULT_UPI_MANAGED_BY_BANK`. Foreign and absent UUIDs both return
+`404 UPI_NOT_FOUND`.
+
+When scheduled payments are implemented, deletion must check for future
+payments that use the UPI as a source and show the required warning before
+confirmation.
 
 The deletion does not modify any permanent financial transaction that already used the UPI.
 

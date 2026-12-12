@@ -1005,6 +1005,16 @@ client-IP extraction, and HTTP framing and request-size validation.
   it with beneficiary creation. Derive eligibility from the stored cooling
   deadline and apply configured limits only to new beneficiaries.
 
+## Custom UPI management (Increment 20A)
+
+- Use the existing UPI table and owner-aware account foreign key. Generate
+  addresses with the configured suffix and a lowercase ASCII prefix.
+- Identify each resource by UUID. Creation replay resolves that UUID or
+  reports removal. An address reused after deletion receives a fresh UUID.
+- Derive routing eligibility from account state. Final closure releases the
+  account’s custom addresses in the same transaction. The default phone UPI
+  keeps its independent reservation and mapping.
+
 # Part IV — Phase 11: Implementation and development workflow decisions
 
 ## 17. Implementation workflow (Decisions 11.1–11.12)

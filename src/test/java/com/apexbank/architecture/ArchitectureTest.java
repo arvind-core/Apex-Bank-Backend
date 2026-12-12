@@ -474,6 +474,11 @@ class ArchitectureTest {
                 "com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi");
         assertExclusiveCaller("com.apexbank.modules.account.application.query.AccountAccess", "lockForFinancialActivity",
                 "com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi");
+        assertExclusiveCaller("com.apexbank.modules.account.application.query.AccountAccess", "lockEligibleAccount",
+                "com.apexbank.modules.account.application.query.AccountAccess",
+                "com.apexbank.modules.account.application.mapping.ManageCustomUpis");
+        assertExclusiveCaller("com.apexbank.modules.upi.infrastructure.persistence.identity.UpiRepository",
+                "deleteCustomForClosedAccount", "com.apexbank.modules.upi.application.DefaultPhoneUpi");
         assertExclusiveCaller("com.apexbank.modules.upi.domain.identity.Upi", "remapDefault",
                 "com.apexbank.modules.upi.application.DefaultPhoneUpi");
     }

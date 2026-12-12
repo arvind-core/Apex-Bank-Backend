@@ -717,6 +717,15 @@ operations preserve the default phone UPI identity. Account status governs
 eligibility even when a suspended or cooling account remains mapped.
 Production EventBridge integration and notifications are deferred.
 
+### Custom UPI management
+
+Creation and primary selection lock the authenticated customer and the owned
+account before changing UPI state. The existing address uniqueness and
+ownership constraints cover both UPI types. Primary selection flushes the
+previous custom selection before setting its replacement. Creation replays
+resolve the original owner-scoped UUID. Final closure releases custom UPI
+rows under the account lock that governs lifecycle changes.
+
 ### Transfer
 
 Account locks the eligible user and customer, then the two eligible account
