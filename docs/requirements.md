@@ -377,7 +377,12 @@ If the current default-UPI account is suspended and another active account exist
 
 If there is no other active account, the customer can still suspend the current account. The default phone UPI remains reserved for the customer but is not usable while it has no active destination account.
 
-The default phone UPI becomes usable again when it is mapped to an eligible active account.
+When a customer reactivates a previously mapped account, the existing
+mapping becomes eligible again if it still points to that account. Final
+closure clears a mapping that still points to the closing account and
+keeps the phone UPI identity reserved. Opening a replacement account after
+final closure leaves the reservation in place until the customer chooses a
+destination.
 
 ---
 # 6. Account Suspension

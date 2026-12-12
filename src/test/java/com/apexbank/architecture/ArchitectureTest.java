@@ -245,7 +245,7 @@ class ArchitectureTest {
     @Test
     void accountOpeningCoordinatesFinanceAndTheDefaultUpiOnlyThroughApplicationBoundaries() {
         String useCase = "com.apexbank.modules.account.application.opening.OpenCustomerAccount";
-        String defaultUpi = "com.apexbank.modules.upi.application.opening.DefaultUpiForOpening";
+        String defaultUpi = "com.apexbank.modules.upi.application.DefaultPhoneUpi";
         assertExclusiveCaller(useCase, "open",
                 "com.apexbank.modules.account.api.opening.AccountOpeningController");
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.FundAccountOpening", "fund", useCase);
@@ -451,10 +451,16 @@ class ArchitectureTest {
                 "findByIdForUpdate", "com.apexbank.modules.account.application.lifecycle.AccountExpiry");
         assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "beginClosureCooling",
                 "com.apexbank.modules.account.application.closure.AccountClosures");
-        assertExclusiveCaller("com.apexbank.modules.upi.application.opening.DefaultUpiForOpening", "clearClosedAccount",
+        assertExclusiveCaller("com.apexbank.modules.upi.application.DefaultPhoneUpi", "clearClosedAccount",
                 "com.apexbank.modules.account.application.lifecycle.AccountExpiry");
         assertExclusiveCaller("com.apexbank.modules.upi.domain.identity.Upi", "reserveAfterClosure",
-                "com.apexbank.modules.upi.application.opening.DefaultUpiForOpening");
+                "com.apexbank.modules.upi.application.DefaultPhoneUpi");
+        assertExclusiveCaller("com.apexbank.modules.upi.application.DefaultPhoneUpi", "remap",
+                "com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi");
+        assertExclusiveCaller("com.apexbank.modules.account.application.query.AccountAccess", "lockForFinancialActivity",
+                "com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi");
+        assertExclusiveCaller("com.apexbank.modules.upi.domain.identity.Upi", "remapDefault",
+                "com.apexbank.modules.upi.application.DefaultPhoneUpi");
     }
 
     @Test

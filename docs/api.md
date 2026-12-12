@@ -4418,9 +4418,8 @@ The resulting resource representation identifies the selected UPI as primary.
 
 # 63. Change Default Phone UPI Account Mapping
 
-The customer's default phone UPI is controlled through the account-mapping operation already introduced in the Customer and Account API section.
-
-Conceptually:
+This route uses local/test account HTTP activation and requires an eligible
+authenticated customer.
 
 ```http
 PATCH /api/v1/customers/me/default-upi
@@ -4430,21 +4429,25 @@ Request:
 
 ```json
 {
-  "accountId": "acc-456"
+  "accountId": "4cfa245c-4cbf-4657-9ae0-55fc9ea7bd2a"
 }
 ```
 
-The target account must be:
+The destination must be an active account owned by the customer. A foreign
+or missing account returns `404 ACCOUNT_NOT_FOUND`. An ineligible account
+returns `409 ACCOUNT_NOT_ACTIVE`.
 
-- owned by the customer,
-- active,
-- eligible for default phone UPI mapping.
+The `200 OK` response contains the selected `accountId` and the
+`upiAddress` of the existing default phone UPI. A repeat selection of
+the same eligible account returns the same mapping. The account list and
+details use the mapping to determine `isPrimaryForDefaultPhoneUpi`.
 
-The default phone UPI itself is not recreated merely because the mapping changes. Its current destination account is changed.
-
-If there is no eligible active account, the default phone UPI may remain reserved without an active destination and therefore cannot receive phone-number payments.
-
-A suspended account is not protected from suspension merely because it is currently the default-UPI account.
+During suspension or closure cooling the mapping can remain attached, but
+its destination cannot receive payments. Reactivation restores eligibility
+if the customer has kept that destination. The customer may choose another
+eligible destination at any time. Final closure reserves the existing UPI
+with no destination if it still points to the closing account. A customer
+can assign a reserved UPI to an eligible account using this route.
 
 ---
 

@@ -172,6 +172,12 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers("/api/v1/customers/me/email/change", "/api/v1/customers/me/email").denyAll();
 
+                    String defaultPhoneUpi = "/api/v1/customers/me/default-upi";
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.PATCH, defaultPhoneUpi).hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(defaultPhoneUpi, defaultPhoneUpi + "/**").denyAll();
+
                     auth.requestMatchers(
                             "/api/v1/customers/**"
                     ).hasRole("CUSTOMER");

@@ -385,6 +385,11 @@ default phone UPI states. `RESERVED` requires a null account ID.
 `ACTIVE` requires a mapped account. A composite foreign key from
 `(account_id, customer_id)` to the owning account prevents cross-customer mappings.
 The partial unique index keeps one default phone UPI per customer.
+An `ACTIVE` UPI row identifies a current account mapping. Routing
+eligibility also requires the destination account to be `ACTIVE`.
+Remapping changes only the destination on the same UPI row. Final closure
+clears the mapping only if that row still points to the closing account.
+
 
 ---
 

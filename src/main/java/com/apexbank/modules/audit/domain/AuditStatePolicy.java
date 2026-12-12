@@ -36,6 +36,13 @@ public final class AuditStatePolicy {
             return null;
         }
 
+        if (state.keySet().equals(Set.of("accountId"))) {
+            if (!matches(state.get("accountId"), UUID_TEXT)) {
+                throw new IllegalArgumentException("Invalid default UPI destination audit state");
+            }
+            return Map.copyOf(state);
+        }
+
         if (state.keySet().equals(Set.of("accountId", "status"))) {
             if (!matches(state.get("accountId"), UUID_TEXT)
                     || !Set.of("PENDING", "APPROVED", "REJECTED", "CANCELLED").contains(state.get("status"))) {

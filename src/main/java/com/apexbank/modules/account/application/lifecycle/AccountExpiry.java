@@ -5,7 +5,7 @@ import com.apexbank.modules.account.domain.Account.Status;
 import com.apexbank.modules.account.infrastructure.persistence.AccountRepository;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
-import com.apexbank.modules.upi.application.opening.DefaultUpiForOpening;
+import com.apexbank.modules.upi.application.DefaultPhoneUpi;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.UUID;
@@ -23,7 +23,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class AccountExpiry {
     private final AccountRepository accounts;
     private final AuditRecorder audit;
-    private final DefaultUpiForOpening upi;
+    private final DefaultPhoneUpi upi;
     private final JdbcClient jdbc;
     private final PlatformTransactionManager transactions;
 
