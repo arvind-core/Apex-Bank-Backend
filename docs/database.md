@@ -295,6 +295,9 @@ V25 adds indexes for branch status and code, branch and Manager assignment
 timelines, current Manager assignments, and Manager employee-status filtering.
 Branch read models use the branch-owned ledger asset for Branch Funds and
 `branch_financial_position.customer_deposit_position` for customer deposits.
+V31 validates a matching movement for each change in customer deposits. Its
+funding-account foreign keys continue to require the operating asset
+`BRANCH_FUNDS:<branch UUID>` when the branch has additional ledger accounts.
 
 ## 4.4 `branch_initial_funding`
 
@@ -636,7 +639,9 @@ of expired idempotency records leaves the financial and audit records available.
 
 V18 adds a partial financial transaction index on timestamp and UUID for
 successful injection history. The movement primary key supports the join,
-and the index supports ordered pages and date filtering.
+and the index supports ordered pages and date filtering. V31 adds the
+`ACCOUNT_INITIAL_FUNDING` decrease and an index for successful account
+funding history. Failed account openings have no Central Ledger movement.
 
 ---
 
@@ -651,8 +656,13 @@ Key fields:
 - `account_id`
 - `direction` — `DEBIT` or `CREDIT`
 - `previous_balance`
-- `updated_balance`
-- affected amount
+- `resulting_balance`
+- `amount` — positive
+
+V31 requires the recorded movement to match the balance delta. PostgreSQL
+rejects changes to account balances without a matching effect in the same
+transaction. Effects can be recorded only by the transaction finalizing the
+successful event and are immutable afterward.
 
 Customer-facing meaning:
 
@@ -662,6 +672,23 @@ Customer-facing meaning:
 This is separate from accounting debit/credit used by the ledger.
 
 One account effect never exposes another customer's balance.
+
+### `account_opening_funding`
+
+V31 ties the event to its original customer and branch, and to its account
+when successful. The account reference is unique and must share the event's
+PostgreSQL recording transaction ID. The event and permanent parties retain
+the original account number and branch name for the opening result. A
+failed event keeps the customer and branch references for replay of the
+failure, with an empty account reference.
+
+The database permits one opening funding event per PostgreSQL transaction.
+Deferred checks require four exact journal lines, one customer credit from zero,
+one Central Ledger decrease and one branch deposit increase. It checks the
+operational changes against the recorded effects before commit. A
+transaction stamp on each ledger balance requires all four posted changes
+to have actually updated their positions once in the recording transaction.
+Failed events carry no effects, ledger entries or newly opened account.
 
 ---
 
@@ -681,6 +708,8 @@ Key fields:
 A same-branch transfer normally creates no branch customer-deposit movement. A cross-branch transfer creates the required source and destination branch effects.
 
 V22 allows one net movement per branch and position type for a financial transaction. The signed amount must equal the change in position. Movement history is immutable and can only be created in the transaction that records a successful event eligible to move a branch position. Central capital injection is ineligible.
+V31 permits account funding to increase `CUSTOMER_DEPOSIT_POSITION`.
+Initial branch allocations move `BRANCH_FUNDS`.
 
 ---
 
@@ -717,6 +746,20 @@ INR and the migration creates no financial event or entry.
 A debit increases the funding asset and a credit increases equity. The reverse
 side decreases the corresponding position. The database protects account codes
 and IDs from edits and enforces a nonnegative `CENTRAL_FUNDING` balance.
+
+V31 seeds the expense at zero. Finance opens the two branch-scoped positions
+at zero when a branch first receives customer account funding. The branch UUID
+suffix is required for branch-scoped codes.
+
+| Code | Type | Normal balance |
+| --- | --- | --- |
+| `ACCOUNT_OPENING_EXPENSE` | Expense | Debit |
+| `CUSTOMER_DEPOSIT_BACKING:<branch UUID>` | Asset | Debit |
+| `CUSTOMER_DEPOSIT_LIABILITY:<branch UUID>` | Liability | Credit |
+
+For account opening, both branch deposit ledger balances reconcile to the
+Branch Customer Deposit Position. Individual customer balances reconcile
+through account effects. Branch Funds retain their separate operating asset.
 
 Key fields:
 

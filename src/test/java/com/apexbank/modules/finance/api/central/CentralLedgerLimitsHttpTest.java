@@ -37,7 +37,7 @@ class CentralLedgerLimitsHttpTest extends CentralLedgerHttpFixture {
         inject(token, "0.01").andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("FINANCIAL_OPERATION_FAILED"));
         assertThat(jdbc.sql("SELECT balance FROM ledger_account ORDER BY account_code").query(BigDecimal.class).list())
-                .containsExactly(new BigDecimal(maximum), new BigDecimal(maximum));
+                .containsExactly(new BigDecimal("0.00"), new BigDecimal(maximum), new BigDecimal(maximum));
         assertThat(jdbc.sql("SELECT count(*) FROM central_ledger_movement").query(Long.class).single()).isEqualTo(1);
         assertThat(jdbc.sql("SELECT count(*) FROM idempotency_record").query(Long.class).single()).isEqualTo(1);
     }

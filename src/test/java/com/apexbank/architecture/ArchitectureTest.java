@@ -230,10 +230,23 @@ class ArchitectureTest {
     }
 
     @Test
+    void accountOpeningBalanceMutationsAreRestrictedToFinancePosting() {
+        String central = "com.apexbank.modules.finance.application.central.";
+        String account = "com.apexbank.modules.account.";
+        assertExclusiveCaller(central + "CentralLedgerPosting", "fundOpening", central + "FundAccountOpening");
+        assertExclusiveCaller(central + "FundAccountOpening$NewAccount", "openWithCredit",
+                central + "CentralLedgerPosting");
+        assertExclusiveCaller(account + "domain.Account", "applyOpeningCredit",
+                account + "application.opening.PrepareAccountOpening");
+        assertExclusiveCaller("com.apexbank.modules.finance.domain.ledger.BranchFinancialPosition",
+                "creditCustomerDeposits", central + "CentralLedgerPosting");
+    }
+
+    @Test
     void financeDoesNotDependOnCustomerOrPaymentModules() {
         noClasses().that().resideInAPackage("com.apexbank.modules.finance..")
                 .should().dependOnClassesThat().resideInAnyPackage("com.apexbank.modules.customer..",
-                        "com.apexbank.modules.upi..")
+                        "com.apexbank.modules.account..", "com.apexbank.modules.upi..")
                 .check(PRODUCTION_CLASSES);
     }
 

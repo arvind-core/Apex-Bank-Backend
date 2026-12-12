@@ -54,6 +54,15 @@ public class BranchFinancialPosition {
         return Money.nonnegative(customerDepositPosition);
     }
 
+    public void creditCustomerDeposits(Money amount, Instant timestamp) {
+        customerDepositPosition = customerDepositPosition().add(Money.positive(amount.value())).value();
+        updatedAt = timestamp;
+    }
+
+    public Instant depositUpdatedAt() {
+        return updatedAt;
+    }
+
     public Instant updatedAt() {
         Instant ledgerUpdatedAt = fundingAccount.updatedAt();
         return ledgerUpdatedAt.isAfter(updatedAt) ? ledgerUpdatedAt : updatedAt;

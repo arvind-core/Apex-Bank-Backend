@@ -1505,6 +1505,17 @@ Central Ledger cannot become negative.
 
 Central Ledger funding to a branch creates the required corresponding central and branch financial entries.
 
+Initial customer account funding records one `ACCOUNT_INITIAL_FUNDING` event.
+For a credit of X, the journal debits the branch deposit backing asset and the
+bank-wide account-opening expense by X each. It credits the Central Ledger
+funding asset and branch deposit liability by X each. The customer account and
+Branch Customer Deposit Position each increase by X. Branch Funds and System
+Capital retain their balances.
+
+An otherwise eligible opening that reaches posting with insufficient Central
+Ledger funds records a permanent failed event without balance effects. A
+system error rolls back the posting and opening together.
+
 Financial records related to Central Ledger activity are permanent and immutable after finalization.
 
 ---

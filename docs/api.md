@@ -9239,7 +9239,7 @@ activation as fund injection. Returns `200 OK` with `Cache-Control: no-store`.
 | --- | --- |
 | `page` | Zero-based integer, default `0` |
 | `pageSize` | Integer `1`–`100`, default `20` |
-| `type` | Optional `CENTRAL_FUND_INJECTION` or `BRANCH_INITIAL_FUNDING` |
+| `type` | Optional `CENTRAL_FUND_INJECTION`, `BRANCH_INITIAL_FUNDING`, or `ACCOUNT_INITIAL_FUNDING` |
 | `from`, `to` | Optional inclusive dates (`YYYY-MM-DD`) in the configured business time zone, `Asia/Kolkata` by default |
 | `sort` | `transactionAt,desc` (default) or `transactionAt,asc` |
 
@@ -9268,10 +9268,11 @@ An out-of-range page returns an empty `items` array and unchanged totals.
 }
 ```
 
-Movement history contains committed injections and initial branch funding
-allocations, with their original balance snapshots. An allocation has type
-`BRANCH_INITIAL_FUNDING` and direction `DECREASE`. Replays of either workflow
-leave the count unchanged. Both reads use the
+Movement history contains committed injections, branch allocations and
+successful initial account funding, with their original balance snapshots.
+Branch and account funding have direction `DECREASE`. The account-funding
+view contains the Central Ledger movement only. Failed operations and
+replays create no additional Central Ledger movements. Both reads use the
 standard `401` authentication and `403` authorization responses.
 
 ---

@@ -18,7 +18,7 @@ import org.hibernate.annotations.Immutable;
 @Immutable
 @Table(name = "financial_transaction")
 public class FinancialTransaction {
-    public enum Type { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING }
+    public enum Type { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, ACCOUNT_INITIAL_FUNDING }
 
     public enum Status { SUCCESS, FAILED }
 
@@ -68,6 +68,10 @@ public class FinancialTransaction {
         this.createdAt = Objects.requireNonNull(createdAt);
         this.remark = remark;
         this.failureReason = failureReason;
+    }
+
+    public String reference() {
+        return reference;
     }
 
     public UUID id() {

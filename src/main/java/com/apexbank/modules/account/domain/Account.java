@@ -78,6 +78,13 @@ public class Account {
         return account;
     }
 
+    public void applyOpeningCredit(Money amount) {
+        if (status != Status.ACTIVE || balance.signum() != 0 || !createdAt.equals(updatedAt)) {
+            throw new IllegalStateException("Opening credit requires a newly opened account");
+        }
+        balance = Money.positive(amount.value()).value();
+    }
+
     public Money balance() {
         return Money.nonnegative(balance);
     }

@@ -62,7 +62,7 @@ public class ReadCentralLedger {
     public record Position(BigDecimal balance, String currency, Instant positionAt) {
     }
 
-    public enum MovementType { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING }
+    public enum MovementType { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, ACCOUNT_INITIAL_FUNDING }
 
     public record MovementQuery(int page, int pageSize, LocalDate from, LocalDate to, boolean ascending,
                                 MovementType type) {

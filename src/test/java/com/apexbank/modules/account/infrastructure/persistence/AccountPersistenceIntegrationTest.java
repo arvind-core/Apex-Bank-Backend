@@ -169,6 +169,8 @@ class AccountPersistenceIntegrationTest {
         assertThatThrownBy(() -> jdbc.sql("DELETE FROM account WHERE id = :id").param("id", account.getId()).update())
                 .hasStackTraceContaining("Customer account records are permanent");
         assertThatThrownBy(() -> jdbc.sql("TRUNCATE account").update())
+                .hasStackTraceContaining("cannot truncate a table referenced in a foreign key constraint");
+        assertThatThrownBy(() -> jdbc.sql("TRUNCATE account CASCADE").update())
                 .hasStackTraceContaining("Customer account records are permanent");
     }
 

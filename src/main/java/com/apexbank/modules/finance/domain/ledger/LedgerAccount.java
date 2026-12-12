@@ -18,6 +18,7 @@ import jakarta.persistence.Table;
 public class LedgerAccount {
     public static final String CENTRAL_FUNDING = "CENTRAL_FUNDING";
     public static final String SYSTEM_CAPITAL = "SYSTEM_CAPITAL";
+    public static final String ACCOUNT_OPENING_EXPENSE = "ACCOUNT_OPENING_EXPENSE";
     private static final String BRANCH_FUNDS_PREFIX = "BRANCH_FUNDS:";
 
     public enum Type {
@@ -45,7 +46,7 @@ public class LedgerAccount {
     @Column(nullable = false, updatable = false, length = 64)
     private String accountCode;
 
-    @Column(updatable = false, unique = true)
+    @Column(updatable = false)
     private UUID branchId;
 
     @Column(nullable = false, length = 160)
@@ -72,12 +73,32 @@ public class LedgerAccount {
     }
 
     public static LedgerAccount openBranchFunds(UUID branchId, Instant now) {
+        return openBranchPosition(branchId, BRANCH_FUNDS_PREFIX + branchId, "Branch Funds", Type.ASSET, now);
+    }
+
+    public static String depositBackingCode(UUID branchId) {
+        return "CUSTOMER_DEPOSIT_BACKING:" + branchId;
+    }
+
+    public static String depositLiabilityCode(UUID branchId) {
+        return "CUSTOMER_DEPOSIT_LIABILITY:" + branchId;
+    }
+
+    public static LedgerAccount openDepositBacking(UUID branchId, Instant now) {
+        return openBranchPosition(branchId, depositBackingCode(branchId), "Customer Deposit Backing", Type.ASSET, now);
+    }
+
+    public static LedgerAccount openDepositLiability(UUID branchId, Instant now) {
+        return openBranchPosition(branchId, depositLiabilityCode(branchId), "Customer Deposit Liability", Type.LIABILITY, now);
+    }
+
+    private static LedgerAccount openBranchPosition(UUID branchId, String code, String name, Type type, Instant now) {
         LedgerAccount account = new LedgerAccount();
         account.id = UUID.randomUUID();
         account.branchId = Objects.requireNonNull(branchId, "Branch is required");
-        account.accountCode = BRANCH_FUNDS_PREFIX + branchId;
-        account.accountName = "Branch Funds";
-        account.accountType = Type.ASSET;
+        account.accountCode = code;
+        account.accountName = name;
+        account.accountType = type;
         account.status = Status.ACTIVE;
         account.balance = Money.ZERO.value();
         account.createdAt = Objects.requireNonNull(now, "Creation time is required");
@@ -120,6 +141,6 @@ public class LedgerAccount {
     }
 
     private boolean requiresNonnegativeBalance() {
-        return branchId != null || CENTRAL_FUNDING.equals(accountCode);
+        return branchId != null || CENTRAL_FUNDING.equals(accountCode) || ACCOUNT_OPENING_EXPENSE.equals(accountCode);
     }
 }

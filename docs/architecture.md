@@ -657,20 +657,26 @@ and type. The domain initializes an account with zero balance. Configuration
 reads the two effective funding amounts together and validates each with
 `Money`. Increment 17A implements this persistence foundation.
 
-The Account application use case will own the opening transaction. Auth checks
-current eligibility before the customer is locked. The use case claims
-idempotency and uses Organization's branch eligibility boundary. Finance owns
-the posting, deposit position and permanent effects. It will use a narrow
-Finance-defined balance mutation port implemented by Account, with the posting
-service as exclusive caller. Finance therefore has no dependency on Account
-entities or repositories. UPI owns the default mapping behind its application
-boundary. Account, Finance and UPI keep their persistence independent.
+The Account application use case will own the opening transaction. It will
+lock the user account, then the customer, claim idempotency and lock the
+eligible branch through Organization. Finance locks the branch financial
+position, then all existing posting accounts in ascending ledger UUID order,
+as shared Central Ledger posting does for other operations. The branch
+position lock serializes initialization of the two deposit ledger positions.
+A new customer account row is private to the transaction that inserts it.
 
-A successful opening commits the original result snapshot and audit with the
-account, posting and first-account UPI mapping. Retained replays read that
-snapshot. An insufficient-funds outcome commits a permanent failed event
-without monetary effects. Its retained key replays the failed result.
-Unexpected exceptions roll back the transaction.
+After checking the locked Central Ledger balance, Finance invokes a narrow
+opening balance port implemented by Account. Account inserts the zero-balance
+identity and applies the exact opening credit. Finance persists the four
+journal lines, the permanent opening reference, parties and all three
+movement snapshots. Finance's dependency is on its own port, and Account
+implements it. An insufficient-funds outcome records a permanent failed event
+before invoking the port. Unexpected exceptions roll back the transaction.
+
+The HTTP workflow will add the original result snapshot and transactional
+audit and use the UPI application boundary for first-account mapping. Retained
+keys will replay the committed result or the recorded insufficient-funds
+failure.
 
 ### Transfer
 

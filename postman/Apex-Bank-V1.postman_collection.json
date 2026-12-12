@@ -5257,7 +5257,7 @@
                 }
               ]
             },
-            "description": "`docs/api.md` §132.2 — Reads committed injections and initial branch allocations. The optional type filter accepts CENTRAL_FUND_INJECTION or BRANCH_INITIAL_FUNDING. Compare totalElements and the transaction reference before and after replay."
+            "description": "`docs/api.md` §132.2 — Reads committed injections, branch allocations, and successful initial account funding. The optional type filter accepts CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, or ACCOUNT_INITIAL_FUNDING. Compare totalElements and the transaction reference before and after replay."
           },
           "response": []
         },
