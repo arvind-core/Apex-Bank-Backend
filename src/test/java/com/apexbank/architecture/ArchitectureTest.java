@@ -460,7 +460,10 @@ class ArchitectureTest {
         assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository",
                 "findAtBranchForUpdate", "com.apexbank.modules.account.application.query.AccountAccess");
         assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository",
-                "findByIdForUpdate", "com.apexbank.modules.account.application.lifecycle.AccountExpiry");
+                "findByIdForUpdate", "com.apexbank.modules.account.application.lifecycle.AccountExpiry",
+                "com.apexbank.modules.account.application.beneficiary.Beneficiaries");
+        assertExclusiveCaller("com.apexbank.modules.auth.application.otp.CustomerAccountOtp", "consumeBeneficiary",
+                "com.apexbank.modules.account.application.beneficiary.Beneficiaries");
         assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "beginClosureCooling",
                 "com.apexbank.modules.account.application.closure.AccountClosures");
         assertExclusiveCaller("com.apexbank.modules.upi.application.DefaultPhoneUpi", "clearClosedAccount",
@@ -672,6 +675,7 @@ class ArchitectureTest {
 				OTP_APPLICATION + ".CustomerAccountOtp",
 				OTP_APPLICATION + ".CustomerAccountOtp$Challenge",
 				OTP_APPLICATION + ".CustomerAccountOtp$Operation",
+				OTP_APPLICATION + ".CustomerAccountOtp$VerifiedBeneficiary",
 				OTP_APPLICATION + ".ProvisioningStepUpOperations$Challenge"
 		);
 		for (JavaClass type : PRODUCTION_CLASSES) {
@@ -1050,14 +1054,14 @@ class ArchitectureTest {
         assertExclusiveCaller(OTP_APPLICATION + ".OtpChallengeConsumer", "consumeVerifiedNewEmail", completion);
     }
 
-    private static void assertExclusiveCaller(String target, String method, String expectedCaller) {
+    private static void assertExclusiveCaller(String target, String method, String... expectedCallers) {
         var callers = PRODUCTION_CLASSES.stream()
                 .filter(origin -> origin.getMethodCallsFromSelf().stream().anyMatch(call ->
                         call.getTargetOwner().getName().equals(target) && call.getTarget().getName().equals(method)))
                 .map(JavaClass::getName)
                 .toList();
 
-        assertThat(callers).as("Callers of %s.%s", target, method).containsExactly(expectedCaller);
+        assertThat(callers).as("Callers of %s.%s", target, method).containsExactlyInAnyOrder(expectedCallers);
     }
 
     private static boolean isEmployeePrivilegedOtpBoundary(JavaClass origin) {

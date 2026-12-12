@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.transfer;
 
+import com.apexbank.modules.account.application.beneficiary.Beneficiaries;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.domain.Account;
@@ -38,6 +39,7 @@ public class ExecuteAccountTransfer {
     private static final String OPERATION = "IMMEDIATE_TRANSFER";
     private static final Duration RETENTION = Duration.ofDays(1);
     private final AccountAccess access;
+    private final Beneficiaries beneficiaries;
     private final AccountRepository accounts;
     private final AccountReadStore reads;
     private final AccountExpiry expiry;
@@ -56,16 +58,16 @@ public class ExecuteAccountTransfer {
     @Transactional
     public Receipt execute(AuthenticatedIdentity actor, UUID sourceId, UUID destinationId, Method method,
                            BigDecimal amount, String remark, String key) {
-        return finalizeRequest(actor, new Request(sourceId, destinationId, null, null, method,
+        return finalizeRequest(actor, new Request(sourceId, destinationId, null, null, null, method,
                 positiveMoney(amount), normalizeRemark(remark)), key, null, false);
     }
 
-    public Submission submit(AuthenticatedIdentity actor, UUID sourceId, UUID destinationId, String number, String ifsc,
+    public Submission submit(AuthenticatedIdentity actor, UUID sourceId, UUID destinationId, UUID beneficiaryId, String number, String ifsc,
                              Method method, BigDecimal amount, String remark, String key, UUID proof, String clientIp) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("Transfer submission owns its transaction");
         }
-        var request = new Request(sourceId, destinationId, number, ifsc, method, positiveMoney(amount), normalizeRemark(remark));
+        var request = new Request(sourceId, destinationId, beneficiaryId, number, ifsc, method, positiveMoney(amount), normalizeRemark(remark));
         try {
             Receipt result = new TransactionTemplate(transactions)
                     .execute(tx -> finalizeRequest(actor, request, key, proof, true));
@@ -94,9 +96,7 @@ public class ExecuteAccountTransfer {
     private UUID post(AuthenticatedIdentity actor, UUID customer, Request request, String key, UUID proof,
                       boolean allowChallenge, RequestFingerprint fingerprint) {
         UUID sourceId = request.sourceId();
-        UUID destinationId = request.destinationId() != null ? request.destinationId()
-                : reads.locateByAccountNumber(request.number(), request.ifsc())
-                        .orElseThrow(ExecuteAccountTransfer::destinationUnavailable);
+        UUID destinationId = resolveDestination(customer, request);
         var locked = accounts.lockForTransfer(sourceId, destinationId, customer, request.method() != Method.OWN_ACCOUNT);
         var source = locked.stream().filter(a -> a.getId().equals(sourceId) && a.getCustomerId().equals(customer))
                 .findFirst().orElseThrow(() -> new ApexBankException("SOURCE_ACCOUNT_NOT_FOUND", HttpStatus.NOT_FOUND,
@@ -149,6 +149,17 @@ public class ExecuteAccountTransfer {
         return event;
     }
 
+    private UUID resolveDestination(UUID customer, Request request) {
+        if (request.destinationId() != null) {
+            return request.destinationId();
+        }
+        if (request.beneficiaryId() != null) {
+            return beneficiaries.destination(customer, request.beneficiaryId(), expiry.now());
+        }
+        return reads.locateByAccountNumber(request.number(), request.ifsc())
+                .orElseThrow(ExecuteAccountTransfer::destinationUnavailable);
+    }
+
     private AccountSnapshot snapshot(Account account) {
         var display = reads.transferIdentity(account.getId());
         return new AccountSnapshot(account.getId(), account.getCustomerId(), account.getBranchId(),
@@ -190,13 +201,15 @@ public class ExecuteAccountTransfer {
     public record Finalized(Receipt receipt) implements Submission {}
     public record NeedsVerification(Challenge challenge) implements Submission {}
 
-    private record Request(UUID sourceId, UUID destinationId, String number, String ifsc, Method method, Money amount,
+    private record Request(UUID sourceId, UUID destinationId, UUID beneficiaryId, String number, String ifsc, Method method, Money amount,
                            String remark) {
         RequestFingerprint fingerprint() {
             var request = RequestFingerprint.builder(OPERATION).uuid("sourceAccountId", sourceId)
                     .text("method", method.name()).decimal("amount", amount.value());
             if (destinationId != null) {
                 request.uuid("destinationAccountId", destinationId);
+            } else if (beneficiaryId != null) {
+                request.uuid("beneficiaryId", beneficiaryId);
             } else {
                 request.text("destinationAccountNumber", number).text("destinationIfsc", ifsc);
             }

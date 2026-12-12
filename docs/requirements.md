@@ -714,7 +714,9 @@ Rules:
 
 - Maximum beneficiary count is Admin-configurable.
 - Cooling period is fixed at 30 minutes.
-- Beneficiary is visible during cooling but cannot be used for transfer.
+- Beneficiary is visible during cooling but cannot be used as a saved
+  recipient. A direct account-number and IFSC transfer follows its own
+  authorization and eligibility rules.
 - Nickname can be added after cooling.
 - Beneficiary cannot be edited directly; delete and recreate.
 - Duplicate beneficiaries are blocked.

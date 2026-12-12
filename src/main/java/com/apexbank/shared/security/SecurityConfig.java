@@ -109,6 +109,18 @@ public class SecurityConfig {
                     auth.requestMatchers("/api/v1/transfers/**", "/api/v1/transactions/**",
                             "/api/v1/accounts/{accountId}/transactions").denyAll();
 
+                    String savedRecipients = "/api/v1/beneficiaries";
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, savedRecipients, savedRecipients + "/verify-recipient").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.GET, savedRecipients, savedRecipients + "/{id}").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.PATCH, savedRecipients + "/{id}").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.DELETE, savedRecipients + "/{id}").hasRole("CUSTOMER");
+                    }
+                    if (AuthHttpActivation.customerAccountVerification(environment)) {
+                        auth.requestMatchers(HttpMethod.POST, savedRecipients + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(savedRecipients, savedRecipients + "/**").denyAll();
+
                     String[] customerLifecycle = {"/api/v1/accounts/{accountId}/suspend",
                             "/api/v1/accounts/{accountId}/reactivate", "/api/v1/accounts/{accountId}/lifecycle-verification",
                             "/api/v1/accounts/{accountId}/lifecycle-verification/{challengeId}/verify"};

@@ -13,7 +13,6 @@ import com.apexbank.modules.finance.application.central.TransferFunds.Method;
 import com.apexbank.modules.finance.application.history.TransactionHistory.State;
 import com.apexbank.modules.finance.application.history.TransactionHistory.Kind;
 import com.apexbank.shared.exception.ApexBankException;
-import com.apexbank.shared.security.AuthBrowserOrigin;
 import com.apexbank.shared.security.AuthHttpActivation;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -24,7 +23,6 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.Collections;
-import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -42,10 +40,16 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+
+import static com.apexbank.modules.account.api.AccountPaymentRequest.ifsc;
+import static com.apexbank.modules.account.api.AccountPaymentRequest.invalid;
+import static com.apexbank.modules.account.api.AccountPaymentRequest.number;
+import static com.apexbank.modules.account.api.AccountPaymentRequest.optionalText;
+import static com.apexbank.modules.account.api.AccountPaymentRequest.payload;
+import static com.apexbank.modules.account.api.AccountPaymentRequest.text;
+import static com.apexbank.modules.account.api.AccountPaymentRequest.uuid;
 
 @RestController
 @RequiredArgsConstructor
@@ -66,7 +70,7 @@ class TransfersController {
     @PostMapping(path = TRANSFERS + "/verify-recipient", consumes = JSON, produces = JSON)
     ResponseEntity<Verification> verifyRecipient(@AuthenticationPrincipal AuthenticatedIdentity actor,
                                                   HttpServletRequest request, InputStream input) {
-        var body = payload(request, input, Set.of("transferMethod", "accountNumber", "ifsc"));
+        var body = payload(json, request, input, Set.of("transferMethod", "accountNumber", "ifsc"));
         if (!"ACCOUNT_IFSC".equals(text(body, "transferMethod"))) {
             throw invalid();
         }
@@ -77,24 +81,30 @@ class TransfersController {
     @PostMapping(path = TRANSFERS + "/account-ifsc", consumes = JSON, produces = JSON)
     ResponseEntity<?> accountIfsc(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request,
                                   InputStream input) {
-        var body = payload(request, input, Set.of("sourceAccountId", "destinationAccountNumber", "destinationIfsc",
-                "amount", "remark", "verificationChallengeId"));
-        return submit(actor, request, body, Method.ACCOUNT_IFSC, null, number(body, "destinationAccountNumber"),
-                ifsc(body, "destinationIfsc"));
+        var body = payload(json, request, input, Set.of("sourceAccountId", "destinationAccountNumber", "destinationIfsc",
+                "amount", "remark", "verificationChallengeId", "beneficiaryId"));
+        if (body.has("beneficiaryId")) {
+            if (body.has("destinationAccountNumber") || body.has("destinationIfsc")) {
+                throw invalid();
+            }
+            return submit(actor, request, body, Method.ACCOUNT_IFSC, null, uuid(text(body, "beneficiaryId")), null, null);
+        }
+        return submit(actor, request, body, Method.ACCOUNT_IFSC, null, null,
+                number(body, "destinationAccountNumber"), ifsc(body, "destinationIfsc"));
     }
 
     @PostMapping(path = TRANSFERS + "/own-account", consumes = JSON, produces = JSON)
     ResponseEntity<?> ownAccount(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request,
                                   InputStream input) {
-        var body = payload(request, input, Set.of("sourceAccountId", "destinationAccountId", "amount", "remark",
+        var body = payload(json, request, input, Set.of("sourceAccountId", "destinationAccountId", "amount", "remark",
                 "verificationChallengeId"));
-        return submit(actor, request, body, Method.OWN_ACCOUNT, uuid(text(body, "destinationAccountId")), null, null);
+        return submit(actor, request, body, Method.OWN_ACCOUNT, uuid(text(body, "destinationAccountId")), null, null, null);
     }
 
     @PostMapping(path = TRANSFERS + "/challenges/{challengeId}/verify", consumes = JSON, produces = JSON)
     ResponseEntity<?> verifyOtp(@AuthenticationPrincipal AuthenticatedIdentity actor, @PathVariable String challengeId,
                                 HttpServletRequest request, InputStream input) {
-        var body = payload(request, input, Set.of("code"));
+        var body = payload(json, request, input, Set.of("code"));
         return response(HttpStatus.OK, transfers.verifyTransfer(actor, uuid(challengeId), text(body, "code"),
                 AuthHttpActivation.requireDirectClientIp(environment, request)));
     }
@@ -121,7 +131,7 @@ class TransfersController {
     }
 
     private ResponseEntity<?> submit(AuthenticatedIdentity actor, HttpServletRequest request, JsonNode body,
-                                     Method method, UUID destination, String number, String ifsc) {
+                                     Method method, UUID destination, UUID beneficiary, String number, String ifsc) {
         var amount = body.path("amount");
         if (!amount.isNumber()) {
             throw new ApexBankException("INVALID_TRANSFER_AMOUNT", HttpStatus.BAD_REQUEST, "A numeric amount is required.");
@@ -129,7 +139,7 @@ class TransfersController {
         String proof = optionalText(body, "verificationChallengeId");
         var keys = Collections.list(request.getHeaders("Idempotency-Key"));
         String key = keys.size() == 1 ? keys.getFirst() : null;
-        var result = transfers.submit(actor, uuid(text(body, "sourceAccountId")), destination, number, ifsc, method,
+        var result = transfers.submit(actor, uuid(text(body, "sourceAccountId")), destination, beneficiary, number, ifsc, method,
                 amount.decimalValue(), optionalText(body, "remark"), key, proof == null ? null : uuid(proof),
                 AuthHttpActivation.requireDirectClientIp(environment, request));
         return switch (result) {
@@ -185,77 +195,8 @@ class TransfersController {
         return Integer.parseInt(text);
     }
 
-    private JsonNode payload(HttpServletRequest request, InputStream input, Set<String> allowed) {
-        AuthBrowserOrigin.requireSameOrigin(request);
-        if (request.getQueryString() != null) {
-            throw invalid();
-        }
-        try {
-            var body = json.reader().with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
-                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                    .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).readTree(input);
-            if (body != null && body.isObject() && allowed.containsAll(body.propertyNames())) {
-                return body;
-            }
-        } catch (JacksonException invalidBody) {
-            throw invalid();
-        }
-        throw invalid();
-    }
-
-    private static String text(JsonNode body, String field) {
-        String value = optionalText(body, field);
-        if (value == null) {
-            throw invalid();
-        }
-        return value;
-    }
-
-    private static String optionalText(JsonNode body, String field) {
-        var node = body.path(field);
-        if (node.isMissingNode() || node.isNull()) {
-            return null;
-        }
-        if (!node.isString()) {
-            throw invalid();
-        }
-        return node.stringValue();
-    }
-
-    private static UUID uuid(String value) {
-        try {
-            var id = UUID.fromString(value);
-            if (id.toString().equalsIgnoreCase(value)) {
-                return id;
-            }
-        } catch (IllegalArgumentException ignored) {
-            throw invalid();
-        }
-        throw invalid();
-    }
-
-    private static String number(JsonNode body, String field) {
-        String value = text(body, field).strip();
-        if (!value.matches("[0-9]{12}")) {
-            throw invalid();
-        }
-        return value;
-    }
-
-    private static String ifsc(JsonNode body, String field) {
-        String value = text(body, field).strip().toUpperCase(Locale.ROOT);
-        if (!value.matches("[A-Z]{4}0[A-Z0-9]{6}")) {
-            throw invalid();
-        }
-        return value;
-    }
-
     private static <T> ResponseEntity<T> response(HttpStatus status, T body) {
         return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(body);
-    }
-
-    private static ApexBankException invalid() {
-        return new ApexBankException("VALIDATION_FAILED", HttpStatus.BAD_REQUEST, "Invalid transfer request.");
     }
 
     record Verification(String transferMethod, boolean verified, Recipient recipient) {}

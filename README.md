@@ -733,7 +733,40 @@ final closure, and closure request cleanup. Tests can invoke the same
 processor directly. Production EventBridge and customer notification
 delivery are deferred. Cards, loans and scheduled payments will supply their
 own obligation checks when those modules are implemented. Branch relocation
-and payment execution remain planned.
+and UPI payments remain planned.
+
+## Core Transfers and Beneficiaries
+
+Use the same direct local Account and OTP activation and a genuine customer
+bearer. Configure the transfer policy and beneficiary limit for your local
+fixtures. Amounts are INR and daily limits use midnight in Asia/Kolkata.
+
+```sql
+UPDATE bank_configuration
+SET transfer_minimum = 0.01, transfer_maximum = 100.00,
+    transfer_daily_maximum = 200.00, transfer_otp_threshold = 2.00,
+    account_ifsc_fee = 0.00, max_beneficiaries = 5
+WHERE id = 1;
+```
+
+1. Open funded accounts and use the destination account details to populate
+   `recipientAccountNumber` and `recipientIfsc` in Postman. The simulated
+   IFSC comes from the destination’s current branch. Run **Verify Account +
+   IFSC Recipient**, then submit a transfer using the source `accountId`.
+2. For a `202` result, enter the Mailpit code in `transferOtpCode`, verify it,
+   and repeat the same transfer with its existing key. Clear
+   `transferIdempotencyKey` for a new transfer. **Execute Own-Account Transfer**
+   uses the customer’s `secondaryAccountId`. The unified and account-scoped
+   history requests show finalized activity and the caller’s account effects.
+3. In **Beneficiaries**, verify the recipient, submit the Mailpit code with
+   **Verify Beneficiary OTP**, and create the beneficiary. It is visible
+   immediately and can be selected for transfers or renamed after 30 minutes.
+   Sending directly using an account number and IFSC follows the normal
+   transfer rules. Deletion removes the saved relationship.
+
+The Mailpit-backed integration test above covers same-branch, cross-branch
+and own-account transfers, exact OTP binding, cooling and reconciliation.
+Transaction notification delivery is deferred and remains outside posting.
 
 ## Customer Registration
 

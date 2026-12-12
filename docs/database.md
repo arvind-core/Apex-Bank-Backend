@@ -412,6 +412,13 @@ The UI can show the account holder's name and, in the details view, the account 
 
 Deleting a beneficiary does not affect the recipient account or financial history.
 
+V38 stores one owner/recipient relationship. The 30-minute cooling deadline
+is stored as `usable_at` and status is derived from it. Only the nickname can
+be changed through the owner’s API after cooling. The effective maximum
+comes from `bank_configuration.max_beneficiaries`. Recipient verification and
+OTP proof reuse the existing expiring, customer-bound challenge record.
+
+
 ---
 
 # 6. Temporary Request Tables

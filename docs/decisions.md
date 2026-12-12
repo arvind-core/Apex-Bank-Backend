@@ -990,6 +990,21 @@ client-IP extraction, and HTTP framing and request-size validation.
   Future payment, card and loan modules will provide the applicable
   obligations checks.
 
+## Core banking transfers and beneficiaries (Milestone 19)
+
+- Allocate an immutable simulated IFSC to every branch. An account takes
+  its IFSC from its current branch.
+- Share one financial posting engine. Charge configured fixed rail fees
+  into Fee Income and place their backing in the bank-owned Transfer Fee
+  Backing asset. Calculate daily principal and count limits by customer
+  using Asia/Kolkata.
+- Bind above-threshold OTPs to the transfer and idempotency key. Read
+  customer transaction history from permanent records and return only
+  balances for the caller’s accounts.
+- Reuse the expiring OTP challenge for recipient verification and consume
+  it with beneficiary creation. Derive eligibility from the stored cooling
+  deadline and apply configured limits only to new beneficiaries.
+
 # Part IV — Phase 11: Implementation and development workflow decisions
 
 ## 17. Implementation workflow (Decisions 11.1–11.12)

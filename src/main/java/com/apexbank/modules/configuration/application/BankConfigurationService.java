@@ -145,6 +145,19 @@ public class BankConfigurationService {
     public record TransferPolicies(Money minimum, Money maximum, Money dailyMaximum, Integer dailyCount,
                                    Money otpThreshold, RailPolicy accountIfsc, RailPolicy ownAccount, RailPolicy upi) {}
 
+    public int getMaxBeneficiaries() {
+        Integer max = readConfiguration(BankConfigurationService::beneficiaryPolicyUnavailable).getMaxBeneficiaries();
+        if (max == null || max < 1) {
+            throw beneficiaryPolicyUnavailable();
+        }
+        return max;
+    }
+
+    private static ApexBankException beneficiaryPolicyUnavailable() {
+        return new ApexBankException("BENEFICIARY_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "The beneficiary policy is temporarily unavailable.");
+    }
+
     private BankConfiguration readConfiguration(Supplier<ApexBankException> unavailable) {
         return findConfiguration(unavailable).orElseThrow(unavailable);
     }

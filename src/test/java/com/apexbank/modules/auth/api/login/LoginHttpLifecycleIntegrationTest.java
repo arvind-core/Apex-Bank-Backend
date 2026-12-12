@@ -66,6 +66,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -77,6 +78,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.auth.login.http-enabled=true",
         "apexbank.auth.otp.enabled=true",
         "apexbank.auth.otp.http-enabled=true",
+        "apexbank.auth.otp.rate-limit.issue-identity.max-requests=12",
+        "apexbank.auth.otp.rate-limit.issue-ip.max-requests=60",
+        "apexbank.auth.otp.rate-limit.verify-identity.max-requests=20",
+        "apexbank.auth.otp.rate-limit.verify-ip.max-requests=80",
         "apexbank.auth.jwt.enabled=true",
         "apexbank.auth.employee-security.http-enabled=true",
         "apexbank.organization.http-enabled=true",
@@ -482,6 +487,7 @@ class LoginHttpLifecycleIntegrationTest {
         exerciseSuspension(owner, other, manager, admin, branch, otherBranch, savingsId, currentId, jdbc, expiry, accountAccess);
         exerciseClosure(other, manager, branch, jdbc, expiry);
         exerciseTransfers(owner, other, savingsId, currentId, branch, jdbc);
+        exerciseSavedRecipients(owner, other, admin, currentId, branch, otherBranch, jdbc);
     }
 
     private void exerciseTransfers(Session owner, Session other, UUID savings, UUID current, UUID branch, JdbcClient jdbc)
@@ -638,6 +644,143 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.items[0].transactionReference").value(failedRef));
         assertThat(reconciliation.state(branch)).isEqualTo(after);
+        reconciliation.verify();
+    }
+
+    private void exerciseSavedRecipients(Session owner, Session other, String admin, UUID source, UUID branch,
+                                         UUID otherBranch, JdbcClient jdbc) throws Exception {
+        mvc.perform(lifecyclePost(LEDGER + "/injections", admin, UUID.randomUUID(),
+                        "{\"amount\":20,\"reason\":\"Cross-branch verification fixture\"}"))
+                .andExpect(status().isCreated());
+        var third = registerAndSignIn("branch-recipient", "9500000134");
+        var remoteAccount = response(mvc.perform(openAccount(third.bearer(), UUID.randomUUID(), "SAVINGS", otherBranch))
+                .andExpect(status().isCreated()).andReturn());
+        String number = remoteAccount.path("accountNumber").asString();
+        String ifsc = remoteAccount.path("branch").path("ifsc").asString();
+        jdbc.sql("UPDATE bank_configuration SET max_beneficiaries = 2, account_ifsc_fee = 0 WHERE id = 1").update();
+        var reconciliation = new OpeningReconciliation(jdbc);
+        var initial = reconciliation.state(branch);
+        var remoteInitial = reconciliation.state(otherBranch);
+        String transfers = "/api/v1/transfers/account-ifsc";
+        String manual = json.writeValueAsString(Map.of("sourceAccountId", source, "destinationAccountNumber", number,
+                "destinationIfsc", ifsc, "amount", new BigDecimal(".30")));
+        var cross = response(mvc.perform(lifecyclePost(transfers, owner.bearer(), UUID.randomUUID(), manual))
+                .andExpect(status().isCreated()).andReturn());
+        var afterCross = reconciliation.state(branch);
+        assertThat(afterCross.deposits()).isEqualByComparingTo(initial.deposits().subtract(new BigDecimal(".30")));
+        assertThat(reconciliation.state(otherBranch).deposits()).isEqualByComparingTo(remoteInitial.deposits().add(new BigDecimal(".30")));
+        assertThat(afterCross.central()).isEqualByComparingTo(initial.central());
+        assertThat(afterCross.branchFunds()).isEqualByComparingTo(initial.branchFunds());
+        assertThat(reconciliation.state(otherBranch).branchFunds()).isEqualByComparingTo(remoteInitial.branchFunds());
+        reconciliation.verify();
+
+        String route = "/api/v1/beneficiaries";
+        String mail = latestMail();
+        var verified = response(mvc.perform(jsonPost(route + "/verify-recipient",
+                        json.writeValueAsString(Map.of("accountNumber", number, "ifsc", ifsc)))
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer())).andExpect(status().isOk()).andReturn());
+        assertThat(verified.path("status").asString()).isEqualTo("VERIFIED");
+        String verification = verified.path("verificationId").asString();
+        String challenge = verified.path("challengeId").asString();
+        String registration = json.writeValueAsString(Map.of("verificationId", verification, "verificationChallengeId", challenge));
+        mvc.perform(jsonPost(route, registration).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("BENEFICIARY_OTP_REQUIRED"));
+        String code = latestCode(6, owner.email(), mail);
+        String verify = route + "/challenges/" + challenge + "/verify";
+        mvc.perform(jsonPost(verify, codeBody(code)).header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                .andExpect(status().isForbidden());
+        mvc.perform(jsonPost("/api/v1/transfers/challenges/" + challenge + "/verify", codeBody(code))
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer())).andExpect(status().isForbidden());
+        mvc.perform(jsonPost(verify, codeBody(code)).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("VERIFIED"));
+        var saved = response(mvc.perform(jsonPost(route, registration).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("COOLING")).andReturn());
+        String id = saved.path("beneficiaryId").asString();
+        String item = route + "/" + id;
+        assertThat(jdbc.sql("SELECT usable_at - created_at = interval '30 minutes' FROM beneficiary WHERE id = :id")
+                .param("id", UUID.fromString(id)).query(Boolean.class).single()).isTrue();
+        mvc.perform(jsonPost(route, registration).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(item).header(HttpHeaders.AUTHORIZATION, other.bearer())).andExpect(status().isNotFound());
+        mvc.perform(delete(item).header(HttpHeaders.AUTHORIZATION, other.bearer())).andExpect(status().isNotFound());
+        mvc.perform(get(route).param("pageSize", "1").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].status").value("COOLING"));
+        assertThat(reconciliation.state(branch)).isEqualTo(afterCross);
+
+        String nickname = "{\"nickname\":\"Cross-branch recipient\"}";
+        mvc.perform(patch(item).contentType(MediaType.APPLICATION_JSON).content(nickname)
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("BENEFICIARY_COOLING"));
+        String savedPayment = json.writeValueAsString(Map.of("sourceAccountId", source, "beneficiaryId", id,
+                "amount", new BigDecimal(".30")));
+        UUID replayKey = UUID.randomUUID();
+        mvc.perform(lifecyclePost(transfers, owner.bearer(), replayKey, savedPayment))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("BENEFICIARY_COOLING"));
+        mvc.perform(lifecyclePost(transfers, owner.bearer(), UUID.randomUUID(), manual))
+                .andExpect(status().isCreated());
+        jdbc.sql("""
+                UPDATE beneficiary SET usable_at = usable_at - interval '31 minutes',
+                    created_at = created_at - interval '31 minutes' WHERE id = :id
+                """).param("id", UUID.fromString(id)).update();
+        mvc.perform(patch(item).contentType(MediaType.APPLICATION_JSON).content(nickname)
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("USABLE"))
+                .andExpect(jsonPath("$.nickname").value("Cross-branch recipient"));
+
+        String duplicateMail = latestMail();
+        var duplicate = response(mvc.perform(jsonPost(route + "/verify-recipient",
+                        json.writeValueAsString(Map.of("accountNumber", number, "ifsc", ifsc)))
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer())).andExpect(status().isOk()).andReturn());
+        String duplicateProof = duplicate.path("challengeId").asString();
+        mvc.perform(jsonPost(route + "/challenges/" + duplicateProof + "/verify",
+                        codeBody(latestCode(6, owner.email(), duplicateMail))).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk());
+        mvc.perform(jsonPost(route, json.writeValueAsString(Map.of("verificationId", duplicateProof,
+                        "verificationChallengeId", duplicateProof))).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("BENEFICIARY_ALREADY_EXISTS"));
+
+        jdbc.sql("UPDATE bank_configuration SET max_beneficiaries = 1 WHERE id = 1").update();
+        var newTarget = response(mvc.perform(get(ACCOUNTS).header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                .andExpect(status().isOk()).andReturn()).path("items").valueStream()
+                .filter(account -> "SAVINGS".equals(account.path("accountType").asString())).findFirst().orElseThrow();
+        String newMail = latestMail();
+        var another = response(mvc.perform(jsonPost(route + "/verify-recipient", json.writeValueAsString(Map.of(
+                        "accountNumber", newTarget.path("accountNumber").asString(),
+                        "ifsc", newTarget.path("branch").path("ifsc").asString())))
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer())).andExpect(status().isOk()).andReturn());
+        String newProof = another.path("challengeId").asString();
+        mvc.perform(jsonPost(route + "/challenges/" + newProof + "/verify", codeBody(latestCode(6, owner.email(), newMail)))
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer())).andExpect(status().isOk());
+        mvc.perform(jsonPost(route, json.writeValueAsString(Map.of("verificationId", newProof, "verificationChallengeId", newProof)))
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("BENEFICIARY_LIMIT_EXCEEDED"));
+
+        var posted = response(mvc.perform(lifecyclePost(transfers, owner.bearer(), replayKey, savedPayment))
+                .andExpect(status().isCreated()).andReturn());
+        mvc.perform(delete(item).header(HttpHeaders.AUTHORIZATION, owner.bearer())).andExpect(status().isNoContent());
+        mvc.perform(get(item).header(HttpHeaders.AUTHORIZATION, owner.bearer())).andExpect(status().isNotFound());
+        var replay = response(mvc.perform(lifecyclePost(transfers, owner.bearer(), replayKey, savedPayment))
+                .andExpect(status().isCreated()).andReturn());
+        assertThat(replay).isEqualTo(posted);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            var outcomes = List.of(duplicateProof, newProof).stream().map(proof -> executor.submit(() -> {
+                assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
+                return mvc.perform(jsonPost(route, json.writeValueAsString(Map.of(
+                                "verificationId", proof, "verificationChallengeId", proof)))
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer())).andReturn().getResponse().getStatus();
+            })).toList();
+            start.countDown();
+            assertThat(List.of(outcomes.get(0).get(10, TimeUnit.SECONDS), outcomes.get(1).get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(201, 409);
+        }
+        mvc.perform(get(route).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1));
+        mvc.perform(get("/api/v1/transactions/" + cross.path("transactionReference").asString())
+                        .header(HttpHeaders.AUTHORIZATION, third.bearer())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.accountEffects[0].direction").value("CREDIT"));
+        assertThat(reconciliation.state(branch).central()).isEqualByComparingTo(initial.central());
         reconciliation.verify();
     }
 

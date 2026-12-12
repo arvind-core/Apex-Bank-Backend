@@ -39,6 +39,7 @@ public class CustomerAccountOtp {
     private static final List<OtpChallengeStatus> ACTIVE = List.of(OtpChallengeStatus.PENDING, OtpChallengeStatus.VERIFIED);
 
     private static final OtpPurpose TRANSFER = OtpPurpose.CUSTOMER_TRANSFER_AUTHORIZATION;
+    private static final OtpPurpose BENEFICIARY = OtpPurpose.CUSTOMER_BENEFICIARY_CREATION;
     private static final String TRANSFER_GENERATION = "TRANSFER";
 
     private final CurrentIdentityService identities;
@@ -64,6 +65,11 @@ public class CustomerAccountOtp {
     public Challenge startTransfer(AuthenticatedIdentity identity, UUID sourceId, RequestFingerprint request,
                                    String key, String ip) {
         return startBound(identity, sourceId, TRANSFER, request.digest(), key, ip, () -> TRANSFER_GENERATION);
+    }
+
+    public Challenge startBeneficiary(AuthenticatedIdentity identity, UUID accountId, String ifsc, String ip) {
+        return startBound(identity, accountId, BENEFICIARY, beneficiaryBinding(accountId, ifsc),
+                accountId.toString(), ip, () -> ifsc);
     }
 
     private Challenge startBound(AuthenticatedIdentity identity, UUID accountId, OtpPurpose purpose, String fingerprint,
@@ -146,6 +152,10 @@ public class CustomerAccountOtp {
         return verifyBound(identity, null, reference, code, ip, () -> TRANSFER_GENERATION, TRANSFER::equals);
     }
 
+    public Challenge verifyBeneficiary(AuthenticatedIdentity identity, UUID reference, String code, String ip) {
+        return verifyBound(identity, null, reference, code, ip, () -> null, BENEFICIARY::equals);
+    }
+
     private Challenge verifyBound(AuthenticatedIdentity identity, UUID accountId, UUID reference, String code, String ip,
                                   Supplier<String> lockAccount, Predicate<OtpPurpose> purposes) {
         OtpChallengeIssuer.requireStandaloneTransaction();
@@ -203,6 +213,60 @@ public class CustomerAccountOtp {
         }
     }
 
+    /** The customer write lock must already be held, before the recipient account is locked. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public VerifiedBeneficiary readBeneficiary(AuthenticatedIdentity identity, UUID reference) {
+        UserAccount owner = lockOwner(identity);
+        var row = challenges.findByChallengeReference(reference)
+                .filter(challenge -> challenge.getPurpose() == BENEFICIARY
+                        && challenge.getUserAccount() != null && owner.getId().equals(challenge.getUserAccount().getId())
+                        && challenge.getStatus() == OtpChallengeStatus.VERIFIED)
+                .orElseThrow(CustomerAccountOtp::beneficiaryRequired);
+        if (row.isExpiredAt(issuer.currentTime())) {
+            throw beneficiaryExpired();
+        }
+        var context = row.getContextPayload();
+        return new VerifiedBeneficiary(UUID.fromString((String) context.get("accountId")), (String) context.get("generation"));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void consumeBeneficiary(AuthenticatedIdentity identity, VerifiedBeneficiary recipient, UUID reference) {
+        var owner = lockOwner(identity);
+        try {
+            var row = lockBound(owner, recipient.accountId(), recipient.ifsc(), reference, BENEFICIARY::equals);
+            consumer.authorizeCustomerAction(row, owner.getId(), BENEFICIARY,
+                    beneficiaryBinding(recipient.accountId(), recipient.ifsc()),
+                    IdempotencyService.digestKey(recipient.accountId().toString()), true);
+        } catch (OtpChallengeConsumer.ConsumptionRejectedException rejected) {
+            if (rejected.reason() == OtpChallengeConsumer.Rejection.CHALLENGE_EXPIRED) {
+                throw beneficiaryExpired();
+            }
+            throw beneficiaryRequired();
+        } catch (ApexBankException invalidProof) {
+            if ("STRONG_AUTHENTICATION_REQUIRED".equals(invalidProof.getErrorCode())) {
+                throw beneficiaryRequired();
+            }
+            throw invalidProof;
+        }
+    }
+
+    private static String beneficiaryBinding(UUID accountId, String ifsc) {
+        return RequestFingerprint.builder("BeneficiaryCreation").uuid("recipientAccountId", accountId)
+                .text("ifsc", ifsc).build().digest();
+    }
+
+    private static ApexBankException beneficiaryExpired() {
+        return new ApexBankException("BENEFICIARY_VERIFICATION_EXPIRED", HttpStatus.CONFLICT,
+                "Beneficiary verification has expired.");
+    }
+
+    private static ApexBankException beneficiaryRequired() {
+        return new ApexBankException("BENEFICIARY_OTP_REQUIRED", HttpStatus.FORBIDDEN,
+                "A verified beneficiary challenge is required.");
+    }
+
+    public record VerifiedBeneficiary(UUID accountId, String ifsc) {}
+
     private UserAccount lockOwner(AuthenticatedIdentity identity) {
         identities.lockEligibleCustomer(identity);
         return users.findById(identity.userId()).orElseThrow(CustomerAccountOtp::required);
@@ -220,7 +284,7 @@ public class CustomerAccountOtp {
         var binding = row.getContextPayload();
         return binding != null && email.equals(row.getTargetEmail())
                 && (accountId == null || accountId.toString().equals(binding.get("accountId")))
-                && generation.equals(binding.get("generation"))
+                && (generation == null || generation.equals(binding.get("generation")))
                 && Long.toString(owner.getAuthRevision()).equals(binding.get("authRevision"));
     }
 

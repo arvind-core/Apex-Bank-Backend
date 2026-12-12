@@ -3900,6 +3900,9 @@ Request:
 
 `verificationChallengeId` is optional and is supplied only after the backend has required and verified the purpose-bound challenge.
 
+For a saved recipient, supply `beneficiaryId` in place of both destination
+account fields. It must be owned by the sender and past its cooling deadline.
+The destination is revalidated under the same locks as a direct transfer.
 The client does not provide:
 
 - transaction status,
@@ -4777,6 +4780,15 @@ Beneficiaries are saved recipient **accounts** used primarily for Account + IFSC
 
 The backend remains responsible for verifying that the recipient account is valid and eligible before a beneficiary is created.
 
+The local/test account routes use the customer bearer. Recipient verification
+starts an email OTP bound to that account and its current IFSC. The response
+returns `verificationId`, `challengeId` and `expiresAt` from the same
+short-lived challenge. Verify the code through
+`POST /api/v1/beneficiaries/challenges/{challengeId}/verify` using
+`{"code":"..."}`. Then submit both references to create the beneficiary.
+The verified challenge is consumed atomically with creation.
+
+
 ## 73.1 Verify recipient account
 
 ```http
@@ -4790,7 +4802,7 @@ Request:
 ```json
 {
   "accountNumber": "123456789012",
-  "ifsc": "SIMU0001234"
+  "ifsc": "APEX0001234"
 }
 ```
 
@@ -4801,7 +4813,7 @@ The response should contain only the recipient information required for confirma
   "verificationId": "...",
   "accountNumber": "123456789012",
   "accountHolderName": "Rahul Sharma",
-  "ifsc": "SIMU0001234",
+  "ifsc": "APEX0001234",
   "status": "VERIFIED"
 }
 ```
@@ -4846,7 +4858,7 @@ Response:
   "recipient": {
     "accountNumber": "123456789012",
     "accountHolderName": "Rahul Sharma",
-    "ifsc": "SIMU0001234"
+    "ifsc": "APEX0001234"
   }
 }
 ```
@@ -4879,7 +4891,7 @@ Baseline response:
       "recipient": {
         "accountNumber": "123456789012",
         "accountHolderName": "Rahul Sharma",
-        "ifsc": "SIMU0001234"
+        "ifsc": "APEX0001234"
       },
       "usableAt": "2026-10-07T00:30:00Z"
     }

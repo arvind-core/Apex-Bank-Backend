@@ -738,6 +738,14 @@ backing moves from the source branch’s deposit asset into the dedicated
 bank-owned Transfer Fee Backing asset and the bank credits Fee Income.
 Central Ledger and Branch Funds keep their existing balances.
 
+### Saved beneficiaries
+
+Account owns saved-recipient verification, lookup and cooling. Auth owns the
+purpose-bound beneficiary OTP. The customer lock serializes creation,
+deletion and transfer use. Creation revalidates the recipient under its
+account lock and consumes the verified OTP in the same transaction as the
+new row. Eligibility is calculated from the stored 30-minute deadline.
+
 ### Money request acceptance
 
 The payment and removal/finalization of the accepted money request occur in the same database transaction.
