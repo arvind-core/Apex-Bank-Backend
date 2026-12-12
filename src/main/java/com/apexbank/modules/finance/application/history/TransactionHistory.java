@@ -138,6 +138,9 @@ public class TransactionHistory {
             return null;
         }
         UUID ownId = customer.equals(row.getObject(side + "_owner", UUID.class)) ? id : null;
+        if (ownId == null && "UPI".equals(row.getString("payment_method"))) {
+            return new Participant(null, null, null, row.getString(side + "_name"));
+        }
         return new Participant(ownId, row.getString(side + "_number"),
                 row.getString(side + "_ifsc"), row.getString(side + "_name"));
     }

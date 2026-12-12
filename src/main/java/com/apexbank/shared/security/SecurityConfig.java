@@ -104,7 +104,8 @@ public class SecurityConfig {
                                 "/api/v1/accounts/{accountId}/transactions").hasRole("CUSTOMER");
                     }
                     if (AuthHttpActivation.customerAccountVerification(environment)) {
-                        auth.requestMatchers(HttpMethod.POST, "/api/v1/transfers/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/transfers/upi", "/api/v1/transfers/phone",
+                                "/api/v1/transfers/challenges/{challengeId}/verify").hasRole("CUSTOMER");
                     }
                     auth.requestMatchers("/api/v1/transfers/**", "/api/v1/transactions/**",
                             "/api/v1/accounts/{accountId}/transactions").denyAll();

@@ -27,7 +27,6 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 @Transactional(propagation = Propagation.MANDATORY)
 public class CustomUpis {
-    private static final Pattern PREFIX = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{2,29}");
     private static final Pattern RESERVED_PREFIX = Pattern.compile("[0-9]{8,12}");
 
     private final UpiRepository upis;
@@ -36,7 +35,7 @@ public class CustomUpis {
     private final Clock clock;
 
     public static String normalizePrefix(String prefix) {
-        if (prefix == null || !PREFIX.matcher(prefix).matches() || RESERVED_PREFIX.matcher(prefix).matches()) {
+        if (!Upi.isValidPrefix(prefix) || RESERVED_PREFIX.matcher(prefix).matches()) {
             throw new ApexBankException("INVALID_UPI_PREFIX", HttpStatus.BAD_REQUEST, "Invalid custom UPI prefix.");
         }
         return prefix.toLowerCase(Locale.ROOT);

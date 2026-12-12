@@ -237,6 +237,12 @@ class ArchitectureTest {
                 "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
         assertExclusiveCaller("com.apexbank.modules.auth.application.otp.CustomerAccountOtp", "authorizeTransfer",
                 "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
+        assertExclusiveCaller("com.apexbank.modules.upi.application.UpiRecipients", "lockCurrent",
+                "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
+        assertExclusiveCaller("com.apexbank.modules.auth.application.otp.UpiPinOperations", "authenticateForPayment",
+                "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
+        assertExclusiveCaller("com.apexbank.modules.auth.application.otp.UpiPinOperations", "requireCurrentPaymentProof",
+                "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
         assertExclusiveCaller("com.apexbank.modules.finance.application.history.TransactionHistory", "list",
                 "com.apexbank.modules.account.application.transfer.ReadTransactions");
     }

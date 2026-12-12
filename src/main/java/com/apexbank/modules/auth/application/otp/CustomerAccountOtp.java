@@ -154,6 +154,15 @@ public class CustomerAccountOtp {
         return verifyBound(identity, accountId, reference, code, ip, lockAccount, OtpPurpose::isCustomerAccountAction);
     }
 
+    /** The caller holds the sender's user-account lock. Keep outstanding proof required on an in-flight UPI request. */
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public boolean hasActiveTransferChallenge(UUID owner, String key) {
+        String digest = IdempotencyService.digestKey(key);
+        Instant now = issuer.currentTime();
+        return challenges.findByOwnerAndPurpose(owner, TRANSFER, ACTIVE).stream()
+                .anyMatch(row -> digest.equals(row.getIdempotencyKey()) && !row.isExpiredAt(now));
+    }
+
     public Challenge verifyTransfer(AuthenticatedIdentity identity, UUID reference, String code, String ip) {
         return verifyBound(identity, null, reference, code, ip, () -> TRANSFER_GENERATION, TRANSFER::equals);
     }

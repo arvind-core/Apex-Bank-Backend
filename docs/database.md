@@ -809,7 +809,11 @@ V37 binds transfer authorization to the existing OTP challenge lifecycle.
 Account number, holder name and IFSC snapshots are recorded for newly
 posted transfer parties. Rows recorded before V37 retain their previous
 snapshot data. History reads authorized permanent events and per-account
-effects directly.
+effects directly. Both UPI and phone payments use the `UPI` method in the
+permanent event and the same account party and effect rows. The original
+UPI UUID and address are absent from the permanent financial records. The
+temporary OTP fingerprint binds stable routing identity and credential
+revision. V40 is sufficient for immediate UPI payments.
 
 # 8. Double-Entry Ledger
 

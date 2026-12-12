@@ -570,7 +570,13 @@ Normal UPI flow:
 UPI ID → Verify recipient → Show recipient details → Amount → Review → Submit with UPI PIN
 ```
 
-The backend evaluates whether the transfer amount exceeds the active Admin-configured OTP threshold. If the amount is within the threshold, the backend verifies the UPI PIN and processes the transfer directly. If the amount exceeds the threshold, the backend automatically triggers and sends a purpose-bound OTP challenge and returns a response indicating that OTP verification is required. After the customer verifies the challenge, the customer submits the transfer with the verified `verificationChallengeId` to complete the payment.
+The backend verifies the UPI PIN and applies the current amount, fee and
+limit policies. An amount above the threshold requires a purpose-bound email
+OTP. The customer verifies the code and submits the same transfer, PIN and
+idempotency key with the verified `verificationChallengeId`. The proof
+identifies the recipient UPI resource, its resolved account and the
+sender’s credential revision. Address reuse, an intervening remap to
+another account, or a PIN change requires fresh authorization.
 
 ## 9.3 Phone-number payment
 
@@ -592,7 +598,10 @@ normal UPI payment flow
 
 The generated UPI ID is an internal detail of the flow. The customer interface shows the phone number and verified recipient details rather than requiring the customer to enter the generated UPI ID.
 
-Before payment, the system shows enough recipient information for the sender to confirm the intended person.
+Before payment, the system shows the addressed phone number and the account
+holder’s name. The mapped account must be eligible to receive the payment.
+Phone and UPI payments both use the UPI limits, fee, posting and history
+rules.
 
 ## 9.4 Own-account transfer
 

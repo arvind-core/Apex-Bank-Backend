@@ -2,6 +2,7 @@ package com.apexbank.modules.auth.api.login;
 
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
+import com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.support.OpeningReconciliation;
@@ -83,10 +84,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.auth.login.http-enabled=true",
         "apexbank.auth.otp.enabled=true",
         "apexbank.auth.otp.http-enabled=true",
-        "apexbank.auth.otp.rate-limit.issue-identity.max-requests=12",
-        "apexbank.auth.otp.rate-limit.issue-ip.max-requests=60",
-        "apexbank.auth.otp.rate-limit.verify-identity.max-requests=20",
-        "apexbank.auth.otp.rate-limit.verify-ip.max-requests=80",
+        "apexbank.auth.otp.rate-limit.issue-identity.max-requests=24",
+        "apexbank.auth.otp.rate-limit.issue-ip.max-requests=90",
+        "apexbank.auth.otp.rate-limit.verify-identity.max-requests=40",
+        "apexbank.auth.otp.rate-limit.verify-ip.max-requests=120",
         "apexbank.auth.jwt.enabled=true",
         "apexbank.auth.employee-security.http-enabled=true",
         "apexbank.organization.http-enabled=true",
@@ -166,6 +167,7 @@ class LoginHttpLifecycleIntegrationTest {
     @Autowired JwtDecoder accessJwtDecoder;
     @Autowired JwtAuthenticationConverter jwtConverter;
     @Autowired ManagerBranchAccess branchAccess;
+    @Autowired ChangeDefaultPhoneUpi defaultUpi;
     @Autowired PlatformTransactionManager transactions;
 
     @BeforeAll
@@ -581,6 +583,8 @@ class LoginHttpLifecycleIntegrationTest {
         var original = reconciliation.state(branch);
         var owner = registerAndSignIn("opening-owner", "9500000132");
         var other = registerAndSignIn("opening-other", "9500000133");
+        mvc.perform(verifyPaymentRecipient(owner, "PHONE", "phoneNumber", "9500000132"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("DESTINATION_PHONE_NOT_FOUND"));
 
         mvc.perform(get("/api/v1/account-types").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].code").value("SAVINGS"))
@@ -691,8 +695,294 @@ class LoginHttpLifecycleIntegrationTest {
         exerciseSuspension(owner, other, manager, admin, branch, otherBranch, savingsId, currentId, jdbc, expiry, accountAccess);
         exerciseClosure(other, manager, branch, jdbc, expiry);
         exerciseTransfers(owner, other, savingsId, currentId, branch, jdbc);
-        exerciseSavedRecipients(owner, other, admin, currentId, branch, otherBranch, jdbc);
+        Session crossBranchRecipient = exerciseSavedRecipients(owner, other, admin, currentId, branch, otherBranch, jdbc);
         exerciseCustomUpis(owner, other, manager, branch, savingsId, currentId, jdbc);
+        exerciseUpiPayments(owner, other, crossBranchRecipient, manager, branch, otherBranch, savingsId, currentId, jdbc);
+    }
+
+    private void exerciseUpiPayments(Session owner, Session other, Session cross, String manager, UUID branch,
+                                     UUID otherBranch, UUID savings, UUID current, JdbcClient jdbc) throws Exception {
+        String pin = "064751";
+        String nextPin = "807429";
+        String alias = "apex.pay@upi-test";
+        String phone = "9500000134";
+        UUID otherSavings = ownedAccount(jdbc, other, "SAVINGS");
+        UUID crossSavings = ownedAccount(jdbc, cross, "SAVINGS");
+        String setup = verifiedPinChallenge(owner, "setup", null, pin);
+        mvc.perform(pinRequest(owner, "setup", null, pin, setup)).andExpect(status().isNoContent());
+        jdbc.sql("""
+                UPDATE bank_configuration SET transfer_otp_threshold = 0.50, upi_fee = 0, upi_maximum = 100,
+                    transfer_daily_count = NULL WHERE id = 1
+                """).update();
+
+        var reconciliation = new OpeningReconciliation(jdbc);
+        var before = reconciliation.state(branch);
+        var crossBefore = reconciliation.state(otherBranch);
+        mvc.perform(verifyPaymentRecipient(owner, "UPI", "upiAddress", "APEX.PAY@UPI-TEST"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.transferMethod").value("UPI"))
+                .andExpect(jsonPath("$.recipient.upiAddress").value(alias))
+                .andExpect(jsonPath("$.recipient.accountHolderName").isNotEmpty())
+                .andExpect(jsonPath("$.recipient.accountNumber").doesNotExist())
+                .andExpect(jsonPath("$.recipient.balance").doesNotExist());
+        mvc.perform(verifyPaymentRecipient(owner, "PHONE", "phoneNumber", phone))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.transferMethod").value("PHONE"))
+                .andExpect(jsonPath("$.recipient.phoneNumber").value(phone))
+                .andExpect(jsonPath("$.recipient.upiAddress").doesNotExist());
+        mvc.perform(verifyPaymentRecipient(owner, "PHONE", "phoneNumber", "+91" + phone))
+                .andExpect(status().isBadRequest());
+        mvc.perform(verifyPaymentRecipient(owner, "UPI", "upiAddress", "missing@upi-test"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("DESTINATION_UPI_NOT_FOUND"));
+        mvc.perform(verifyPaymentRecipient(owner, "PHONE", "phoneNumber", "9999999999"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("DESTINATION_PHONE_NOT_FOUND"));
+        mvc.perform(addressPayment(owner, "upi", savings, alias, "0.25", nextPin, UUID.randomUUID(), null))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("INVALID_UPI_PIN"));
+        mvc.perform(addressPayment(owner, "phone", otherSavings, phone, "0.25", pin, UUID.randomUUID(), null))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("SOURCE_ACCOUNT_NOT_FOUND"));
+        assertThat(reconciliation.state(branch)).isEqualTo(before);
+
+        UUID sameKey = UUID.randomUUID();
+        var same = response(mvc.perform(addressPayment(owner, "upi", savings, alias, "0.25", pin, sameKey, null))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.transferMethod").value("UPI"))
+                .andExpect(jsonPath("$.fees").value(0)).andExpect(jsonPath("$.destinationAccountNumber").doesNotExist())
+                .andExpect(jsonPath("$.upiPin").doesNotExist()).andReturn());
+        String sameRef = same.path("transactionReference").asString();
+        var afterSame = reconciliation.state(branch);
+        assertThat(afterSame.branchMovements()).isEqualTo(before.branchMovements());
+        assertThat(afterSame.deposits()).isEqualByComparingTo(before.deposits());
+        assertThat(afterSame.accountEffects()).isEqualTo(before.accountEffects() + 2);
+        assertThat(transferPartyAccount(jdbc, sameRef)).isEqualTo(otherSavings);
+
+        jdbc.sql("UPDATE bank_configuration SET upi_fee = 0.05 WHERE id = 1").update();
+        var phoneResult = response(mvc.perform(addressPayment(owner, "phone", savings, phone, "0.30", pin,
+                        UUID.randomUUID(), null)).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.transferMethod").value("UPI")).andExpect(jsonPath("$.fees").value(0.05)).andReturn());
+        String phoneRef = phoneResult.path("transactionReference").asString();
+        assertThat(transferPartyAccount(jdbc, phoneRef)).isEqualTo(crossSavings);
+        var afterCross = reconciliation.state(branch);
+        assertThat(afterCross.branchMovements()).isEqualTo(afterSame.branchMovements() + 2);
+        assertThat(afterCross.deposits()).isEqualByComparingTo(afterSame.deposits().subtract(new BigDecimal("0.35")));
+        assertThat(reconciliation.state(otherBranch).deposits())
+                .isEqualByComparingTo(crossBefore.deposits().add(new BigDecimal("0.30")));
+        assertThat(afterCross.central()).isEqualByComparingTo(before.central());
+        assertThat(afterCross.branchFunds()).isEqualByComparingTo(before.branchFunds());
+        assertThat(reconciliation.state(otherBranch).branchFunds()).isEqualByComparingTo(crossBefore.branchFunds());
+
+        UUID otpKey = UUID.randomUUID();
+        String lastMail = latestMail();
+        String otp = openUpiTransferChallenge(owner, "upi", savings, alias, "0.75", pin, otpKey);
+        String code = latestCode(6, owner.email(), lastMail);
+        String wrongCode = (code.startsWith("0") ? "1" : "0") + code.substring(1);
+        mvc.perform(verifyUpiTransferRequest(owner, otp, wrongCode)).andExpect(status().isBadRequest());
+        mvc.perform(addressPayment(owner, "upi", savings, alias, "0.75", pin, otpKey, otp)).andExpect(status().isForbidden());
+        mvc.perform(verifyUpiTransferRequest(owner, otp, code)).andExpect(status().isOk());
+        mvc.perform(addressPayment(owner, "upi", savings, alias, "0.76", pin, otpKey, otp))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("TRANSFER_AUTHENTICATION_REQUIRED"));
+        String otpRef;
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            java.util.concurrent.Callable<JsonNode> submit = () -> {
+                assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
+                return response(mvc.perform(addressPayment(owner, "upi", savings, alias, "0.75", pin, otpKey, otp))
+                        .andExpect(status().isCreated()).andReturn());
+            };
+            var first = executor.submit(submit);
+            var second = executor.submit(submit);
+            start.countDown();
+            var finalized = first.get(10, TimeUnit.SECONDS);
+            assertThat(second.get(10, TimeUnit.SECONDS)).isEqualTo(finalized);
+            otpRef = finalized.path("transactionReference").asString();
+        }
+        assertThat(paymentProofState(jdbc, otp)).isEqualTo("CONSUMED");
+        assertThat(reconciliation.state(branch).successfulEvents()).isEqualTo(afterCross.successfulEvents() + 1);
+
+        var afterOtp = reconciliation.state(branch);
+        UUID reuseKey = UUID.randomUUID();
+        String reusedProof = verifiedUpiTransferChallenge(owner, "upi", savings, alias, "0.70", pin, reuseKey);
+        UUID oldUpi = customUpiId(jdbc, alias);
+        mvc.perform(delete("/api/v1/upis/" + oldUpi).header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                .andExpect(status().isNoContent());
+        mvc.perform(createCustomUpi(other, otherSavings, UUID.randomUUID(), "apex.pay")).andExpect(status().isCreated());
+        assertThat(customUpiId(jdbc, alias)).isNotEqualTo(oldUpi);
+        mvc.perform(addressPayment(owner, "upi", savings, alias, "0.70", pin, reuseKey, reusedProof))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("TRANSFER_AUTHENTICATION_REQUIRED"));
+        mvc.perform(delete("/api/v1/upis/" + customUpiId(jdbc, alias)).header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                .andExpect(status().isNoContent());
+        mvc.perform(createCustomUpi(cross, crossSavings, UUID.randomUUID(), "apex.pay")).andExpect(status().isCreated());
+        assertThat(response(mvc.perform(addressPayment(owner, "upi", savings, alias, "0.25", pin, sameKey, null))
+                .andExpect(status().isCreated()).andReturn())).isEqualTo(same);
+        assertThat(transferPartyAccount(jdbc, sameRef)).isEqualTo(otherSavings);
+        assertThat(reconciliation.state(branch)).isEqualTo(afterOtp);
+
+        String otherPhone = "9500000133";
+        UUID remapKey = UUID.randomUUID();
+        String remappedProof = verifiedUpiTransferChallenge(owner, "phone", savings, otherPhone, "0.70", pin, remapKey);
+        verifyPaymentWaitsForRemap(other, otherSavings, jdbc,
+                addressPayment(owner, "phone", savings, otherPhone, "0.70", pin, remapKey, remappedProof));
+        mvc.perform(addressPayment(owner, "phone", savings, otherPhone, "0.70", pin, remapKey, remappedProof))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("TRANSFER_AUTHENTICATION_REQUIRED"));
+        jdbc.sql("UPDATE bank_configuration SET transfer_otp_threshold = 100 WHERE id = 1").update();
+        mvc.perform(addressPayment(owner, "phone", savings, otherPhone, "0.70", pin, remapKey, null))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+
+        jdbc.sql("UPDATE bank_configuration SET transfer_otp_threshold = 0.50 WHERE id = 1").update();
+        UUID stalePinKey = UUID.randomUUID();
+        String stalePin = verifiedUpiTransferChallenge(owner, "phone", savings, phone, "0.70", pin, stalePinKey);
+        String change = verifiedPinChallenge(owner, "change", pin, nextPin);
+        mvc.perform(pinRequest(owner, "change", pin, nextPin, change)).andExpect(status().isNoContent());
+        mvc.perform(addressPayment(owner, "phone", savings, phone, "0.70", nextPin, stalePinKey, stalePin))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("TRANSFER_AUTHENTICATION_REQUIRED"));
+        assertThat(reconciliation.state(branch)).isEqualTo(afterOtp);
+
+        String managed = "/api/v1/manager/branches/" + branch + "/accounts/" + otherSavings;
+        mvc.perform(lifecyclePost(managed + "/suspension", manager, UUID.randomUUID(), """
+                {"duration":{"value":1,"unit":"HOURS"},"reason":"Phone eligibility test"}
+                """)).andExpect(status().isOk());
+        mvc.perform(verifyPaymentRecipient(owner, "PHONE", "phoneNumber", otherPhone))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("DESTINATION_PHONE_NOT_FOUND"));
+        mvc.perform(addressPayment(owner, "phone", savings, otherPhone, "0.20", nextPin, UUID.randomUUID(), null))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("DESTINATION_PHONE_NOT_FOUND"));
+        mvc.perform(lifecyclePost(managed + "/reactivation", manager, UUID.randomUUID(), "{}")).andExpect(status().isOk());
+
+        jdbc.sql("UPDATE bank_configuration SET transfer_otp_threshold = 100 WHERE id = 1").update();
+        UUID failedKey = UUID.randomUUID();
+        var failed = response(mvc.perform(addressPayment(owner, "phone", savings, phone, "50.00", nextPin, failedKey, null))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.failureReason").value("INSUFFICIENT_FUNDS"))
+                .andExpect(jsonPath("$.fees").value(0)).andReturn());
+        String failedRef = failed.path("transactionReference").asString();
+        assertThat(response(mvc.perform(addressPayment(owner, "phone", savings, phone, "50", nextPin, failedKey, null))
+                .andExpect(status().isConflict()).andReturn())).isEqualTo(failed);
+        assertThat(reconciliation.state(branch)).isEqualTo(afterOtp);
+
+        long spentCount = jdbc.sql("""
+                SELECT count(*) FROM financial_transaction f JOIN transaction_party p ON f.id = p.financial_transaction_id
+                JOIN customer c ON c.id = p.customer_id
+                WHERE c.user_account_id = :owner AND p.transfer_role = 'SOURCE' AND f.status = 'SUCCESS'
+                    AND f.transaction_type = 'ACCOUNT_TRANSFER'
+                    AND (f.transaction_at AT TIME ZONE 'Asia/Kolkata')::date =
+                        (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date
+                """).param("owner", owner.userId()).query(Long.class).single();
+        jdbc.sql("UPDATE bank_configuration SET transfer_daily_count = :limit WHERE id = 1")
+                .param("limit", Math.toIntExact(spentCount + 1)).update();
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            var upi = executor.submit(() -> callPaymentAfter(start,
+                    addressPayment(owner, "upi", savings, alias, "0.15", nextPin, UUID.randomUUID(), null)));
+            var own = executor.submit(() -> callPaymentAfter(start, lifecyclePost("/api/v1/transfers/own-account",
+                    owner.bearer(), UUID.randomUUID(), json.writeValueAsString(
+                            Map.of("sourceAccountId", current, "destinationAccountId", savings, "amount", new BigDecimal("0.15"))))));
+            start.countDown();
+            var results = List.of(upi.get(10, TimeUnit.SECONDS), own.get(10, TimeUnit.SECONDS));
+            assertThat(results).extracting(result -> result.getResponse().getStatus()).containsExactlyInAnyOrder(201, 409);
+            assertThat(response(results.stream().filter(result -> result.getResponse().getStatus() == 409).findFirst().orElseThrow())
+                    .path("code").asString()).isEqualTo("TRANSFER_LIMIT_EXCEEDED");
+        } finally {
+            jdbc.sql("UPDATE bank_configuration SET transfer_daily_count = NULL WHERE id = 1").update();
+        }
+        assertThat(reconciliation.state(branch).successfulEvents()).isEqualTo(afterOtp.successfulEvents() + 1);
+
+        String history = "/api/v1/transactions";
+        var list = response(mvc.perform(get(history).param("transferMethod", "UPI")
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andReturn()).path("items");
+        assertThat(list.valueStream().map(item -> item.path("transactionReference").asString()))
+                .contains(sameRef, phoneRef, otpRef, failedRef).doesNotHaveDuplicates();
+        mvc.perform(get(history + "/" + phoneRef).header(HttpHeaders.AUTHORIZATION, cross.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.accountEffects.length()").value(1))
+                .andExpect(jsonPath("$.accountEffects[0].direction").value("CREDIT"))
+                .andExpect(jsonPath("$.sourceAccount.accountNumber").doesNotExist());
+        mvc.perform(get(history + "/" + phoneRef).header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("TRANSACTION_NOT_FOUND"));
+        mvc.perform(get(history + "/" + failedRef).header(HttpHeaders.AUTHORIZATION, cross.bearer()))
+                .andExpect(status().isNotFound());
+        mvc.perform(get(history + "/" + failedRef).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.accountEffects.length()").value(0));
+        mvc.perform(get(ACCOUNTS + "/" + savings + "/transactions").param("transferMethod", "UPI")
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(org.hamcrest.Matchers.greaterThanOrEqualTo(4)));
+        reconciliation.verifyTransfers();
+    }
+
+    private void verifyPaymentWaitsForRemap(Session recipient, UUID newDestination, JdbcClient jdbc,
+                                           MockHttpServletRequestBuilder payment) throws Exception {
+        var actor = (AuthenticatedIdentity) jwtAuthentication(recipient.bearer()).getPrincipal();
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var submission = new TransactionTemplate(transactions).execute(tx -> {
+                defaultUpi.map(actor, newDestination);
+                var pending = executor.submit(() -> mvc.perform(payment)
+                        .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("DESTINATION_PHONE_NOT_FOUND"))
+                        .andReturn());
+                org.awaitility.Awaitility.await().pollInSameThread().atMost(Duration.ofSeconds(5)).until(() -> jdbc.sql("""
+                        SELECT EXISTS (
+                            SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                        )
+                        """).query(Boolean.class).single());
+                return pending;
+            });
+            submission.get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private MvcResult callPaymentAfter(CountDownLatch start, MockHttpServletRequestBuilder request) throws Exception {
+        assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
+        return mvc.perform(request).andReturn();
+    }
+
+    private MockHttpServletRequestBuilder verifyPaymentRecipient(Session owner, String method, String field, String value) {
+        return jsonPost("/api/v1/transfers/verify-recipient", json.writeValueAsString(
+                Map.of("transferMethod", method, field, value))).header(HttpHeaders.AUTHORIZATION, owner.bearer());
+    }
+
+    private MockHttpServletRequestBuilder addressPayment(Session owner, String route, UUID source, String destination,
+                                                         String amount, String pin, UUID key, String challenge) {
+        var fields = new java.util.LinkedHashMap<String, Object>();
+        fields.put("sourceAccountId", source);
+        fields.put("upi".equals(route) ? "destinationUpiAddress" : "destinationPhoneNumber", destination);
+        fields.put("amount", new BigDecimal(amount));
+        fields.put("upiPin", pin);
+        if (challenge != null) {
+            fields.put("verificationChallengeId", challenge);
+        }
+        return lifecyclePost("/api/v1/transfers/" + route, owner.bearer(), key, json.writeValueAsString(fields));
+    }
+
+    private String openUpiTransferChallenge(Session owner, String route, UUID source, String destination,
+                                            String amount, String pin, UUID key) throws Exception {
+        return response(mvc.perform(addressPayment(owner, route, source, destination, amount, pin, key, null))
+                .andExpect(status().isAccepted()).andExpect(jsonPath("$.status").value("SECOND_FACTOR_REQUIRED"))
+                .andReturn()).path("challengeId").asString();
+    }
+
+    private String verifiedUpiTransferChallenge(Session owner, String route, UUID source, String destination,
+                                                String amount, String pin, UUID key) throws Exception {
+        String previousMail = latestMail();
+        String challenge = openUpiTransferChallenge(owner, route, source, destination, amount, pin, key);
+        mvc.perform(verifyUpiTransferRequest(owner, challenge, latestCode(6, owner.email(), previousMail)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("VERIFIED"));
+        return challenge;
+    }
+
+    private MockHttpServletRequestBuilder verifyUpiTransferRequest(Session owner, String challenge, String code) {
+        return jsonPost("/api/v1/transfers/challenges/" + challenge + "/verify", codeBody(code))
+                .header(HttpHeaders.AUTHORIZATION, owner.bearer());
+    }
+
+    private UUID ownedAccount(JdbcClient jdbc, Session owner, String type) {
+        return jdbc.sql("""
+                SELECT a.id FROM account a JOIN customer c ON c.id = a.customer_id
+                WHERE c.user_account_id = :owner AND a.account_type = :type AND a.status = 'ACTIVE'
+                """).param("owner", owner.userId()).param("type", type).query(UUID.class).single();
+    }
+
+    private UUID customUpiId(JdbcClient jdbc, String address) {
+        return jdbc.sql("SELECT id FROM upi WHERE upi_address = :address AND type = 'CUSTOM'")
+                .param("address", address).query(UUID.class).single();
+    }
+
+    private UUID transferPartyAccount(JdbcClient jdbc, String reference) {
+        return jdbc.sql("""
+                SELECT p.account_id FROM transaction_party p JOIN financial_transaction f ON f.id = p.financial_transaction_id
+                WHERE f.transaction_reference = :reference AND p.transfer_role = 'DESTINATION'
+                """).param("reference", reference).query(UUID.class).single();
     }
 
     private void exerciseCustomUpis(Session owner, Session other, String manager, UUID branch,
@@ -988,8 +1278,8 @@ class LoginHttpLifecycleIntegrationTest {
         reconciliation.verify();
     }
 
-    private void exerciseSavedRecipients(Session owner, Session other, String admin, UUID source, UUID branch,
-                                         UUID otherBranch, JdbcClient jdbc) throws Exception {
+    private Session exerciseSavedRecipients(Session owner, Session other, String admin, UUID source, UUID branch,
+                                            UUID otherBranch, JdbcClient jdbc) throws Exception {
         mvc.perform(lifecyclePost(LEDGER + "/injections", admin, UUID.randomUUID(),
                         "{\"amount\":20,\"reason\":\"Cross-branch verification fixture\"}"))
                 .andExpect(status().isCreated());
@@ -1123,6 +1413,7 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(jsonPath("$.accountEffects[0].direction").value("CREDIT"));
         assertThat(reconciliation.state(branch).central()).isEqualByComparingTo(initial.central());
         reconciliation.verify();
+        return third;
     }
 
     private String paymentProofState(JdbcClient jdbc, String challenge) {

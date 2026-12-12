@@ -26,6 +26,22 @@ public interface UpiRepository extends Repository<Upi, UUID> {
 
     long countByAccountIdAndType(UUID accountId, UpiType type);
 
+    @Query("""
+            select u.id as upiId, u.accountId as accountId
+            from Upi u
+            where u.upiAddress = :address and u.status = ACTIVE and (:phone = false or u.type = DEFAULT_PHONE)
+            """)
+    Optional<PaymentMapping> findPaymentMapping(String address, boolean phone);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select u from Upi u where u.id = :upiId")
+    Optional<Upi> lockPaymentMapping(UUID upiId);
+
+    interface PaymentMapping {
+        UUID getUpiId();
+        UUID getAccountId();
+    }
+
     @Modifying
     @Query("delete from Upi u where u.id = :id and u.customerId = :customerId and u.type = CUSTOM")
     int deleteCustom(UUID id, UUID customerId);

@@ -751,6 +751,13 @@ Account to Finance. PostgreSQL checks the actual balance writes against the
 two account effects, branch effects and expected journal. The financial
 event, audit and replay result commit in that same transaction.
 
+UPI and phone payments use this posting path. A phone number resolves via
+its generated default address. The service reads the candidate UPI
+identity, locks both accounts in order and then locks and revalidates the
+UPI row. Final closure and remapping hold the affected account lock before
+the UPI row. The OTP fingerprint binds the UPI ID, destination account and
+PIN revision alongside the existing amount, fee and request details.
+
 Account and limit validation errors occur before financial finalization.
 Insufficient available funds reached after authorization produces a
 permanent failed event with zero balance effects. An unexpected error rolls

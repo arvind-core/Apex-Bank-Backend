@@ -1028,6 +1028,18 @@ client-IP extraction, and HTTP framing and request-size validation.
   Payment proof is request-local and checked against the latest credential
   revision under the user lock.
 
+## Immediate UPI and phone payments (Increment 20C)
+
+- Send UPI and phone requests through the shared Account transfer flow,
+  daily limits and ledger posting. The permanent rail for both is `UPI`.
+- Lock and compare the current mapping after locking the accounts. Bind
+  the stable UPI UUID, matched account and current PIN revision to the
+  existing transfer OTP. Keep outstanding verification required for the
+  same payment key if the threshold is lowered.
+- Resolve retained results by the same request fingerprint and the
+  finalized event. Store permanent participant account snapshots and
+  present the counterparty name for UPI payments.
+
 # Part IV — Phase 11: Implementation and development workflow decisions
 
 ## 17. Implementation workflow (Decisions 11.1–11.12)

@@ -733,7 +733,7 @@ final closure, and closure request cleanup. Tests can invoke the same
 processor directly. Production EventBridge and customer notification
 delivery are deferred. Cards, loans and scheduled payments will supply their
 own obligation checks when those modules are implemented. Branch relocation
-and UPI payments remain planned.
+remains planned.
 
 ## Core Transfers and Beneficiaries
 
@@ -797,6 +797,25 @@ setup, change, or reset request, enter the Mailpit code in `upiPinOtpCode`,
 and run **Verify UPI PIN OTP**. Repeat the same operation with the stored
 challenge UUID to complete it. A new operation starts with a blank
 `upiPinChallengeId`.
+
+## UPI and Phone Payments
+
+The **Transfers & Transactions** Postman group supports recipient
+verification by address or phone. Set `recipientUpiAddress` to an active
+custom or default UPI address, or set `recipientPhoneNumber` to the
+recipient’s bank-registered 10-digit number. Verify the recipient, then
+submit with the owned `accountId`, `transferAmount`, and current
+`upiPaymentPin`. Both routes use the configured UPI fee and daily limits.
+
+For a `202` response, run **Verify Transfer OTP** with the Mailpit code and
+repeat the same request with its saved idempotency key and challenge UUID.
+Clear `transferIdempotencyKey` to begin a new payment. Filter transaction
+history with `transferMethod=UPI` to see both types of payment.
+
+The genuine-login test exercises account, own-account, UPI and phone
+payments, beneficiary cooling, and reconciliation across accounts and branches.
+Production scheduling and external transaction notification delivery remain
+deferred.
 
 ## Customer Registration
 

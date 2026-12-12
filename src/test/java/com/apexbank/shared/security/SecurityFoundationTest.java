@@ -134,6 +134,8 @@ class SecurityFoundationTest {
         mockMvc.perform(post("/api/v1/accounts/" + id + "/upis")).andExpect(status().isForbidden());
         mockMvc.perform(delete("/api/v1/upis/" + id)).andExpect(status().isForbidden());
         mockMvc.perform(post("/api/v1/upis/" + id + "/set-primary")).andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/transfers/upi")).andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/transfers/phone")).andExpect(status().isForbidden());
         for (String action : java.util.List.of("setup", "change", "reset", "challenges/" + id + "/verify")) {
             mockMvc.perform(post("/api/v1/upis/pin/" + action)).andExpect(status().isForbidden());
         }

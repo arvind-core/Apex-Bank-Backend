@@ -3772,6 +3772,264 @@
           "response": []
         },
         {
+          "name": "Verify UPI Recipient",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Confirms an eligible recipient\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json()).to.have.property(\"verified\", true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"transferMethod\": \"UPI\",\n  \"upiAddress\": \"{{recipientUpiAddress}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/transfers/verify-recipient",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transfers",
+                "verify-recipient"
+              ]
+            },
+            "description": "Confirms the current recipient. Payment checks the mapping again."
+          },
+          "response": []
+        },
+        {
+          "name": "Execute UPI Payment",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get(\"transferIdempotencyKey\")) {",
+                  "    pm.environment.set(\"transferIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "    pm.environment.unset(\"transferChallengeId\");",
+                  "}",
+                  "const amount = pm.environment.get(\"transferAmount\");",
+                  "if (!/^(0|[1-9][0-9]*)(\\.[0-9]{1,2})?$/.test(amount)) { throw new Error(\"Enter a cent-exact transferAmount\"); }",
+                  "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
+                  "body.destinationUpiAddress = pm.environment.get(\"recipientUpiAddress\");",
+                  "body.upiPin = pm.environment.get(\"upiPaymentPin\") || \"\";",
+                  "const proof = pm.environment.get(\"transferChallengeId\");",
+                  "if (proof) { body.verificationChallengeId = proof; }",
+                  "const json = JSON.stringify(body);",
+                  "pm.variables.set(\"transferBody\", json.slice(0, -1) + ',\"amount\":' + amount + \"}\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"transferChallengeId\", pm.response.json().challengeId);",
+                  "} else if (pm.response.code === 201 || pm.response.code === 409) {",
+                  "    const reference = pm.response.json().transactionReference;",
+                  "    if (reference) { pm.environment.set(\"transactionReference\", reference); }",
+                  "}",
+                  "if (pm.response.code === 201) {",
+                  "    pm.test(\"Records a UPI payment\", function () {",
+                  "        pm.expect(pm.response.json()).to.have.property(\"transferMethod\", \"UPI\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{transferIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{transferBody}}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/transfers/upi",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transfers",
+                "upi"
+              ]
+            },
+            "description": "Enter the current PIN. After 202, verify the email OTP and submit the same request with the same key."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Phone Recipient",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Confirms an eligible recipient\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json()).to.have.property(\"verified\", true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"transferMethod\": \"PHONE\",\n  \"phoneNumber\": \"{{recipientPhoneNumber}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/transfers/verify-recipient",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transfers",
+                "verify-recipient"
+              ]
+            },
+            "description": "Confirms the current recipient. Payment checks the mapping again."
+          },
+          "response": []
+        },
+        {
+          "name": "Execute Phone Payment",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get(\"transferIdempotencyKey\")) {",
+                  "    pm.environment.set(\"transferIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "    pm.environment.unset(\"transferChallengeId\");",
+                  "}",
+                  "const amount = pm.environment.get(\"transferAmount\");",
+                  "if (!/^(0|[1-9][0-9]*)(\\.[0-9]{1,2})?$/.test(amount)) { throw new Error(\"Enter a cent-exact transferAmount\"); }",
+                  "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
+                  "body.destinationPhoneNumber = pm.environment.get(\"recipientPhoneNumber\");",
+                  "body.upiPin = pm.environment.get(\"upiPaymentPin\") || \"\";",
+                  "const proof = pm.environment.get(\"transferChallengeId\");",
+                  "if (proof) { body.verificationChallengeId = proof; }",
+                  "const json = JSON.stringify(body);",
+                  "pm.variables.set(\"transferBody\", json.slice(0, -1) + ',\"amount\":' + amount + \"}\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"transferChallengeId\", pm.response.json().challengeId);",
+                  "} else if (pm.response.code === 201 || pm.response.code === 409) {",
+                  "    const reference = pm.response.json().transactionReference;",
+                  "    if (reference) { pm.environment.set(\"transactionReference\", reference); }",
+                  "}",
+                  "if (pm.response.code === 201) {",
+                  "    pm.test(\"Records a UPI payment\", function () {",
+                  "        pm.expect(pm.response.json()).to.have.property(\"transferMethod\", \"UPI\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{transferIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{transferBody}}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/transfers/phone",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transfers",
+                "phone"
+              ]
+            },
+            "description": "Enter the current PIN. After 202, verify the email OTP and submit the same request with the same key."
+          },
+          "response": []
+        },
+        {
           "name": "Verify Transfer OTP",
           "event": [
             {
