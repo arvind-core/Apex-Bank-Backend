@@ -97,6 +97,21 @@ public class SecurityConfig {
                     auth.requestMatchers("/api/v1/account-types", "/api/v1/branches", "/api/v1/accounts",
                             "/api/v1/accounts/{accountId}").denyAll();
 
+                    String[] customerLifecycle = {"/api/v1/accounts/{accountId}/suspend",
+                            "/api/v1/accounts/{accountId}/reactivate", "/api/v1/accounts/{accountId}/lifecycle-verification",
+                            "/api/v1/accounts/{accountId}/lifecycle-verification/{challengeId}/verify"};
+                    if (AuthHttpActivation.customerAccountVerification(environment)) {
+                        auth.requestMatchers(HttpMethod.POST, customerLifecycle).hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(customerLifecycle).denyAll();
+
+                    String[] managerLifecycle = {"/api/v1/manager/branches/{branchId}/accounts/{accountId}/suspension",
+                            "/api/v1/manager/branches/{branchId}/accounts/{accountId}/reactivation"};
+                    if (customerAccountsHttpEnabled && organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, managerLifecycle).hasRole("MANAGER");
+                    }
+                    auth.requestMatchers(managerLifecycle).denyAll();
+
                     if (!centralLedgerHttpEnabled) {
                         auth.requestMatchers("/api/v1/admin/ledger/central/**").denyAll();
                     }

@@ -1,6 +1,9 @@
 package com.apexbank.modules.auth.api.login;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
+import com.apexbank.modules.account.application.query.AccountAccess;
+import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.support.OpeningReconciliation;
 import com.apexbank.modules.auth.application.bootstrap.FirstAdminProvisioningService;
 import com.apexbank.modules.auth.application.token.TokenOperations;
@@ -17,6 +20,7 @@ import java.net.http.HttpResponse;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
@@ -275,7 +279,9 @@ class LoginHttpLifecycleIntegrationTest {
     @Test
     void bootstrappedAdminProvisionsStaffAndFundsAccountsForAuthenticatedCustomers(
             @Autowired FirstAdminProvisioningService bootstrap, @Autowired JdbcClient jdbc,
-            @Autowired IdempotencyRetentionCleanup cleanup) throws Exception {
+            @Autowired IdempotencyRetentionCleanup cleanup, @Autowired AccountExpiry expiry,
+            @Autowired AccountAccess accountAccess) throws Exception {
+        clock.advance(Duration.between(clock.instant(), Instant.now().minusSeconds(1)));
         UUID firstAdminId = bootstrap.provision(FIRST_ADMIN.loginId(), FIRST_ADMIN.password(), FIRST_ADMIN.fullName(),
                 FIRST_ADMIN.number(), FIRST_ADMIN.email());
         String pending = startEmployeeLogin(FIRST_ADMIN);
@@ -337,14 +343,13 @@ class LoginHttpLifecycleIntegrationTest {
         var read = new TransactionTemplate(transactions);
         read.setReadOnly(true);
         read.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
-        // Branch-specific Manager routes are outside this milestone. Exercise the production scope boundary.
         read.executeWithoutResult(status -> branchAccess.requireAuthorizedBranch(managerIdentity, assigned));
         assertThatThrownBy(() -> read.executeWithoutResult(status -> branchAccess.requireAuthorizedBranch(managerIdentity, other)))
                 .isInstanceOfSatisfying(ApexBankException.class, failure -> assertThat(failure.getErrorCode()).isEqualTo("ACCESS_DENIED"));
         mvc.perform(get("/api/v1/admin/branches/" + other).header(HttpHeaders.AUTHORIZATION, managerBearer))
                 .andExpect(status().isForbidden());
 
-        exerciseFundedAccounts(adminBearer, managerBearer, assigned, jdbc, cleanup);
+        exerciseFundedAccounts(adminBearer, managerBearer, assigned, other, jdbc, cleanup, expiry, accountAccess);
 
         var refreshed = mvc.perform(employeeSession(EMPLOYEE + "/refresh", refreshCookie(signedIn)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.refreshToken").doesNotExist()).andReturn();
@@ -355,8 +360,9 @@ class LoginHttpLifecycleIntegrationTest {
         mvc.perform(employeeSession(EMPLOYEE + "/refresh", refreshCookie(refreshed))).andExpect(status().isUnauthorized());
     }
 
-    private void exerciseFundedAccounts(String admin, String manager, UUID branch, JdbcClient jdbc,
-                                        IdempotencyRetentionCleanup cleanup) throws Exception {
+    private void exerciseFundedAccounts(String admin, String manager, UUID branch, UUID otherBranch, JdbcClient jdbc,
+                                        IdempotencyRetentionCleanup cleanup, AccountExpiry expiry, AccountAccess accountAccess)
+            throws Exception {
         jdbc.sql("""
                 UPDATE bank_configuration SET initial_savings_account_funding = 6.25,
                     initial_current_account_funding = 8.40 WHERE id = 1
@@ -472,7 +478,213 @@ class LoginHttpLifecycleIntegrationTest {
         mvc.perform(get(ACCOUNTS + "/" + savingsId).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.balance").value(6.25));
         reconciliation.verify();
+        exerciseSuspension(owner, other, manager, admin, branch, otherBranch, savingsId, currentId, jdbc, expiry, accountAccess);
     }
+
+    private void exerciseSuspension(Session owner, Session other, String manager, String admin, UUID branch,
+                                    UUID otherBranch, UUID savings, UUID current, JdbcClient jdbc,
+                                    AccountExpiry expiry, AccountAccess accountAccess) throws Exception {
+        String path = ACCOUNTS + "/" + savings;
+        String managerPath = "/api/v1/manager/branches/" + branch + "/accounts/" + savings;
+        String wrongBranch = "/api/v1/manager/branches/" + otherBranch + "/accounts/" + savings;
+        String reason = """
+                {"duration":{"value":1,"unit":"HOURS"},"reason":"Administrative review"}
+                """;
+        var reconciliation = new OpeningReconciliation(jdbc);
+        var before = reconciliation.state(branch);
+        var journals = jdbc.sql("SELECT count(*) FROM ledger_entry").query(Long.class).single();
+        UUID key = UUID.randomUUID();
+        mvc.perform(lifecyclePost(path + "/suspend", owner.bearer(), key, "{\"durationHours\":0}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("SUSPENSION_DURATION_INVALID"));
+        mvc.perform(lifecyclePost(path + "/suspend", owner.bearer(), key, "{\"durationHours\":2161}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("SUSPENSION_DURATION_INVALID"));
+        mvc.perform(lifecyclePost(path + "/suspend", owner.bearer(), key, "{\"durationHours\":2160}"))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("STRONG_AUTHENTICATION_REQUIRED"));
+        mvc.perform(lifecyclePost(path + "/suspend", other.bearer(), key, "{\"durationHours\":2160}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(lifecyclePost(managerPath + "/suspension", admin, key, reason)).andExpect(status().isForbidden());
+        mvc.perform(lifecyclePost(wrongBranch + "/suspension", manager, key, reason)).andExpect(status().isForbidden());
+        mvc.perform(lifecyclePost(managerPath + "/suspension", manager, key,
+                        "{\"duration\":{\"value\":1,\"unit\":\"HOURS\"},\"reason\":\"   \"}"))
+                .andExpect(status().isBadRequest());
+
+        String proof = lifecycleProof(owner, path, key, "{\"operation\":\"SUSPEND\",\"durationHours\":2160}");
+        String verifiedSuspension = lifecycleSubmission(proof, 2160);
+        mvc.perform(lifecyclePost(ACCOUNTS + "/" + current + "/suspend", owner.bearer(), key, verifiedSuspension))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("STRONG_AUTHENTICATION_REQUIRED"));
+        mvc.perform(lifecyclePost(path + "/suspend", owner.bearer(), UUID.randomUUID(), verifiedSuspension))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("STRONG_AUTHENTICATION_REQUIRED"));
+        mvc.perform(lifecyclePost(path + "/suspend", owner.bearer(), key, lifecycleSubmission(proof, 2159)))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("STRONG_AUTHENTICATION_REQUIRED"));
+        mvc.perform(lifecyclePost(path + "/reactivate", owner.bearer(), key, lifecycleSubmission(proof, null)))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("STRONG_AUTHENTICATION_REQUIRED"));
+
+        jdbc.sql("""
+                CREATE FUNCTION fixture_reject_suspension_audit() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NEW.action = 'ACCOUNT_SUSPENDED' THEN
+                        RAISE EXCEPTION 'test rejection of suspension audit';
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$
+                """).update();
+        jdbc.sql("""
+                CREATE TRIGGER fixture_reject_suspension_audit BEFORE INSERT ON audit_log
+                FOR EACH ROW EXECUTE FUNCTION fixture_reject_suspension_audit()
+                """).update();
+        try {
+            mvc.perform(lifecyclePost(path + "/suspend", owner.bearer(), key, verifiedSuspension))
+                    .andExpect(status().is5xxServerError());
+        } finally {
+            jdbc.sql("DROP TRIGGER fixture_reject_suspension_audit ON audit_log").update();
+            jdbc.sql("DROP FUNCTION fixture_reject_suspension_audit()").update();
+        }
+        assertThat(accountState(jdbc, savings)).isEqualTo("ACTIVE");
+        assertThat(jdbc.sql("SELECT status FROM otp_challenge WHERE challenge_reference = :reference")
+                .param("reference", UUID.fromString(proof)).query(String.class).single()).isEqualTo("VERIFIED");
+
+        var suspended = response(mvc.perform(lifecyclePost(path + "/suspend", owner.bearer(), key, verifiedSuspension))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SUSPENDED")).andReturn());
+        assertThat(response(mvc.perform(lifecyclePost(path + "/suspend", owner.bearer(), key, verifiedSuspension))
+                .andExpect(status().isOk()).andReturn())).isEqualTo(suspended);
+        assertThat(auditCount(jdbc, savings, "ACCOUNT_SUSPENDED")).isOne();
+        mvc.perform(get(path).header(HttpHeaders.AUTHORIZATION, owner.bearer())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUSPENDED")).andExpect(jsonPath("$.balance").value(6.25));
+        var identity = (AuthenticatedIdentity) jwtAuthentication(owner.bearer()).getPrincipal();
+        var transaction = new TransactionTemplate(transactions);
+        assertThatThrownBy(() -> transaction.execute(tx -> accountAccess.lockForFinancialActivity(identity, savings)))
+                .isInstanceOfSatisfying(ApexBankException.class, ex -> assertThat(ex.getErrorCode()).isEqualTo("ACCOUNT_NOT_ACTIVE"));
+
+        UUID reactivateKey = UUID.randomUUID();
+        String reactivation = lifecycleProof(owner, path, reactivateKey, "{\"operation\":\"REACTIVATE\"}");
+        mvc.perform(lifecyclePost(path + "/reactivate", owner.bearer(), reactivateKey, lifecycleSubmission(reactivation, null)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACTIVE"));
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            java.util.concurrent.Callable<Integer> suspend = () -> {
+                assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
+                return mvc.perform(lifecyclePost(managerPath + "/suspension", manager, UUID.randomUUID(), reason))
+                        .andReturn().getResponse().getStatus();
+            };
+            var first = executor.submit(suspend);
+            var second = executor.submit(suspend);
+            start.countDown();
+            assertThat(List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(200, 409);
+        }
+        assertThat(auditCount(jdbc, savings, "ACCOUNT_SUSPENDED")).isEqualTo(2);
+        assertThat(jdbc.sql("""
+                SELECT reason FROM audit_log WHERE entity_id = :id AND action = 'ACCOUNT_SUSPENDED' AND actor_role = 'MANAGER'
+                """).param("id", savings.toString()).query(String.class).single()).isEqualTo("Administrative review");
+
+        UUID staleProofKey = UUID.randomUUID();
+        String otherAccountPath = ACCOUNTS + "/" + current;
+        String staleProof = lifecycleProof(owner, otherAccountPath, staleProofKey,
+                "{\"operation\":\"SUSPEND\",\"durationHours\":1}");
+        String managedCurrent = "/api/v1/manager/branches/" + branch + "/accounts/" + current;
+        mvc.perform(lifecyclePost(managedCurrent + "/suspension", manager, UUID.randomUUID(), reason))
+                .andExpect(status().isOk());
+        mvc.perform(lifecyclePost(managedCurrent + "/reactivation", manager, UUID.randomUUID(), "{}"))
+                .andExpect(status().isOk());
+        mvc.perform(lifecyclePost(otherAccountPath + "/suspend", owner.bearer(), staleProofKey,
+                        lifecycleSubmission(staleProof, 1)))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("STRONG_AUTHENTICATION_REQUIRED"));
+
+        var stale = deadlines(jdbc, savings);
+        mvc.perform(lifecyclePost(managerPath + "/reactivation", manager, UUID.randomUUID(), "{}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACTIVE"));
+        mvc.perform(lifecyclePost(managerPath + "/suspension", manager, UUID.randomUUID(), reason))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SUSPENDED"));
+        var fresh = deadlines(jdbc, savings);
+        expiry.expire(savings, Account.Status.SUSPENDED, fresh.deadline(), fresh.generation());
+        assertThat(accountState(jdbc, savings)).isEqualTo("SUSPENDED");
+        jdbc.sql("UPDATE account SET suspended_until = created_at + interval '1 microsecond' WHERE id = :account")
+                .param("account", savings).update();
+        expiry.expire(savings, Account.Status.SUSPENDED, stale.deadline(), stale.generation());
+        assertThat(accountState(jdbc, savings)).isEqualTo("SUSPENDED");
+        var due = deadlines(jdbc, savings);
+        expiry.expire(savings, Account.Status.SUSPENDED, due.deadline(), due.generation());
+        expiry.expire(savings, Account.Status.SUSPENDED, due.deadline(), due.generation());
+        assertThat(auditCount(jdbc, savings, "ACCOUNT_SUSPENSION_EXPIRED")).isOne();
+        assertThat(accountState(jdbc, savings)).isEqualTo("ACTIVE");
+
+        mvc.perform(lifecyclePost(managerPath + "/suspension", manager, UUID.randomUUID(), reason))
+                .andExpect(status().isOk());
+        jdbc.sql("UPDATE account SET suspended_until = created_at + interval '1 microsecond' WHERE id = :account")
+                .param("account", savings).update();
+        assertThat(transaction.execute(tx -> accountAccess.lockForFinancialActivity(identity, savings)).accountId())
+                .isEqualTo(savings);
+        assertThat(accountState(jdbc, savings)).isEqualTo("ACTIVE");
+
+        assertThat(reconciliation.state(branch)).isEqualTo(before);
+        assertThat(jdbc.sql("SELECT count(*) FROM ledger_entry").query(Long.class).single()).isEqualTo(journals);
+        assertDefaultUpi(jdbc, owner, savings);
+        reconciliation.verify();
+
+        UUID cooling = jdbc.sql("""
+                INSERT INTO account (id, customer_id, branch_id, account_type, status, balance,
+                                     created_at, updated_at, closure_cooling_ends_at)
+                SELECT :id, c.id, :branch, 'CURRENT', 'CLOSURE_COOLING', 0,
+                       clock_timestamp() - interval '2 days', clock_timestamp(), clock_timestamp() + interval '1 day'
+                FROM customer c WHERE c.user_account_id = :user
+                RETURNING id
+                """).param("id", UUID.randomUUID()).param("branch", branch).param("user", other.userId())
+                .query(UUID.class).single();
+        String managerCooling = "/api/v1/manager/branches/" + branch + "/accounts/" + cooling + "/reactivation";
+        mvc.perform(lifecyclePost(managerCooling, manager, UUID.randomUUID(), "{}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ACCOUNT_NOT_REACTIVATABLE"));
+        jdbc.sql("UPDATE account SET closure_cooling_ends_at = created_at + interval '1 day' WHERE id = :account")
+                .param("account", cooling).update();
+        expiry.expireBatch();
+        expiry.expireBatch();
+        assertThat(accountState(jdbc, cooling)).isEqualTo("CLOSED");
+        assertThat(auditCount(jdbc, cooling, "ACCOUNT_CLOSURE_COMPLETED")).isOne();
+        mvc.perform(lifecyclePost(ACCOUNTS + "/" + cooling + "/reactivate", other.bearer(), UUID.randomUUID(), "{}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ACCOUNT_CLOSED"));
+    }
+
+    private String lifecycleProof(Session owner, String accountPath, UUID key, String operation) throws Exception {
+        String email = "opening-owner@example.com";
+        String previousMail = latestMail();
+        String path = accountPath + "/lifecycle-verification";
+        String proof = response(mvc.perform(lifecyclePost(path, owner.bearer(), key, operation))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SECOND_FACTOR_REQUIRED")).andReturn())
+                .path("challengeId").stringValue();
+        String code = latestCode(6, email, previousMail);
+        mvc.perform(lifecyclePost(path + "/" + proof + "/verify", owner.bearer(), key, codeBody(code)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("VERIFIED"));
+        return proof;
+    }
+
+    private MockHttpServletRequestBuilder lifecyclePost(String route, String bearer, UUID key, String body) {
+        return jsonPost(route, body).header(HttpHeaders.AUTHORIZATION, bearer).header("Idempotency-Key", key.toString());
+    }
+
+    private String lifecycleSubmission(String proof, Integer hours) {
+        return json.writeValueAsString(hours == null ? Map.of("verificationChallengeId", proof)
+                : Map.of("verificationChallengeId", proof, "durationHours", hours));
+    }
+
+    private String accountState(JdbcClient jdbc, UUID account) {
+        return jdbc.sql("SELECT status FROM account WHERE id = :account")
+                .param("account", account).query(String.class).single();
+    }
+
+    private long auditCount(JdbcClient jdbc, UUID account, String action) {
+        return jdbc.sql("SELECT count(*) FROM audit_log WHERE entity_id = :id AND action = :action")
+                .param("id", account.toString()).param("action", action).query(Long.class).single();
+    }
+
+    private Deadlines deadlines(JdbcClient jdbc, UUID account) {
+        return jdbc.sql("SELECT suspended_until, updated_at FROM account WHERE id = :id")
+                .param("id", account).query((rs, row) -> new Deadlines(
+                        rs.getObject("suspended_until", OffsetDateTime.class).toInstant(),
+                        rs.getObject("updated_at", OffsetDateTime.class).toInstant())).single();
+    }
+
+    private record Deadlines(Instant deadline, Instant generation) {}
 
     private Session registerAndSignIn(String login, String phone) throws Exception {
         String email = login + "@example.com";

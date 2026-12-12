@@ -3011,8 +3011,9 @@ and primary-UPI flag, even if policy, branch details or UPI mapping have changed
 
 # 38. Suspend Account
 
-Sections 38–41 specify planned lifecycle and branch-transfer workflows. The
-customer account HTTP implementation covers §§34–37.
+Customer suspension and reactivation and the Manager account-state APIs in §112
+are available through local/test HTTP activation. Closure requests and branch
+transfer remain planned in this increment.
 
 ```http
 POST /api/v1/accounts/{accountId}/suspend
@@ -3032,11 +3033,12 @@ Authorization:
 
 Strong authentication:
 
-Required according to the configured security policy.
+Required. Use the lifecycle verification flow below with the configured customer OTP policy.
 
 Idempotency:
 
-Required.
+Required. Results are retained for 24 hours per actor and operation. A matching retained replay
+returns the account's current lifecycle state and does not consume another challenge.
 
 Request:
 
@@ -3093,6 +3095,30 @@ Possible errors:
 - `CONCURRENT_ACCOUNT_UPDATE`
 
 A scheduled reactivation must be harmless if the customer manually reactivates the account earlier.
+
+### Lifecycle verification
+
+Send an authenticated `POST /api/v1/accounts/{accountId}/lifecycle-verification`
+with the same `Idempotency-Key` you will use on the protected operation. For
+suspension use `{"operation":"SUSPEND","durationHours":72}`. For reactivation
+use `{"operation":"REACTIVATE"}`. The service emails the code to the
+current eligible customer and returns `status`, `challengeId`, and `expiresAt`.
+Repeating the same initiation may reuse the challenge or rotate the code
+according to the existing OTP resend policy.
+
+Send the emailed code as a string in the `code` field to the authenticated
+`POST /api/v1/accounts/{accountId}/lifecycle-verification/{challengeId}/verify`.
+A successful response has `status: VERIFIED`. Then submit the account change
+with that `verificationChallengeId` and the original key. Verification expires
+under the existing customer OTP policy. The challenge binds the owner,
+account, action, suspension duration when present, idempotency key, current
+lifecycle state and authentication revision. It is consumed only when the
+account change and its audit record commit.
+
+The local profile polls for due lifecycle work in bounded batches. Stored
+PostgreSQL deadlines also govern reconciliation for writable operations.
+Production EventBridge delivery and scheduled-payment and credit-card
+conflict checks are planned with their respective modules.
 
 ---
 
@@ -7992,6 +8018,10 @@ Request:
 }
 ```
 
+Both Manager routes require an `Idempotency-Key`. Suspension accepts whole
+`HOURS` or `DAYS`. Successful responses return the account ID, lifecycle
+status and applicable suspension deadline. Each state transition is audited.
+
 Rules:
 
 - The account must belong to the selected branch at the time of the operation.
@@ -7999,7 +8029,7 @@ Rules:
 - A reason is required.
 - Required security checks are performed by the backend.
 - The operation creates the required audit record.
-- Customer notification is created after the business action succeeds.
+- The planned notification module must deliver the Manager suspension event after commit.
 - Manager suspension must not affect unrelated accounts.
 
 If the account is already suspended, the API does not create a second active suspension. A conflict or idempotent repeat response is returned according to the common API policy.

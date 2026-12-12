@@ -357,6 +357,14 @@ class CustomerAccountReadIntegrationTest {
     void rejectsNonActiveOwnedAccountsForFinancialActivity(Status lifecycle) {
         var owner = actor(UserRole.CUSTOMER);
         UUID account = storedAccount(owner, AccountType.SAVINGS, lifecycle);
+        if (lifecycle == Status.SUSPENDED || lifecycle == Status.CLOSURE_COOLING) {
+            jdbc.sql("""
+                    UPDATE account SET
+                        suspended_until = CASE WHEN status = 'SUSPENDED' THEN clock_timestamp() + interval '1 day' END,
+                        closure_cooling_ends_at = CASE WHEN status = 'CLOSURE_COOLING' THEN clock_timestamp() + interval '1 day' END
+                    WHERE id = :id
+                    """).param("id", account).update();
+        }
         assertError(() -> transactions().execute(tx -> access.lockForFinancialActivity(owner.principal(), account)),
                 "ACCOUNT_NOT_ACTIVE");
     }

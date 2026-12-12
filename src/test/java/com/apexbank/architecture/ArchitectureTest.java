@@ -445,6 +445,10 @@ class ArchitectureTest {
     void financialAccountLocksUseTheAuthorizedAccountBoundary() {
         assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository",
                 "findOwnedForUpdate", "com.apexbank.modules.account.application.query.AccountAccess");
+        assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository",
+                "findAtBranchForUpdate", "com.apexbank.modules.account.application.lifecycle.AccountLifecycle");
+        assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository",
+                "findByIdForUpdate", "com.apexbank.modules.account.application.lifecycle.AccountExpiry");
     }
 
     @Test
@@ -625,6 +629,7 @@ class ArchitectureTest {
 		assertOwnedType(OTP_APPLICATION, "RecoveryOtpIssuer", true);
 		assertOwnedType(OTP_APPLICATION, "PasswordChangeOperations", true);
 		assertOwnedType(OTP_APPLICATION, "ProvisioningStepUpOperations", true);
+		assertOwnedType(OTP_APPLICATION, "CustomerAccountOtp", true);
 		var allowed = java.util.Set.of(
 				OTP_APPLICATION + ".OtpChallengeApplicationService",
 				OTP_APPLICATION + ".OtpChallengeApplicationService$VerificationResponse",
@@ -640,6 +645,9 @@ class ArchitectureTest {
 				OTP_APPLICATION + ".PasswordChangeOperations",
 				OTP_APPLICATION + ".PasswordChangeOperations$Challenge",
 				OTP_APPLICATION + ".ProvisioningStepUpOperations",
+				OTP_APPLICATION + ".CustomerAccountOtp",
+				OTP_APPLICATION + ".CustomerAccountOtp$Challenge",
+				OTP_APPLICATION + ".CustomerAccountOtp$Operation",
 				OTP_APPLICATION + ".ProvisioningStepUpOperations$Challenge"
 		);
 		for (JavaClass type : PRODUCTION_CLASSES) {

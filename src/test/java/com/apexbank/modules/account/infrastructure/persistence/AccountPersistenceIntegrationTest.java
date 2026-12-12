@@ -253,7 +253,7 @@ class AccountPersistenceIntegrationTest {
     }
 
     @Test
-    void upgradesV29ThroughV32WithoutChangingFinancialHistoryOrExistingIdentities() {
+    void upgradesV29ThroughV33WithoutChangingFinancialHistoryOrExistingIdentities() {
         String schema = "account_upgrade_" + UUID.randomUUID().toString().replace("-", "");
         var flyway = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema);
         try {
@@ -291,10 +291,10 @@ class AccountPersistenceIntegrationTest {
             });
             var originalRecords = upgradeSnapshot(schema);
 
-            var current = flyway.target("32").load();
-            assertThat(current.migrate().migrationsExecuted).isEqualTo(3);
+            var current = flyway.target("33").load();
+            assertThat(current.migrate().migrationsExecuted).isEqualTo(4);
             current.validate();
-            assertThat(current.info().current().getVersion().getVersion()).isEqualTo("32");
+            assertThat(current.info().current().getVersion().getVersion()).isEqualTo("33");
             assertThat(jdbc.sql(history).query().listOfRows().subList(0, 29)).isEqualTo(migrationChecksums);
             assertThat(upgradeSnapshot(schema)).isEqualTo(originalRecords);
             for (String table : List.of("account", "transaction_account_effect", "account_opening_funding",

@@ -20,7 +20,10 @@ public final class AuditStatePolicy {
             "ACTIVE",
             "INACTIVE",
             "LOCKED",
-            "DEACTIVATION_SCHEDULED"
+            "DEACTIVATION_SCHEDULED",
+            "SUSPENDED",
+            "CLOSURE_COOLING",
+            "CLOSED"
     );
 
     private AuditStatePolicy() {
