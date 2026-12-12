@@ -35,6 +35,9 @@ public class AccountReadStore {
             WHERE a.customer_id = :customer
             """;
 
+    private static final String ELIGIBLE_RECIPIENT =
+            " AND (a.status = 'ACTIVE' OR a.status = 'SUSPENDED' AND a.suspended_until <= clock_timestamp())";
+
     private final JdbcClient jdbc;
 
     public Optional<UUID> locateByAccountNumber(String number, String ifsc) {
@@ -49,8 +52,14 @@ public class AccountReadStore {
                 SELECT a.account_number, b.ifsc, c.full_name FROM account a
                 JOIN branch b ON b.id = a.branch_id JOIN customer c ON c.id = a.customer_id
                 WHERE a.account_number = :number AND b.ifsc = :ifsc
-                    AND (a.status = 'ACTIVE' OR a.status = 'SUSPENDED' AND a.suspended_until <= clock_timestamp())
-                """).param("number", number).param("ifsc", ifsc).query(AccountReadStore::recipient).optional();
+                """ + ELIGIBLE_RECIPIENT).param("number", number).param("ifsc", ifsc)
+                .query(AccountReadStore::recipient).optional();
+    }
+
+    public Optional<String> eligibleRecipientName(UUID accountId) {
+        return jdbc.sql("""
+                SELECT c.full_name FROM account a JOIN customer c ON c.id = a.customer_id WHERE a.id = :account
+                """ + ELIGIBLE_RECIPIENT).param("account", accountId).query(String.class).optional();
     }
 
     public Recipient transferIdentity(UUID accountId) {

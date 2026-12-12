@@ -10,6 +10,7 @@ import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -20,6 +21,12 @@ import org.hibernate.annotations.UuidGenerator;
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Upi {
+
+    private static final Pattern PREFIX = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{2,29}");
+
+    public static boolean isValidPrefix(String prefix) {
+        return prefix != null && PREFIX.matcher(prefix).matches();
+    }
 
     @Id
     @GeneratedValue
@@ -59,6 +66,9 @@ public class Upi {
     @Column(name = "account_id")
     private UUID accountId;
 
+    @Column(name = "custom_primary", nullable = false)
+    private boolean customPrimary;
+
     @Column(
             name = "created_at",
             nullable = false,
@@ -71,8 +81,10 @@ public class Upi {
 
     private Upi(
             UUID customerId,
-            String phoneNumber,
-            String bankSuffix,
+            String address,
+            UpiType type,
+            UpiStatus status,
+            UUID accountId,
             Instant now
     ) {
 
@@ -81,14 +93,10 @@ public class Upi {
                 "customerId must not be null"
         );
 
-        this.upiAddress = DefaultUpiAddress.generate(
-                phoneNumber,
-                bankSuffix
-        );
-
-        this.type = UpiType.DEFAULT_PHONE;
-        this.status = UpiStatus.RESERVED;
-        this.accountId = null;
+        this.upiAddress = Objects.requireNonNull(address);
+        this.type = type;
+        this.status = status;
+        this.accountId = accountId;
 
         Instant timestamp = Objects.requireNonNull(
                 now,
@@ -138,11 +146,19 @@ public class Upi {
             Instant now
     ) {
 
-        return new Upi(
-                customerId,
-                phoneNumber,
-                bankSuffix,
-                now
-        );
+        return new Upi(customerId, DefaultUpiAddress.generate(phoneNumber, bankSuffix),
+                UpiType.DEFAULT_PHONE, UpiStatus.RESERVED, null, now);
+    }
+
+    public static Upi createCustom(UUID customerId, UUID accountId, String address, Instant now) {
+        return new Upi(customerId, address, UpiType.CUSTOM, UpiStatus.ACTIVE, Objects.requireNonNull(accountId), now);
+    }
+
+    public void setCustomPrimary(boolean primary, Instant now) {
+        if (type != UpiType.CUSTOM) {
+            throw new IllegalStateException("Primary selection requires a custom UPI");
+        }
+        customPrimary = primary;
+        updatedAt = now.isAfter(updatedAt) ? now : updatedAt;
     }
 }

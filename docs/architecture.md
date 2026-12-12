@@ -717,6 +717,29 @@ operations preserve the default phone UPI identity. Account status governs
 eligibility even when a suspended or cooling account remains mapped.
 Production EventBridge integration and notifications are deferred.
 
+### Custom UPI management
+
+Creation and primary selection lock the authenticated customer and the owned
+account before changing UPI state. The existing address uniqueness and
+ownership constraints cover both UPI types. Primary selection flushes the
+previous custom selection before setting its replacement. Creation replays
+resolve the original owner-scoped UUID. Final closure releases custom UPI
+rows under the account lock that governs lifecycle changes.
+
+### UPI PIN
+
+Auth owns the customer payment credential and uses the existing customer
+email OTP pipeline for setup, change, and reset. A dedicated external secret
+keys the HMAC input to Argon2id and the separately scoped OTP intent binding.
+A short transaction locks the eligible user and customer to validate the
+current PIN. Redis records failed attempts independently of any payment
+transaction. The user lock serializes attempts from every PIN-protected route.
+
+Payment verification provides in-process evidence of the customer and both
+credential and authentication revisions. The financial transaction checks
+current revisions under the user lock before acquiring the affected account
+rows. PIN updates acquire the same user lock.
+
 ### Transfer
 
 Account locks the eligible user and customer, then the two eligible account
@@ -727,6 +750,13 @@ Account balance changes use the transaction-bound capability passed by
 Account to Finance. PostgreSQL checks the actual balance writes against the
 two account effects, branch effects and expected journal. The financial
 event, audit and replay result commit in that same transaction.
+
+UPI and phone payments use this posting path. A phone number resolves via
+its generated default address. The service reads the candidate UPI
+identity, locks both accounts in order and then locks and revalidates the
+UPI row. Final closure and remapping hold the affected account lock before
+the UPI row. The OTP fingerprint binds the UPI ID, destination account and
+PIN revision alongside the existing amount, fee and request details.
 
 Account and limit validation errors occur before financial finalization.
 Insufficient available funds reached after authorization produces a

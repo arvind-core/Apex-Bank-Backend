@@ -78,6 +78,10 @@ apexbank:
     max-file-size: ${APEXBANK_LOG_MAX_FILE_SIZE:10MB}
   upi:
     bank-suffix: ${UPI_BANK_SUFFIX:}
+    pin:
+      pepper: ${UPI_PIN_PEPPER:}
+      max-attempts: ${UPI_PIN_MAX_ATTEMPTS:5}
+      block-seconds: ${UPI_PIN_BLOCK_SECONDS:900}
   customer:
     profile:
       http-enabled: ${CUSTOMER_PROFILE_HTTP_ENABLED:false}

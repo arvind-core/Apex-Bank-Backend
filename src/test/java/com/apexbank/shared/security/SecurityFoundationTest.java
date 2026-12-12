@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -123,6 +124,21 @@ class SecurityFoundationTest {
         mockMvc.perform(post("/api/v1/accounts")).andExpect(status().isForbidden());
         mockMvc.perform(get("/api/v1/accounts")).andExpect(status().isForbidden());
         mockMvc.perform(get("/api/v1/accounts/00000000-0000-0000-0000-000000000000")).andExpect(status().isForbidden());
+    }
+
+    @Test
+    @WithMockUser(roles = "CUSTOMER")
+    void upiRoutesAreDeniedWhenAccountHttpIsDisabled() throws Exception {
+        String id = "00000000-0000-0000-0000-000000000000";
+        mockMvc.perform(get("/api/v1/upis")).andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/accounts/" + id + "/upis")).andExpect(status().isForbidden());
+        mockMvc.perform(delete("/api/v1/upis/" + id)).andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/upis/" + id + "/set-primary")).andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/transfers/upi")).andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/transfers/phone")).andExpect(status().isForbidden());
+        for (String action : java.util.List.of("setup", "change", "reset", "challenges/" + id + "/verify")) {
+            mockMvc.perform(post("/api/v1/upis/pin/" + action)).andExpect(status().isForbidden());
+        }
     }
 
     @Test
