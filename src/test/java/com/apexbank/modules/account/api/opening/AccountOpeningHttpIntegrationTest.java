@@ -1,6 +1,8 @@
 package com.apexbank.modules.account.api.opening;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.account.application.closure.AccountClosures;
+import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.Employee;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
@@ -13,6 +15,7 @@ import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Base64;
@@ -52,11 +55,15 @@ import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 @SpringBootTest(properties = {
         "apexbank.account.http-enabled=true", "apexbank.account.opening-retention=PT1H",
         "apexbank.auth.jwt.enabled=true", "server.forward-headers-strategy=none",
+        "apexbank.organization.http-enabled=true",
         "apexbank.finance.central-ledger.injection-retention=PT1H",
         "apexbank.organization.branch-creation-retention=PT1H", "apexbank.upi.bank-suffix=account-opening.test"
 })
@@ -66,6 +73,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class AccountOpeningHttpIntegrationTest {
     private static final String PATH = "/api/v1/accounts";
+    private static final String CLOSURES = "/api/v1/account-closure-requests";
+    private static final String DEFAULT_UPI = "/api/v1/customers/me/default-upi";
     private static final String IDEMPOTENCY_KEY = "Idempotency-Key";
     private static final String SAVINGS = "SAVINGS";
     private static final String CURRENT = "CURRENT";
@@ -82,6 +91,8 @@ class AccountOpeningHttpIntegrationTest {
     @Autowired private CreateBranch createBranch;
     @Autowired private InjectCentralFunds inject;
     @Autowired private TokenOperations tokens;
+    @Autowired private AccountClosures closures;
+    @Autowired private AccountExpiry expiry;
 
     private Fixture admin;
     private Fixture employee;
@@ -125,6 +136,8 @@ class AccountOpeningHttpIntegrationTest {
     @BeforeEach
     void fundingPolicy() {
         policies(SAVINGS_FUNDING, CURRENT_FUNDING);
+        jdbc.sql("UPDATE bank_configuration SET account_closure_request_validity_hours = 72, account_closure_cooling_days = 90")
+                .update();
     }
 
     @Test
@@ -519,6 +532,406 @@ class AccountOpeningHttpIntegrationTest {
         assertOpened(open(customer, key, SAVINGS, branch), SAVINGS, branch, SAVINGS_FUNDING, true);
     }
 
+    @Test
+    void closureRequestsAreScopedAndCancellableWithoutFreezingTheAccount() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        var outsider = actor(UserRole.CUSTOMER);
+        UUID account = historicAccount(owner, SAVINGS, "ACTIVE");
+        String key = key();
+        var created = requestClosure(owner, account, key);
+        assertThat(created.status()).isEqualTo(201);
+        UUID request = closureId(created);
+        assertThat(requestClosure(owner, account, key).body()).isEqualTo(created.body());
+        assertThat(Duration.between(Instant.parse(created.body().path("createdAt").asString()),
+                Instant.parse(created.body().path("validTill").asString()))).isEqualTo(Duration.ofHours(72));
+        assertThat(lifecycleStatus(account)).isEqualTo("ACTIVE");
+        assertRejected(requestClosure(owner, account, key()), 409, "ACTIVE_CLOSURE_REQUEST_EXISTS");
+        assertRejected(requestClosure(outsider, account, key()), 404, "ACCOUNT_NOT_FOUND");
+        assertRejected(send(outsider, get(CLOSURES + "/" + request)), 404, "CLOSURE_REQUEST_NOT_FOUND");
+        assertRejected(send(outsider, delete(CLOSURES + "/" + request)), 404, "CLOSURE_REQUEST_NOT_FOUND");
+
+        var customerPage = send(owner, get(CLOSURES).param("accountId", account.toString()).param("pageSize", "1"));
+        assertThat(customerPage.status()).isEqualTo(200);
+        assertThat(customerPage.body().path("items").get(0).path("requestId").asString()).isEqualTo(request.toString());
+        assertThat(send(outsider, get(CLOSURES)).body().path("totalElements").asInt()).isZero();
+        assertThat(send(owner, get(CLOSURES + "/" + request)).body()).isEqualTo(created.body());
+        assertRejected(send(admin, get(managerClosures(branch))), 403, "ACCESS_DENIED");
+        assertRejected(send(employee, get(managerClosures(otherBranch) + "/" + request)), 404, "CLOSURE_REQUEST_NOT_FOUND");
+        assertThat(send(employee, get(managerClosures(branch)).param("customerId", owner.customerId().toString())
+                .param("status", "PENDING").param("sort", "validTill,asc")).body().path("totalElements").asInt()).isOne();
+
+        assertThat(send(owner, delete(CLOSURES + "/" + request)).status()).isEqualTo(204);
+        assertRejected(send(owner, get(CLOSURES + "/" + request)), 404, "CLOSURE_REQUEST_NOT_FOUND");
+        assertThat(lifecycleStatus(account)).isEqualTo("ACTIVE");
+        assertThat(requestClosure(owner, account, key()).status()).isEqualTo(201);
+    }
+
+    @Test
+    void closureRequiresConfiguredValidityAndRechecksBalanceAndStateOnApproval() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID account = historicAccount(owner, CURRENT, "ACTIVE");
+        String creationKey = key();
+        jdbc.sql("UPDATE bank_configuration SET account_closure_request_validity_hours = NULL").update();
+        assertRejected(requestClosure(owner, account, creationKey), 503, "ACCOUNT_CLOSURE_POLICY_UNAVAILABLE");
+        jdbc.sql("UPDATE bank_configuration SET account_closure_request_validity_hours = 24").update();
+
+        var funded = assertOpened(open(owner, key(), SAVINGS, branch), SAVINGS, branch, SAVINGS_FUNDING, false);
+        UUID nonzero = accountId(funded);
+        assertRejected(requestClosure(owner, nonzero, key()), 409, "ACCOUNT_NOT_ELIGIBLE_FOR_CLOSURE");
+        UUID previousRequest = jdbc.sql("""
+                INSERT INTO account_closure_request (id, account_id, customer_id, status, created_at, valid_till)
+                VALUES (gen_random_uuid(), :account, :customer, 'PENDING', clock_timestamp(), clock_timestamp() + interval '1 day')
+                RETURNING id
+                """).param("account", nonzero).param("customer", owner.customerId()).query(UUID.class).single();
+        assertRejected(reviewClosure(previousRequest, "APPROVE", key()), 409, "ACCOUNT_NOT_ELIGIBLE_FOR_CLOSURE");
+
+        UUID request = closureId(requestClosure(owner, account, creationKey));
+        jdbc.sql("""
+                UPDATE account SET status = 'SUSPENDED', suspended_until = clock_timestamp() + interval '1 day'
+                WHERE id = :id
+                """).param("id", account).update();
+        assertRejected(reviewClosure(request, "APPROVE", key()), 409, "ACCOUNT_NOT_ELIGIBLE_FOR_CLOSURE");
+        jdbc.sql("UPDATE account SET status = 'ACTIVE', suspended_until = NULL WHERE id = :id").param("id", account).update();
+
+        var result = reviewClosure(request, "REJECT", key());
+        assertThat(result.status()).isEqualTo(200);
+        assertThat(result.body().path("status").asString()).isEqualTo("REJECTED");
+        assertThat(result.body().path("reviewReason").asString()).isEqualTo("Review fixture");
+        assertThat(lifecycleStatus(account)).isEqualTo("ACTIVE");
+        assertRejected(send(owner, delete(CLOSURES + "/" + request)), 409, "CLOSURE_REQUEST_NOT_CANCELLABLE");
+        assertThat(requestClosure(owner, account, key()).status()).isEqualTo(201);
+    }
+
+    @Test
+    void concurrentRequestsAndCompetingApprovalAndCancellationHaveOneWinner() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID account = historicAccount(owner, SAVINGS, "ACTIVE");
+        var creations = together(() -> requestClosure(owner, account, key()), () -> requestClosure(owner, account, key()));
+        assertThat(creations.stream().map(Reply::status)).containsExactlyInAnyOrder(201, 409);
+        UUID request = closureId(creations.stream().filter(reply -> reply.status() == 201).findFirst().orElseThrow());
+
+        var outcome = together(() -> reviewClosure(request, "APPROVE", key()),
+                () -> send(owner, delete(CLOSURES + "/" + request)));
+        if (outcome.getFirst().status() == 200) {
+            assertThat(outcome.getLast().status()).isEqualTo(409);
+            assertThat(lifecycleStatus(account)).isEqualTo("CLOSURE_COOLING");
+        } else {
+            assertThat(outcome.getFirst().status()).isIn(404, 409);
+            assertThat(outcome.getLast().status()).isEqualTo(204);
+            assertThat(lifecycleStatus(account)).isEqualTo("ACTIVE");
+        }
+    }
+
+    @Test
+    void expiredRequestCannotBeApprovedEvenBeforeCleanup() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID account = historicAccount(owner, SAVINGS, "ACTIVE");
+        UUID request = closureId(requestClosure(owner, account, key()));
+        jdbc.sql("""
+                UPDATE account_closure_request SET created_at = clock_timestamp() - interval '2 days',
+                    valid_till = clock_timestamp() - interval '1 day' WHERE id = :id
+                """).param("id", request).update();
+
+        assertRejected(reviewClosure(request, "APPROVE", key()), 409, "REQUEST_ALREADY_EXPIRED");
+        assertRejected(send(owner, get(CLOSURES + "/" + request)), 404, "CLOSURE_REQUEST_NOT_FOUND");
+        var outcome = together(() -> reviewClosure(request, "APPROVE", key()).status(), closures::removeExpiredBatch);
+        assertThat(outcome.getFirst()).isIn(404, 409);
+        assertThat(outcome.getLast()).isOne();
+        assertThat(lifecycleStatus(account)).isEqualTo("ACTIVE");
+        assertThat(requestClosure(owner, account, key()).status()).isEqualTo(201);
+    }
+
+    @Test
+    void approvalAndFinalClosureAreAtomicAndPreserveFinancialRecords() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID account = historicAccount(owner, SAVINGS, "ACTIVE");
+        UUID upi = upiId(owner);
+        jdbc.sql("UPDATE upi SET status = 'ACTIVE', account_id = :account WHERE id = :upi")
+                .param("account", account).param("upi", upi).update();
+        UUID request = closureId(requestClosure(owner, account, key()));
+        var before = positions(branch);
+        var journals = jdbc.sql("SELECT count(*) FROM ledger_entry").query(Long.class).single();
+        String number = jdbc.sql("SELECT account_number FROM account WHERE id = :id").param("id", account).query(String.class).single();
+
+        String reviewKey = key();
+        rejectAccountAudit("ACCOUNT_CLOSURE_APPROVED");
+        try {
+            assertThat(reviewClosure(request, "APPROVE", reviewKey).status()).isEqualTo(500);
+        } finally {
+            restoreAccountAudit();
+        }
+        assertThat(lifecycleStatus(account)).isEqualTo("ACTIVE");
+        assertThat(send(owner, get(CLOSURES + "/" + request)).body().path("status").asString()).isEqualTo("PENDING");
+        jdbc.sql("UPDATE bank_configuration SET account_closure_cooling_days = 30").update();
+        var approved = reviewClosure(request, "APPROVE", reviewKey);
+        assertThat(approved.status()).isEqualTo(200);
+        assertThat(reviewClosure(request, "APPROVE", reviewKey).body()).isEqualTo(approved.body());
+        assertRejected(reviewClosure(request, "REJECT", key()), 409, "REQUEST_ALREADY_RESOLVED");
+        assertThat(lifecycleStatus(account)).isEqualTo("CLOSURE_COOLING");
+        assertThat(mappedAccount(owner)).isEqualTo(account);
+        assertThat(jdbc.sql("""
+                SELECT closure_cooling_ends_at - updated_at = interval '30 days' FROM account WHERE id = :id
+                """).param("id", account).query(Boolean.class).single()).isTrue();
+        jdbc.sql("UPDATE bank_configuration SET account_closure_cooling_days = 90").update();
+        assertThat(jdbc.sql("""
+                SELECT closure_cooling_ends_at - updated_at = interval '30 days' FROM account WHERE id = :id
+                """).param("id", account).query(Boolean.class).single()).isTrue();
+
+        jdbc.sql("UPDATE account SET closure_cooling_ends_at = created_at + interval '1 microsecond' WHERE id = :id")
+                .param("id", account).update();
+        rejectAccountAudit("ACCOUNT_CLOSURE_COMPLETED");
+        try {
+            assertThatThrownBy(expiry::expireBatch).isInstanceOf(RuntimeException.class);
+        } finally {
+            restoreAccountAudit();
+        }
+        assertThat(lifecycleStatus(account)).isEqualTo("CLOSURE_COOLING");
+        assertThat(mappedAccount(owner)).isEqualTo(account);
+        expiry.expireBatch();
+        expiry.expireBatch();
+        assertThat(lifecycleStatus(account)).isEqualTo("CLOSED");
+        assertThat(mappedAccount(owner)).isNull();
+        assertThat(upiId(owner)).isEqualTo(upi);
+        assertThat(upiStatus(owner)).isEqualTo("RESERVED");
+        assertThat(positions(branch)).isEqualTo(before);
+        assertThat(jdbc.sql("SELECT count(*) FROM ledger_entry").query(Long.class).single()).isEqualTo(journals);
+        assertThat(jdbc.sql("SELECT account_number FROM account WHERE id = :id").param("id", account).query(String.class).single())
+                .isEqualTo(number);
+        assertOpened(open(owner, key(), SAVINGS, branch), SAVINGS, branch, SAVINGS_FUNDING, false);
+        assertThat(lifecycleStatus(account)).isEqualTo("CLOSED");
+        assertThat(jdbc.sql("""
+                SELECT new_state ->> 'accountId' FROM audit_log
+                WHERE entity_id = :request AND action = 'ACCOUNT_CLOSURE_APPROVED'
+                """).param("request", request.toString()).query(String.class).single()).isEqualTo(account.toString());
+    }
+
+    private Reply requestClosure(Fixture actor, UUID account, String key) throws Exception {
+        return send(actor, post(CLOSURES).contentType(MediaType.APPLICATION_JSON).header(IDEMPOTENCY_KEY, key)
+                .content(json.writeValueAsString(Map.of("accountId", account, "reason", "Closure fixture"))));
+    }
+
+    private Reply reviewClosure(UUID request, String decision, String key) throws Exception {
+        return send(employee, post(managerClosures(branch) + "/" + request + "/decision").contentType(MediaType.APPLICATION_JSON)
+                .header(IDEMPOTENCY_KEY, key).content(json.writeValueAsString(Map.of("decision", decision, "reason", "Review fixture"))));
+    }
+
+    private static String managerClosures(UUID branch) {
+        return "/api/v1/manager/branches/" + branch + "/account-closure-requests";
+    }
+
+    private static UUID closureId(Reply reply) {
+        assertThat(reply.status()).as(reply.body().toString()).isEqualTo(201);
+        return UUID.fromString(reply.body().path("requestId").asString());
+    }
+
+    private String lifecycleStatus(UUID account) {
+        return jdbc.sql("SELECT status FROM account WHERE id = :id").param("id", account).query(String.class).single();
+    }
+
+    private void rejectAccountAudit(String action) {
+        jdbc.sql("""
+                CREATE FUNCTION fixture_reject_account_audit() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NEW.action = TG_ARGV[0] THEN
+                        RAISE EXCEPTION 'test rejection of account audit';
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$
+                """).update();
+        jdbc.sql("""
+                CREATE TRIGGER fixture_reject_account_audit BEFORE INSERT ON audit_log FOR EACH ROW
+                EXECUTE FUNCTION fixture_reject_account_audit('%s')
+                """.formatted(action)).update();
+    }
+
+    private void restoreAccountAudit() {
+        jdbc.sql("DROP TRIGGER fixture_reject_account_audit ON audit_log").update();
+        jdbc.sql("DROP FUNCTION fixture_reject_account_audit()").update();
+    }
+
+    @Test
+    void defaultUpiRemapReusesTheAddressAndUpdatesOnlyThePrimaryIndicator() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID first = accountId(assertOpened(open(owner, key(), SAVINGS, branch), SAVINGS, branch, SAVINGS_FUNDING, true));
+        UUID second = accountId(assertOpened(open(owner, key(), CURRENT, otherBranch), CURRENT, otherBranch, CURRENT_FUNDING, false));
+        UUID upi = upiId(owner);
+        String address = jdbc.sql("SELECT upi_address FROM upi WHERE id = :id").param("id", upi).query(String.class).single();
+        var before = positions(branch);
+        var otherBefore = positions(otherBranch);
+        long journals = jdbc.sql("SELECT count(*) FROM ledger_entry").query(Long.class).single();
+
+        var mapped = remap(owner, second);
+        assertThat(mapped.status()).isEqualTo(200);
+        assertThat(mapped.cacheControl()).isEqualTo("no-store");
+        assertThat(mapped.body().propertyNames()).containsExactlyInAnyOrder("accountId", "upiAddress");
+        assertThat(mapped.body().path("accountId").asString()).isEqualTo(second.toString());
+        assertThat(mapped.body().path("upiAddress").asString()).isEqualTo(address);
+        assertThat(upiId(owner)).isEqualTo(upi);
+        assertThat(mappedAccount(owner)).isEqualTo(second);
+        assertThat(upiStatus(owner)).isEqualTo("ACTIVE");
+        assertThat(send(owner, get(PATH + "/" + first)).body().path("isPrimaryForDefaultPhoneUpi").asBoolean()).isFalse();
+        assertThat(send(owner, get(PATH + "/" + second)).body().path("isPrimaryForDefaultPhoneUpi").asBoolean()).isTrue();
+        var items = send(owner, get(PATH)).body().path("items").valueStream()
+                .filter(item -> item.path("isPrimaryForDefaultPhoneUpi").asBoolean()).toList();
+        assertThat(items.stream().map(item -> item.path("accountId").asString())).containsExactly(second.toString());
+
+        var updated = jdbc.sql("SELECT updated_at FROM upi WHERE id = :id").param("id", upi)
+                .query(java.time.OffsetDateTime.class).single();
+        assertThat(remap(owner, second).body()).isEqualTo(mapped.body());
+        assertThat(jdbc.sql("SELECT updated_at FROM upi WHERE id = :id").param("id", upi)
+                .query(java.time.OffsetDateTime.class).single()).isEqualTo(updated);
+        assertThat(jdbc.sql("""
+                SELECT old_state ->> 'accountId' AS previous_account, new_state ->> 'accountId' AS new_account
+                FROM audit_log WHERE action = 'DEFAULT_PHONE_UPI_REMAPPED' AND entity_id = :upi
+                """).param("upi", upi.toString()).query().singleRow())
+                .containsEntry("previous_account", first.toString()).containsEntry("new_account", second.toString());
+        assertThat(positions(branch)).isEqualTo(before);
+        assertThat(positions(otherBranch)).isEqualTo(otherBefore);
+        assertThat(jdbc.sql("SELECT count(*) FROM ledger_entry").query(Long.class).single()).isEqualTo(journals);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SUSPENDED", "CLOSURE_COOLING", "CLOSED"})
+    void defaultUpiRejectsIneligibleDestinationsAndPreservesReservation(String status) throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID unavailable = historicAccount(owner, SAVINGS, status);
+        var outsider = actor(UserRole.CUSTOMER);
+        UUID foreign = historicAccount(outsider, SAVINGS, "ACTIVE");
+        UUID reservation = upiId(owner);
+        assertRejected(remap(owner, unavailable), 409, "ACCOUNT_NOT_ACTIVE");
+        assertRejected(remap(owner, foreign), 404, "ACCOUNT_NOT_FOUND");
+        assertRejected(remap(employee, foreign), 403, "ACCESS_DENIED");
+        assertRejected(remap(admin, foreign), 403, "ACCESS_DENIED");
+        assertThat(upiStatus(owner)).isEqualTo("RESERVED");
+        assertThat(mappedAccount(owner)).isNull();
+        assertThat(upiId(owner)).isEqualTo(reservation);
+    }
+
+    @Test
+    void remappingRequiresAnEligibleCustomerAndAnUnambiguousTarget() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID account = historicAccount(owner, SAVINGS, "ACTIVE");
+        for (String body : List.of("", "null", "{}", "{\"accountId\":null}", "{\"accountId\":7}",
+                "{\"accountId\":\"1-2-3-4-5\"}", json.writeValueAsString(Map.of("accountId", account, "status", "ACTIVE")),
+                "{\"accountId\":\"" + account + "\",\"accountId\":\"" + account + "\"}")) {
+            assertRejected(send(owner, patch(DEFAULT_UPI).contentType(MediaType.APPLICATION_JSON).content(body)),
+                    400, "VALIDATION_FAILED");
+        }
+        assertRejected(send(owner, patch(DEFAULT_UPI).queryParam("accountId", account.toString())
+                        .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("accountId", account)))),
+                400, "VALIDATION_FAILED");
+        assertThat(mvc.perform(patch(DEFAULT_UPI).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("accountId", account)))).andReturn().getResponse().getStatus())
+                .isEqualTo(401);
+        jdbc.sql("UPDATE user_account SET status = 'INACTIVE' WHERE id = :user").param("user", owner.userId()).update();
+        assertThat(remap(owner, account).status()).isEqualTo(401);
+        assertThat(mappedAccount(owner)).isNull();
+    }
+
+    @Test
+    void suspensionRetainsTheDestinationUntilTheCustomerMovesIt() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID first = accountId(assertOpened(open(owner, key(), SAVINGS, branch), SAVINGS, branch, SAVINGS_FUNDING, true));
+        assertThat(managerStateChange(first, "suspension").status()).isEqualTo(200);
+        assertRejected(remap(owner, first), 409, "ACCOUNT_NOT_ACTIVE");
+        assertThat(mappedAccount(owner)).isEqualTo(first);
+        assertThat(managerStateChange(first, "reactivation").status()).isEqualTo(200);
+        assertThat(mappedAccount(owner)).isEqualTo(first);
+
+        UUID second = accountId(assertOpened(open(owner, key(), CURRENT, branch), CURRENT, branch, CURRENT_FUNDING, false));
+        assertThat(managerStateChange(first, "suspension").status()).isEqualTo(200);
+        assertThat(remap(owner, second).status()).isEqualTo(200);
+        assertThat(managerStateChange(first, "reactivation").status()).isEqualTo(200);
+        assertThat(mappedAccount(owner)).isEqualTo(second);
+    }
+
+    @Test
+    void concurrentSuspensionAndRemapFollowTheTargetAccountLock() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID first = accountId(assertOpened(open(owner, key(), SAVINGS, branch), SAVINGS, branch, SAVINGS_FUNDING, true));
+        UUID second = accountId(assertOpened(open(owner, key(), CURRENT, branch), CURRENT, branch, CURRENT_FUNDING, false));
+        var before = positions(branch);
+        var outcome = together(() -> remap(owner, second), () -> managerStateChange(second, "suspension"));
+        assertThat(outcome.getLast().status()).isEqualTo(200);
+        if (outcome.getFirst().status() == 200) {
+            assertThat(mappedAccount(owner)).isEqualTo(second);
+        } else {
+            assertRejected(outcome.getFirst(), 409, "ACCOUNT_NOT_ACTIVE");
+            assertThat(mappedAccount(owner)).isEqualTo(first);
+        }
+        assertThat(lifecycleStatus(second)).isEqualTo("SUSPENDED");
+        assertRejected(remap(owner, second), 409, "ACCOUNT_NOT_ACTIVE");
+        assertThat(positions(branch)).isEqualTo(before);
+    }
+
+    @Test
+    void finalClosureCannotClearAConcurrentRemapToAnotherAccount() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID first = historicAccount(owner, SAVINGS, "ACTIVE");
+        UUID second = accountId(assertOpened(open(owner, key(), CURRENT, branch), CURRENT, branch, CURRENT_FUNDING, false));
+        UUID upi = upiId(owner);
+        assertThat(remap(owner, first).status()).isEqualTo(200);
+        UUID request = closureId(requestClosure(owner, first, key()));
+        assertThat(reviewClosure(request, "APPROVE", key()).status()).isEqualTo(200);
+        assertThat(mappedAccount(owner)).isEqualTo(first);
+        assertRejected(remap(owner, first), 409, "ACCOUNT_NOT_ACTIVE");
+        jdbc.sql("UPDATE account SET closure_cooling_ends_at = created_at + interval '1 microsecond' WHERE id = :id")
+                .param("id", first).update();
+        var before = positions(branch);
+        var results = together(() -> remap(owner, second).status(), () -> {
+            expiry.expireBatch();
+            return 200;
+        });
+        assertThat(results).containsExactly(200, 200);
+        assertThat(lifecycleStatus(first)).isEqualTo("CLOSED");
+        assertThat(mappedAccount(owner)).isEqualTo(second);
+        assertThat(upiId(owner)).isEqualTo(upi);
+        assertThat(positions(branch)).isEqualTo(before);
+    }
+
+    @Test
+    void closureLeavesReservationAvailableAndOpeningDoesNotOverwriteAnExplicitRemap() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID first = historicAccount(owner, SAVINGS, "ACTIVE");
+        assertThat(remap(owner, first).status()).isEqualTo(200);
+        UUID request = closureId(requestClosure(owner, first, key()));
+        assertThat(reviewClosure(request, "APPROVE", key()).status()).isEqualTo(200);
+        jdbc.sql("UPDATE account SET closure_cooling_ends_at = created_at + interval '1 microsecond' WHERE id = :id")
+                .param("id", first).update();
+        expiry.expireBatch();
+        assertThat(upiStatus(owner)).isEqualTo("RESERVED");
+        UUID replacement = accountId(assertOpened(open(owner, key(), SAVINGS, branch), SAVINGS, branch, SAVINGS_FUNDING, false));
+        assertThat(mappedAccount(owner)).isNull();
+
+        rejectAccountAudit("DEFAULT_PHONE_UPI_REMAPPED");
+        try {
+            assertThat(remap(owner, replacement).status()).isEqualTo(500);
+        } finally {
+            restoreAccountAudit();
+        }
+        assertThat(mappedAccount(owner)).isNull();
+
+        var results = together(() -> remap(owner, replacement),
+                () -> open(owner, key(), CURRENT, branch));
+        assertThat(results.getFirst().status()).isEqualTo(200);
+        assertOpened(results.getLast(), CURRENT, branch, CURRENT_FUNDING, false);
+        assertThat(mappedAccount(owner)).isEqualTo(replacement);
+        assertThat(upiStatus(owner)).isEqualTo("ACTIVE");
+    }
+
+    private Reply remap(Fixture customer, UUID account) throws Exception {
+        return send(customer, patch(DEFAULT_UPI).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("accountId", account))));
+    }
+
+    private Reply managerStateChange(UUID account, String operation) throws Exception {
+        String path = "/api/v1/manager/branches/" + branch + "/accounts/" + account + "/" + operation;
+        return send(employee, post(path).header(IDEMPOTENCY_KEY, key()).contentType(MediaType.APPLICATION_JSON)
+                .content(operation.equals("suspension")
+                        ? "{\"duration\":{\"value\":1,\"unit\":\"DAYS\"},\"reason\":\"Review fixture\"}" : "{}"));
+    }
+
     private static <T> List<T> together(Callable<T> first, Callable<T> second) throws Exception {
         var ready = new CountDownLatch(2);
         var start = new CountDownLatch(1);
@@ -546,7 +959,9 @@ class AccountOpeningHttpIntegrationTest {
 
     private Reply send(Fixture customer, MockHttpServletRequestBuilder request) throws Exception {
         var result = mvc.perform(request.header(HttpHeaders.AUTHORIZATION, bearer(customer))).andReturn().getResponse();
-        return new Reply(result.getStatus(), json.readTree(result.getContentAsString()), result.getHeader(HttpHeaders.CACHE_CONTROL));
+        String content = result.getContentAsString();
+        return new Reply(result.getStatus(), content.isEmpty() ? json.createObjectNode() : json.readTree(content),
+                result.getHeader(HttpHeaders.CACHE_CONTROL));
     }
 
     private MockHttpServletRequestBuilder request(String key, String body) {

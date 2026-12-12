@@ -1,5 +1,7 @@
 package com.apexbank.modules.account.application.query;
 
+import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
+import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.application.query.AccountViews.Details;
 import com.apexbank.modules.account.domain.Account.Status;
 import com.apexbank.modules.account.infrastructure.persistence.AccountReadStore;
@@ -25,6 +27,7 @@ public class AccountAccess {
     private final CustomerProfileIdentity identities;
     private final CustomerIdentityService customers;
     private final AccountRepository accounts;
+    private final AccountExpiry expiry;
     private final AccountReadStore reads;
 
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
@@ -43,15 +46,35 @@ public class AccountAccess {
         if (TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
             throw new IllegalTransactionStateException("Financial account authorization requires a writable transaction");
         }
-        identities.lockEligibleCustomer(identity);
-        UUID customerId = customers.lockAccountCustomer(identity.userId())
-                .orElseThrow(AccountAccess::authenticationFailed).customerId();
-        var account = accounts.findOwnedForUpdate(accountId, customerId).orElseThrow(AccountAccess::notFound);
+        var account = lockOwnedAccount(identity, accountId);
+        expiry.reconcile(account);
         if (account.getStatus() != Status.ACTIVE) {
             throw new ApexBankException("ACCOUNT_NOT_ACTIVE", HttpStatus.CONFLICT,
                     "The account is unavailable for financial activity.");
         }
-        return new LockedAccount(account.getId(), customerId, account.getBranchId(), account.balance());
+        return new LockedAccount(account.getId(), account.getCustomerId(), account.getBranchId(), account.balance());
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public UUID lockCustomer(AuthenticatedIdentity identity) {
+        identities.lockEligibleCustomer(identity);
+        return customers.lockAccountCustomer(identity.userId())
+                .orElseThrow(AccountAccess::authenticationFailed).customerId();
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Account lockOwnedAccount(AuthenticatedIdentity identity, UUID accountId) {
+        return lockOwnedAccount(lockCustomer(identity), accountId);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Account lockOwnedAccount(UUID customerId, UUID accountId) {
+        return accounts.findOwnedForUpdate(accountId, customerId).orElseThrow(AccountAccess::notFound);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Account lockAccountAtBranch(UUID branchId, UUID accountId) {
+        return accounts.findAtBranchForUpdate(accountId, branchId).orElseThrow(AccountAccess::notFound);
     }
 
     private UUID readableCustomer(AuthenticatedIdentity identity) {

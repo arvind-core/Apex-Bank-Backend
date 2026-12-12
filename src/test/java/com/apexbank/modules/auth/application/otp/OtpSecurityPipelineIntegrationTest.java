@@ -1167,6 +1167,7 @@ class OtpSecurityPipelineIntegrationTest {
             UserAccount owner = owner("isolation-" + UUID.randomUUID());
             UUID reference = UUID.randomUUID();
 
+            boolean bound = purpose.isProvisioningStepUp() || purpose.isCustomerAccountAction();
             OtpChallenge challenge = OtpChallenge.create(
                     reference,
                     owner,
@@ -1174,8 +1175,8 @@ class OtpSecurityPipelineIntegrationTest {
                     EMAIL,
                     OtpIssuanceTestSupport.context(owner, purpose),
                     hasher.hash(reference, purpose, "004729"),
-                    purpose.isProvisioningStepUp() ? "a".repeat(64) : null,
-                    purpose.isProvisioningStepUp() ? "b".repeat(64) : null,
+                    bound ? "a".repeat(64) : null,
+                    bound ? "b".repeat(64) : null,
                     NOW.plusSeconds(300),
                     NOW.minusSeconds(30)
             );
@@ -1183,7 +1184,7 @@ class OtpSecurityPipelineIntegrationTest {
             challenges.saveAndFlush(challenge);
 
             assertGenericChallengeRejected(reference);
-            if (purpose.isProvisioningStepUp()) {
+            if (bound) {
                 assertThat(verifier.verifyOwned(owner.getId(), reference, purpose, "004729",
                         new OtpRequestContext("192.0.2.89"))).isEqualTo(OtpVerificationOutcome.INVALID_CHALLENGE);
             }

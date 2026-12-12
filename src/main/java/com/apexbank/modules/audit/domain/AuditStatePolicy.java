@@ -20,7 +20,10 @@ public final class AuditStatePolicy {
             "ACTIVE",
             "INACTIVE",
             "LOCKED",
-            "DEACTIVATION_SCHEDULED"
+            "DEACTIVATION_SCHEDULED",
+            "SUSPENDED",
+            "CLOSURE_COOLING",
+            "CLOSED"
     );
 
     private AuditStatePolicy() {
@@ -31,6 +34,21 @@ public final class AuditStatePolicy {
     ) {
         if (state == null) {
             return null;
+        }
+
+        if (state.keySet().equals(Set.of("accountId"))) {
+            if (!matches(state.get("accountId"), UUID_TEXT)) {
+                throw new IllegalArgumentException("Invalid default UPI destination audit state");
+            }
+            return Map.copyOf(state);
+        }
+
+        if (state.keySet().equals(Set.of("accountId", "status"))) {
+            if (!matches(state.get("accountId"), UUID_TEXT)
+                    || !Set.of("PENDING", "APPROVED", "REJECTED", "CANCELLED").contains(state.get("status"))) {
+                throw new IllegalArgumentException("Invalid closure request audit state");
+            }
+            return Map.copyOf(state);
         }
 
         if (state.keySet().equals(Set.of("branchName", "branchAddress"))) {

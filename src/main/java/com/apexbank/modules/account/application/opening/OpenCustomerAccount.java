@@ -14,7 +14,7 @@ import com.apexbank.modules.finance.application.central.FundAccountOpening;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
 import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerprint;
 import com.apexbank.modules.organization.application.branch.AccountOpeningBranches;
-import com.apexbank.modules.upi.application.opening.DefaultUpiForOpening;
+import com.apexbank.modules.upi.application.DefaultPhoneUpi;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import java.time.Duration;
@@ -45,7 +45,7 @@ public class OpenCustomerAccount {
     private final BankConfigurationService configuration;
     private final PrepareAccountOpening prepare;
     private final FundAccountOpening funding;
-    private final DefaultUpiForOpening upi;
+    private final DefaultPhoneUpi upi;
     private final AccountOpeningResults results;
     private final IdempotencyService idempotency;
     private final AuditRecorder audit;
@@ -54,7 +54,7 @@ public class OpenCustomerAccount {
 
     OpenCustomerAccount(CustomerProfileIdentity identities, CustomerIdentityService customers, AccountRepository accounts,
                         AccountOpeningBranches branches, BankConfigurationService configuration,
-                        PrepareAccountOpening prepare, FundAccountOpening funding, DefaultUpiForOpening upi,
+                        PrepareAccountOpening prepare, FundAccountOpening funding, DefaultPhoneUpi upi,
                         AccountOpeningResults results, IdempotencyService idempotency, AuditRecorder audit,
                         AccountOpeningProperties properties, PlatformTransactionManager transactions) {
         this.identities = identities;

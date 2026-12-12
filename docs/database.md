@@ -385,6 +385,11 @@ default phone UPI states. `RESERVED` requires a null account ID.
 `ACTIVE` requires a mapped account. A composite foreign key from
 `(account_id, customer_id)` to the owning account prevents cross-customer mappings.
 The partial unique index keeps one default phone UPI per customer.
+An `ACTIVE` UPI row identifies a current account mapping. Routing
+eligibility also requires the destination account to be `ACTIVE`.
+Remapping changes only the destination on the same UPI row. Final closure
+clears the mapping only if that row still points to the closing account.
+
 
 ---
 
@@ -490,6 +495,23 @@ Constraint:
 - The request cannot be modified in place; it must be cancelled/deleted before another active request can be created.
 
 The request is temporary. The Account itself is permanent historical data.
+
+V34 adds the request table and a partial unique index for one pending request
+per account. The account and customer pair must match the existing account
+owner. Pending requests can be deleted by the owner. Manager reviews store
+`APPROVED` or `REJECTED` with the reviewer, timestamp and optional reason.
+Cleanup removes expired rows in batches, including resolved rows whose
+original validity ended. The permanent audit record retains the account ID
+and decision.
+
+`bank_configuration.account_closure_request_validity_hours` is required for
+new requests. `account_closure_cooling_days` defaults to 90. The request
+stores `valid_till` at creation and the account stores the cooling end time
+at approval. Final closure and clearing the matching default phone UPI
+destination commit in the same transaction. Expiry checks use database
+time after locking the affected row. A stale lifecycle job must match
+the saved status, deadline and generation before applying a transition.
+
 
 ---
 

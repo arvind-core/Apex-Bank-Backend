@@ -97,6 +97,36 @@ public class SecurityConfig {
                     auth.requestMatchers("/api/v1/account-types", "/api/v1/branches", "/api/v1/accounts",
                             "/api/v1/accounts/{accountId}").denyAll();
 
+                    String[] customerLifecycle = {"/api/v1/accounts/{accountId}/suspend",
+                            "/api/v1/accounts/{accountId}/reactivate", "/api/v1/accounts/{accountId}/lifecycle-verification",
+                            "/api/v1/accounts/{accountId}/lifecycle-verification/{challengeId}/verify"};
+                    if (AuthHttpActivation.customerAccountVerification(environment)) {
+                        auth.requestMatchers(HttpMethod.POST, customerLifecycle).hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(customerLifecycle).denyAll();
+
+                    String[] managerLifecycle = {"/api/v1/manager/branches/{branchId}/accounts/{accountId}/suspension",
+                            "/api/v1/manager/branches/{branchId}/accounts/{accountId}/reactivation"};
+                    if (customerAccountsHttpEnabled && organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, managerLifecycle).hasRole("MANAGER");
+                    }
+                    auth.requestMatchers(managerLifecycle).denyAll();
+
+                    String customerClosures = "/api/v1/account-closure-requests";
+                    String managerClosures = "/api/v1/manager/branches/{branchId}/account-closure-requests";
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, customerClosures).hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.GET, customerClosures, customerClosures + "/{requestId}")
+                                .hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.DELETE, customerClosures + "/{requestId}").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(customerClosures, customerClosures + "/**").denyAll();
+                    if (customerAccountsHttpEnabled && organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, managerClosures, managerClosures + "/{requestId}").hasRole("MANAGER");
+                        auth.requestMatchers(HttpMethod.POST, managerClosures + "/{requestId}/decision").hasRole("MANAGER");
+                    }
+                    auth.requestMatchers(managerClosures, managerClosures + "/**").denyAll();
+
                     if (!centralLedgerHttpEnabled) {
                         auth.requestMatchers("/api/v1/admin/ledger/central/**").denyAll();
                     }
@@ -141,6 +171,12 @@ public class SecurityConfig {
                         auth.requestMatchers(HttpMethod.PUT, "/api/v1/customers/me/email").hasRole("CUSTOMER");
                     }
                     auth.requestMatchers("/api/v1/customers/me/email/change", "/api/v1/customers/me/email").denyAll();
+
+                    String defaultPhoneUpi = "/api/v1/customers/me/default-upi";
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.PATCH, defaultPhoneUpi).hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(defaultPhoneUpi, defaultPhoneUpi + "/**").denyAll();
 
                     auth.requestMatchers(
                             "/api/v1/customers/**"

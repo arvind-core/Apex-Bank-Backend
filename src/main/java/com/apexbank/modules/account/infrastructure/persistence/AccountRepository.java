@@ -3,9 +3,12 @@ package com.apexbank.modules.account.infrastructure.persistence;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.domain.AccountType;
 import jakarta.persistence.LockModeType;
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
@@ -19,6 +22,29 @@ public interface AccountRepository extends Repository<Account, UUID> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select a from Account a where a.id = :accountId and a.customerId = :customerId")
     Optional<Account> findOwnedForUpdate(@Param("accountId") UUID accountId, @Param("customerId") UUID customerId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from Account a where a.id = :accountId and a.branchId = :branchId")
+    Optional<Account> findAtBranchForUpdate(UUID accountId, UUID branchId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from Account a where a.id = :accountId")
+    Optional<Account> findByIdForUpdate(UUID accountId);
+
+    @Query("""
+            select a.id as accountId, a.status as status, coalesce(a.suspendedUntil, a.closureCoolingEndsAt) as deadline,
+                   a.updatedAt as generation from Account a
+            where a.suspendedUntil <= :now or a.closureCoolingEndsAt <= :now
+            order by deadline, a.id
+            """)
+    List<DueLifecycle> findDueLifecycles(Instant now, Pageable limit);
+
+    interface DueLifecycle {
+        UUID getAccountId();
+        Account.Status getStatus();
+        Instant getDeadline();
+        Instant getGeneration();
+    }
 
     @Query("select a.accountType from Account a where a.customerId = :customerId and a.status <> :closed")
     Set<AccountType> findOccupiedTypes(@Param("customerId") UUID customerId, @Param("closed") Account.Status closed);

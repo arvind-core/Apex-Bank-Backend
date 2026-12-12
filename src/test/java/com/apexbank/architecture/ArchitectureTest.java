@@ -245,7 +245,7 @@ class ArchitectureTest {
     @Test
     void accountOpeningCoordinatesFinanceAndTheDefaultUpiOnlyThroughApplicationBoundaries() {
         String useCase = "com.apexbank.modules.account.application.opening.OpenCustomerAccount";
-        String defaultUpi = "com.apexbank.modules.upi.application.opening.DefaultUpiForOpening";
+        String defaultUpi = "com.apexbank.modules.upi.application.DefaultPhoneUpi";
         assertExclusiveCaller(useCase, "open",
                 "com.apexbank.modules.account.api.opening.AccountOpeningController");
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.FundAccountOpening", "fund", useCase);
@@ -445,6 +445,22 @@ class ArchitectureTest {
     void financialAccountLocksUseTheAuthorizedAccountBoundary() {
         assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository",
                 "findOwnedForUpdate", "com.apexbank.modules.account.application.query.AccountAccess");
+        assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository",
+                "findAtBranchForUpdate", "com.apexbank.modules.account.application.query.AccountAccess");
+        assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository",
+                "findByIdForUpdate", "com.apexbank.modules.account.application.lifecycle.AccountExpiry");
+        assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "beginClosureCooling",
+                "com.apexbank.modules.account.application.closure.AccountClosures");
+        assertExclusiveCaller("com.apexbank.modules.upi.application.DefaultPhoneUpi", "clearClosedAccount",
+                "com.apexbank.modules.account.application.lifecycle.AccountExpiry");
+        assertExclusiveCaller("com.apexbank.modules.upi.domain.identity.Upi", "reserveAfterClosure",
+                "com.apexbank.modules.upi.application.DefaultPhoneUpi");
+        assertExclusiveCaller("com.apexbank.modules.upi.application.DefaultPhoneUpi", "remap",
+                "com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi");
+        assertExclusiveCaller("com.apexbank.modules.account.application.query.AccountAccess", "lockForFinancialActivity",
+                "com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi");
+        assertExclusiveCaller("com.apexbank.modules.upi.domain.identity.Upi", "remapDefault",
+                "com.apexbank.modules.upi.application.DefaultPhoneUpi");
     }
 
     @Test
@@ -625,6 +641,7 @@ class ArchitectureTest {
 		assertOwnedType(OTP_APPLICATION, "RecoveryOtpIssuer", true);
 		assertOwnedType(OTP_APPLICATION, "PasswordChangeOperations", true);
 		assertOwnedType(OTP_APPLICATION, "ProvisioningStepUpOperations", true);
+		assertOwnedType(OTP_APPLICATION, "CustomerAccountOtp", true);
 		var allowed = java.util.Set.of(
 				OTP_APPLICATION + ".OtpChallengeApplicationService",
 				OTP_APPLICATION + ".OtpChallengeApplicationService$VerificationResponse",
@@ -640,6 +657,9 @@ class ArchitectureTest {
 				OTP_APPLICATION + ".PasswordChangeOperations",
 				OTP_APPLICATION + ".PasswordChangeOperations$Challenge",
 				OTP_APPLICATION + ".ProvisioningStepUpOperations",
+				OTP_APPLICATION + ".CustomerAccountOtp",
+				OTP_APPLICATION + ".CustomerAccountOtp$Challenge",
+				OTP_APPLICATION + ".CustomerAccountOtp$Operation",
 				OTP_APPLICATION + ".ProvisioningStepUpOperations$Challenge"
 		);
 		for (JavaClass type : PRODUCTION_CLASSES) {

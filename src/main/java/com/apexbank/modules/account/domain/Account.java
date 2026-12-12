@@ -9,6 +9,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
@@ -25,6 +26,8 @@ import org.hibernate.generator.EventType;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Account {
     public enum Status { ACTIVE, SUSPENDED, CLOSURE_COOLING, CLOSED }
+
+    public static final Duration MAX_SUSPENSION = Duration.ofDays(90);
 
     @Id
     @GeneratedValue
@@ -83,6 +86,71 @@ public class Account {
             throw new IllegalStateException("Opening credit requires a newly opened account");
         }
         balance = Money.positive(amount.value()).value();
+    }
+
+    public void suspend(Duration duration, Instant now) {
+        if (status != Status.ACTIVE || duration.isZero() || duration.isNegative()
+                || duration.compareTo(MAX_SUSPENSION) > 0) {
+            throw new IllegalArgumentException("Invalid account suspension");
+        }
+        status = Status.SUSPENDED;
+        suspendedUntil = now.plus(duration);
+        advanceLifecycleTime(now);
+    }
+
+    public void reactivate(Instant now) {
+        Instant deadline = lifecycleDeadline();
+        if (deadline == null || !now.isBefore(deadline)) {
+            throw new IllegalStateException("The account cannot be reactivated");
+        }
+        activate(now);
+    }
+
+    public void beginClosureCooling(Instant now, Instant deadline) {
+        if (status != Status.ACTIVE || balance.signum() != 0 || !now.isBefore(deadline)) {
+            throw new IllegalStateException("Closure cooling requires an active account with zero balance");
+        }
+        status = Status.CLOSURE_COOLING;
+        closureCoolingEndsAt = deadline;
+        advanceLifecycleTime(now);
+    }
+
+    public Instant lifecycleDeadline() {
+        return switch (status) {
+            case SUSPENDED -> suspendedUntil;
+            case CLOSURE_COOLING -> closureCoolingEndsAt;
+            default -> null;
+        };
+    }
+
+    public boolean expireLifecycle(Instant now) {
+        Instant deadline = lifecycleDeadline();
+        if (deadline == null || now.isBefore(deadline)) {
+            return false;
+        }
+        if (status == Status.SUSPENDED) {
+            activate(now);
+        } else {
+            if (balance.signum() != 0) {
+                throw new IllegalStateException("Final closure requires zero balance");
+            }
+            status = Status.CLOSED;
+            closureCoolingEndsAt = null;
+            advanceLifecycleTime(now);
+            closedAt = updatedAt;
+        }
+        return true;
+    }
+
+    private void activate(Instant now) {
+        status = Status.ACTIVE;
+        suspendedUntil = null;
+        closureCoolingEndsAt = null;
+        advanceLifecycleTime(now);
+    }
+
+    private void advanceLifecycleTime(Instant now) {
+        updatedAt = now.isAfter(updatedAt) ? now : updatedAt.plusNanos(1_000);
     }
 
     public Money balance() {

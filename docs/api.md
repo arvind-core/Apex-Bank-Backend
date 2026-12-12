@@ -3011,8 +3011,9 @@ and primary-UPI flag, even if policy, branch details or UPI mapping have changed
 
 # 38. Suspend Account
 
-Sections 38–41 specify planned lifecycle and branch-transfer workflows. The
-customer account HTTP implementation covers §§34–37.
+Customer suspension and reactivation and the Manager account-state APIs in §112
+are available through local/test HTTP activation, along with closure requests
+and Manager review. Branch transfer remains planned.
 
 ```http
 POST /api/v1/accounts/{accountId}/suspend
@@ -3032,11 +3033,12 @@ Authorization:
 
 Strong authentication:
 
-Required according to the configured security policy.
+Required. Use the lifecycle verification flow below with the configured customer OTP policy.
 
 Idempotency:
 
-Required.
+Required. Results are retained for 24 hours per actor and operation. A matching retained replay
+returns the account's current lifecycle state and does not consume another challenge.
 
 Request:
 
@@ -3065,7 +3067,7 @@ Business result:
 - Exact suspension end time is stored.
 - Account remains readable.
 - Financial activity and account-specific UPI sending/receiving are blocked while suspended.
-- A one-time EventBridge Scheduler schedule is created for reactivation.
+- The local expiry worker reactivates the account from its stored deadline. Production EventBridge scheduling is deferred.
 
 Success:
 
@@ -3094,6 +3096,30 @@ Possible errors:
 
 A scheduled reactivation must be harmless if the customer manually reactivates the account earlier.
 
+### Lifecycle verification
+
+Send an authenticated `POST /api/v1/accounts/{accountId}/lifecycle-verification`
+with the same `Idempotency-Key` you will use on the protected operation. For
+suspension use `{"operation":"SUSPEND","durationHours":72}`. For reactivation
+use `{"operation":"REACTIVATE"}`. The service emails the code to the
+current eligible customer and returns `status`, `challengeId`, and `expiresAt`.
+Repeating the same initiation may reuse the challenge or rotate the code
+according to the existing OTP resend policy.
+
+Send the emailed code as a string in the `code` field to the authenticated
+`POST /api/v1/accounts/{accountId}/lifecycle-verification/{challengeId}/verify`.
+A successful response has `status: VERIFIED`. Then submit the account change
+with that `verificationChallengeId` and the original key. Verification expires
+under the existing customer OTP policy. The challenge binds the owner,
+account, action, suspension duration when present, idempotency key, current
+lifecycle state and authentication revision. It is consumed only when the
+account change and its audit record commit.
+
+The local profile polls for due lifecycle work in bounded batches. Stored
+PostgreSQL deadlines also govern reconciliation for writable operations.
+Production EventBridge delivery and scheduled-payment and credit-card
+conflict checks are planned with their respective modules.
+
 ---
 
 # 39. Reactivate Account
@@ -3116,7 +3142,7 @@ Authorization:
 
 Strong authentication:
 
-Required for customer reactivation according to the security policy.
+Required. Use the lifecycle verification flow in §38 with operation `REACTIVATE`.
 
 Idempotency:
 
@@ -3168,6 +3194,10 @@ The backend uses the stored lifecycle end time as authoritative state. If a sche
 # 40. Account Closure Request APIs
 
 Account closure is a Manager-approved workflow, so creation of the request does not itself close or freeze the account.
+These routes use local/test account HTTP activation. The bank configuration must
+provide a positive closure request validity in hours before requests can be
+created. The default cooling period is 90 days and is applied at approval.
+Stored request and cooling deadlines remain fixed when the policy changes.
 
 ## 40.1 Create Closure Request
 
@@ -3255,6 +3285,11 @@ Success:
 ```
 
 The endpoint returns requests visible to the authenticated customer only.
+The response includes `items`, `page`, `pageSize`, `totalElements` and `totalPages`.
+The supported states are `PENDING`, `APPROVED` and `REJECTED`. Resolved requests
+remain visible until the original `validTill`. Expired requests are hidden
+and removed by bounded cleanup. Decision history remains in the audit log.
+
 
 ## 40.3 Get Closure Request
 
@@ -4383,9 +4418,8 @@ The resulting resource representation identifies the selected UPI as primary.
 
 # 63. Change Default Phone UPI Account Mapping
 
-The customer's default phone UPI is controlled through the account-mapping operation already introduced in the Customer and Account API section.
-
-Conceptually:
+This route uses local/test account HTTP activation and requires an eligible
+authenticated customer.
 
 ```http
 PATCH /api/v1/customers/me/default-upi
@@ -4395,21 +4429,25 @@ Request:
 
 ```json
 {
-  "accountId": "acc-456"
+  "accountId": "4cfa245c-4cbf-4657-9ae0-55fc9ea7bd2a"
 }
 ```
 
-The target account must be:
+The destination must be an active account owned by the customer. A foreign
+or missing account returns `404 ACCOUNT_NOT_FOUND`. An ineligible account
+returns `409 ACCOUNT_NOT_ACTIVE`.
 
-- owned by the customer,
-- active,
-- eligible for default phone UPI mapping.
+The `200 OK` response contains the selected `accountId` and the
+`upiAddress` of the existing default phone UPI. A repeat selection of
+the same eligible account returns the same mapping. The account list and
+details use the mapping to determine `isPrimaryForDefaultPhoneUpi`.
 
-The default phone UPI itself is not recreated merely because the mapping changes. Its current destination account is changed.
-
-If there is no eligible active account, the default phone UPI may remain reserved without an active destination and therefore cannot receive phone-number payments.
-
-A suspended account is not protected from suspension merely because it is currently the default-UPI account.
+During suspension or closure cooling the mapping can remain attached, but
+its destination cannot receive payments. Reactivation restores eligibility
+if the customer has kept that destination. The customer may choose another
+eligible destination at any time. Final closure reserves the existing UPI
+with no destination if it still points to the closing account. A customer
+can assign a reserved UPI to an eligible account using this route.
 
 ---
 
@@ -7992,6 +8030,10 @@ Request:
 }
 ```
 
+Both Manager routes require an `Idempotency-Key`. Suspension accepts whole
+`HOURS` or `DAYS`. Successful responses return the account ID, lifecycle
+status and applicable suspension deadline. Each state transition is audited.
+
 Rules:
 
 - The account must belong to the selected branch at the time of the operation.
@@ -7999,7 +8041,7 @@ Rules:
 - A reason is required.
 - Required security checks are performed by the backend.
 - The operation creates the required audit record.
-- Customer notification is created after the business action succeeds.
+- The planned notification module must deliver the Manager suspension event after commit.
 - Manager suspension must not affect unrelated accounts.
 
 If the account is already suspended, the API does not create a second active suspension. A conflict or idempotent repeat response is returned according to the common API policy.
@@ -8021,6 +8063,15 @@ The stored lifecycle timestamps remain authoritative for scheduled operations.
 # 113. Manager Account Closure Review APIs
 
 Customer closure requests are reviewed by the Manager assigned to the account's current branch.
+Manager actions also require local/test organization HTTP activation. Review
+requires an `Idempotency-Key`. It returns the resulting request, including
+the review timestamp and Manager ID. The optional reason is limited to
+500 characters, as is the customer request reason. Retained replay keys
+prevent duplicate actions. A resolved or expired request cannot be reviewed
+again with a new key. Use `sort=createdAt,desc` or `sort=validTill,asc` for
+the queue. Final closure reserves any default phone UPI still mapped to
+the account and preserves the address for the customer.
+
 
 ## 113.1 List closure requests
 

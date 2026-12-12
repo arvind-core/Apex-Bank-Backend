@@ -299,6 +299,17 @@ class OtpChallengeConsumer {
         markConsumed(challenge, now);
     }
 
+    void consumeVerifiedAccountAction(OtpChallenge challenge, UUID owner, OtpPurpose purpose,
+                                      String fingerprint, String keyDigest) {
+        requireWritableTransaction();
+        if (!purpose.isCustomerAccountAction()) {
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
+        Instant now = requireConsumable(challenge, owner, purpose, ConsumptionMode.OWNED_BOUND);
+        validateBinding(challenge, fingerprint, keyDigest, ConsumptionMode.OWNED_BOUND);
+        markConsumed(challenge, now);
+    }
+
     void consumeVerifiedCurrentEmail(OtpChallenge challenge, UUID ownerId) {
         markConsumed(challenge, requireVerifiedEmail(challenge, ownerId, OtpPurpose.CUSTOMER_EMAIL_CHANGE_CURRENT));
     }

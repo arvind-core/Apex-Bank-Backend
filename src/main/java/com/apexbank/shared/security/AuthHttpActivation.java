@@ -1,7 +1,10 @@
 package com.apexbank.shared.security;
 
+import com.apexbank.shared.exception.ApexBankException;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
+import org.springframework.http.HttpStatus;
 
 /** Shared activation predicates for route authorization and public challenge dispatch. */
 public final class AuthHttpActivation {
@@ -60,6 +63,19 @@ public final class AuthHttpActivation {
     public static boolean customerAccounts(Environment environment) {
         return directConnection(environment) && enabled(environment, "jwt.enabled")
                 && "true".equalsIgnoreCase(environment.getProperty("apexbank.account.http-enabled"));
+    }
+
+    public static boolean customerAccountVerification(Environment environment) {
+        return customerAccounts(environment) && directOtp(environment);
+    }
+
+    public static String requireDirectClientIp(Environment environment, HttpServletRequest request) {
+        String address = request == null ? null : request.getRemoteAddr();
+        if (!directConnection(environment) || address == null || address.isBlank()) {
+            throw new ApexBankException("OTP_CLIENT_IP_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                    "OTP functionality is temporarily unavailable.");
+        }
+        return address;
     }
 
     private static boolean directOtp(Environment environment) {

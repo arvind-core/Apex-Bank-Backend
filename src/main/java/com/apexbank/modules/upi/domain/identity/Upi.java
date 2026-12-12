@@ -103,9 +103,32 @@ public class Upi {
         if (type != UpiType.DEFAULT_PHONE || status != UpiStatus.RESERVED || this.accountId != null) {
             throw new IllegalStateException("Opening activation requires a reserved default phone UPI");
         }
+        mapDefault(accountId, now);
+    }
+
+    public boolean remapDefault(UUID accountId, Instant now) {
+        if (type != UpiType.DEFAULT_PHONE) {
+            throw new IllegalStateException("Remapping requires the default phone UPI");
+        }
+        if (accountId.equals(this.accountId)) {
+            return false;
+        }
+        mapDefault(accountId, now);
+        return true;
+    }
+
+    private void mapDefault(UUID accountId, Instant now) {
         this.accountId = Objects.requireNonNull(accountId);
         this.status = UpiStatus.ACTIVE;
         this.updatedAt = now.isAfter(updatedAt) ? now : updatedAt;
+    }
+
+    public void reserveAfterClosure(UUID closedAccountId, Instant now) {
+        if (type == UpiType.DEFAULT_PHONE && closedAccountId.equals(accountId)) {
+            accountId = null;
+            status = UpiStatus.RESERVED;
+            updatedAt = now.isAfter(updatedAt) ? now : updatedAt;
+        }
     }
 
     public static Upi reserveDefault(

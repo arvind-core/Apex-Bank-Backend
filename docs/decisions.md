@@ -971,6 +971,24 @@ client-IP extraction, and HTTP framing and request-size validation.
   user account lock. Read APIs use a repeatable-read snapshot for balances and
   ownership.
 
+## Account lifecycle and default phone UPI (Increment 18)
+
+- Use the permanent account row for active, suspended, cooling and closed
+  states. Keep the OTP engine and Manager branch authorization in their
+  existing modules. Temporary closure requests use their own table and
+  permanent decisions remain in audit.
+- Set request validity at creation and cooling at approval. Use PostgreSQL
+  deadlines with bounded local scheduling. Production EventBridge and
+  notification delivery remain planned.
+- Keep a mapped destination during suspension or cooling unless the
+  customer selects a different eligible account. Final closure clears
+  only a mapping that still references the closing account. Replacements
+  after closure require an explicit destination selection when the phone
+  UPI is reserved.
+- Suspension and closure leave balances and ledger entries unchanged.
+  Future payment, card and loan modules will provide the applicable
+  obligations checks.
+
 # Part IV — Phase 11: Implementation and development workflow decisions
 
 ## 17. Implementation workflow (Decisions 11.1–11.12)

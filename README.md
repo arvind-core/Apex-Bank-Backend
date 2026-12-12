@@ -688,9 +688,52 @@ See the [customer account read contracts](docs/api.md#35-customer-account-list).
    unchanged. Sign in as a second customer and request each original account UUID
    to verify the ownership response is `404 ACCOUNT_NOT_FOUND`.
 
-The customer account HTTP scope covers metadata, funded creation, and reads.
-Account suspension, closure, relocation, UPI remapping, and payments are
-planned workflows. The HTTP routes require direct local or test activation.
+## Account Lifecycle and Default Phone UPI
+
+Use the direct local activation above. Customer lifecycle verification also
+uses `OTP_CRYPTO_ENABLED=true`; Manager actions use
+`ORGANIZATION_HTTP_ENABLED=true` and the bearer for the Manager currently
+assigned to the account’s branch. Set an explicit closure request validity
+for the local bank configuration. Cooling defaults to 90 days.
+
+```sql
+UPDATE bank_configuration SET account_closure_request_validity_hours = 72 WHERE id = 1;
+```
+
+1. After genuine customer sign-in, set Postman’s `accountId` to the Savings
+   account and `secondaryAccountId` to the Current account. In **Accounts,
+   Closure & Branch Transfer**, start lifecycle verification with
+   `lifecycleOperation=SUSPEND`. Enter the Mailpit code in `lifecycleOtpCode`
+   and verify it. Submit **Suspend Customer Account** with the same idempotency
+   key and duration. The account stays visible in the account list and details.
+2. Run **Change Default Phone UPI Destination** in **UPI Management & PIN**.
+   Details now show Current as primary. Clear `lifecycleIdempotencyKey` for
+   the new action, set `lifecycleOperation=REACTIVATE` and repeat verification
+   before submitting **Reactivate Customer Account**. Savings becomes active
+   and the selected destination stays Current.
+3. An eligible Manager can use **Suspend Account as Branch Manager** and
+   **Reactivate Account as Branch Manager** in **Manager Portal**. Review a
+   pending closure request from the assigned branch queue using the same
+   Manager bearer.
+4. For closure, use an owned, active zero-balance account in your local test
+   data. Set `closureAccountId` and run **Create Account Closure Request**.
+   To approve, use **Decide Branch Account Closure Request** with the saved
+   `closureRequestId`. Approval starts cooling. A customer can reactivate an
+   account in cooling through the same verified lifecycle operation before the
+   deadline. The automated workflow below supplies a zero-balance fixture and
+   exercises both early reactivation and final closure, followed by a funded
+   opening of the same account type.
+
+```bash
+./mvnw -Dtest=LoginHttpLifecycleIntegrationTest test
+```
+
+The local worker polls stored PostgreSQL deadlines for suspension expiry,
+final closure, and closure request cleanup. Tests can invoke the same
+processor directly. Production EventBridge and customer notification
+delivery are deferred. Cards, loans and scheduled payments will supply their
+own obligation checks when those modules are implemented. Branch relocation
+and payment execution remain planned.
 
 ## Customer Registration
 
