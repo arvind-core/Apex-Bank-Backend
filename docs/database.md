@@ -156,7 +156,10 @@ while a distinct pending provisioning record exists. The mandatory hash column
 uses a supported Argon2id hash of a freshly generated random value discarded
 at creation. Invitation acceptance establishes the employee-chosen credential and
 consumes the invitation in the same transaction as eligibility changes and audit.
-Increment 16A adds no persistence objects and retains migrations V1–V26.
+The employee milestone adds V27–V29. Versions V1–V26 are preserved. The V26
+upgrade fixture checks existing employee roles, credentials, customer
+identities, authentication revisions and customer OTP evidence before and
+after all three migrations.
 
 ---
 

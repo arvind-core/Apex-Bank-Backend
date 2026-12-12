@@ -1315,7 +1315,7 @@ The protected operation must still validate the challenge owner, purpose, `VERIF
 
 ## 28.11 Resend OTP Challenge
 
-Pending `REGISTER_CUSTOMER`, customer `LOGIN`, `FORGOT_USER_ID` and `FORGOT_PASSWORD` challenges are supported when their respective HTTP workflows are enabled. The server applies abuse admission before resolving the persisted purpose and owner. Unsupported purposes and employee login challenges return `400 INVALID_CHALLENGE`. For password change, repeat initiation with the same passwords to request resend after cooldown.
+Pending `REGISTER_CUSTOMER`, customer `LOGIN`, `FORGOT_USER_ID` and `FORGOT_PASSWORD` challenges are supported when their respective HTTP workflows are enabled. The server applies abuse admission before resolving the persisted purpose and owner. Unsupported purposes, employee login challenges, and employee password-change challenges return `400 INVALID_CHALLENGE`. For customer password change, repeat initiation with the same passwords to request resend after cooldown. Employee password change uses the dedicated route in §28.16.
 
 ```http
 POST /api/v1/auth/challenges/{challengeId}/resend
@@ -1665,7 +1665,10 @@ The `Secure`, `HttpOnly`, host-only `apexbank_refresh_token` cookie uses
 `Path=/api/v1/auth` and `SameSite=Lax`. Refresh credentials stay out of JSON.
 A successful login as another identity may replace the existing refresh cookie
 in the same browser. Use `GET /api/v1/auth/me` with the access token to query
-the current eligible identity.
+the current eligible identity. Use the role-specific bearer on the corresponding
+portal routes. An eligible Manager sees only their active assignments in
+§109.1. Admins can use Central Ledger and branch creation when their respective
+direct local/test switches are enabled (§§130.3 and 132).
 
 ## 28.14 Admin provisioning step-up
 

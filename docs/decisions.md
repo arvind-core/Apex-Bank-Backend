@@ -929,6 +929,13 @@ Reissue also returns an empty `204` for a committed result. Matching retained
 retries perform no delivery. Expired invitation rows are eligible for deletion
 by the existing bounded authentication cleanup service.
 
+The employee milestone uses the existing direct local/test activation for
+credential endpoints and keeps the Central Ledger and Organization switches
+independent. The supported local verification path starts with the approved
+First Admin bootstrap and real employee password and Mailpit OTP verification.
+Production activation still requires a verified ingress chain, trusted
+client-IP extraction, and HTTP framing and request-size validation.
+
 # Part IV — Phase 11: Implementation and development workflow decisions
 
 ## 17. Implementation workflow (Decisions 11.1–11.12)

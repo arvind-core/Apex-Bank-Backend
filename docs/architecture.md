@@ -1147,7 +1147,10 @@ again under account, employee, pending-marker and invitation locks. Invitation
 consumption, password and eligibility updates, and audit commit together.
 Auth reads the Manager grace duration through the Configuration application
 service and uses the existing employee schedule operation and V24 trigger.
-This leaves assignment and deactivation processing in Organization.
+Organization owns assignment and deactivation processing. It rechecks Manager
+eligibility and current assignment in the same transaction as a protected branch
+operation. Assignment cancels the initial grace schedule and advances the
+authentication revision. A refresh issued before that change becomes stale.
 
 Reissue uses the same target account and employee locks before pending and
 invitation locks. It consumes exact reissue proof, advances the generation and

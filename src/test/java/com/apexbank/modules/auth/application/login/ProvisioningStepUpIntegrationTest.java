@@ -362,7 +362,7 @@ class ProvisioningStepUpIntegrationTest extends LoginCompletionFixture {
     }
 
     @Test
-    void upgradesV26WithAnExistingIdentityAndRetainsEarlierMigrationChecksums() {
+    void upgradesV26ToV29WithExistingCredentialsCustomerAndAuthenticationEvidence() {
         String schema = "provisioning_upgrade_" + UUID.randomUUID().toString().replace("-", "");
         var configuration = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema);
         try {
@@ -371,22 +371,59 @@ class ProvisioningStepUpIntegrationTest extends LoginCompletionFixture {
                     + ".flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank";
             var baseline = jdbc.sql(history).query().listOfRows();
             assertThat(baseline).hasSize(26);
-            UUID account = UUID.randomUUID();
-            jdbc.sql("INSERT INTO " + schema + ".user_account " + """
-                    (id, login_id, password_hash, role, status, created_at, updated_at)
-                    VALUES (:id, 'upgrade-admin', 'test-only-hash', 'ADMIN', 'ACTIVE', now(), now())
-                    """).param("id", account).update();
-            var current = configuration.target("27").load();
-            assertThat(current.migrate().migrationsExecuted).isEqualTo(1);
+            UUID admin = UUID.randomUUID();
+            UUID customer = UUID.randomUUID();
+            String oldPassword = "local fixture";
+            var hash = encoder.encode(oldPassword);
+            new TransactionTemplate(manager).executeWithoutResult(status -> {
+                jdbc.sql("SET LOCAL search_path TO " + schema).update();
+                jdbc.sql("""
+                        INSERT INTO user_account (id, login_id, password_hash, role, status, created_at, updated_at)
+                        VALUES (:admin, 'upgrade-admin', :hash, 'ADMIN', 'ACTIVE', now(), now()),
+                               (:customer, 'upgrade-customer', :hash, 'CUSTOMER', 'ACTIVE', now(), now())
+                        """).param("admin", admin).param("customer", customer).param("hash", hash).update();
+                jdbc.sql("""
+                        INSERT INTO employee (id, user_account_id, user_account_role, employee_number,
+                            full_name, email, status, created_at, updated_at)
+                        VALUES (:id, :admin, 'ADMIN', 'UPGRADE-ADMIN', 'Upgrade Admin', 'admin@example.test', 'ACTIVE', now(), now())
+                        """).param("id", UUID.randomUUID()).param("admin", admin).update();
+                jdbc.sql("""
+                        INSERT INTO customer (id, user_account_id, full_name, date_of_birth, email, phone_number,
+                            address_line1, city, state, postal_code, country, created_at, updated_at)
+                        VALUES (:id, :account, 'Upgrade Customer', DATE '1990-01-01', 'upgrade@example.test', '9876543000',
+                            'Fixture Address', 'Pune', 'Maharashtra', '411001', 'IN', now(), now())
+                        """).param("id", UUID.randomUUID()).param("account", customer).update();
+                jdbc.sql("""
+                        INSERT INTO otp_challenge (id, challenge_reference, user_account_id, purpose, target_email,
+                            context_payload, code_hash, expires_at, status, attempt_count, created_at, updated_at, last_code_issued_at)
+                        VALUES (:id, :ref, :account, 'CHANGE_PASSWORD', 'upgrade@example.test',
+                            jsonb_build_object('passwordChangeBindingVersion', 1, 'authRevision', 2, 'passwordBinding', :digest),
+                            :digest, now() + interval '5 minutes', 'PENDING', 0, now(), now(), now())
+                        """).param("id", UUID.randomUUID()).param("ref", UUID.randomUUID()).param("account", customer)
+                        .param("digest", "a".repeat(64)).update();
+            });
+            var originals = upgradeSnapshot(schema);
+
+            var current = configuration.target("29").load();
+            assertThat(current.migrate().migrationsExecuted).isEqualTo(3);
             current.validate();
+            assertThat(current.info().current().getVersion().getVersion()).isEqualTo("29");
             assertThat(jdbc.sql(history).query().listOfRows().subList(0, 26)).isEqualTo(baseline);
-            assertThat(jdbc.sql("SELECT login_id FROM " + schema + ".user_account WHERE id = :id")
-                    .param("id", account).query(String.class).single()).isEqualTo("upgrade-admin");
-            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".pending_employee_provisioning")
-                    .query(Long.class).single()).isZero();
+            assertThat(upgradeSnapshot(schema)).isEqualTo(originals);
+            String migrated = jdbc.sql("SELECT password_hash FROM " + schema + ".user_account WHERE id = :id")
+                    .param("id", admin).query(String.class).single();
+            assertThat(encoder.matches(oldPassword, migrated)).isTrue();
+            for (String table : java.util.List.of("pending_employee_provisioning", "employee_invitation")) {
+                assertThat(jdbc.sql("SELECT count(*) FROM " + schema + "." + table).query(Long.class).single()).isZero();
+            }
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }
+    }
+
+    private java.util.List<java.util.List<Map<String, Object>>> upgradeSnapshot(String schema) {
+        return java.util.List.of("employee", "user_account", "customer", "otp_challenge").stream()
+                .map(table -> jdbc.sql("SELECT * FROM " + schema + "." + table + " ORDER BY id").query().listOfRows()).toList();
     }
 
     @Test

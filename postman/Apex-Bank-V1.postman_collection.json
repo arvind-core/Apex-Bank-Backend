@@ -703,7 +703,7 @@
         },
         {
           "name": "Employee Authentication",
-          "description": "Enable the direct local/test employee HTTP workflow and use a genuine First Admin or Manager login. Refresh and logout use the Secure cookie from OTP completion.",
+          "description": "Enable direct local/test employee HTTP. Bootstrap the First Admin, then use Start Employee Login and Verify Employee Login OTP with the Mailpit code. Completion saves a role-specific bearer for the portal folders. Refresh and logout use the Secure cookie from OTP completion.",
           "item": [
             {
               "name": "Start Employee Login",
@@ -4478,7 +4478,7 @@
       "item": [
         {
           "name": "Admin Provisioning Step-Up",
-          "description": "Authorize an exact employee operation using the current Admin password and Mailpit OTP. Use the matching creation or reissue request after verification.",
+          "description": "Sign in as an Admin using Employee Authentication. Use the Admin password and Mailpit OTP to authorize the exact target. Submit the matching creation or reissue request with the same key. The employee can then use Accept Employee Invitation with the credential from their own Mailpit message.",
           "item": [
             {
               "name": "Start Create Manager Step-Up",
@@ -4843,7 +4843,11 @@
                       "    pm.expect(body.role).to.equal(\"MANAGER\");",
                       "    pm.expect(body.status).to.equal(\"PENDING_CREDENTIALS\");",
                       "});",
-                      "if (pm.response.code === 201) pm.environment.set(\"provisioningEmployeeId\", pm.response.json().employeeId);"
+                      "if (pm.response.code === 201) {",
+                      "    const employeeId = pm.response.json().employeeId;",
+                      "    pm.environment.set(\"provisioningEmployeeId\", employeeId);",
+                      "    pm.environment.set(\"managerId\", employeeId);",
+                      "}"
                     ]
                   }
                 }

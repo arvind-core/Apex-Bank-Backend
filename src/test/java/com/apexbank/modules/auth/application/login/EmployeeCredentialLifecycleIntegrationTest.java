@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.login;
 
+import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.cleanup.AuthenticationDataCleanup;
 import com.apexbank.modules.auth.application.identity.ManagerIdentityService;
 import com.apexbank.modules.auth.application.otp.ProvisioningStepUpOperations;
@@ -24,7 +25,9 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,6 +45,8 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -51,6 +56,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
@@ -77,6 +83,7 @@ class EmployeeCredentialLifecycleIntegrationTest extends LoginCompletionFixture 
     @Autowired ProvisioningStepUpOperations stepUp;
     @Autowired ManagerIdentityService managers;
     @Autowired AuthenticationDataCleanup cleanup;
+    @MockitoSpyBean AuditRecorder auditRecorder;
     private final AtomicReference<String> mailedInvitation = new AtomicReference<>();
 
     @DynamicPropertySource
@@ -134,7 +141,7 @@ class EmployeeCredentialLifecycleIntegrationTest extends LoginCompletionFixture 
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"secret", "expiry", "generation", "revision", "email", "role", "locked", "revoked"})
+    @ValueSource(strings = {"secret", "expiry", "generation", "revision", "email", "role", "locked", "revoked", "ordinary-inactive"})
     void rejectsStaleOrInvalidInvitationWithoutActivating(String scenario) throws Exception {
         var created = provision(UserRole.MANAGER);
         var invitation = invitation();
@@ -153,6 +160,9 @@ class EmployeeCredentialLifecycleIntegrationTest extends LoginCompletionFixture 
             case "locked" -> update("UPDATE user_account SET status = 'LOCKED' WHERE id = :id", created.account());
             case "revoked" -> update("UPDATE employee_invitation SET revoked_at = issued_at WHERE reference = :id",
                     invitation.reference());
+            // Model an inactive identity without a pending marker. Both credential and expiry remain valid.
+            case "ordinary-inactive" -> update("DELETE FROM pending_employee_provisioning WHERE employee_id = :id",
+                    created.employee());
             default -> throw new IllegalArgumentException(scenario);
         }
         if (scenario.equals("role")) {
@@ -397,6 +407,122 @@ class EmployeeCredentialLifecycleIntegrationTest extends LoginCompletionFixture 
         assertThat(next.getStatus()).isIn(400, 429);
         accept(invitation, REPLACEMENT).andExpect(status().isTooManyRequests());
         assertThat(account(created).getStatus()).isEqualTo(UserAccountStatus.INACTIVE);
+    }
+
+    @Test
+    void loginAndRefreshWaitingOnPasswordChangeRejectThePreviousRevision() throws Exception {
+        var employee = create(UserRole.ADMIN);
+        String refresh = complete(start(employee)).refreshToken();
+        var pendingLogin = start(employee);
+        var changeProof = issueChange(employee, REPLACEMENT);
+        verifyChange(employee, changeProof, deliveredCode()).andExpect(status().isOk());
+
+        var writerPid = new AtomicInteger();
+        var beforeCommit = new CountDownLatch(1);
+        var releaseCommit = new CountDownLatch(1);
+        AuditRecorder auditTarget = AopTestUtils.getUltimateTargetObject(auditRecorder);
+        doAnswer(call -> {
+            call.callRealMethod();
+            writerPid.set(jdbc.sql("SELECT pg_backend_pid()").query(Integer.class).single());
+            beforeCommit.countDown();
+            await(releaseCommit);
+            return null;
+        }).when(auditTarget).recordActorEvent(eq(employee.id()), eq("ADMIN"), isNull(), eq("EMPLOYEE_PASSWORD_CHANGED"),
+                eq("USER_ACCOUNT"), eq(employee.id().toString()));
+
+        try (var pool = Executors.newFixedThreadPool(3)) {
+            var change = pool.submit(() -> {
+                assertNoSession(change(employee, PASSWORD, REPLACEMENT, changeProof));
+                return null;
+            });
+            try {
+                await(beforeCommit);
+                var login = pool.submit(() -> assertError("INVALID_CHALLENGE", () -> complete(pendingLogin)));
+                var rotate = pool.submit(() -> assertError("INVALID_REFRESH_TOKEN", () -> sessions.rotateEmployee(refresh, null, ip())));
+                awaitBlockedReaders(writerPid.get(), 2);
+                releaseCommit.countDown();
+                login.get(15, TimeUnit.SECONDS);
+                rotate.get(15, TimeUnit.SECONDS);
+            } finally {
+                releaseCommit.countDown();
+            }
+            change.get(15, TimeUnit.SECONDS);
+        }
+        assertThat(reload(pendingLogin).getStatus()).isEqualTo(OtpChallengeStatus.PENDING);
+        assertThat(reload(pendingLogin).getAttemptCount()).isZero();
+        assertThat(audit("LOGIN_SUCCEEDED", employee.id())).isOne();
+        assertThat(audit("EMPLOYEE_PASSWORD_CHANGED", employee.id())).isOne();
+    }
+
+    @Test
+    void cleanupOfExpiredInvitationWinsAgainstAcceptanceWaitingOnTheAccount() throws Exception {
+        var created = provision(UserRole.ADMIN);
+        var invitation = invitation();
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var acceptance = new TransactionTemplate(manager).execute(status -> {
+                accounts.findByIdForUpdate(created.account()).orElseThrow();
+                var waiting = pool.submit(() -> response(accept(invitation, REPLACEMENT)));
+                assertBlockedByThisTransaction();
+                clock.advance(Duration.ofHours(24).toSeconds());
+                var cleanupJob = pool.submit(() -> cleanup.runBatch(100));
+                try {
+                    assertThat(cleanupJob.get(5, TimeUnit.SECONDS).employeeInvitations()).isPositive();
+                    assertThat(count("employee_invitation", "employee_id", created.employee())).isZero();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(interrupted);
+                } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+                    throw new AssertionError("Invitation cleanup did not complete while acceptance waited", failure);
+                }
+                return waiting;
+            });
+            var result = acceptance.get(15, TimeUnit.SECONDS);
+            assertThat(result.getStatus()).isEqualTo(400);
+            assertThat(json.readTree(result.getContentAsByteArray()).path("code").asString())
+                    .isEqualTo("INVALID_EMPLOYEE_INVITATION");
+        }
+        assertThat(account(created).getStatus()).isEqualTo(UserAccountStatus.INACTIVE);
+        assertThat(count("pending_employee_provisioning", "employee_id", created.employee())).isOne();
+        assertThat(audit("EMPLOYEE_INVITATION_ACCEPTED", created.employee())).isZero();
+    }
+
+    @Test
+    void employeePasswordOtpRequiresContextAndAllowsOnlyOneUnconsumedChallengePerAccount() throws Exception {
+        var employee = create(UserRole.MANAGER);
+        var proof = issueChange(employee, REPLACEMENT);
+        assertThatThrownBy(() -> update("UPDATE otp_challenge SET context_payload = NULL WHERE challenge_reference = :id", proof))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class)
+                .hasMessageContaining("chk_otp_employee_password_change_binding");
+        assertThatThrownBy(() -> update("""
+                INSERT INTO otp_challenge (id, challenge_reference, user_account_id, purpose, target_email,
+                    context_payload, code_hash, expires_at, status, attempt_count, created_at, updated_at, last_code_issued_at)
+                SELECT gen_random_uuid(), gen_random_uuid(), user_account_id, purpose, target_email, context_payload, code_hash,
+                    expires_at, status, attempt_count, created_at, updated_at, last_code_issued_at
+                FROM otp_challenge WHERE challenge_reference = :id
+                """, proof)).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class)
+                .hasMessageContaining("uk_otp_employee_password_change_active");
+        verifyChange(employee, proof, deliveredCode()).andExpect(status().isOk());
+        assertNoSession(change(employee, PASSWORD, REPLACEMENT, proof));
+    }
+
+    private void awaitBlockedReaders(int writerPid, int expected) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        do {
+            int blocked = jdbc.sql("""
+                    WITH RECURSIVE waiting(pid) AS (
+                        SELECT pid FROM pg_locks
+                        WHERE NOT granted AND :writer = ANY(pg_blocking_pids(pid))
+                        UNION
+                        SELECT blocker.pid FROM pg_locks blocker
+                        JOIN waiting ON waiting.pid = ANY(pg_blocking_pids(blocker.pid))
+                        WHERE NOT blocker.granted
+                    )
+                    SELECT count(*) FROM waiting
+                    """).param("writer", writerPid).query(Integer.class).single();
+            if (blocked == expected) return;
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("Login and refresh did not both reach the account lock");
     }
 
     private UUID issueChange(Fixture actor, String replacement) throws Exception {

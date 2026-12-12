@@ -150,8 +150,10 @@ password of 16–128 code points, preserved exactly. First Admin bootstrap
 continues to use its bootstrap policy. Protected employee OTP and mandatory
 abuse limits are set by the deployment, including the additional admission
 layer before any employee credential lookup. Login, OTP completion, resend,
-refresh and logout use employee-specific routes. Production employee HTTP
-activation requires separate approval. See the approved policy in the decisions
+refresh and logout use employee-specific routes. Existing access tokens remain
+subject to current role, eligibility and branch-scope checks. They can remain
+valid for up to five minutes after a credential change while their owner
+remains eligible. Production employee HTTP activation requires separate approval. See the approved policy in the decisions
 document.
 
 ### Session and JWT token architecture
