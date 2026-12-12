@@ -57,6 +57,20 @@ public class BankConfiguration {
 
     private int accountClosureCoolingDays;
 
+    private Integer maxBeneficiaries;
+
+    private BigDecimal transferMinimum;
+    private BigDecimal transferMaximum;
+    private BigDecimal accountIfscMaximum;
+    private BigDecimal ownAccountMaximum;
+    private BigDecimal upiMaximum;
+    private BigDecimal transferDailyMaximum;
+    private Integer transferDailyCount;
+    private BigDecimal transferOtpThreshold;
+    private BigDecimal accountIfscFee;
+    private BigDecimal ownAccountFee;
+    private BigDecimal upiFee;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 

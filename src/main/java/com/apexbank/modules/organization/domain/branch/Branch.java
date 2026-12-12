@@ -15,7 +15,9 @@ import java.util.regex.Pattern;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.Generated;
 import org.hibernate.annotations.UuidGenerator;
+import org.hibernate.generator.EventType;
 
 @Entity
 @Table(name = "branch")
@@ -34,6 +36,10 @@ public class Branch {
 
     @Column(nullable = false, unique = true, updatable = false, length = 32)
     private String branchCode;
+
+    @Generated(event = EventType.INSERT)
+    @Column(nullable = false, unique = true, insertable = false, updatable = false, length = 11)
+    private String ifsc;
 
     @Column(nullable = false, length = 150)
     private String name;

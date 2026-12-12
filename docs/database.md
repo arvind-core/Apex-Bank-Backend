@@ -412,6 +412,13 @@ The UI can show the account holder's name and, in the details view, the account 
 
 Deleting a beneficiary does not affect the recipient account or financial history.
 
+V38 stores one owner/recipient relationship. The 30-minute cooling deadline
+is stored as `usable_at` and status is derived from it. Only the nickname can
+be changed through the owner’s API after cooling. The effective maximum
+comes from `bank_configuration.max_beneficiaries`. Recipient verification and
+OTP proof reuse the existing expiring, customer-bound challenge record.
+
+
 ---
 
 # 6. Temporary Request Tables
@@ -752,6 +759,36 @@ V31 permits account funding to increase `CUSTOMER_DEPOSIT_POSITION`.
 Initial branch allocations move `BRANCH_FUNDS`.
 
 ---
+
+V35 allocates branch IFSC values from `APEX0000001` through
+`APEX0999999`. The database backfills in creation-time and branch-ID order,
+allocates future values from the bounded sequence, and enforces uniqueness
+and immutability.
+
+V36 allows `ACCOUNT_TRANSFER` financial events with `ACCOUNT_IFSC`,
+`OWN_ACCOUNT` or `UPI` methods. The permanent parties identify the source
+and destination and snapshot account identity, ownership and account number.
+A successful transfer has two account effects. Within a branch, the
+journal debits and credits the same deposit liability with no net branch
+movement. Across branches, the journal moves both deposit backing and
+liability, with one deposit movement on each side. Branch operating funds
+and Central Ledger retain their balances.
+
+The bank configuration sets the minimum and maximum, optional rail caps,
+a daily monetary maximum, an optional daily count and the OTP threshold.
+Principal counts toward the daily monetary limit. Database validation
+rejects fractional cents in configuration. A rail fee is an exact fixed
+amount and defaults to zero. Fees debit the source account and its branch
+deposit liability and backing. The ledger credits bank-level `FEE_INCOME`
+and debits the dedicated `TRANSFER_FEE_BACKING` asset. A same-branch fee
+creates one deposit movement for the fee. The finalized event stores the
+applied fee separately from the principal.
+
+V37 binds transfer authorization to the existing OTP challenge lifecycle.
+Account number, holder name and IFSC snapshots are recorded for newly
+posted transfer parties. Rows recorded before V37 retain their previous
+snapshot data. History reads authorized permanent events and per-account
+effects directly.
 
 # 8. Double-Entry Ledger
 

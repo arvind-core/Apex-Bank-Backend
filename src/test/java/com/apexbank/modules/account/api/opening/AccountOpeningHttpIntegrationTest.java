@@ -983,7 +983,7 @@ class AccountOpeningHttpIntegrationTest {
         assertThat(body.path("accountType").stringValue()).isEqualTo(type);
         assertThat(body.path("status").stringValue()).isEqualTo("ACTIVE");
         assertThat(body.path("branch").path("branchId").stringValue()).isEqualTo(branch.toString());
-        assertThat(body.path("branch").propertyNames()).containsExactlyInAnyOrder("branchId", "branchCode", "name");
+        assertThat(body.path("branch").propertyNames()).containsExactlyInAnyOrder("branchId", "branchCode", "ifsc", "name");
         assertThat(body.path("balance").decimalValue()).isEqualByComparingTo(amount);
         assertThat(body.path("isPrimaryForDefaultPhoneUpi").asBoolean()).isEqualTo(primary);
         return body;

@@ -14,7 +14,6 @@ import com.apexbank.modules.finance.domain.ledger.LedgerAccount;
 import com.apexbank.modules.finance.domain.ledger.LedgerEntry;
 import com.apexbank.modules.finance.domain.transaction.FinancialTransaction;
 import com.apexbank.modules.finance.domain.transaction.TransactionParty;
-import com.apexbank.modules.organization.domain.branch.Branch;
 import com.apexbank.modules.organization.domain.branch.BranchManagerAssignment;
 import com.apexbank.shared.money.Money;
 import jakarta.persistence.EntityManager;
@@ -253,7 +252,7 @@ class AccountPersistenceIntegrationTest {
     }
 
     @Test
-    void upgradesV29ThroughV34WithoutChangingFinancialHistoryOrExistingIdentities() {
+    void upgradesV29ThroughV36WithoutChangingFinancialHistoryOrExistingIdentities() {
         String schema = "account_upgrade_" + UUID.randomUUID().toString().replace("-", "");
         var flyway = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema);
         try {
@@ -311,6 +310,19 @@ class AccountPersistenceIntegrationTest {
                       AND initial_savings_account_funding IS NULL AND initial_current_account_funding IS NULL
                       AND account_closure_request_validity_hours IS NULL AND account_closure_cooling_days = 90
                     """.formatted(schema)).query(Long.class).single()).isOne();
+
+            var v34Checksums = jdbc.sql(history).query().listOfRows();
+            var transferSchema = flyway.target("36").load();
+            assertThat(transferSchema.migrate().migrationsExecuted).isEqualTo(2);
+            transferSchema.validate();
+            assertThat(transferSchema.info().current().getVersion().getVersion()).isEqualTo("36");
+            assertThat(jdbc.sql(history).query().listOfRows().subList(0, 34)).isEqualTo(v34Checksums);
+            assertThat(upgradeSnapshot(schema)).isEqualTo(originalRecords);
+            assertThat(jdbc.sql("SELECT ifsc FROM " + schema + ".branch ORDER BY created_at, id")
+                    .query(String.class).list()).containsExactly("APEX0000001", "APEX0000002");
+            assertThat(jdbc.sql("SELECT balance FROM " + schema + ".ledger_account"
+                    + " WHERE account_code IN ('TRANSFER_FEE_BACKING', 'FEE_INCOME')")
+                    .query(BigDecimal.class).list()).hasSize(2).allMatch(balance -> balance.signum() == 0);
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }
@@ -321,9 +333,13 @@ class AccountPersistenceIntegrationTest {
                         "branch_financial_position", "branch_initial_funding", "branch_financial_movement",
                         "financial_transaction", "transaction_party", "ledger_entry", "ledger_account",
                         "central_ledger_movement").stream()
-                .map(table -> jdbc.sql("SELECT (to_jsonb(t) - 'funding_account_code' - 'balance_change_transaction_id')::text"
-                        + " AS snapshot FROM " + schema + "." + table + " t"
-                        + ("ledger_account".equals(table) ? " WHERE account_code <> 'ACCOUNT_OPENING_EXPENSE'" : "")
+                .map(table -> jdbc.sql("""
+                        SELECT (to_jsonb(t) - CASE WHEN jsonb_exists(to_jsonb(t), 'party_type')
+                            THEN ARRAY['account_id', 'customer_id', 'transfer_role'] ELSE ARRAY[]::TEXT[] END
+                            - ARRAY['funding_account_code', 'balance_change_transaction_id', 'fee_amount',
+                                     'deposit_change_transaction_id', 'ifsc'])::text AS snapshot FROM
+                        """ + " " + schema + "." + table + " t"
+                        + ("ledger_account".equals(table) ? " WHERE account_code NOT IN ('ACCOUNT_OPENING_EXPENSE', 'TRANSFER_FEE_BACKING', 'FEE_INCOME')" : "")
                         + " ORDER BY snapshot").query(String.class).list()).toList();
     }
 
@@ -350,19 +366,24 @@ class AccountPersistenceIntegrationTest {
 
     private void recordExistingFundedBranch(UUID managerId) {
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-        var branch = Branch.open("UPGRADE-V29", "V29 Funded Branch", "Upgrade Fixture Road", managerId, now);
-        entities.persist(branch);
-        entities.flush();
-        var assignment = BranchManagerAssignment.start(branch.getId(), managerId, now);
+        UUID branch = UUID.randomUUID();
+        String name = "V29 Funded Branch";
+        String address = "Upgrade Fixture Road";
+        jdbc.sql("""
+                INSERT INTO branch (id, branch_code, name, address, current_manager_id, status, created_at, updated_at)
+                VALUES (:id, 'UPGRADE-V29', :name, :address, :manager, 'ACTIVE', :time, :time)
+                """).param("id", branch).param("name", name).param("address", address)
+                .param("manager", managerId).param("time", java.time.OffsetDateTime.ofInstant(now, java.time.ZoneOffset.UTC)).update();
+        var assignment = BranchManagerAssignment.start(branch, managerId, now);
         entities.persist(assignment);
         entities.flush();
-        var posting = branchFunding.allocate(branch.getId(), branch.getName(), Money.positive(new BigDecimal("5.67")), now);
+        var posting = branchFunding.allocate(branch, name, Money.positive(new BigDecimal("5.67")), now);
         jdbc.sql("""
                 INSERT INTO branch_initial_funding
                     (branch_id, financial_transaction_id, assignment_id, branch_name, branch_address)
                 VALUES (:branch, :event, :assignment, :name, :address)
-                """).param("branch", branch.getId()).param("event", posting.eventId()).param("assignment", assignment.getId())
-                .param("name", branch.getName()).param("address", branch.getAddress()).update();
+                """).param("branch", branch).param("event", posting.eventId()).param("assignment", assignment.getId())
+                .param("name", name).param("address", address).update();
     }
 
     private void rejectsDuplicate(UUID customer, UUID branch) {

@@ -12,13 +12,15 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.DynamicInsert;
 import org.hibernate.annotations.Immutable;
 
 @Entity
 @Immutable
+@DynamicInsert
 @Table(name = "financial_transaction")
 public class FinancialTransaction {
-    public enum Type { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, ACCOUNT_INITIAL_FUNDING }
+    public enum Type { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER }
 
     public enum Status { SUCCESS, FAILED }
 
@@ -41,6 +43,9 @@ public class FinancialTransaction {
 
     @Column(length = 32)
     private String paymentMethod;
+
+    @Column(columnDefinition = "numeric")
+    private BigDecimal feeAmount;
 
     @Column(nullable = false)
     private Instant transactionAt;
@@ -68,6 +73,14 @@ public class FinancialTransaction {
         this.createdAt = Objects.requireNonNull(createdAt);
         this.remark = remark;
         this.failureReason = failureReason;
+    }
+
+    public static FinancialTransaction transfer(UUID id, String reference, Status status, String method, Money amount,
+                                                Money fee, Instant time, String remark, String failureReason) {
+        var event = new FinancialTransaction(id, reference, Type.ACCOUNT_TRANSFER, status, amount, time, time, remark, failureReason);
+        event.paymentMethod = Objects.requireNonNull(method);
+        event.feeAmount = Money.nonnegative(fee.value()).value();
+        return event;
     }
 
     public String reference() {

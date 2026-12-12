@@ -111,6 +111,53 @@ public class BankConfigurationService {
                 "Account closure policy is temporarily unavailable.");
     }
 
+    public TransferPolicies getTransferPolicies() {
+        var row = readConfiguration(BankConfigurationService::transferPolicyUnavailable);
+        try {
+            Money minimum = Money.positive(row.getTransferMinimum());
+            Money maximum = Money.positive(row.getTransferMaximum());
+            Money daily = Money.positive(row.getTransferDailyMaximum());
+            if (minimum.value().compareTo(maximum.value()) > 0 || minimum.value().compareTo(daily.value()) > 0
+                    || row.getTransferDailyCount() != null && row.getTransferDailyCount() < 1) {
+                throw transferPolicyUnavailable();
+            }
+            return new TransferPolicies(minimum, maximum, daily, row.getTransferDailyCount(),
+                    Money.nonnegative(row.getTransferOtpThreshold()),
+                    rail(row.getAccountIfscMaximum(), maximum, row.getAccountIfscFee()),
+                    rail(row.getOwnAccountMaximum(), maximum, row.getOwnAccountFee()),
+                    rail(row.getUpiMaximum(), maximum, row.getUpiFee()));
+        } catch (IllegalArgumentException | NullPointerException invalid) {
+            throw transferPolicyUnavailable();
+        }
+    }
+
+    private static RailPolicy rail(BigDecimal railMaximum, Money fallback, BigDecimal fee) {
+        return new RailPolicy(railMaximum == null ? fallback : Money.positive(railMaximum), Money.nonnegative(fee));
+    }
+
+    private static ApexBankException transferPolicyUnavailable() {
+        return new ApexBankException("TRANSFER_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "The transfer policy is temporarily unavailable.");
+    }
+
+    public record RailPolicy(Money maximum, Money fee) {}
+
+    public record TransferPolicies(Money minimum, Money maximum, Money dailyMaximum, Integer dailyCount,
+                                   Money otpThreshold, RailPolicy accountIfsc, RailPolicy ownAccount, RailPolicy upi) {}
+
+    public int getMaxBeneficiaries() {
+        Integer max = readConfiguration(BankConfigurationService::beneficiaryPolicyUnavailable).getMaxBeneficiaries();
+        if (max == null || max < 1) {
+            throw beneficiaryPolicyUnavailable();
+        }
+        return max;
+    }
+
+    private static ApexBankException beneficiaryPolicyUnavailable() {
+        return new ApexBankException("BENEFICIARY_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "The beneficiary policy is temporarily unavailable.");
+    }
+
     private BankConfiguration readConfiguration(Supplier<ApexBankException> unavailable) {
         return findConfiguration(unavailable).orElseThrow(unavailable);
     }

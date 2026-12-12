@@ -3680,6 +3680,11 @@ For account creation specifically, the financial operation itself is synchronous
 
 # 47. Transactions and UPI APIs
 
+Existing branch and account representations include `ifsc` on the
+branch. This is a simulated identifier in the format `APEX0` followed by
+six decimal digits. The account number and the IFSC of its current branch
+identify the destination within Apex Bank.
+
 This section defines the V1 API contract for customer money movement, transaction history and UPI management.
 
 The design follows the financial rules already defined in the project:
@@ -3885,8 +3890,8 @@ Request:
 ```json
 {
   "sourceAccountId": "acc-123",
-  "destinationAccountNumber": "1234567890",
-  "destinationIfsc": "BANK0001234",
+  "destinationAccountNumber": "000000000001",
+  "destinationIfsc": "APEX0000001",
   "amount": 5000.00,
   "remark": "Monthly payment",
   "verificationChallengeId": "..."
@@ -3895,6 +3900,9 @@ Request:
 
 `verificationChallengeId` is optional and is supplied only after the backend has required and verified the purpose-bound challenge.
 
+For a saved recipient, supply `beneficiaryId` in place of both destination
+account fields. It must be owned by the sender and past its cooling deadline.
+The destination is revalidated under the same locks as a direct transfer.
 The client does not provide:
 
 - transaction status,
@@ -3928,8 +3936,8 @@ Example successful result:
   "transferMethod": "ACCOUNT_IFSC",
   "amount": 5000.00,
   "sourceAccountId": "acc-123",
-  "destinationAccountNumber": "1234567890",
-  "destinationIfsc": "BANK0001234",
+  "destinationAccountNumber": "000000000001",
+  "destinationIfsc": "APEX0000001",
   "fees": 0.00,
   "remark": "Monthly payment",
   "transactionAt": "2026-10-06T18:30:00Z"
@@ -3942,7 +3950,20 @@ A new finalized transaction resource may return:
 201 Created
 ```
 
-Business validation failures use `409` or `422` as appropriate and do not create a successful financial effect.
+An amount above the configured threshold returns `202 Accepted` with
+`status: SECOND_FACTOR_REQUIRED`, `challengeId` and `expiresAt`. With the
+same customer bearer, submit the emailed OTP as `code` to
+`POST /api/v1/transfers/challenges/{challengeId}/verify`. Resubmit the same
+transfer and idempotency key with that verified challenge. The proof binds
+the source, resolved destination, amount, current fee, method, normalized
+remark and key. Changes require a fresh proof and a fresh key.
+
+Finalized insufficient-funds attempts return `409` with `status: FAILED`,
+a reference and `failureReason: INSUFFICIENT_FUNDS`. The same retained
+key and the same transfer inputs replay the finalized result for 24 hours.
+Validation or authentication errors before finalization return an API error
+without a financial reference. The endpoints require local/test account
+HTTP activation. Transfer OTP verification also requires enabled OTP.
 
 ---
 
@@ -4088,7 +4109,8 @@ Both accounts must belong to the authenticated customer and be eligible for the 
 
 The source and destination account must be different.
 
-The financial operation still follows the normal balance, limit, authentication, idempotency and ledger rules.
+The financial operation follows the same OTP and idempotency flow in §50
+and the same balance, limit and ledger rules.
 
 The backend does not expose this as two independent customer deposits/withdrawals. It is one financial transaction with the required account effects and accounting entries.
 
@@ -4207,6 +4229,13 @@ The endpoint is a convenience for account-specific history.
 The authenticated customer must own the account or otherwise have permission to view it.
 
 The same pagination and common transaction filters apply where meaningful.
+
+Current history uses the stored participant snapshots and returns account
+effects only for the caller’s accounts. A unified own-account transfer appears
+once with both owned effects. An account-scoped view shows the effect on
+that account. An unsuccessful transfer is visible to the sender and has
+no account effects. Date filters use inclusive calendar dates in
+Asia/Kolkata. The ordering is transaction time descending, then ID descending.
 
 ## 56.3 Pagination response
 
@@ -4751,6 +4780,15 @@ Beneficiaries are saved recipient **accounts** used primarily for Account + IFSC
 
 The backend remains responsible for verifying that the recipient account is valid and eligible before a beneficiary is created.
 
+The local/test account routes use the customer bearer. Recipient verification
+starts an email OTP bound to that account and its current IFSC. The response
+returns `verificationId`, `challengeId` and `expiresAt` from the same
+short-lived challenge. Verify the code through
+`POST /api/v1/beneficiaries/challenges/{challengeId}/verify` using
+`{"code":"..."}`. Then submit both references to create the beneficiary.
+The verified challenge is consumed atomically with creation.
+
+
 ## 73.1 Verify recipient account
 
 ```http
@@ -4764,7 +4802,7 @@ Request:
 ```json
 {
   "accountNumber": "123456789012",
-  "ifsc": "SIMU0001234"
+  "ifsc": "APEX0001234"
 }
 ```
 
@@ -4775,7 +4813,7 @@ The response should contain only the recipient information required for confirma
   "verificationId": "...",
   "accountNumber": "123456789012",
   "accountHolderName": "Rahul Sharma",
-  "ifsc": "SIMU0001234",
+  "ifsc": "APEX0001234",
   "status": "VERIFIED"
 }
 ```
@@ -4820,7 +4858,7 @@ Response:
   "recipient": {
     "accountNumber": "123456789012",
     "accountHolderName": "Rahul Sharma",
-    "ifsc": "SIMU0001234"
+    "ifsc": "APEX0001234"
   }
 }
 ```
@@ -4853,7 +4891,7 @@ Baseline response:
       "recipient": {
         "accountNumber": "123456789012",
         "accountHolderName": "Rahul Sharma",
-        "ifsc": "SIMU0001234"
+        "ifsc": "APEX0001234"
       },
       "usableAt": "2026-10-07T00:30:00Z"
     }

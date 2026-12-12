@@ -153,6 +153,14 @@ public class Account {
         updatedAt = now.isAfter(updatedAt) ? now : updatedAt.plusNanos(1_000);
     }
 
+    public void applyTransferDelta(Money delta, Instant now) {
+        if (status != Status.ACTIVE || delta.value().signum() == 0) {
+            throw new IllegalStateException("A transfer requires an active account and nonzero effect");
+        }
+        balance = Money.nonnegative(balance().add(delta).value()).value();
+        advanceLifecycleTime(now);
+    }
+
     public Money balance() {
         return Money.nonnegative(balance);
     }

@@ -31,7 +31,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class OrganizationReadStore {
     private static final String BRANCH_FIELDS = """
-            SELECT b.id AS branch_id, b.branch_code, b.name AS branch_name, b.status AS branch_status
+            SELECT b.id AS branch_id, b.branch_code, b.ifsc, b.name AS branch_name, b.status AS branch_status
             """;
     private static final String BRANCH_VIEW_FIELDS = """
             , b.address, b.created_at, b.updated_at, e.id AS manager_id, e.employee_number,
@@ -86,11 +86,11 @@ public class OrganizationReadStore {
     public List<SelectableBranch> listAccountOpeningBranches() {
         // The active state requires both a current assignment and initial funding at commit.
         return jdbc.sql("""
-                SELECT id, branch_code, name, address
+                SELECT id, branch_code, ifsc, name, address
                 FROM branch
                 WHERE status = 'ACTIVE'
                 ORDER BY branch_code COLLATE "C", id
-                """).query((row, index) -> new SelectableBranch(uuid(row, "id"), row.getString("branch_code"),
+                """).query((row, index) -> new SelectableBranch(uuid(row, "id"), row.getString("branch_code"), row.getString("ifsc"),
                         row.getString("name"), row.getString("address"), true)).list();
     }
 
@@ -226,14 +226,14 @@ public class OrganizationReadStore {
 
     private static BranchView branchView(ResultSet row, int index) throws SQLException {
         var branch = branchSummary(row);
-        return new BranchView(branch.branchId(), branch.branchCode(), branch.name(),
+        return new BranchView(branch.branchId(), branch.branchCode(), branch.ifsc(), branch.name(),
                 new Location(row.getString("address")), branch.status(), managerSummary(row),
                 row.getBigDecimal("branch_funds"), row.getBigDecimal("customer_deposit_position"),
                 time(row, "created_at"), time(row, "updated_at"), time(row, "financial_at"));
     }
 
     private static BranchSummary branchSummary(ResultSet row) throws SQLException {
-        return new BranchSummary(uuid(row, "branch_id"), row.getString("branch_code"),
+        return new BranchSummary(uuid(row, "branch_id"), row.getString("branch_code"), row.getString("ifsc"),
                 row.getString("branch_name"), row.getString("branch_status"));
     }
 

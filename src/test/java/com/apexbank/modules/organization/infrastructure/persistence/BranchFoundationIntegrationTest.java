@@ -48,9 +48,9 @@ class BranchFoundationIntegrationTest {
     static class HistoricalSchemaConfiguration {
         @Bean
         PersistenceManagedTypes branchFoundationTypes() {
-            // Validate the mappings exercised by the V22 fixtures against that historical schema.
+            // Branch rows are seeded with V22 SQL because the current entity expects V35 IFSC.
             return PersistenceManagedTypes.of(UserAccount.class.getName(), Employee.class.getName(),
-                    Branch.class.getName(), BranchManagerAssignment.class.getName(), LedgerAccount.class.getName(),
+                    BranchManagerAssignment.class.getName(), LedgerAccount.class.getName(),
                     BranchFinancialPosition.class.getName(), BranchFinancialMovement.class.getName());
         }
     }
@@ -67,10 +67,11 @@ class BranchFoundationIntegrationTest {
         UUID second = createActiveBranch(code(), manager);
 
         transactions().executeWithoutResult(tx -> {
-            Branch branch = entities.find(Branch.class, first);
-            assertThat(branch.getBranchCode()).isEqualTo(code);
-            assertThat(branch.getCurrentManagerId()).isEqualTo(manager.employeeId());
-            assertThat(branch.getStatus()).isEqualTo(Branch.Status.ACTIVE);
+            var branch = jdbc.sql("SELECT branch_code, current_manager_id, status FROM branch WHERE id = :id")
+                    .param("id", first).query().singleRow();
+            assertThat(branch).containsEntry("branch_code", code)
+                    .containsEntry("current_manager_id", manager.employeeId())
+                    .containsEntry("status", Branch.Status.ACTIVE.name());
             for (UUID id : new UUID[]{first, second}) {
                 var position = entities.find(BranchFinancialPosition.class, id);
                 assertThat(position.branchFunds()).isEqualTo(Money.ZERO);
@@ -297,12 +298,11 @@ class BranchFoundationIntegrationTest {
 
     private UUID createActiveBranch(String code, Identity manager) {
         return transactions().execute(tx -> {
-            var branch = Branch.open(code, "Test Branch", "Test Address", manager.employeeId(), NOW);
-            entities.persist(branch);
-            entities.flush();
-            entities.persist(BranchManagerAssignment.start(branch.getId(), manager.employeeId(), NOW));
-            openPosition(branch.getId());
-            return branch.getId();
+            UUID branch = UUID.randomUUID();
+            insertBranch(branch, Branch.normalizeCode(code), "ACTIVE", manager.employeeId());
+            entities.persist(BranchManagerAssignment.start(branch, manager.employeeId(), NOW));
+            openPosition(branch);
+            return branch;
         });
     }
 

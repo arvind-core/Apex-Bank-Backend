@@ -59,6 +59,11 @@ public class BranchFinancialPosition {
         updatedAt = timestamp;
     }
 
+    public void debitCustomerDeposits(Money amount, Instant timestamp) {
+        customerDepositPosition = Money.nonnegative(customerDepositPosition().subtract(Money.positive(amount.value())).value()).value();
+        updatedAt = timestamp;
+    }
+
     public Instant depositUpdatedAt() {
         return updatedAt;
     }

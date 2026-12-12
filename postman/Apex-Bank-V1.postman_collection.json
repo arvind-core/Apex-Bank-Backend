@@ -3501,26 +3501,14 @@
       "description": "**Domain Group:** Recipient Verification, Money Transfers & Transaction History (`docs/api.md` Sections 47–57)\n**Part of Planning Group:** Transfers / Transactions / UPI (13 total endpoints in `api.md` Section 164.15; 8 concrete Transfer/Transaction endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (8)\n1. `POST /api/v1/transfers/verify-recipient` (49.1–49.3 — `ACCOUNT_IFSC`, `UPI`, `PHONE` modes)\n2. `POST /api/v1/transfers/account-ifsc` (50 — `Idempotency-Key` required)\n3. `POST /api/v1/transfers/upi` (51 — `Idempotency-Key` required)\n4. `POST /api/v1/transfers/phone` (52 — `Idempotency-Key` required)\n5. `POST /api/v1/transfers/own-account` (53 — `Idempotency-Key` required)\n6. `GET /api/v1/transactions/{transactionReference}` (55)\n7. `GET /api/v1/transactions` (56.1 — Unified paginated history via Spring JDBC)\n8. `GET /api/v1/accounts/{accountId}/transactions` (56.2 — Account-scoped paginated history)",
       "item": [
         {
-          "name": "Verify Transfer Recipient (Account + IFSC / UPI / Phone) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Verify Account + IFSC Recipient",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: recipient verified\", function () {",
-                  "        pm.expect(body).to.have.property(\"transferMethod\").that.is.oneOf([\"ACCOUNT_IFSC\", \"UPI\", \"PHONE\"]);",
-                  "        pm.expect(body).to.have.property(\"verified\", true);",
-                  "        pm.expect(body).to.have.property(\"recipient\").that.is.an(\"object\");",
-                  "        pm.expect(body.recipient).to.have.property(\"accountHolderName\").that.is.a(\"string\");",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Transfers module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));"
                 ]
               }
             }
@@ -3541,7 +3529,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"transferMethod\": \"ACCOUNT_IFSC\",\n  \"accountNumber\": \"123456789012\",\n  \"ifsc\": \"APEX0001234\"\n}"
+              "raw": "{\n  \"transferMethod\": \"ACCOUNT_IFSC\",\n  \"accountNumber\": \"{{recipientAccountNumber}}\",\n  \"ifsc\": \"{{recipientIfsc}}\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/transfers/verify-recipient",
@@ -3553,24 +3541,31 @@
                 "verify-recipient"
               ]
             },
-            "description": "`docs/api.md` Section 49 — Verifies a recipient before payment submission. Supports `transferMethod` values `ACCOUNT_IFSC`, `UPI`, and `PHONE`."
+            "description": "Uses the account number and current branch IFSC."
           },
           "response": []
         },
         {
-          "name": "Execute Account + IFSC Transfer [CONTRACT - UNIMPLEMENTED]",
+          "name": "Execute Account + IFSC Transfer",
           "event": [
             {
               "listen": "prerequest",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
-                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
-                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
-                  "} else {",
-                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
-                  "}"
+                  "if (!pm.environment.get(\"transferIdempotencyKey\")) {",
+                  "    pm.environment.set(\"transferIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "    pm.environment.unset(\"transferChallengeId\");",
+                  "}",
+                  "const amount = pm.environment.get(\"transferAmount\");",
+                  "if (!/^(0|[1-9][0-9]*)(\\.[0-9]{1,2})?$/.test(amount)) { throw new Error(\"Enter a cent-exact transferAmount\"); }",
+                  "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
+                  "body.destinationAccountNumber = pm.environment.get(\"recipientAccountNumber\");",
+                  "body.destinationIfsc = pm.environment.get(\"recipientIfsc\");",
+                  "const proof = pm.environment.get(\"transferChallengeId\");",
+                  "if (proof) { body.verificationChallengeId = proof; }",
+                  "const json = JSON.stringify(body);",
+                  "pm.variables.set(\"transferBody\", json.slice(0, -1) + ',\"amount\":' + amount + \"}\");"
                 ]
               }
             },
@@ -3579,26 +3574,11 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 201 || pm.response.code === 200) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 201/200: returns finalized transactionReference and SUCCESS status\", function () {",
-                  "        pm.expect(body).to.have.property(\"transactionReference\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"status\", \"SUCCESS\");",
-                  "        pm.expect(body).to.have.property(\"transferMethod\", \"ACCOUNT_IFSC\");",
-                  "        pm.expect(body).to.have.property(\"amount\").that.is.a(\"number\");",
-                  "    });",
-                  "    pm.environment.set(\"transactionReference\", body.transactionReference);",
-                  "} else if (pm.response.code === 202) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 202 Accepted: step-up OTP challenge triggered\", function () {",
-                  "        pm.expect(body).to.have.property(\"status\", \"SECOND_FACTOR_REQUIRED\");",
-                  "        pm.expect(body).to.have.property(\"challengeId\").that.is.a(\"string\");",
-                  "    });",
-                  "    pm.environment.set(\"challengeId\", body.challengeId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Transfers module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"transferChallengeId\", pm.response.json().challengeId);",
+                  "} else if (pm.response.code === 201 || pm.response.code === 409) {",
+                  "    const reference = pm.response.json().transactionReference;",
+                  "    if (reference) { pm.environment.set(\"transactionReference\", reference); }",
                   "}"
                 ]
               }
@@ -3619,13 +3599,13 @@
               },
               {
                 "key": "Idempotency-Key",
-                "value": "{{idempotencyKey}}",
+                "value": "{{transferIdempotencyKey}}",
                 "type": "text"
               }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"sourceAccountId\": \"{{accountId}}\",\n  \"destinationAccountNumber\": \"123456789012\",\n  \"destinationIfsc\": \"APEX0001234\",\n  \"amount\": 5000.00,\n  \"remark\": \"Monthly rent\"\n}"
+              "raw": "{{transferBody}}"
             },
             "url": {
               "raw": "{{baseUrl}}/transfers/account-ifsc",
@@ -3637,32 +3617,216 @@
                 "account-ifsc"
               ]
             },
-            "description": "`docs/api.md` Section 50 — Executes an intra-bank Account + IFSC transfer with `Idempotency-Key` protection and double-entry ledger posting."
+            "description": "Clear transferIdempotencyKey for a new transfer. After a 202, verify the Mailpit OTP, then repeat this request with the same key."
           },
           "response": []
         },
         {
-          "name": "Get Unified Customer Transaction History [CONTRACT - UNIMPLEMENTED]",
+          "name": "Execute Own-Account Transfer",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get(\"transferIdempotencyKey\")) {",
+                  "    pm.environment.set(\"transferIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "    pm.environment.unset(\"transferChallengeId\");",
+                  "}",
+                  "const amount = pm.environment.get(\"transferAmount\");",
+                  "if (!/^(0|[1-9][0-9]*)(\\.[0-9]{1,2})?$/.test(amount)) { throw new Error(\"Enter a cent-exact transferAmount\"); }",
+                  "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
+                  "body.destinationAccountId = pm.environment.get(\"secondaryAccountId\");",
+                  "const proof = pm.environment.get(\"transferChallengeId\");",
+                  "if (proof) { body.verificationChallengeId = proof; }",
+                  "const json = JSON.stringify(body);",
+                  "pm.variables.set(\"transferBody\", json.slice(0, -1) + ',\"amount\":' + amount + \"}\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"transferChallengeId\", pm.response.json().challengeId);",
+                  "} else if (pm.response.code === 201 || pm.response.code === 409) {",
+                  "    const reference = pm.response.json().transactionReference;",
+                  "    if (reference) { pm.environment.set(\"transactionReference\", reference); }",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{transferIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{transferBody}}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/transfers/own-account",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transfers",
+                "own-account"
+              ]
+            },
+            "description": "Clear transferIdempotencyKey for a new transfer. After a 202, verify the Mailpit OTP, then repeat this request with the same key."
+          },
+          "response": []
+        },
+        {
+          "name": "Transfer to Saved Beneficiary",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get(\"transferIdempotencyKey\")) {",
+                  "    pm.environment.set(\"transferIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "    pm.environment.unset(\"transferChallengeId\");",
+                  "}",
+                  "const amount = pm.environment.get(\"transferAmount\");",
+                  "if (!/^(0|[1-9][0-9]*)(\\.[0-9]{1,2})?$/.test(amount)) { throw new Error(\"Enter a cent-exact transferAmount\"); }",
+                  "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
+                  "body.beneficiaryId = pm.environment.get(\"beneficiaryId\");",
+                  "const proof = pm.environment.get(\"transferChallengeId\");",
+                  "if (proof) { body.verificationChallengeId = proof; }",
+                  "const json = JSON.stringify(body);",
+                  "pm.variables.set(\"transferBody\", json.slice(0, -1) + ',\"amount\":' + amount + \"}\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"transferChallengeId\", pm.response.json().challengeId);",
+                  "} else if (pm.response.code === 201 || pm.response.code === 409) {",
+                  "    const reference = pm.response.json().transactionReference;",
+                  "    if (reference) { pm.environment.set(\"transactionReference\", reference); }",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{transferIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{transferBody}}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/transfers/account-ifsc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transfers",
+                "account-ifsc"
+              ]
+            },
+            "description": "Clear transferIdempotencyKey for a new transfer. After a 202, verify the Mailpit OTP, then repeat this request with the same key."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Transfer OTP",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: returns paginated transaction history\", function () {",
-                  "        pm.expect(body).to.have.property(\"items\").that.is.an(\"array\");",
-                  "        pm.expect(body).to.have.property(\"page\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"pageSize\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"totalElements\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"totalPages\").that.is.a(\"number\");",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Transactions module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{transferOtpCode}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/transfers/challenges/{{transferChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transfers",
+                "challenges",
+                "{{transferChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Copy the emailed OTP from Mailpit into transferOtpCode. Resubmit the transfer with the same key after verification."
+          },
+          "response": []
+        },
+        {
+          "name": "List Customer Transactions",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));"
                 ]
               }
             }
@@ -3677,45 +3841,88 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/transactions?page=0&pageSize=20",
+              "raw": "{{baseUrl}}/transactions",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "transactions"
-              ],
-              "query": [
-                {
-                  "key": "accountId",
-                  "value": "{{accountId}}",
-                  "disabled": true
-                },
-                {
-                  "key": "direction",
-                  "value": "DEBIT",
-                  "disabled": true
-                },
-                {
-                  "key": "from",
-                  "value": "2026-10-01",
-                  "disabled": true
-                },
-                {
-                  "key": "to",
-                  "value": "2026-11-02",
-                  "disabled": true
-                },
-                {
-                  "key": "page",
-                  "value": "0"
-                },
-                {
-                  "key": "pageSize",
-                  "value": "20"
-                }
               ]
             },
-            "description": "`docs/api.md` Section 56.1 — Unified customer transaction history powered by read-only Spring JDBC dynamic filter queries."
+            "description": "Lists authorized records and owned account effects."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Transaction Details",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/transactions/{{transactionReference}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transactions",
+                "{{transactionReference}}"
+              ]
+            },
+            "description": "Use the reference saved by a finalized transfer."
+          },
+          "response": []
+        },
+        {
+          "name": "List Account Transactions",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/{{accountId}}/transactions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "{{accountId}}",
+                "transactions"
+              ]
+            },
+            "description": "Lists transaction effects for the selected account."
           },
           "response": []
         }
@@ -3900,8 +4107,17 @@
       "description": "**Domain Group:** Saved Beneficiary Accounts (`docs/api.md` Section 73)\n**Part of Planning Group:** Beneficiary / Money Requests / Scheduling (16 total endpoints in `api.md` Section 164.15; 6 concrete Beneficiary endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (6)\n1. `POST /api/v1/beneficiaries/verify-recipient` (73.1)\n2. `POST /api/v1/beneficiaries` (73.2 — enters 30-minute `COOLING` period)\n3. `GET /api/v1/beneficiaries` (73.3 — Paginated)\n4. `GET /api/v1/beneficiaries/{beneficiaryId}` (73.4)\n5. `PATCH /api/v1/beneficiaries/{beneficiaryId}` (73.5 — Update nickname after cooling)\n6. `DELETE /api/v1/beneficiaries/{beneficiaryId}` (73.6)",
       "item": [
         {
-          "name": "Verify Beneficiary Recipient Account [CONTRACT - UNIMPLEMENTED]",
+          "name": "Verify Beneficiary Recipient Account",
           "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            },
             {
               "listen": "test",
               "script": {
@@ -3909,16 +4125,8 @@
                 "exec": [
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: returns verificationId and VERIFIED status\", function () {",
-                  "        pm.expect(body).to.have.property(\"verificationId\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"accountHolderName\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"status\", \"VERIFIED\");",
-                  "    });",
                   "    pm.environment.set(\"beneficiaryVerificationId\", body.verificationId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Beneficiaries module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
+                  "    pm.environment.set(\"beneficiaryChallengeId\", body.challengeId);",
                   "}"
                 ]
               }
@@ -3940,7 +4148,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"accountNumber\": \"123456789012\",\n  \"ifsc\": \"APEX0001234\"\n}"
+              "raw": "{\n  \"accountNumber\": \"{{recipientAccountNumber}}\",\n  \"ifsc\": \"{{recipientIfsc}}\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/beneficiaries/verify-recipient",
@@ -3952,30 +4160,76 @@
                 "verify-recipient"
               ]
             },
-            "description": "`docs/api.md` Section 73.1 — Verifies an Account + IFSC recipient before saving as a beneficiary."
+            "description": "Verify the account and IFSC, then retrieve the OTP from Mailpit."
           },
           "response": []
         },
         {
-          "name": "Create Beneficiary (30-Min Cooling) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Verify Beneficiary OTP",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{beneficiaryOtpCode}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/beneficiaries/challenges/{{beneficiaryChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "beneficiaries",
+                "challenges",
+                "{{beneficiaryChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Copy the OTP from Mailpit into beneficiaryOtpCode."
+          },
+          "response": []
+        },
+        {
+          "name": "Create Beneficiary",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns 201\", () => pm.response.to.have.status(201));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
                   "if (pm.response.code === 201) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 201 Created: beneficiary enters COOLING state\", function () {",
-                  "        pm.expect(body).to.have.property(\"beneficiaryId\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"status\", \"COOLING\");",
-                  "        pm.expect(body).to.have.property(\"usableAt\").that.is.a(\"string\");",
-                  "    });",
-                  "    pm.environment.set(\"beneficiaryId\", body.beneficiaryId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Beneficiaries module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
+                  "    pm.environment.set(\"beneficiaryId\", pm.response.json().beneficiaryId);",
                   "}"
                 ]
               }
@@ -3997,7 +4251,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"verificationId\": \"{{beneficiaryVerificationId}}\",\n  \"verificationChallengeId\": \"{{verificationChallengeId}}\"\n}"
+              "raw": "{\n  \"verificationId\": \"{{beneficiaryVerificationId}}\",\n  \"verificationChallengeId\": \"{{beneficiaryChallengeId}}\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/beneficiaries",
@@ -4008,7 +4262,159 @@
                 "beneficiaries"
               ]
             },
-            "description": "`docs/api.md` Section 73.2 — Creates a beneficiary in `COOLING` status for the fixed 30-minute cooling period."
+            "description": "Creates the saved recipient and starts the 30-minute cooling period."
+          },
+          "response": []
+        },
+        {
+          "name": "List Beneficiaries",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/beneficiaries",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "beneficiaries"
+              ]
+            },
+            "description": "Includes cooling and usable saved recipients."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Beneficiary",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/beneficiaries/{{beneficiaryId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "beneficiaries",
+                "{{beneficiaryId}}"
+              ]
+            },
+            "description": "Reads the selected saved recipient."
+          },
+          "response": []
+        },
+        {
+          "name": "Update Beneficiary Nickname",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nickname\": \"Local recipient\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/beneficiaries/{{beneficiaryId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "beneficiaries",
+                "{{beneficiaryId}}"
+              ]
+            },
+            "description": "Available when cooling ends."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete Beneficiary",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/beneficiaries/{{beneficiaryId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "beneficiaries",
+                "{{beneficiaryId}}"
+              ]
+            },
+            "description": "Removes the saved relationship."
           },
           "response": []
         }

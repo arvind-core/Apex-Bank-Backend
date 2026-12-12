@@ -1167,7 +1167,7 @@ class OtpSecurityPipelineIntegrationTest {
             UserAccount owner = owner("isolation-" + UUID.randomUUID());
             UUID reference = UUID.randomUUID();
 
-            boolean bound = purpose.isProvisioningStepUp() || purpose.isCustomerAccountAction();
+            boolean bound = purpose.isProvisioningStepUp() || purpose.isCustomerBoundAction();
             OtpChallenge challenge = OtpChallenge.create(
                     reference,
                     owner,
