@@ -508,7 +508,9 @@ and decision.
 new requests. `account_closure_cooling_days` defaults to 90. The request
 stores `valid_till` at creation and the account stores the cooling end time
 at approval. Final closure and clearing the matching default phone UPI
-destination commit in the same transaction.
+destination commit in the same transaction. Expiry checks use database
+time after locking the affected row. A stale lifecycle job must match
+the saved status, deadline and generation before applying a transition.
 
 
 ---

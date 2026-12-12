@@ -43,8 +43,7 @@ public class AccountClosures {
 
     @Transactional
     public Details create(AuthenticatedIdentity actor, UUID accountId, String reason, String key) {
-        UUID customer = access.lockCustomer(actor);
-        var account = access.lockOwnedAccount(customer, accountId);
+        var account = access.lockOwnedAccount(actor, accountId);
         String note = normalizeReason(reason);
         var fingerprint = RequestFingerprint.builder(REQUESTED).uuid("accountId", accountId);
         addReason(fingerprint, note);

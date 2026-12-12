@@ -3067,7 +3067,7 @@ Business result:
 - Exact suspension end time is stored.
 - Account remains readable.
 - Financial activity and account-specific UPI sending/receiving are blocked while suspended.
-- A one-time EventBridge Scheduler schedule is created for reactivation.
+- The local expiry worker reactivates the account from its stored deadline. Production EventBridge scheduling is deferred.
 
 Success:
 
@@ -3142,7 +3142,7 @@ Authorization:
 
 Strong authentication:
 
-Required for customer reactivation according to the security policy.
+Required. Use the lifecycle verification flow in §38 with operation `REACTIVATE`.
 
 Idempotency:
 

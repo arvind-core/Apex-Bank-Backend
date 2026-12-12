@@ -46,14 +46,13 @@ public class AccountAccess {
         if (TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
             throw new IllegalTransactionStateException("Financial account authorization requires a writable transaction");
         }
-        UUID customerId = lockCustomer(identity);
-        var account = lockOwnedAccount(customerId, accountId);
-        expiry.reconcile(account, expiry.now());
+        var account = lockOwnedAccount(identity, accountId);
+        expiry.reconcile(account);
         if (account.getStatus() != Status.ACTIVE) {
             throw new ApexBankException("ACCOUNT_NOT_ACTIVE", HttpStatus.CONFLICT,
                     "The account is unavailable for financial activity.");
         }
-        return new LockedAccount(account.getId(), customerId, account.getBranchId(), account.balance());
+        return new LockedAccount(account.getId(), account.getCustomerId(), account.getBranchId(), account.balance());
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -61,6 +60,11 @@ public class AccountAccess {
         identities.lockEligibleCustomer(identity);
         return customers.lockAccountCustomer(identity.userId())
                 .orElseThrow(AccountAccess::authenticationFailed).customerId();
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Account lockOwnedAccount(AuthenticatedIdentity identity, UUID accountId) {
+        return lockOwnedAccount(lockCustomer(identity), accountId);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)

@@ -38,7 +38,7 @@ public class AccountLifecycle {
                            String key, String ip) {
         customerDuration(operation, hours);
         return otp().start(identity, accountId, operation, hours, key, ip, () -> {
-            var account = access.lockOwnedAccount(access.lockCustomer(identity), accountId);
+            var account = access.lockOwnedAccount(identity, accountId);
             Instant now = expiry.now();
             expiry.reconcile(account, now);
             requireAllowed(account, operation, true);
@@ -48,8 +48,8 @@ public class AccountLifecycle {
 
     public Challenge verify(AuthenticatedIdentity identity, UUID accountId, UUID challenge, String code, String ip) {
         return otp().verify(identity, accountId, challenge, code, ip, () -> {
-            var account = access.lockOwnedAccount(access.lockCustomer(identity), accountId);
-            expiry.reconcile(account, expiry.now());
+            var account = access.lockOwnedAccount(identity, accountId);
+            expiry.reconcile(account);
             return generation(account);
         });
     }
@@ -58,11 +58,10 @@ public class AccountLifecycle {
     public State changeCustomer(AuthenticatedIdentity identity, UUID accountId, Operation operation, Integer hours,
                                 String key, UUID challenge) {
         Duration duration = customerDuration(operation, hours);
-        UUID owner = access.lockCustomer(identity);
         String action = action(operation);
         var request = RequestFingerprint.builder(action).uuid("accountId", accountId);
         var fingerprint = (hours == null ? request.absent("durationHours") : request.longValue("durationHours", hours)).build();
-        var account = access.lockOwnedAccount(owner, accountId);
+        var account = access.lockOwnedAccount(identity, accountId);
         var claim = idempotency.execute(IdempotencyService.Scope.authenticated(identity.userId(), action), key, fingerprint,
                 RETENTION, () -> {
                     Instant now = expiry.now();
@@ -77,7 +76,7 @@ public class AccountLifecycle {
                     return accountId;
                 });
         if (claim.replayed()) {
-            expiry.reconcile(account, expiry.now());
+            expiry.reconcile(account);
         }
         return State.from(account);
     }
@@ -106,7 +105,7 @@ public class AccountLifecycle {
                     return accountId;
                 });
         if (claim.replayed()) {
-            expiry.reconcile(account, expiry.now());
+            expiry.reconcile(account);
         }
         return State.from(account);
     }

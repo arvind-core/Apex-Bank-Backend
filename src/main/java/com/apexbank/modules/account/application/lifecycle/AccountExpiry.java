@@ -31,6 +31,12 @@ public class AccountExpiry {
         return jdbc.sql("select clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
     }
 
+    public void reconcile(Account account) {
+        if (account.lifecycleDeadline() != null) {
+            reconcile(account, now());
+        }
+    }
+
     /** The caller holds the account row in its writable transaction. */
     public void reconcile(Account account, Instant now) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()

@@ -3084,6 +3084,415 @@
             "description": "`docs/api.md` Section 36 — Use the customer bearer and an owned account UUID in accountId. The response includes current balance and applicable lifecycle timestamps. Unknown and foreign accounts return the same 404."
           },
           "response": []
+        },
+        {
+          "name": "Start Account Lifecycle Verification",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get(\"lifecycleIdempotencyKey\")) {",
+                  "    pm.environment.set(\"lifecycleIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}",
+                  "const request = { operation: pm.environment.get(\"lifecycleOperation\") };",
+                  "if (request.operation === \"SUSPEND\") {",
+                  "    request.durationHours = Number(pm.environment.get(\"lifecycleDurationHours\"));",
+                  "}",
+                  "pm.variables.set(\"lifecycleRequestBody\", JSON.stringify(request));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "if (pm.response.code === 200) {",
+                  "    pm.environment.set(\"lifecycleChallengeId\", pm.response.json().challengeId);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{lifecycleIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{lifecycleRequestBody}}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/{{accountId}}/lifecycle-verification",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "{{accountId}}",
+                "lifecycle-verification"
+              ]
+            },
+            "description": "Set lifecycleOperation to SUSPEND or REACTIVATE. Clear lifecycleIdempotencyKey for a new action. Keep that key and the account and duration for verification and submission."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Account Lifecycle OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{lifecycleOtpCode}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/{{accountId}}/lifecycle-verification/{{lifecycleChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "{{accountId}}",
+                "lifecycle-verification",
+                "{{lifecycleChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Copy the code from your local Mailpit message into lifecycleOtpCode. The response should report VERIFIED."
+          },
+          "response": []
+        },
+        {
+          "name": "Suspend Customer Account",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{lifecycleIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"durationHours\": {{lifecycleDurationHours}},\n  \"verificationChallengeId\": \"{{lifecycleChallengeId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/{{accountId}}/suspend",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "{{accountId}}",
+                "suspend"
+              ]
+            },
+            "description": "Start and verify a SUSPEND challenge for this account and duration, then submit with the same lifecycleIdempotencyKey."
+          },
+          "response": []
+        },
+        {
+          "name": "Reactivate Customer Account",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{lifecycleIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"verificationChallengeId\": \"{{lifecycleChallengeId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/{{accountId}}/reactivate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "{{accountId}}",
+                "reactivate"
+              ]
+            },
+            "description": "Start and verify a REACTIVATE challenge for this account. Use the same lifecycleIdempotencyKey for submission."
+          },
+          "response": []
+        },
+        {
+          "name": "Create Account Closure Request",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
+                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
+                  "} else {",
+                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 201\", function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "if (pm.response.code === 201) {",
+                  "    pm.environment.set(\"closureRequestId\", pm.response.json().requestId);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"accountId\": \"{{closureAccountId}}\",\n  \"reason\": \"Account is no longer needed\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/account-closure-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "account-closure-requests"
+              ]
+            },
+            "description": "Requires an owned active account with zero balance and configured closure request validity. Stores closureRequestId after success."
+          },
+          "response": []
+        },
+        {
+          "name": "List Customer Account Closure Requests",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/account-closure-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "account-closure-requests"
+              ]
+            },
+            "description": "Returns the eligible customer’s own requests. Optional filters include accountId, status, page, and pageSize."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Customer Account Closure Request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/account-closure-requests/{{closureRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "account-closure-requests",
+                "{{closureRequestId}}"
+              ]
+            },
+            "description": "Returns the owned request while its stored validity period is open."
+          },
+          "response": []
+        },
+        {
+          "name": "Cancel Pending Account Closure Request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 204\", function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/account-closure-requests/{{closureRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "account-closure-requests",
+                "{{closureRequestId}}"
+              ]
+            },
+            "description": "Cancels a pending request during its validity period."
+          },
+          "response": []
         }
       ]
     },
@@ -3316,6 +3725,54 @@
       "name": "05 - UPI Management & PIN",
       "description": "**Domain Group:** UPI Identities & UPI PIN Operations (`docs/api.md` Sections 58–64)\n**Part of Planning Group:** Transfers / Transactions / UPI (13 total endpoints in `api.md` Section 164.15; 7 concrete UPI endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (7)\n1. `GET /api/v1/upis` (59)\n2. `POST /api/v1/accounts/{accountId}/upis` (60 — `Idempotency-Key` required)\n3. `DELETE /api/v1/upis/{upiId}` (61)\n4. `POST /api/v1/upis/{upiId}/set-primary` (62)\n5. `POST /api/v1/upis/pin/setup` (64.1)\n6. `POST /api/v1/upis/pin/change` (64.2)\n7. `POST /api/v1/upis/pin/reset` (64.3)",
       "item": [
+        {
+          "name": "Change Default Phone UPI Destination",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"accountId\": \"{{secondaryAccountId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/customers/me/default-upi",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "customers",
+                "me",
+                "default-upi"
+              ]
+            },
+            "description": "Set secondaryAccountId to an eligible active account owned by the signed-in customer."
+          },
+          "response": []
+        },
         {
           "name": "List Customer UPI IDs [CONTRACT - UNIMPLEMENTED]",
           "event": [
@@ -4355,6 +4812,288 @@
               ]
             },
             "description": "`docs/api.md` §109.1 — Returns selectable active branches for the eligible Manager bearer. Requires direct local/test organization activation."
+          },
+          "response": []
+        },
+        {
+          "name": "Suspend Account as Branch Manager",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
+                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
+                  "} else {",
+                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"duration\": {\n    \"value\": 1,\n    \"unit\": \"DAYS\"\n  },\n  \"reason\": \"Local account review\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/accounts/{{accountId}}/suspension",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "accounts",
+                "{{accountId}}",
+                "suspension"
+              ]
+            },
+            "description": "Use the Manager bearer for the selected account’s current branch. Supply a reason and a positive duration of at most 90 days."
+          },
+          "response": []
+        },
+        {
+          "name": "Reactivate Account as Branch Manager",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
+                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
+                  "} else {",
+                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/accounts/{{accountId}}/reactivation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "accounts",
+                "{{accountId}}",
+                "reactivation"
+              ]
+            },
+            "description": "Reactivates an eligible account in the assigned branch. Closure cooling requires customer authorization."
+          },
+          "response": []
+        },
+        {
+          "name": "List Branch Account Closure Requests",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/account-closure-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "account-closure-requests"
+              ]
+            },
+            "description": "Returns requests for the current assigned branch. Optional filters include status, accountId, customerId, page, pageSize, and sort."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Branch Account Closure Request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/account-closure-requests/{{closureRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "account-closure-requests",
+                "{{closureRequestId}}"
+              ]
+            },
+            "description": "Returns a closure request scoped to the Manager’s assigned branch."
+          },
+          "response": []
+        },
+        {
+          "name": "Decide Branch Account Closure Request",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
+                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
+                  "} else {",
+                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"{{managerClosureDecision}}\",\n  \"reason\": \"Local closure review\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/account-closure-requests/{{closureRequestId}}/decision",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "account-closure-requests",
+                "{{closureRequestId}}",
+                "decision"
+              ]
+            },
+            "description": "Set managerClosureDecision to APPROVE or REJECT. Approval rechecks zero balance before starting cooling."
           },
           "response": []
         },

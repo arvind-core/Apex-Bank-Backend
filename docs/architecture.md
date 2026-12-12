@@ -695,6 +695,28 @@ account. The caller retains the locks until its transaction ends. Account
 opening and a concurrent identity change serialize on the user account lock,
 so eligibility is checked against the locked row before any financial work.
 
+### Account lifecycle and default phone UPI
+
+Customer writes lock the eligible user, customer and owned account.
+Lifecycle OTP issuance, verification and consumption use the current account
+generation and authentication revision. Consumption and audit commit with
+the state change. Manager writes use the current branch assignment, then
+lock the account in that branch. Closure decisions lock the account before
+the request and recheck the deadline, lifecycle and balance.
+
+PostgreSQL deadlines control suspension expiry and closure. Local scheduling
+polls bounded batches and matches each account’s stored generation before
+applying expiry. Closure request cleanup removes expired temporary rows.
+Approval, suspension, reactivation and final closure create no ledger
+postings. The permanent account and transaction history remain readable to
+the owner.
+
+Remapping locks the eligible target account before UPI. Final closure
+locks the closing account before clearing its matching UPI mapping. Both
+operations preserve the default phone UPI identity. Account status governs
+eligibility even when a suspended or cooling account remains mapped.
+Production EventBridge integration and notifications are deferred.
+
 ### Transfer
 
 The relevant account effects, financial transaction, ledger entries, branch movements and idempotency result are committed atomically where applicable.

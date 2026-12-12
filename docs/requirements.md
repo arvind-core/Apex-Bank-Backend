@@ -359,9 +359,9 @@ Initial funding:
 An opening uses the branch's existing code, name and address. Simulated IFSC assignment
 and Account + IFSC transfers are deferred. Account ownership controls access to current and
 historical account records, including suspended, cooling and closed accounts.
-The account milestone implements customer metadata, funded opening and read
-APIs with explicit local or test activation. Lifecycle changes and payments
-remain separate workflows.
+The local/test account APIs cover metadata, funded opening, reads,
+suspension, reactivation, closure requests and default phone UPI remapping.
+Payment execution remains planned.
 
 ## 5.4 Primary account
 
@@ -500,6 +500,13 @@ After the cooling period expires:
 The backend should use the stored closure cooling end time as a safety check if an operation reaches the account after the scheduled close time but before the scheduler has run.
 
 The account itself is not physically deleted. The final state is CLOSED and the financial history remains available to the system.
+
+In local operation a bounded worker uses stored PostgreSQL deadlines for
+suspension expiry, closure and request cleanup. The test profile can invoke
+the same processor. Production EventBridge and customer notifications will
+be integrated with the planned infrastructure. Scheduled payments and
+automatic card payments will add suspension conflict checks. Loans and
+credit-card obligations will add closure checks at request and approval time.
 
 ---
 # 8. Customer Financial Dashboard

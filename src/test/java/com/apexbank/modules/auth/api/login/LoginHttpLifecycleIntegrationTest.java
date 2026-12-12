@@ -67,6 +67,7 @@ import tools.jackson.databind.json.JsonMapper;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -479,6 +480,7 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.balance").value(6.25));
         reconciliation.verify();
         exerciseSuspension(owner, other, manager, admin, branch, otherBranch, savingsId, currentId, jdbc, expiry, accountAccess);
+        exerciseClosure(other, manager, branch, jdbc, expiry);
     }
 
     private void exerciseSuspension(Session owner, Session other, String manager, String admin, UUID branch,
@@ -556,6 +558,13 @@ class LoginHttpLifecycleIntegrationTest {
         assertThatThrownBy(() -> transaction.execute(tx -> accountAccess.lockForFinancialActivity(identity, savings)))
                 .isInstanceOfSatisfying(ApexBankException.class, ex -> assertThat(ex.getErrorCode()).isEqualTo("ACCOUNT_NOT_ACTIVE"));
 
+        remapDefaultUpi(owner, current);
+        assertDefaultUpi(jdbc, owner, current);
+        mvc.perform(get(path).header(HttpHeaders.AUTHORIZATION, owner.bearer())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.isPrimaryForDefaultPhoneUpi").value(false));
+        mvc.perform(get(ACCOUNTS + "/" + current).header(HttpHeaders.AUTHORIZATION, owner.bearer())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.isPrimaryForDefaultPhoneUpi").value(true));
+
         UUID reactivateKey = UUID.randomUUID();
         String reactivation = lifecycleProof(owner, path, reactivateKey, "{\"operation\":\"REACTIVATE\"}");
         mvc.perform(lifecyclePost(path + "/reactivate", owner.bearer(), reactivateKey, lifecycleSubmission(reactivation, null)))
@@ -620,9 +629,12 @@ class LoginHttpLifecycleIntegrationTest {
 
         assertThat(reconciliation.state(branch)).isEqualTo(before);
         assertThat(jdbc.sql("SELECT count(*) FROM ledger_entry").query(Long.class).single()).isEqualTo(journals);
-        assertDefaultUpi(jdbc, owner, savings);
+        assertDefaultUpi(jdbc, owner, current);
         reconciliation.verify();
 
+    }
+
+    private void exerciseClosure(Session other, String manager, UUID branch, JdbcClient jdbc, AccountExpiry expiry) throws Exception {
         jdbc.sql("UPDATE bank_configuration SET account_closure_request_validity_hours = 72").update();
         UUID cooling = jdbc.sql("""
                 INSERT INTO account (id, customer_id, branch_id, account_type, status, balance, created_at, updated_at)
@@ -632,6 +644,13 @@ class LoginHttpLifecycleIntegrationTest {
                 RETURNING id
                 """).param("id", UUID.randomUUID()).param("branch", branch).param("user", other.userId())
                 .query(UUID.class).single();
+        remapDefaultUpi(other, cooling);
+        var reconciliation = new OpeningReconciliation(jdbc);
+        var before = reconciliation.state(branch);
+        var original = mvc.perform(get(ACCOUNTS + "/" + cooling).header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.isPrimaryForDefaultPhoneUpi").value(true)).andReturn();
+        String number = response(original).path("accountNumber").asString();
+
         requestAndApproveClosure(other, manager, branch, cooling);
         assertThat(accountState(jdbc, cooling)).isEqualTo("CLOSURE_COOLING");
         assertThat(jdbc.sql("""
@@ -649,6 +668,7 @@ class LoginHttpLifecycleIntegrationTest {
         String cancellation = lifecycleProof(other, coolingPath, coolingKey, "{\"operation\":\"REACTIVATE\"}");
         mvc.perform(lifecyclePost(coolingPath + "/reactivate", other.bearer(), coolingKey, lifecycleSubmission(cancellation, null)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACTIVE"));
+        assertDefaultUpi(jdbc, other, cooling);
         requestAndApproveClosure(other, manager, branch, cooling);
         jdbc.sql("UPDATE account SET closure_cooling_ends_at = created_at + interval '1 day' WHERE id = :account")
                 .param("account", cooling).update();
@@ -658,6 +678,38 @@ class LoginHttpLifecycleIntegrationTest {
         assertThat(auditCount(jdbc, cooling, "ACCOUNT_CLOSURE_COMPLETED")).isOne();
         mvc.perform(lifecyclePost(ACCOUNTS + "/" + cooling + "/reactivate", other.bearer(), UUID.randomUUID(), "{}"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ACCOUNT_CLOSED"));
+        mvc.perform(get(coolingPath).header(HttpHeaders.AUTHORIZATION, other.bearer())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CLOSED")).andExpect(jsonPath("$.accountNumber").value(number))
+                .andExpect(jsonPath("$.balance").value(0)).andExpect(jsonPath("$.isPrimaryForDefaultPhoneUpi").value(false));
+
+        var after = reconciliation.state(branch);
+        assertThat(after).usingRecursiveComparison().ignoringFields("activePhoneUpis").isEqualTo(before);
+        assertThat(after.activePhoneUpis()).isEqualTo(before.activePhoneUpis() - 1);
+        reconciliation.verify();
+
+        jdbc.sql("UPDATE bank_configuration SET initial_current_account_funding = 1.25 WHERE id = 1").update();
+        var replacement = response(mvc.perform(openAccount(other.bearer(), UUID.randomUUID(), "CURRENT", branch))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.balance").value(1.25))
+                .andExpect(jsonPath("$.isPrimaryForDefaultPhoneUpi").value(false)).andReturn());
+        UUID replacementId = UUID.fromString(replacement.path("accountId").asString());
+        assertThat(replacementId).isNotEqualTo(cooling);
+        assertThat(replacement.path("accountNumber").asString()).isNotEqualTo(number);
+        assertThat(reconciliation.state(branch).activePhoneUpis()).isEqualTo(after.activePhoneUpis());
+        remapDefaultUpi(other, replacementId);
+        assertDefaultUpi(jdbc, other, replacementId);
+        var reopened = reconciliation.state(branch);
+        assertThat(reopened.branchFunds()).isEqualByComparingTo(after.branchFunds());
+        assertThat(reopened.capital()).isEqualByComparingTo(after.capital());
+        assertThat(reopened.central()).isEqualByComparingTo(after.central().subtract(new BigDecimal("1.25")));
+        assertThat(reopened.deposits()).isEqualByComparingTo(after.deposits().add(new BigDecimal("1.25")));
+        reconciliation.verify();
+    }
+
+    private void remapDefaultUpi(Session owner, UUID account) throws Exception {
+        mvc.perform(patch("/api/v1/customers/me/default-upi").contentType(MediaType.APPLICATION_JSON)
+                        .header(HttpHeaders.AUTHORIZATION, owner.bearer())
+                        .content(json.writeValueAsString(Map.of("accountId", account))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.accountId").value(account.toString()));
     }
 
     private void requestAndApproveClosure(Session owner, String manager, UUID branch, UUID account) throws Exception {
