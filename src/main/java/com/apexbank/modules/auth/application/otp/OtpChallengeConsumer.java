@@ -301,13 +301,20 @@ class OtpChallengeConsumer {
 
     void consumeVerifiedAccountAction(OtpChallenge challenge, UUID owner, OtpPurpose purpose,
                                       String fingerprint, String keyDigest) {
+        authorizeCustomerAction(challenge, owner, purpose, fingerprint, keyDigest, true);
+    }
+
+    void authorizeCustomerAction(OtpChallenge challenge, UUID owner, OtpPurpose purpose,
+                                 String fingerprint, String keyDigest, boolean consume) {
         requireWritableTransaction();
-        if (!purpose.isCustomerAccountAction()) {
+        if (!purpose.isCustomerBoundAction()) {
             throw rejected(Rejection.INVALID_CHALLENGE);
         }
         Instant now = requireConsumable(challenge, owner, purpose, ConsumptionMode.OWNED_BOUND);
         validateBinding(challenge, fingerprint, keyDigest, ConsumptionMode.OWNED_BOUND);
-        markConsumed(challenge, now);
+        if (consume) {
+            markConsumed(challenge, now);
+        }
     }
 
     void consumeVerifiedCurrentEmail(OtpChallenge challenge, UUID ownerId) {

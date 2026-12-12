@@ -80,7 +80,7 @@ final class OtpIssuanceTestSupport {
         if (purpose == OtpPurpose.LOGIN) {
             return LoginChallengeState.context(owner);
         }
-        if (purpose.isCustomerAccountAction()) {
+        if (purpose.isCustomerBoundAction()) {
             return Map.of("accountId", UUID.randomUUID().toString(), "generation", "ACTIVE:1", "authRevision", "1");
         }
         if (purpose.isProvisioningStepUp() || purpose == OtpPurpose.EMPLOYEE_CHANGE_PASSWORD) {

@@ -45,12 +45,20 @@ public class TransactionParty {
     @Column(length = 16)
     private TransferRole transferRole;
 
+    @Column(length = 11)
+    private String accountIfscSnapshot;
+
+    @Column(length = 160)
+    private String accountHolderSnapshot;
+
     public static TransactionParty transferAccount(FinancialTransaction transaction, UUID accountId, UUID customerId,
-                                                   String accountNumber, TransferRole role) {
+                                                   String accountNumber, String ifsc, String holder, TransferRole role) {
         var participant = new TransactionParty(transaction, Type.ACCOUNT, accountId.toString(), accountNumber);
         participant.accountId = accountId;
         participant.customerId = Objects.requireNonNull(customerId);
         participant.transferRole = Objects.requireNonNull(role);
+        participant.accountIfscSnapshot = Objects.requireNonNull(ifsc);
+        participant.accountHolderSnapshot = Objects.requireNonNull(holder);
         return participant;
     }
 

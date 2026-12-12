@@ -27,7 +27,7 @@ public class TransferFunds {
 
     /** The caller serializes outgoing operations by customer and holds both account locks. */
     @Transactional(propagation = Propagation.MANDATORY)
-    public UUID execute(Instruction instruction, AccountBalances accountBalances) {
+    public UUID execute(Instruction instruction, AccountBalances accountBalances, boolean proofSupplied, Authorization authorization) {
         var rules = configuration.getTransferPolicies();
         var rail = switch (instruction.method()) {
             case ACCOUNT_IFSC -> rules.accountIfsc();
@@ -40,9 +40,10 @@ public class TransferFunds {
             throw limitsExceeded();
         }
         checkDailyLimit(instruction, rules);
-        if (instruction.amount().value().compareTo(rules.otpThreshold().value()) > 0) {
-            throw new ApexBankException("TRANSFER_AUTHENTICATION_REQUIRED", HttpStatus.FORBIDDEN,
-                    "Additional transfer authentication is required.");
+        if (proofSupplied || instruction.amount().value().compareTo(rules.otpThreshold().value()) > 0) {
+            boolean canSettle = instruction.source().balance().value()
+                    .compareTo(instruction.amount().value().add(rail.fee().value())) >= 0;
+            authorization.require(rail.fee(), canSettle);
         }
         return posting.transfer(instruction, rail.fee(), accountBalances);
     }
@@ -51,7 +52,8 @@ public class TransferFunds {
     public Receipt read(UUID eventId, UUID customerId) {
         return jdbc.sql("""
                 SELECT f.transaction_reference, f.status, f.payment_method, f.amount, f.fee_amount,
-                       f.transaction_at, f.remark, f.failure_reason, p.account_id AS source, d.account_id AS destination
+                       f.transaction_at, f.remark, f.failure_reason, p.account_id AS source, d.account_id AS destination, d.display_snapshot AS destination_number,
+                       d.account_ifsc_snapshot, d.account_holder_snapshot
                 FROM financial_transaction f
                 JOIN transaction_party p ON p.financial_transaction_id = f.id AND p.transfer_role = 'SOURCE'
                 JOIN transaction_party d ON d.financial_transaction_id = f.id AND d.transfer_role = 'DESTINATION'
@@ -60,7 +62,8 @@ public class TransferFunds {
                 row.getString("transaction_reference"), row.getString("status"), Method.valueOf(row.getString("payment_method")),
                 row.getBigDecimal("amount"), row.getBigDecimal("fee_amount"),
                 row.getObject("transaction_at", OffsetDateTime.class).toInstant(), row.getString("remark"),
-                row.getString("failure_reason"), row.getObject("source", UUID.class), row.getObject("destination", UUID.class)))
+                row.getString("failure_reason"), row.getObject("source", UUID.class), row.getObject("destination", UUID.class), row.getString("destination_number"),
+                row.getString("account_ifsc_snapshot"), row.getString("account_holder_snapshot")))
                 .single();
     }
 
@@ -88,7 +91,8 @@ public class TransferFunds {
 
     public enum Method { ACCOUNT_IFSC, OWN_ACCOUNT, UPI }
 
-    public record AccountSnapshot(UUID accountId, UUID customerId, UUID branchId, String accountNumber, Money balance) {}
+    public record AccountSnapshot(UUID accountId, UUID customerId, UUID branchId, String accountNumber, String ifsc,
+                                  String holderName, Money balance) {}
 
     public record Instruction(AccountSnapshot source, AccountSnapshot destination, Method method, Money amount,
                               String remark, Instant timestamp) {
@@ -110,9 +114,15 @@ public class TransferFunds {
         void apply(Money debit, Money credit, Instant timestamp);
     }
 
+    @FunctionalInterface
+    public interface Authorization {
+        void require(Money fee, boolean settle);
+    }
+
     public record Receipt(String transactionReference, String status, Method transferMethod, BigDecimal amount,
                           BigDecimal feeAmount, Instant transactionAt, String remark, String failureReason,
-                          UUID sourceAccountId, UUID destinationAccountId) {}
+                          UUID sourceAccountId, UUID destinationAccountId, String destinationNumber,
+                          String destinationIfsc, String destinationHolder) {}
 
     private record DailyUsage(BigDecimal total, long count) {}
 }

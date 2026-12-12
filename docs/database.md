@@ -777,6 +777,12 @@ and debits the dedicated `TRANSFER_FEE_BACKING` asset. A same-branch fee
 creates one deposit movement for the fee. The finalized event stores the
 applied fee separately from the principal.
 
+V37 binds transfer authorization to the existing OTP challenge lifecycle.
+Account number, holder name and IFSC snapshots are recorded for newly
+posted transfer parties. Rows recorded before V37 retain their previous
+snapshot data. History reads authorized permanent events and per-account
+effects directly.
+
 # 8. Double-Entry Ledger
 
 ## 8.1 `ledger_account`

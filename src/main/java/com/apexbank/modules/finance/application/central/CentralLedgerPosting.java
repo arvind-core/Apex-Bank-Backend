@@ -247,9 +247,9 @@ class CentralLedgerPosting {
         var source = instruction.source();
         var destination = instruction.destination();
         records.persist(TransactionParty.transferAccount(event, source.accountId(), source.customerId(),
-                source.accountNumber(), TransactionParty.TransferRole.SOURCE));
+                source.accountNumber(), source.ifsc(), source.holderName(), TransactionParty.TransferRole.SOURCE));
         records.persist(TransactionParty.transferAccount(event, destination.accountId(), destination.customerId(),
-                destination.accountNumber(), TransactionParty.TransferRole.DESTINATION));
+                destination.accountNumber(), destination.ifsc(), destination.holderName(), TransactionParty.TransferRole.DESTINATION));
         return event;
     }
 

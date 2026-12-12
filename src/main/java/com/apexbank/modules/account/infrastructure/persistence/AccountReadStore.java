@@ -1,6 +1,7 @@
 package com.apexbank.modules.account.infrastructure.persistence;
 
 import com.apexbank.modules.account.application.query.AccountListQuery;
+import com.apexbank.modules.account.application.query.AccountViews.Recipient;
 import com.apexbank.modules.account.application.query.AccountViews.Branch;
 import com.apexbank.modules.account.application.query.AccountViews.Details;
 import com.apexbank.modules.account.application.query.AccountViews.Page;
@@ -35,6 +36,35 @@ public class AccountReadStore {
             """;
 
     private final JdbcClient jdbc;
+
+    public Optional<UUID> locateByAccountNumber(String number, String ifsc) {
+        return jdbc.sql("""
+                SELECT a.id FROM account a JOIN branch b ON b.id = a.branch_id
+                WHERE a.account_number = :number AND b.ifsc = :ifsc
+                """).param("number", number).param("ifsc", ifsc).query(UUID.class).optional();
+    }
+
+    public Optional<Recipient> verifyRecipient(String number, String ifsc) {
+        return jdbc.sql("""
+                SELECT a.account_number, b.ifsc, c.full_name FROM account a
+                JOIN branch b ON b.id = a.branch_id JOIN customer c ON c.id = a.customer_id
+                WHERE a.account_number = :number AND b.ifsc = :ifsc
+                    AND (a.status = 'ACTIVE' OR a.status = 'SUSPENDED' AND a.suspended_until <= clock_timestamp())
+                """).param("number", number).param("ifsc", ifsc).query(AccountReadStore::recipient).optional();
+    }
+
+    public Recipient transferIdentity(UUID accountId) {
+        return jdbc.sql("""
+                SELECT a.account_number, b.ifsc, c.full_name FROM account a
+                JOIN branch b ON b.id = a.branch_id JOIN customer c ON c.id = a.customer_id WHERE a.id = :account
+                """).param("account", accountId).query(AccountReadStore::recipient).single();
+    }
+
+    private static Recipient recipient(ResultSet row, int index) throws SQLException {
+        return new Recipient(row.getString("account_number"), row.getString("ifsc"), row.getString("full_name"));
+    }
+
+
 
     public Page list(UUID customerId, AccountListQuery query) {
         var parameters = new MapSqlParameterSource("customer", customerId);

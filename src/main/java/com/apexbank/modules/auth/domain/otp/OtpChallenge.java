@@ -351,7 +351,7 @@ public class OtpChallenge {
                 || purpose == OtpPurpose.EMPLOYEE_CHANGE_PASSWORD
                 || purpose == OtpPurpose.CUSTOMER_EMAIL_CHANGE_CURRENT
                 || purpose == OtpPurpose.CUSTOMER_EMAIL_CHANGE_NEW || purpose.isProvisioningStepUp()
-                || purpose.isCustomerAccountAction()) {
+                || purpose.isCustomerBoundAction()) {
             contextPayload = null;
         }
     }

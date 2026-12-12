@@ -235,6 +235,10 @@ class ArchitectureTest {
                 "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
         assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository", "lockForTransfer",
                 "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
+        assertExclusiveCaller("com.apexbank.modules.auth.application.otp.CustomerAccountOtp", "authorizeTransfer",
+                "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.history.TransactionHistory", "list",
+                "com.apexbank.modules.account.application.transfer.ReadTransactions");
     }
 
     @Test

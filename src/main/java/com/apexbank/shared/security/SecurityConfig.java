@@ -97,6 +97,18 @@ public class SecurityConfig {
                     auth.requestMatchers("/api/v1/account-types", "/api/v1/branches", "/api/v1/accounts",
                             "/api/v1/accounts/{accountId}").denyAll();
 
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/transfers/verify-recipient",
+                                "/api/v1/transfers/account-ifsc", "/api/v1/transfers/own-account").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.GET, "/api/v1/transactions", "/api/v1/transactions/{reference}",
+                                "/api/v1/accounts/{accountId}/transactions").hasRole("CUSTOMER");
+                    }
+                    if (AuthHttpActivation.customerAccountVerification(environment)) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/transfers/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers("/api/v1/transfers/**", "/api/v1/transactions/**",
+                            "/api/v1/accounts/{accountId}/transactions").denyAll();
+
                     String[] customerLifecycle = {"/api/v1/accounts/{accountId}/suspend",
                             "/api/v1/accounts/{accountId}/reactivate", "/api/v1/accounts/{accountId}/lifecycle-verification",
                             "/api/v1/accounts/{accountId}/lifecycle-verification/{challengeId}/verify"};

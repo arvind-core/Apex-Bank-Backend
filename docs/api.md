@@ -3890,8 +3890,8 @@ Request:
 ```json
 {
   "sourceAccountId": "acc-123",
-  "destinationAccountNumber": "1234567890",
-  "destinationIfsc": "BANK0001234",
+  "destinationAccountNumber": "000000000001",
+  "destinationIfsc": "APEX0000001",
   "amount": 5000.00,
   "remark": "Monthly payment",
   "verificationChallengeId": "..."
@@ -3933,8 +3933,8 @@ Example successful result:
   "transferMethod": "ACCOUNT_IFSC",
   "amount": 5000.00,
   "sourceAccountId": "acc-123",
-  "destinationAccountNumber": "1234567890",
-  "destinationIfsc": "BANK0001234",
+  "destinationAccountNumber": "000000000001",
+  "destinationIfsc": "APEX0000001",
   "fees": 0.00,
   "remark": "Monthly payment",
   "transactionAt": "2026-10-06T18:30:00Z"
@@ -3947,7 +3947,20 @@ A new finalized transaction resource may return:
 201 Created
 ```
 
-Business validation failures use `409` or `422` as appropriate and do not create a successful financial effect.
+An amount above the configured threshold returns `202 Accepted` with
+`status: SECOND_FACTOR_REQUIRED`, `challengeId` and `expiresAt`. With the
+same customer bearer, submit the emailed OTP as `code` to
+`POST /api/v1/transfers/challenges/{challengeId}/verify`. Resubmit the same
+transfer and idempotency key with that verified challenge. The proof binds
+the source, resolved destination, amount, current fee, method, normalized
+remark and key. Changes require a fresh proof and a fresh key.
+
+Finalized insufficient-funds attempts return `409` with `status: FAILED`,
+a reference and `failureReason: INSUFFICIENT_FUNDS`. The same retained
+key and the same transfer inputs replay the finalized result for 24 hours.
+Validation or authentication errors before finalization return an API error
+without a financial reference. The endpoints require local/test account
+HTTP activation. Transfer OTP verification also requires enabled OTP.
 
 ---
 
@@ -4093,7 +4106,8 @@ Both accounts must belong to the authenticated customer and be eligible for the 
 
 The source and destination account must be different.
 
-The financial operation still follows the normal balance, limit, authentication, idempotency and ledger rules.
+The financial operation follows the same OTP and idempotency flow in §50
+and the same balance, limit and ledger rules.
 
 The backend does not expose this as two independent customer deposits/withdrawals. It is one financial transaction with the required account effects and accounting entries.
 
@@ -4212,6 +4226,13 @@ The endpoint is a convenience for account-specific history.
 The authenticated customer must own the account or otherwise have permission to view it.
 
 The same pagination and common transaction filters apply where meaningful.
+
+Current history uses the stored participant snapshots and returns account
+effects only for the caller’s accounts. A unified own-account transfer appears
+once with both owned effects. An account-scoped view shows the effect on
+that account. An unsuccessful transfer is visible to the sender and has
+no account effects. Date filters use inclusive calendar dates in
+Asia/Kolkata. The ordering is transaction time descending, then ID descending.
 
 ## 56.3 Pagination response
 

@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -37,6 +38,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class CustomerAccountOtp {
     private static final List<OtpChallengeStatus> ACTIVE = List.of(OtpChallengeStatus.PENDING, OtpChallengeStatus.VERIFIED);
 
+    private static final OtpPurpose TRANSFER = OtpPurpose.CUSTOMER_TRANSFER_AUTHORIZATION;
+    private static final String TRANSFER_GENERATION = "TRANSFER";
+
     private final CurrentIdentityService identities;
     private final UserAccountRepository users;
     private final AuthenticationEmailResolver emails;
@@ -53,11 +57,20 @@ public class CustomerAccountOtp {
 
     public Challenge start(AuthenticatedIdentity identity, UUID accountId, Operation operation, Integer hours,
                            String key, String ip, Supplier<String> lockEligibleAccount) {
+        return startBound(identity, accountId, operation.purpose, fingerprint(accountId, operation, hours), key, ip,
+                lockEligibleAccount);
+    }
+
+    public Challenge startTransfer(AuthenticatedIdentity identity, UUID sourceId, RequestFingerprint request,
+                                   String key, String ip) {
+        return startBound(identity, sourceId, TRANSFER, request.digest(), key, ip, () -> TRANSFER_GENERATION);
+    }
+
+    private Challenge startBound(AuthenticatedIdentity identity, UUID accountId, OtpPurpose purpose, String fingerprint,
+                                 String key, String ip, Supplier<String> lockEligibleAccount) {
         OtpChallengeIssuer.requireStandaloneTransaction();
-        OtpPurpose purpose = operation.purpose;
         UUID ownerId = identity.userId();
         String digest = IdempotencyService.digestKey(key);
-        String fingerprint = fingerprint(accountId, operation, hours);
         var context = OtpChallengeApplicationService.requestContext(ip);
         abuse.admitIssue(false, context);
         var policy = policies.resolve();
@@ -71,9 +84,14 @@ public class CustomerAccountOtp {
             String generation = lockEligibleAccount.get();
             String email = emails.resolve(owner).orElseThrow(CustomerAccountOtp::required);
             Instant now = issuer.currentTime();
-            var previous = OtpChallengeIssuer.singleActiveChallenge(
-                    challenges.findByOwnerAndPurposeForUpdate(ownerId, purpose, ACTIVE).stream()
-                            .filter(row -> accountId.toString().equals(row.getContextPayload().get("accountId"))).toList(), now);
+            var active = challenges.findByOwnerAndPurposeForUpdate(ownerId, purpose, ACTIVE);
+            if (purpose == TRANSFER && active.stream().anyMatch(row -> !row.isExpiredAt(now)
+                    && digest.equals(row.getIdempotencyKey()) && !fingerprint.equals(row.getRequestFingerprint()))) {
+                throw new ApexBankException("IDEMPOTENCY_CONFLICT", HttpStatus.CONFLICT,
+                        "This key already identifies a different transfer authorization.");
+            }
+            var previous = OtpChallengeIssuer.singleActiveChallenge(active.stream()
+                    .filter(row -> accountId.toString().equals(row.getContextPayload().get("accountId"))).toList(), now);
             if (previous != null && matches(previous, accountId, generation, owner, email)
                     && fingerprint.equals(previous.getRequestFingerprint()) && digest.equals(previous.getIdempotencyKey())) {
                 if (previous.getStatus() == OtpChallengeStatus.VERIFIED) {
@@ -106,7 +124,7 @@ public class CustomerAccountOtp {
             var sent = delivery.complete(result.issued(), result.snapshot(), () ->
                     new TransactionTemplate(transactions).executeWithoutResult(tx -> {
                         var row = lockBound(lockOwner(identity), accountId, lockEligibleAccount.get(),
-                                result.issued().challengeReference());
+                                result.issued().challengeReference(), purpose::equals);
                         if (row.getStatus() != OtpChallengeStatus.PENDING || row.isExpiredAt(issuer.currentTime())
                                 || !result.snapshot().equals(OtpActiveCache.Snapshot.from(row))) {
                             throw required();
@@ -121,6 +139,15 @@ public class CustomerAccountOtp {
 
     public Challenge verify(AuthenticatedIdentity identity, UUID accountId, UUID reference, String code, String ip,
                             Supplier<String> lockAccount) {
+        return verifyBound(identity, accountId, reference, code, ip, lockAccount, OtpPurpose::isCustomerAccountAction);
+    }
+
+    public Challenge verifyTransfer(AuthenticatedIdentity identity, UUID reference, String code, String ip) {
+        return verifyBound(identity, null, reference, code, ip, () -> TRANSFER_GENERATION, TRANSFER::equals);
+    }
+
+    private Challenge verifyBound(AuthenticatedIdentity identity, UUID accountId, UUID reference, String code, String ip,
+                                  Supplier<String> lockAccount, Predicate<OtpPurpose> purposes) {
         OtpChallengeIssuer.requireStandaloneTransaction();
         OtpVerificationContract.requireReference(reference);
         OtpVerificationContract.validateCode(code);
@@ -129,12 +156,12 @@ public class CustomerAccountOtp {
         abuse.verifyOwned(identity.userId(), reference, context);
         var policy = policies.resolve();
         var cached = challenges.findByChallengeReference(reference).map(OtpChallenge::getPurpose)
-                .filter(OtpPurpose::isCustomerAccountAction).flatMap(purpose -> cache.evaluate(reference, purpose, code));
+                .filter(purposes).flatMap(purpose -> cache.evaluate(reference, purpose, code));
         long started = System.nanoTime();
         var result = new TransactionTemplate(transactions).execute(tx -> {
             UserAccount owner = lockOwner(identity);
             String generation = lockAccount.get();
-            var row = lockBound(owner, accountId, generation, reference);
+            var row = lockBound(owner, accountId, generation, reference, purposes);
             if (row.getStatus() != OtpChallengeStatus.PENDING) {
                 return OtpChallengeVerifier.VerificationResult.keep(OtpVerificationOutcome.INVALID_CHALLENGE);
             }
@@ -154,10 +181,23 @@ public class CustomerAccountOtp {
             throw required();
         }
         UserAccount owner = lockOwner(identity);
-        var row = lockBound(owner, accountId, generation, reference);
+        var row = lockBound(owner, accountId, generation, reference, operation.purpose::equals);
         try {
             consumer.consumeVerifiedAccountAction(row, owner.getId(), operation.purpose,
                     fingerprint(accountId, operation, hours), IdempotencyService.digestKey(key));
+        } catch (OtpChallengeConsumer.ConsumptionRejectedException rejected) {
+            throw required();
+        }
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void authorizeTransfer(AuthenticatedIdentity identity, UUID sourceId, RequestFingerprint request,
+                                  String key, UUID reference, boolean consume) {
+        UserAccount owner = lockOwner(identity);
+        var row = lockBound(owner, sourceId, TRANSFER_GENERATION, reference, TRANSFER::equals);
+        try {
+            consumer.authorizeCustomerAction(row, owner.getId(), TRANSFER, request.digest(),
+                    IdempotencyService.digestKey(key), consume);
         } catch (OtpChallengeConsumer.ConsumptionRejectedException rejected) {
             throw required();
         }
@@ -168,17 +208,19 @@ public class CustomerAccountOtp {
         return users.findById(identity.userId()).orElseThrow(CustomerAccountOtp::required);
     }
 
-    private OtpChallenge lockBound(UserAccount owner, UUID accountId, String generation, UUID reference) {
+    private OtpChallenge lockBound(UserAccount owner, UUID accountId, String generation, UUID reference,
+                                   Predicate<OtpPurpose> purposes) {
         String email = emails.resolve(owner).orElseThrow(CustomerAccountOtp::required);
         return challenges.findOwnedChallengeForUpdate(reference, owner.getId()).filter(challenge ->
-                challenge.getPurpose().isCustomerAccountAction()
+                purposes.test(challenge.getPurpose())
                         && matches(challenge, accountId, generation, owner, email)).orElseThrow(CustomerAccountOtp::required);
     }
 
     private static boolean matches(OtpChallenge row, UUID accountId, String generation, UserAccount owner, String email) {
         var binding = row.getContextPayload();
         return binding != null && email.equals(row.getTargetEmail())
-                && accountId.toString().equals(binding.get("accountId")) && generation.equals(binding.get("generation"))
+                && (accountId == null || accountId.toString().equals(binding.get("accountId")))
+                && generation.equals(binding.get("generation"))
                 && Long.toString(owner.getAuthRevision()).equals(binding.get("authRevision"));
     }
 

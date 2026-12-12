@@ -2886,7 +2886,7 @@ class RegistrationHttpLifecycleIntegrationTest {
 
         UUID pendingReference = UUID.randomUUID();
 
-        boolean bound = purpose.isProvisioningStepUp() || purpose.isCustomerAccountAction();
+        boolean bound = purpose.isProvisioningStepUp() || purpose.isCustomerBoundAction();
         OtpChallenge pending = OtpChallenge.create(
                 pendingReference,
                 owner,
@@ -3054,7 +3054,7 @@ class RegistrationHttpLifecycleIntegrationTest {
             OtpPurpose purpose
     ) {
 
-        if (purpose.isCustomerAccountAction()) {
+        if (purpose.isCustomerBoundAction()) {
             return Map.of("accountId", UUID.randomUUID().toString(), "generation", "ACTIVE:1", "authRevision", "1");
         }
         if (purpose.isProvisioningStepUp()) {

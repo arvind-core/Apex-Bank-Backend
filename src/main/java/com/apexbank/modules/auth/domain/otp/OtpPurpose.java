@@ -16,7 +16,12 @@ public enum OtpPurpose {
     ADMIN_REISSUE_INVITATION,
     EMPLOYEE_CHANGE_PASSWORD,
     CUSTOMER_ACCOUNT_SUSPENSION,
-    CUSTOMER_ACCOUNT_REACTIVATION;
+    CUSTOMER_ACCOUNT_REACTIVATION,
+    CUSTOMER_TRANSFER_AUTHORIZATION;
+
+    public boolean isCustomerBoundAction() {
+        return isCustomerAccountAction() || this == CUSTOMER_TRANSFER_AUTHORIZATION;
+    }
 
     public boolean isCustomerAccountAction() {
         return this == CUSTOMER_ACCOUNT_SUSPENSION || this == CUSTOMER_ACCOUNT_REACTIVATION;
