@@ -1,0 +1,84 @@
+package com.apexbank.modules.account.domain;
+
+import com.apexbank.shared.money.Money;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.Objects;
+import java.util.UUID;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import org.hibernate.annotations.Generated;
+import org.hibernate.annotations.UuidGenerator;
+import org.hibernate.generator.EventType;
+
+@Entity
+@Table(name = "account")
+@Getter
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
+public class Account {
+    public enum Status { ACTIVE, SUSPENDED, CLOSURE_COOLING, CLOSED }
+
+    @Id
+    @GeneratedValue
+    @UuidGenerator(style = UuidGenerator.Style.TIME)
+    @Column(updatable = false)
+    private UUID id;
+
+    @Generated(event = EventType.INSERT)
+    @Column(nullable = false, unique = true, length = 12, insertable = false, updatable = false)
+    private String accountNumber;
+
+    @Column(nullable = false, updatable = false)
+    private UUID customerId;
+
+    @Column(nullable = false)
+    private UUID branchId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, updatable = false, length = 16)
+    private AccountType accountType;
+
+    @Getter(AccessLevel.NONE)
+    @Column(nullable = false, precision = 19, scale = 2)
+    private BigDecimal balance;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 16)
+    private Status status;
+
+    private Instant suspendedUntil;
+
+    private Instant closureCoolingEndsAt;
+
+    private Instant closedAt;
+
+    @Column(nullable = false, updatable = false)
+    private Instant createdAt;
+
+    @Column(nullable = false)
+    private Instant updatedAt;
+
+    public static Account open(UUID customerId, UUID branchId, AccountType type, Instant now) {
+        Account account = new Account();
+        account.customerId = Objects.requireNonNull(customerId, "Customer is required");
+        account.branchId = Objects.requireNonNull(branchId, "Branch is required");
+        account.accountType = Objects.requireNonNull(type, "Account type is required");
+        account.balance = Money.ZERO.value();
+        account.status = Status.ACTIVE;
+        account.createdAt = Objects.requireNonNull(now, "Opening time is required");
+        account.updatedAt = now;
+        return account;
+    }
+
+    public Money balance() {
+        return Money.nonnegative(balance);
+    }
+}

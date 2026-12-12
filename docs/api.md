@@ -2732,13 +2732,13 @@ Example item:
   "branchId": "...",
   "branchCode": "BR001",
   "name": "Indore Main Branch",
-  "city": "Indore",
-  "state": "Madhya Pradesh",
+  "address": "Example Street, Indore, Madhya Pradesh",
   "active": true
 }
 ```
 
-The branch list is reference data. Detailed Manager branch operations use separate Manager APIs.
+The branch list returns eligible active branches ordered by branch code and UUID.
+It uses the address stored on the branch. Detailed Manager branch operations use separate Manager APIs.
 
 ---
 
@@ -2750,7 +2750,8 @@ GET /api/v1/accounts
 
 Purpose:
 
-Return all accounts owned by the authenticated customer that are visible under the customer account rules.
+Return the authenticated customer's accounts, including suspended, cooling and
+closed accounts. Financial eligibility follows the account lifecycle.
 
 Authentication:
 
@@ -2876,7 +2877,10 @@ Authorization:
 
 Idempotency:
 
-Required.
+Required. A matching retained key returns the original opening result, including the
+original balance and branch snapshot. If a valid attempt reaches posting and is
+finalized for insufficient funds, a matching retained key returns the same failure.
+A fresh attempt uses a new key. Retention requires explicit deployment configuration.
 
 Request:
 

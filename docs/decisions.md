@@ -936,6 +936,36 @@ First Admin bootstrap and real employee password and Mailpit OTP verification.
 Production activation still requires a verified ingress chain, trusted
 client-IP extraction, and HTTP framing and request-size validation.
 
+## Customer account opening policy (Increment 17A)
+
+- Account numbers are immutable 12-digit strings allocated by a bounded
+  PostgreSQL sequence. Gaps are allowed. Final closure retains the account
+  identity and releases the customer and type slot.
+- Savings and Current each require separate positive, cent-exact funding
+  settings. Missing or invalid values make the corresponding type unavailable.
+  Funding amounts are supplied through configuration for future openings.
+- Organization supplies eligible active branches in stable code and UUID order.
+  Selection exposes branch ID, code, name, stored address and active status.
+  Simulated IFSC assignment and Account + IFSC transfers are deferred.
+- Finance records one `ACCOUNT_INITIAL_FUNDING` event for amount X. It debits
+  the branch deposit backing asset and bank-wide account-opening expense by X
+  each, and credits `CENTRAL_FUNDING` and the branch deposit liability by X each.
+  Branch Funds and System Capital stay at their existing balances.
+  The branch liability reconciles to the Branch Customer Deposit Position and
+  aggregate account balances. Account-level reconciliation uses permanent
+  account effects. A future movement between branches can reassign the backing
+  and liability positions while preserving spendable Central Ledger funding.
+- Validation and authorization failures end before posting. Insufficient Central
+  Ledger funding found insufficient under lock produces one permanent `FAILED` event and a
+  replayable failure result, with no account, UPI change, ledger entries or
+  balance movements. A fresh attempt uses a new key. Unexpected persistence
+  failures roll back. Successful replay comes from an immutable opening
+  snapshot. Replay retention requires explicit deployment configuration.
+- First-ever successful opening activates the existing reserved phone UPI.
+  Later openings preserve the mapping or the historical unassigned state.
+  Missing or inconsistent reservation data blocks the operation. Customers
+  retain read access to their own suspended, cooling and closed accounts.
+
 # Part IV — Phase 11: Implementation and development workflow decisions
 
 ## 17. Implementation workflow (Decisions 11.1–11.12)

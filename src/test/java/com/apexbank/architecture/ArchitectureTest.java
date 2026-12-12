@@ -412,6 +412,14 @@ class ArchitectureTest {
 				.hasMessageNotContaining(EmailSender.class.getName());
 	}
 
+    @Test
+    void accountPersistenceModelIsOwnedByTheAccountModule() {
+        noClasses().that().resideOutsideOfPackage("com.apexbank.modules.account..")
+                .should().dependOnClassesThat().haveFullyQualifiedName("com.apexbank.modules.account.domain.Account")
+                .because("other modules should use Account application boundaries")
+                .check(PRODUCTION_CLASSES);
+    }
+
 	@Test
 	void upiUsesOnlyCustomerApplicationBoundary() {
 

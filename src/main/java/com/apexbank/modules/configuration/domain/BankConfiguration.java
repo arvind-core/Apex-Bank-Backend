@@ -44,6 +44,12 @@ public class BankConfiguration {
     @Column(name = "initial_branch_funding", precision = 19, scale = 2)
     private BigDecimal initialBranchFunding;
 
+    @Column(name = "initial_savings_account_funding")
+    private BigDecimal initialSavingsAccountFunding;
+
+    @Column(name = "initial_current_account_funding")
+    private BigDecimal initialCurrentAccountFunding;
+
     @Column(name = "manager_deactivation_grace_days")
     private Integer managerDeactivationGraceDays;
 

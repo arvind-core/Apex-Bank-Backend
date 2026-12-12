@@ -324,19 +324,28 @@ Key fields:
 - `branch_id`
 - `account_type`
 - `balance` — `NUMERIC(19,2)`
-- lifecycle status
-- suspension/closure timestamps where applicable
+- `status` — `ACTIVE`, `SUSPENDED`, `CLOSURE_COOLING` or `CLOSED`
+- `suspended_until`, `closure_cooling_ends_at`, `closed_at`
 - `created_at`
 - `updated_at`
 
-Constraints:
+V30 introduces the table and its constraints.
 
-- Account number is globally unique.
-- `(customer_id, account_type)` is unique across non-closed accounts (`WHERE status <> 'CLOSED'`), allowing a customer to open a new account of the same type after a previous account reaches the final `CLOSED` state.
-- Account belongs to exactly one customer and one current branch.
-- Balance cannot be negative where the product rules prohibit it.
+- PostgreSQL allocates the account number as a zero-padded 12-digit string from
+  `customer_account_number_seq`. The sequence starts at 1 and stops at 999999999999.
+  Account creation can leave gaps. The UNIQUE and format constraints apply to all records.
+- `(customer_id, account_type)` is unique across non-closed accounts
+  (`WHERE status <> 'CLOSED'`). Suspended and cooling accounts occupy the slot.
+- Customer and branch foreign keys are required. The account UUID, number, customer,
+  type and creation time are immutable. The branch can change through a future authorized relocation.
+- Balance is finite and nonnegative. New accounts begin at zero before financial posting.
+- A lifecycle timestamp is required only for its corresponding state. Timestamps are finite
+  and ordered. A final closure requires zero balance and permanently fixes the closing status
+  and timestamp.
+- PostgreSQL rejects physical deletion and truncation of account records.
 
-An account is never physically deleted after creation. Closure changes its lifecycle state to `CLOSED`.
+V30 adds the persistence foundation. Opening funding, UPI activation and lifecycle
+transitions are implemented through their respective application workflows.
 
 ---
 
@@ -1397,6 +1406,14 @@ V20 adds two nullable organization policies to the existing singleton.
 Both values start unset. Changing either setting applies to future branch
 creation or newly scheduled deactivation deadlines. Existing allocations and
 deadlines retain the values applied when they were created.
+
+V30 adds nullable `initial_savings_account_funding` and
+`initial_current_account_funding` to the same singleton. PostgreSQL checks
+each supplied amount against the positive `Money` range and exact cent
+precision. The columns use unconstrained `NUMERIC` with explicit bounds
+to reject amounts that would require rounding on assignment. Both settings
+start unset. Policy readers handle the two types independently, and changes
+apply to future openings.
 
 ---
 

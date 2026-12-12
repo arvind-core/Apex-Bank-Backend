@@ -39,6 +39,44 @@ class BankConfigurationServiceTest {
         assertPolicyUnavailable(service::getInitialBranchFunding, "BRANCH_FUNDING_POLICY_UNAVAILABLE");
     }
 
+    @Test
+    void readsBothAccountFundingAmountsFromTheSameConfiguration() {
+        when(repository.findById(BankConfiguration.SINGLETON_ID)).thenReturn(Optional.of(settings));
+        when(settings.getInitialSavingsAccountFunding()).thenReturn(new BigDecimal("99.7500"));
+        when(settings.getInitialCurrentAccountFunding()).thenReturn(new BigDecimal("99999999999999999.99"));
+
+        var funding = service.getAccountOpeningFunding();
+
+        assertThat(funding.savings().orElseThrow().value()).isEqualTo(new BigDecimal("99.75"));
+        assertThat(funding.current().orElseThrow().value()).isEqualTo(new BigDecimal("99999999999999999.99"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-0.01", "1.001", "100000000000000000.00"})
+    void invalidFundingOnlyDisablesTheAffectedType(String value) {
+        when(repository.findById(BankConfiguration.SINGLETON_ID)).thenReturn(Optional.of(settings));
+        when(settings.getInitialSavingsAccountFunding()).thenReturn(new BigDecimal(value));
+        when(settings.getInitialCurrentAccountFunding()).thenReturn(new BigDecimal("0.01"));
+
+        var funding = service.getAccountOpeningFunding();
+
+        assertThat(funding.savings()).isEmpty();
+        assertThat(funding.current().orElseThrow().value()).isEqualTo(new BigDecimal("0.01"));
+    }
+
+    @Test
+    void anUnsetAmountMakesItsTypeUnavailableAndAMissingConfigurationFailsClosed() {
+        when(repository.findById(BankConfiguration.SINGLETON_ID)).thenReturn(Optional.of(settings));
+        assertThat(service.getAccountOpeningFunding().savings()).isEmpty();
+        assertThat(service.getAccountOpeningFunding().current()).isEmpty();
+
+        when(repository.findById(BankConfiguration.SINGLETON_ID)).thenReturn(Optional.empty())
+                .thenThrow(new DataAccessResourceFailureException("internal database details"));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertPolicyUnavailable(service::getAccountOpeningFunding, "ACCOUNT_OPENING_FUNDING_POLICY_UNAVAILABLE");
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {15, 90})
     void readsInclusiveGracePeriodBounds(int days) {

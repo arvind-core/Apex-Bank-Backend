@@ -650,7 +650,27 @@ financial effects to the original Manager or branch.
 
 ### Account creation
 
-Account creation and all records that must exist for the newly created account are committed together.
+Account owns the permanent banking account identity, type, customer ownership,
+branch association and lifecycle. PostgreSQL allocates the account number during
+insert and enforces permanent identity and one non-closed account per customer
+and type. The domain initializes an account with zero balance. Configuration
+reads the two effective funding amounts together and validates each with
+`Money`. Increment 17A implements this persistence foundation.
+
+The Account application use case will own the opening transaction. Auth checks
+current eligibility before the customer is locked. The use case claims
+idempotency and uses Organization's branch eligibility boundary. Finance owns
+the posting, deposit position and permanent effects. It will use a narrow
+Finance-defined balance mutation port implemented by Account, with the posting
+service as exclusive caller. Finance therefore has no dependency on Account
+entities or repositories. UPI owns the default mapping behind its application
+boundary. Account, Finance and UPI keep their persistence independent.
+
+A successful opening commits the original result snapshot and audit with the
+account, posting and first-account UPI mapping. Retained replays read that
+snapshot. An insufficient-funds outcome commits a permanent failed event
+without monetary effects. Its retained key replays the failed result.
+Unexpected exceptions roll back the transaction.
 
 ### Transfer
 
