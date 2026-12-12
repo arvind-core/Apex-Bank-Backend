@@ -965,6 +965,11 @@ client-IP extraction, and HTTP framing and request-size validation.
   Later openings preserve the mapping or the historical unassigned state.
   Missing or inconsistent reservation data blocks the operation. Customers
   retain read access to their own suspended, cooling and closed accounts.
+- Opening attempts acquire the user account and customer locks before claiming
+  idempotency, then lock the eligible branch, default UPI, branch financial
+  position and posting accounts. Current eligibility is rechecked under the
+  user account lock. Read APIs use a repeatable-read snapshot for balances and
+  ownership.
 
 # Part IV — Phase 11: Implementation and development workflow decisions
 

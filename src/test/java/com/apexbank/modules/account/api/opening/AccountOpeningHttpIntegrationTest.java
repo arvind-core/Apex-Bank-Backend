@@ -24,6 +24,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -342,6 +343,50 @@ class AccountOpeningHttpIntegrationTest {
         }
         assertThat(countKeys(customer)).isZero();
         assertThat(countAccounts(customer)).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"LOCKED", "INACTIVE"})
+    void openingWaitingForAnEligibilityChangeRechecksTheCustomerUnderLock(String userStatus) throws Exception {
+        Fixture customer = actor(UserRole.CUSTOMER);
+        String bearer = bearer(customer);
+        String key = key();
+        var before = positions(branch);
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var opening = new TransactionTemplate(manager).execute(tx -> {
+                jdbc.sql("UPDATE user_account SET status = :status WHERE id = :id")
+                        .param("status", userStatus).param("id", customer.userId()).update();
+                var waiting = pool.submit(() -> mvc.perform(request(key, body(SAVINGS, branch.toString()))
+                        .header(HttpHeaders.AUTHORIZATION, bearer)).andReturn());
+                awaitBlockedOpening();
+                return waiting;
+            });
+            assertThat(opening.get(15, TimeUnit.SECONDS).getResponse().getStatus()).isEqualTo(401);
+        }
+        assertThat(positions(branch)).isEqualTo(before);
+        assertThat(upiStatus(customer)).isEqualTo("RESERVED");
+        assertThat(countAccounts(customer)).isZero();
+        assertThat(countEvents(customer, "SUCCESS")).isZero();
+        assertThat(countEvents(customer, "FAILED")).isZero();
+        assertThat(countAudit(customer)).isZero();
+        assertThat(countKeys(customer)).isZero();
+    }
+
+    private void awaitBlockedOpening() {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        do {
+            boolean blocked = jdbc.sql("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM pg_locks
+                        WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                    )
+                    """).query(Boolean.class).single();
+            if (blocked) {
+                return;
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("The opening request did not wait for the user account lock");
     }
 
     @Test

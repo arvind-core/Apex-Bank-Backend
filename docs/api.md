@@ -3011,6 +3011,9 @@ and primary-UPI flag, even if policy, branch details or UPI mapping have changed
 
 # 38. Suspend Account
 
+Sections 38–41 specify planned lifecycle and branch-transfer workflows. The
+customer account HTTP implementation covers §§34–37.
+
 ```http
 POST /api/v1/accounts/{accountId}/suspend
 ```

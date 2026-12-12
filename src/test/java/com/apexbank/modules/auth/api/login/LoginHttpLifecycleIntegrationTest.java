@@ -1,9 +1,11 @@
 package com.apexbank.modules.auth.api.login;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.account.support.OpeningReconciliation;
 import com.apexbank.modules.auth.application.bootstrap.FirstAdminProvisioningService;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.UserRole;
+import com.apexbank.modules.idempotency.application.cleanup.IdempotencyRetentionCleanup;
 import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
@@ -16,6 +18,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -72,6 +75,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.auth.jwt.enabled=true",
         "apexbank.auth.employee-security.http-enabled=true",
         "apexbank.organization.http-enabled=true",
+        "apexbank.account.http-enabled=true",
+        "apexbank.account.opening-retention=PT1H",
         "apexbank.organization.branch-creation-retention=24h",
         "apexbank.finance.central-ledger.http-enabled=true",
         "apexbank.finance.central-ledger.injection-retention=24h",
@@ -112,6 +117,7 @@ class LoginHttpLifecycleIntegrationTest {
     private static final String EMPLOYEE = AUTH + "/employee";
     private static final String STEP_UP = "/api/v1/admin/employee-provisioning/step-up";
     private static final String LEDGER = "/api/v1/admin/ledger/central";
+    private static final String ACCOUNTS = "/api/v1/accounts";
     private static final Staff FIRST_ADMIN = new Staff("http-first-admin", "HTTP-FIRST-ADMIN",
             "Synthetic Administrator", "admin-http@example.com", "local fixture");
     private static final Staff FIRST_MANAGER = new Staff("mailpit-manager", "MAILPIT-MANAGER",
@@ -267,8 +273,9 @@ class LoginHttpLifecycleIntegrationTest {
     }
 
     @Test
-    void bootstrappedAdminUsesLedgerAndProvisionsStaffWithBranchScope(
-            @Autowired FirstAdminProvisioningService bootstrap, @Autowired JdbcClient jdbc) throws Exception {
+    void bootstrappedAdminProvisionsStaffAndFundsAccountsForAuthenticatedCustomers(
+            @Autowired FirstAdminProvisioningService bootstrap, @Autowired JdbcClient jdbc,
+            @Autowired IdempotencyRetentionCleanup cleanup) throws Exception {
         UUID firstAdminId = bootstrap.provision(FIRST_ADMIN.loginId(), FIRST_ADMIN.password(), FIRST_ADMIN.fullName(),
                 FIRST_ADMIN.number(), FIRST_ADMIN.email());
         String pending = startEmployeeLogin(FIRST_ADMIN);
@@ -337,6 +344,8 @@ class LoginHttpLifecycleIntegrationTest {
         mvc.perform(get("/api/v1/admin/branches/" + other).header(HttpHeaders.AUTHORIZATION, managerBearer))
                 .andExpect(status().isForbidden());
 
+        exerciseFundedAccounts(adminBearer, managerBearer, assigned, jdbc, cleanup);
+
         var refreshed = mvc.perform(employeeSession(EMPLOYEE + "/refresh", refreshCookie(signedIn)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.refreshToken").doesNotExist()).andReturn();
         mvc.perform(employeeSession(EMPLOYEE + "/refresh", refreshCookie(signedIn))).andExpect(status().isUnauthorized());
@@ -344,6 +353,165 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(status().isNoContent()).andExpect(header().string(HttpHeaders.SET_COOKIE,
                         org.hamcrest.Matchers.containsString("Max-Age=0")));
         mvc.perform(employeeSession(EMPLOYEE + "/refresh", refreshCookie(refreshed))).andExpect(status().isUnauthorized());
+    }
+
+    private void exerciseFundedAccounts(String admin, String manager, UUID branch, JdbcClient jdbc,
+                                        IdempotencyRetentionCleanup cleanup) throws Exception {
+        jdbc.sql("""
+                UPDATE bank_configuration SET initial_savings_account_funding = 6.25,
+                    initial_current_account_funding = 8.40 WHERE id = 1
+                """).update();
+        var reconciliation = new OpeningReconciliation(jdbc);
+        var original = reconciliation.state(branch);
+        var owner = registerAndSignIn("opening-owner", "9500000132");
+        var other = registerAndSignIn("opening-other", "9500000133");
+
+        mvc.perform(get("/api/v1/account-types").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].code").value("SAVINGS"))
+                .andExpect(jsonPath("$.items[0].available").value(true))
+                .andExpect(jsonPath("$.items[1].code").value("CURRENT"))
+                .andExpect(jsonPath("$.items[1].available").value(true));
+        var branches = response(mvc.perform(get("/api/v1/branches").param("status", "ACTIVE")
+                .header(HttpHeaders.AUTHORIZATION, owner.bearer())).andExpect(status().isOk()).andReturn());
+        assertThat(branches.path("items").valueStream().map(item -> item.path("branchId").stringValue())).contains(branch.toString());
+        for (String employee : List.of(admin, manager)) {
+            mvc.perform(openAccount(employee, UUID.randomUUID(), "SAVINGS", branch)).andExpect(status().isForbidden());
+        }
+
+        UUID savingsKey = UUID.randomUUID();
+        var savings = response(mvc.perform(openAccount(owner.bearer(), savingsKey, "SAVINGS", branch))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.balance").value(6.25))
+                .andExpect(jsonPath("$.isPrimaryForDefaultPhoneUpi").value(true)).andReturn());
+        UUID savingsId = UUID.fromString(savings.path("accountId").stringValue());
+        assertThat(position(admin)).isEqualByComparingTo(original.central().subtract(new BigDecimal("6.25")));
+        mvc.perform(get("/api/v1/admin/branches/" + branch).header(HttpHeaders.AUTHORIZATION, admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.branchFunds").value(original.branchFunds().doubleValue()))
+                .andExpect(jsonPath("$.customerDepositPosition").value(6.25));
+        assertDefaultUpi(jdbc, owner, savingsId);
+
+        var current = response(mvc.perform(openAccount(owner.bearer(), UUID.randomUUID(), "CURRENT", branch))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.balance").value(8.40))
+                .andExpect(jsonPath("$.isPrimaryForDefaultPhoneUpi").value(false)).andReturn());
+        UUID currentId = UUID.fromString(current.path("accountId").stringValue());
+        assertDefaultUpi(jdbc, owner, savingsId);
+        var accounts = response(mvc.perform(get(ACCOUNTS).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(2)).andReturn()).path("items");
+        assertThat(accounts.valueStream().map(item -> item.path("accountId").stringValue()))
+                .containsExactlyInAnyOrder(savingsId.toString(), currentId.toString());
+        assertThat(accounts.valueStream().filter(item -> item.path("isPrimaryForDefaultPhoneUpi").asBoolean())
+                .map(item -> item.path("accountId").stringValue())).containsExactly(savingsId.toString());
+        for (UUID account : List.of(savingsId, currentId)) {
+            mvc.perform(get(ACCOUNTS + "/" + account).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.accountId").value(account.toString()));
+            mvc.perform(get(ACCOUNTS + "/" + account).header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                    .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("ACCOUNT_NOT_FOUND"));
+        }
+
+        var funded = reconciliation.state(branch);
+        assertThat(funded.capital()).isEqualByComparingTo(original.capital());
+        assertThat(funded.assets()).isEqualByComparingTo(original.assets());
+        assertThat(funded.branchFunds()).isEqualByComparingTo(original.branchFunds());
+        assertThat(funded.central()).isEqualByComparingTo(original.central().subtract(new BigDecimal("14.65")));
+        assertThat(funded.deposits()).isEqualByComparingTo(original.deposits().add(new BigDecimal("14.65")));
+        reconciliation.verify();
+
+        var replay = response(mvc.perform(openAccount(owner.bearer(), savingsKey, "SAVINGS", branch))
+                .andExpect(status().isCreated()).andReturn());
+        assertThat(replay).isEqualTo(savings);
+        assertThat(reconciliation.state(branch)).isEqualTo(funded);
+        reconciliation.verify();
+
+        jdbc.sql("UPDATE bank_configuration SET initial_current_account_funding = 40.00 WHERE id = 1").update();
+        mvc.perform(openAccount(other.bearer(), UUID.randomUUID(), "CURRENT", branch))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("INSUFFICIENT_CENTRAL_LEDGER_FUNDS"));
+        assertThat(reconciliation.state(branch)).isEqualTo(funded);
+        assertThat(jdbc.sql("SELECT count(*) FROM financial_transaction WHERE status = 'FAILED' AND transaction_type = 'ACCOUNT_INITIAL_FUNDING'")
+                .query(Long.class).single()).isOne();
+        reconciliation.verify();
+
+        UUID retryKey = UUID.randomUUID();
+        jdbc.sql("""
+                CREATE FUNCTION fixture_reject_final_opening_audit() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NEW.action = 'ACCOUNT_CREATION' THEN
+                        RAISE EXCEPTION 'fixture interrupted account opening';
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$
+                """).update();
+        jdbc.sql("""
+                CREATE TRIGGER fixture_reject_final_opening_audit BEFORE INSERT ON audit_log
+                FOR EACH ROW EXECUTE FUNCTION fixture_reject_final_opening_audit()
+                """).update();
+        try {
+            mvc.perform(openAccount(other.bearer(), retryKey, "SAVINGS", branch))
+                    .andExpect(status().is5xxServerError());
+        } finally {
+            jdbc.sql("DROP TRIGGER fixture_reject_final_opening_audit ON audit_log").update();
+            jdbc.sql("DROP FUNCTION fixture_reject_final_opening_audit()").update();
+        }
+        assertThat(reconciliation.state(branch)).isEqualTo(funded);
+        reconciliation.verify();
+        mvc.perform(openAccount(other.bearer(), retryKey, "SAVINGS", branch)).andExpect(status().isCreated());
+        reconciliation.verify();
+
+        var beforeCleanup = reconciliation.state(branch);
+        int expired = jdbc.sql("""
+                UPDATE idempotency_record SET expires_at = updated_at + interval '1 microsecond'
+                WHERE operation_type = 'ACCOUNT_CREATION' AND result_reference = (
+                    SELECT financial_transaction_id FROM account_opening_funding WHERE account_id = :account
+                )
+                """).param("account", savingsId).update();
+        assertThat(expired).isOne();
+        int removed = new TransactionTemplate(transactions).execute(tx -> cleanup.deleteExpiredBatch(
+                clock.instant().plusSeconds(2), IdempotencyRetentionCleanup.MAX_BATCH_SIZE));
+        assertThat(removed).isOne();
+        assertThat(reconciliation.state(branch)).isEqualTo(beforeCleanup);
+        assertDefaultUpi(jdbc, owner, savingsId);
+        mvc.perform(get(ACCOUNTS + "/" + savingsId).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.balance").value(6.25));
+        reconciliation.verify();
+    }
+
+    private Session registerAndSignIn(String login, String phone) throws Exception {
+        String email = login + "@example.com";
+        String password = "Synthetic customer " + UUID.randomUUID();
+        String request = json.writeValueAsString(Map.of("loginId", login, "password", password,
+                "fullName", "Opening Workflow Customer", "dateOfBirth", "2000-01-15", "email", email, "phoneNumber", phone,
+                "address", Map.of("line1", "12 Test Street", "city", "Bengaluru", "state", "Karnataka",
+                        "postalCode", "560001", "country", "IN")));
+        var registration = response(mvc.perform(jsonPost(AUTH + "/register", request))
+                .andExpect(status().isAccepted()).andReturn());
+        String id = registration.path("challengeId").stringValue();
+        mvc.perform(jsonPost(CHALLENGES + id + "/verify", codeBody(latestCode(6, email))))
+                .andExpect(status().isOk());
+        mvc.perform(jsonPost(AUTH + "/verify-registration", json.writeValueAsString(Map.of("verificationChallengeId", id)))
+                        .header("Idempotency-Key", UUID.randomUUID().toString()))
+                .andExpect(status().isCreated());
+        String lastMail = latestMail();
+        var pending = response(mvc.perform(jsonPost(LOGIN, json.writeValueAsString(Map.of("loginId", login, "password", password))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SECOND_FACTOR_REQUIRED")).andReturn());
+        String loginChallenge = pending.path("challengeId").stringValue();
+        var session = mvc.perform(jsonPost(COMPLETE, challengeBody(loginChallenge, latestCode(6, email, lastMail))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.user.role").value("CUSTOMER")).andReturn();
+        return new Session(bearer(session), UUID.fromString(response(session).path("user").path("userId").stringValue()));
+    }
+
+    private MockHttpServletRequestBuilder openAccount(String bearer, UUID key, String type, UUID branchId) {
+        return jsonPost(ACCOUNTS, json.writeValueAsString(Map.of("accountType", type, "branchId", branchId.toString())))
+                .header(HttpHeaders.AUTHORIZATION, bearer).header("Idempotency-Key", key.toString());
+    }
+
+    private void assertDefaultUpi(JdbcClient jdbc, Session owner, UUID account) {
+        assertThat(jdbc.sql("""
+                SELECT u.account_id FROM upi u JOIN customer c ON c.id = u.customer_id
+                WHERE c.user_account_id = :owner AND u.type = 'DEFAULT_PHONE' AND u.status = 'ACTIVE'
+                """).param("owner", owner.userId()).query(UUID.class).single()).isEqualTo(account);
+    }
+
+    private record Session(String bearer, UUID userId) {
+        @Override public String toString() { return "Session[REDACTED]"; }
     }
 
     private BigDecimal position(String adminBearer) throws Exception {
@@ -483,6 +651,10 @@ class LoginHttpLifecycleIntegrationTest {
     }
 
     private String latestCode(int length, String recipient) throws Exception {
+        return latestCode(length, recipient, null);
+    }
+
+    private String latestCode(int length, String recipient, String previousMail) throws Exception {
         URI endpoint = new URI("http", null, MAILPIT.getHost(), MAILPIT.getMappedPort(8025),
                 "/api/v1/message/latest/raw", null, null);
         try (var client = HttpClient.newHttpClient()) {
@@ -491,7 +663,8 @@ class LoginHttpLifecycleIntegrationTest {
             do {
                 var result = client.send(request, HttpResponse.BodyHandlers.ofString());
                 var code = Pattern.compile("verification code is: ([0-9]{" + length + "})(?![0-9])").matcher(result.body());
-                if (result.statusCode() == 200 && (recipient == null || result.body().contains(recipient)) && code.find()) {
+                if (result.statusCode() == 200 && !result.body().equals(previousMail)
+                        && (recipient == null || result.body().contains(recipient)) && code.find()) {
                     return code.group(1);
                 }
                 Thread.sleep(50);

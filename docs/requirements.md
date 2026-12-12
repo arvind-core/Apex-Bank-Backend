@@ -359,6 +359,9 @@ Initial funding:
 An opening uses the branch's existing code, name and address. Simulated IFSC assignment
 and Account + IFSC transfers are deferred. Account ownership controls access to current and
 historical account records, including suspended, cooling and closed accounts.
+The account milestone implements customer metadata, funded opening and read
+APIs with explicit local or test activation. Lifecycle changes and payments
+remain separate workflows.
 
 ## 5.4 Primary account
 

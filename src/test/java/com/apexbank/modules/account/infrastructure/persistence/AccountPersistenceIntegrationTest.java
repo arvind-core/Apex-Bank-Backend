@@ -3,13 +3,19 @@ package com.apexbank.modules.account.infrastructure.persistence;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.domain.AccountType;
+import com.apexbank.modules.auth.domain.identity.Employee;
+import com.apexbank.modules.auth.domain.identity.UserAccount;
+import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
+import com.apexbank.modules.finance.application.central.AllocateInitialBranchFunds;
 import com.apexbank.modules.finance.domain.ledger.CentralLedgerMovement;
 import com.apexbank.modules.finance.domain.ledger.EntrySide;
 import com.apexbank.modules.finance.domain.ledger.LedgerAccount;
 import com.apexbank.modules.finance.domain.ledger.LedgerEntry;
 import com.apexbank.modules.finance.domain.transaction.FinancialTransaction;
 import com.apexbank.modules.finance.domain.transaction.TransactionParty;
+import com.apexbank.modules.organization.domain.branch.Branch;
+import com.apexbank.modules.organization.domain.branch.BranchManagerAssignment;
 import com.apexbank.shared.money.Money;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
@@ -52,6 +58,7 @@ class AccountPersistenceIntegrationTest {
     @Autowired private EntityManager entities;
     @Autowired private JdbcClient jdbc;
     @Autowired private BankConfigurationService configuration;
+    @Autowired private AllocateInitialBranchFunds branchFunding;
     @Autowired private PlatformTransactionManager transactionManager;
 
     @Test
@@ -246,7 +253,7 @@ class AccountPersistenceIntegrationTest {
     }
 
     @Test
-    void upgradesV29InPlaceWithoutChangingFinancialHistoryOrCustomerAndBranchData() {
+    void upgradesV29ThroughV32WithoutChangingFinancialHistoryOrExistingIdentities() {
         String schema = "account_upgrade_" + UUID.randomUUID().toString().replace("-", "");
         var flyway = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema);
         try {
@@ -260,6 +267,13 @@ class AccountPersistenceIntegrationTest {
                 jdbc.sql("SET LOCAL search_path TO " + schema).update();
                 UUID customer = insertCustomer();
                 insertBranch();
+                Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+                var manager = UserAccount.create("upgrade-manager", "fixture-hash", UserRole.MANAGER, now);
+                entities.persist(manager);
+                var employee = Employee.create(manager, "UPGRADE-MANAGER", "Upgrade Manager",
+                        "upgrade-manager@example.test", now);
+                entities.persist(employee);
+                entities.flush();
                 jdbc.sql("""
                         INSERT INTO upi (id, customer_id, upi_address, type, status, created_at, updated_at)
                         SELECT gen_random_uuid(), id, phone_number || '@bank.test', 'DEFAULT_PHONE', 'RESERVED', now(), now()
@@ -273,15 +287,24 @@ class AccountPersistenceIntegrationTest {
                         VALUES (1, 7, 120, 3, 60, 10, 25.00, 21, now(), now())
                         """).update();
                 recordExistingCapitalInjection();
+                recordExistingFundedBranch(employee.getId());
             });
             var originalRecords = upgradeSnapshot(schema);
 
-            var current = flyway.target("30").load();
-            assertThat(current.migrate().migrationsExecuted).isOne();
+            var current = flyway.target("32").load();
+            assertThat(current.migrate().migrationsExecuted).isEqualTo(3);
             current.validate();
+            assertThat(current.info().current().getVersion().getVersion()).isEqualTo("32");
             assertThat(jdbc.sql(history).query().listOfRows().subList(0, 29)).isEqualTo(migrationChecksums);
             assertThat(upgradeSnapshot(schema)).isEqualTo(originalRecords);
-            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".account").query(Long.class).single()).isZero();
+            for (String table : List.of("account", "transaction_account_effect", "account_opening_funding",
+                    "account_opening_result")) {
+                assertThat(jdbc.sql("SELECT count(*) FROM " + schema + "." + table)
+                        .query(Long.class).single()).isZero();
+            }
+            assertThat(jdbc.sql("""
+                    SELECT balance FROM %s.ledger_account WHERE account_code = 'ACCOUNT_OPENING_EXPENSE'
+                    """.formatted(schema)).query(BigDecimal.class).single()).isEqualByComparingTo(BigDecimal.ZERO);
             assertThat(jdbc.sql("""
                     SELECT count(*) FROM %s.bank_configuration
                     WHERE otp_length = 7 AND initial_branch_funding = 25.00 AND manager_deactivation_grace_days = 21
@@ -293,11 +316,14 @@ class AccountPersistenceIntegrationTest {
     }
 
     private List<List<String>> upgradeSnapshot(String schema) {
-        return List.of("user_account", "customer", "upi", "branch", "branch_financial_position",
+        return List.of("user_account", "employee", "customer", "upi", "branch", "branch_manager_assignment",
+                        "branch_financial_position", "branch_initial_funding", "branch_financial_movement",
                         "financial_transaction", "transaction_party", "ledger_entry", "ledger_account",
                         "central_ledger_movement").stream()
-                .map(table -> jdbc.sql("SELECT row_to_json(t)::text AS snapshot FROM " + schema + "." + table
-                        + " t ORDER BY snapshot").query(String.class).list()).toList();
+                .map(table -> jdbc.sql("SELECT (to_jsonb(t) - 'funding_account_code' - 'balance_change_transaction_id')::text"
+                        + " AS snapshot FROM " + schema + "." + table + " t"
+                        + ("ledger_account".equals(table) ? " WHERE account_code <> 'ACCOUNT_OPENING_EXPENSE'" : "")
+                        + " ORDER BY snapshot").query(String.class).list()).toList();
     }
 
     private void recordExistingCapitalInjection() {
@@ -319,6 +345,23 @@ class AccountPersistenceIntegrationTest {
         }
         entities.persist(new CentralLedgerMovement(id, Money.ZERO, amount));
         entities.flush();
+    }
+
+    private void recordExistingFundedBranch(UUID managerId) {
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        var branch = Branch.open("UPGRADE-V29", "V29 Funded Branch", "Upgrade Fixture Road", managerId, now);
+        entities.persist(branch);
+        entities.flush();
+        var assignment = BranchManagerAssignment.start(branch.getId(), managerId, now);
+        entities.persist(assignment);
+        entities.flush();
+        var posting = branchFunding.allocate(branch.getId(), branch.getName(), Money.positive(new BigDecimal("5.67")), now);
+        jdbc.sql("""
+                INSERT INTO branch_initial_funding
+                    (branch_id, financial_transaction_id, assignment_id, branch_name, branch_address)
+                VALUES (:branch, :event, :assignment, :name, :address)
+                """).param("branch", branch.getId()).param("event", posting.eventId()).param("assignment", assignment.getId())
+                .param("name", branch.getName()).param("address", branch.getAddress()).update();
     }
 
     private void rejectsDuplicate(UUID customer, UUID branch) {

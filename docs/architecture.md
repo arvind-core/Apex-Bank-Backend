@@ -691,7 +691,9 @@ snapshot. Unknown accounts and foreign accounts use the same response.
 For financial activity, the reusable authorization boundary requires the
 caller's writable transaction and locks the user account, customer identity and
 owned account in that order. It returns an immutable snapshot for an active
-account. The caller retains the locks until its transaction ends.
+account. The caller retains the locks until its transaction ends. Account
+opening and a concurrent identity change serialize on the user account lock,
+so eligibility is checked against the locked row before any financial work.
 
 ### Transfer
 

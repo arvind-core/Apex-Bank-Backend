@@ -5253,7 +5253,7 @@
                 }
               ]
             },
-            "description": "`docs/api.md` §132.2 — Reads committed injections, branch allocations, and successful initial account funding. The optional type filter accepts CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, or ACCOUNT_INITIAL_FUNDING. Compare totalElements and the transaction reference before and after replay."
+            "description": "`docs/api.md` §132.2 — Reads committed injections, branch allocations, and successful initial account funding. The optional type filter accepts CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, or ACCOUNT_INITIAL_FUNDING. For account-opening verification, enable type=ACCOUNT_INITIAL_FUNDING and compare totalElements and the transaction reference before and after replaying Create Customer Account with the original pinned key."
           },
           "response": []
         },

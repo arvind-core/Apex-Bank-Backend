@@ -347,8 +347,10 @@ V30 introduces the table and its constraints.
   and timestamp.
 - PostgreSQL rejects physical deletion and truncation of account records.
 
-V30 adds the persistence foundation. Opening funding, UPI activation and lifecycle
-transitions are implemented through their respective application workflows.
+V30 adds the persistence foundation. V31 adds opening funding and V32 adds
+default phone UPI activation and the retained opening result. Account reads use
+the stored lifecycle fields. Suspension, closure and relocation workflows are
+deferred.
 
 ---
 

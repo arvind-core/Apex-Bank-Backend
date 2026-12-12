@@ -662,6 +662,36 @@ Both return live balances, the current branch, and the current default-phone
 UPI indicator. Suspended, cooling and closed accounts remain readable.
 See the [customer account read contracts](docs/api.md#35-customer-account-list).
 
+### Verify funded accounts locally
+
+1. Start the local PostgreSQL, Redis and Mailpit services. Enable the direct
+   local authentication, Central Ledger, Organization and Account HTTP switches
+   described above. Set the branch and account opening funding policies to
+   positive test amounts in `bank_configuration`, and set the retention
+   variables for the workflows under test.
+2. [Bootstrap the First Admin](#secure-first-admin-bootstrap). Sign in through
+   **Start Employee Login** and **Verify Employee Login OTP** using Mailpit.
+   Inject simulated funds covering the branch allocation and both opening amounts.
+3. [Provision and onboard a Manager](#verify-manager-onboarding-and-branch-scope-locally).
+   Have the Manager accept the invitation and sign in. Use the Admin bearer
+   to create the funded branch with that Manager's employee UUID.
+4. Register and sign in as a customer through Mailpit. Use **List Available
+   Account Types** and **List Active Branches for Account Opening**, then open
+   Savings and Current with distinct idempotency keys. Check both account
+   details and confirm the first account remains primary for the default phone UPI.
+5. Compare the Central Ledger balance and the branch details with their values
+   before the openings. The decrease in Central Ledger and the increase in
+   customer deposits each equal the sum of the two opening amounts. Branch Funds
+   retain their original balance. Filter **Get Central Ledger Movements** by
+   `ACCOUNT_INITIAL_FUNDING` and replay an opening with its original pinned key.
+   The replay returns the original account result and leaves the movement count
+   unchanged. Sign in as a second customer and request each original account UUID
+   to verify the ownership response is `404 ACCOUNT_NOT_FOUND`.
+
+The customer account HTTP scope covers metadata, funded creation, and reads.
+Account suspension, closure, relocation, UPI remapping, and payments are
+planned workflows. The HTTP routes require direct local or test activation.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

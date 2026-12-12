@@ -249,7 +249,12 @@ class ArchitectureTest {
         assertExclusiveCaller(useCase, "open",
                 "com.apexbank.modules.account.api.opening.AccountOpeningController");
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.FundAccountOpening", "fund", useCase);
+        assertExclusiveCaller(defaultUpi, "lock", useCase);
         assertExclusiveCaller(defaultUpi, "activate", useCase);
+        assertExclusiveCaller("com.apexbank.modules.organization.application.branch.AccountOpeningBranches",
+                "lockSelectableBranch", useCase);
+        assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountOpeningResults",
+                "storePrimarySnapshot", useCase);
         assertExclusiveCaller("com.apexbank.modules.upi.domain.identity.Upi", "activateDefaultForOpening", defaultUpi);
     }
 
