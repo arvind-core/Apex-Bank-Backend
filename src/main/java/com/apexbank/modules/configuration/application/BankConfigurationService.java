@@ -145,6 +145,11 @@ public class BankConfigurationService {
     public record TransferPolicies(Money minimum, Money maximum, Money dailyMaximum, Integer dailyCount,
                                    Money otpThreshold, RailPolicy accountIfsc, RailPolicy ownAccount, RailPolicy upi) {}
 
+    public int getMaxCustomUpisPerAccount() {
+        return readConfiguration(() -> new ApexBankException("UPI_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "The UPI policy is temporarily unavailable.")).getMaxCustomUpisPerAccount();
+    }
+
     public int getMaxBeneficiaries() {
         Integer max = readConfiguration(BankConfigurationService::beneficiaryPolicyUnavailable).getMaxBeneficiaries();
         if (max == null || max < 1) {

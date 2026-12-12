@@ -109,6 +109,37 @@ class OtpRateLimiterIntegrationTest {
     }
 
     @Test
+    void upiPinCountsOnlyFailuresAndStartsTheFullBlockAtTheThreshold() {
+        UUID owner = UUID.randomUUID();
+        String key = keyFactory.upiPinKey(owner);
+        var rule = new OtpRateLimitProperties.Rule(2, Duration.ofMinutes(15));
+
+        assertThat(limiter.allowsUpiPinAttempt(owner, rule)).isTrue();
+        assertThat(redisTemplate.hasKey(key)).isFalse();
+        assertThat(limiter.recordUpiPinFailure(owner, rule)).isFalse();
+        redisTemplate.expire(key, Duration.ofSeconds(30));
+        assertThat(limiter.allowsUpiPinAttempt(owner, rule)).isTrue();
+        assertThat(redisTemplate.opsForValue().get(key)).isEqualTo("1");
+        assertThat(redisTemplate.getExpire(key, TimeUnit.SECONDS)).isBetween(1L, 30L);
+
+        assertThat(limiter.recordUpiPinFailure(owner, rule)).isTrue();
+        Long blockTtl = redisTemplate.getExpire(key, TimeUnit.MILLISECONDS);
+        assertThat(blockTtl).isGreaterThan(Duration.ofMinutes(14).toMillis());
+        assertThat(limiter.allowsUpiPinAttempt(owner, rule)).isFalse();
+        assertThat(redisTemplate.getExpire(key, TimeUnit.MILLISECONDS)).isPositive().isLessThanOrEqualTo(blockTtl);
+        redisTemplate.expire(key, Duration.ZERO);
+        assertThat(limiter.allowsUpiPinAttempt(owner, rule)).isTrue();
+
+        redisTemplate.opsForValue().set(key, "malformed", Duration.ofSeconds(10));
+        assertThatThrownBy(() -> limiter.allowsUpiPinAttempt(owner, rule))
+                .isInstanceOfSatisfying(ApexBankException.class, failure -> {
+                    assertThat(failure.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+                    assertThat(failure.getErrorCode()).isEqualTo("UPI_PIN_UNAVAILABLE");
+                });
+        assertThat(redisTemplate.opsForValue().get(key)).isEqualTo("malformed");
+    }
+
+    @Test
     void allApplicableScopesMustPermitRequest() {
 
         String identity = UUID.randomUUID().toString();

@@ -3768,8 +3768,8 @@ Request:
 ```json
 {
   "transferMethod": "ACCOUNT_IFSC",
-  "accountNumber": "1234567890",
-  "ifsc": "BANK0001234"
+  "accountNumber": "000000000001",
+  "ifsc": "APEX0000001"
 }
 ```
 
@@ -3782,8 +3782,8 @@ The response contains only the recipient details required for confirmation.
   "transferMethod": "ACCOUNT_IFSC",
   "verified": true,
   "recipient": {
-    "accountNumber": "1234567890",
-    "ifsc": "BANK0001234",
+    "accountNumber": "000000000001",
+    "ifsc": "APEX0000001",
     "accountHolderName": "Example Customer"
   }
 }
@@ -3795,7 +3795,6 @@ Typical failures include:
 
 - `400` malformed account/IFSC input
 - `404` destination does not exist or is not available
-- `422` destination fails business eligibility rules
 
 ## 49.2 Verify UPI Recipient
 
@@ -3812,7 +3811,10 @@ Request:
 }
 ```
 
-The backend verifies that the UPI address currently resolves to a valid eligible destination.
+The backend normalizes ASCII address letters to lowercase and verifies that
+the address currently maps to an eligible account. The response identifies
+the normalized address and account holder. An unavailable mapping or account
+returns `404 DESTINATION_UPI_NOT_FOUND`.
 
 A reused or changed UPI string must resolve to the current owner only. Historical payment records are not redirected by a later reuse of a deleted UPI address.
 
@@ -3848,7 +3850,10 @@ Request:
 }
 ```
 
-The backend converts the number internally to the customer's default phone UPI address and resolves the current destination.
+Send the canonical 10-digit mobile number. The backend generates the
+default phone UPI address with the configured suffix and resolves its eligible
+account. A reserved, suspended, cooling, or absent destination returns
+`404 DESTINATION_PHONE_NOT_FOUND`.
 
 The generated UPI address is an implementation detail of the flow and does not need to be shown as the user's payment input.
 
@@ -3991,16 +3996,29 @@ Request:
   "destinationUpiAddress": "alex@bank-domain",
   "amount": 2500.00,
   "remark": "Dinner",
-  "upiPin": "••••",
+  "upiPin": "••••••",
   "verificationChallengeId": "..."
 }
 ```
 
 Payment authentication follows the UPI rules.
 
-The transfer requires the customer's UPI PIN.
+The transfer requires the customer's current six-digit `upiPin` string on
+each submission. UPI and phone writes use the local/test Account and OTP
+activation from §64.
 
-When the amount exceeds the active Admin-configured OTP threshold and no verified `verificationChallengeId` is supplied, the backend automatically triggers and sends the purpose-bound OTP challenge and returns `202 Accepted` with `status = "SECOND_FACTOR_REQUIRED"`, `challengeId` and `expiresAt`. After successful OTP verification, the customer resubmits the transfer with `verificationChallengeId`.
+An amount above the current OTP threshold returns `202 Accepted` with
+`status = "SECOND_FACTOR_REQUIRED"`, `challengeId` and `expiresAt` after
+successful PIN verification. Verify the email code with
+`POST /api/v1/transfers/challenges/{challengeId}/verify`. Resubmit the same
+payment and idempotency key with the current PIN and verified
+`verificationChallengeId`.
+
+The proof binds the recipient identity and mapped account, the credential
+revision, the destination input, the source, amount, applicable fee, remark,
+and idempotency key. A stale proof cannot settle a payment. Use a fresh
+idempotency key and confirm the recipient again after an address reuse,
+remap or PIN change.
 
 The frontend must not decide independently whether OTP is needed.
 
@@ -4016,7 +4034,10 @@ The backend verifies:
 - Duplicate/idempotent submission
 - Concurrent balance changes
 
-After any required OTP challenge is verified, the transfer is processed synchronously and returns the finalized financial result, consistent with account transfers.
+The finalized response uses the common transfer result and the recipient’s
+account holder name. A replay with the same key and payment fields requires
+the current PIN and returns the original result. It does not resolve the
+recipient address or apply payment effects again.
 
 The response must not expose the customer's UPI PIN or any secret used to verify it.
 
@@ -4046,12 +4067,13 @@ Request:
   "destinationPhoneNumber": "9876543210",
   "amount": 1500.00,
   "remark": "Dinner split",
-  "upiPin": "••••",
+  "upiPin": "••••••",
   "verificationChallengeId": "..."
 }
 ```
 
-If the amount exceeds the active Admin-configured OTP threshold and no verified `verificationChallengeId` is supplied, the backend automatically triggers a purpose-bound OTP challenge and returns `202 Accepted` with `status = "SECOND_FACTOR_REQUIRED"`, `challengeId` and `expiresAt`. After successful verification, the customer resubmits the payment with `verificationChallengeId`.
+Phone payments use the PIN, email OTP and completion steps in §51. Both
+payment routes return `transferMethod: "UPI"` for finalized results.
 
 The backend performs the following resolution:
 
@@ -4171,15 +4193,17 @@ A response includes, where applicable:
     "accountId": "acc-123"
   },
   "destination": {
-    "accountHolderName": "Example Customer",
-    "upiAddress": "alex@bank-domain"
+    "accountHolderName": "Example Customer"
   },
   "fees": 0.00,
   "remark": "Dinner"
 }
 ```
 
-The response must not expose internal ledger-account IDs, another customer's balance, UPI PIN material or other secret data.
+The response includes only the caller’s balance effects. UPI history uses
+permanent participant snapshots and displays the counterparty’s account
+holder name without that account’s number, IFSC, or current address.
+Internal ledger-account IDs and credential material are private.
 
 ---
 
@@ -4300,7 +4324,9 @@ CUSTOM
 
 The default phone UPI is controlled by the customer's phone-number lifecycle and account mapping rules.
 
-Custom UPI IDs are created and deleted by the customer.
+Custom UPI IDs are created and deleted by the customer. Sections 59–62 use
+the local/test customer Account HTTP activation and eligible customer bearer
+sessions. Responses use `Cache-Control: no-store`.
 
 ---
 
@@ -4324,15 +4350,18 @@ Example:
 {
   "items": [
     {
-      "upiId": "9876543210@bank-domain",
+      "upiId": "b42c5d63-1194-46fa-954f-4b0b3e0b9827",
+      "upiAddress": "9876543210@bank-domain",
       "type": "DEFAULT_PHONE",
-      "accountId": "acc-123",
-      "status": "ACTIVE"
+      "accountId": "4cfa245c-4cbf-4657-9ae0-55fc9ea7bd2a",
+      "status": "ACTIVE",
+      "isPrimary": false
     },
     {
-      "upiId": "arvind@bank-domain",
+      "upiId": "0b88cbf1-0f37-4846-9f8c-1a40833e2713",
+      "upiAddress": "arvind@bank-domain",
       "type": "CUSTOM",
-      "accountId": "acc-123",
+      "accountId": "4cfa245c-4cbf-4657-9ae0-55fc9ea7bd2a",
       "status": "ACTIVE",
       "isPrimary": true
     }
@@ -4340,7 +4369,10 @@ Example:
 }
 ```
 
-The default phone UPI may remain reserved for the customer while temporarily having no active account destination.
+The default phone UPI may remain reserved with `accountId: null`. The
+`ACTIVE` status describes a stored mapping. Payment eligibility also
+requires an active destination account. Use the stable `upiId` UUID for
+management routes and the textual `upiAddress` for addressing.
 
 ---
 
@@ -4376,7 +4408,7 @@ Validation includes:
 
 - Account belongs to the caller.
 - Account is eligible for UPI creation.
-- Prefix satisfies fixed character/length rules.
+- Prefix has 3–30 ASCII characters, starts with a letter or digit, and can contain letters, digits, periods, underscores or hyphens. The backend stores it in lowercase.
 - Prefix is not an entirely numeric 8–12 digit value reserved for phone-addressing semantics.
 - Resulting UPI address is unique.
 - The configured custom UPI limit for the account is not exceeded.
@@ -4388,6 +4420,9 @@ The API returns the newly created UPI resource.
 ```
 
 The default phone UPI is excluded from the custom UPI count.
+A retained creation replay uses the original resource UUID. If that identity
+has been deleted, it returns `410 UPI_REMOVED`. The address can be reused
+through a new request with a fresh key.
 
 ---
 
@@ -4403,7 +4438,14 @@ Authentication:
 
 Custom UPI records are physically deleted in V1.
 
-Before deletion, the backend checks for future scheduled payments that use the UPI as a source. The customer-facing flow must show the warning required by the scheduled-payment rules before deletion is finally confirmed.
+The eligible owner can remove a saved custom UPI even when its account is
+suspended or cooling. Requests to delete the owner’s default phone identity
+return `409 DEFAULT_UPI_MANAGED_BY_BANK`. Foreign and absent UUIDs both return
+`404 UPI_NOT_FOUND`.
+
+When scheduled payments are implemented, deletion must check for future
+payments that use the UPI as a source and show the required warning before
+confirmation.
 
 The deletion does not modify any permanent financial transaction that already used the UPI.
 
@@ -4482,7 +4524,9 @@ can assign a reserved UPI to an eligible account using this route.
 
 # 64. UPI PIN APIs
 
-UPI PIN management is part of the UPI/security boundary.
+Use an eligible customer bearer session with the local/test Account and OTP
+activation. Submit PINs as six-character strings of ASCII digits, including
+any leading zero. These routes return `Cache-Control: no-store`.
 
 ## 64.1 Setup UPI PIN
 
@@ -4490,7 +4534,7 @@ UPI PIN management is part of the UPI/security boundary.
 POST /api/v1/upis/pin/setup
 ```
 
-Requires strong authentication.
+Send `newPin`. An existing credential returns `409 UPI_PIN_ALREADY_SET`.
 
 ## 64.2 Change UPI PIN
 
@@ -4498,7 +4542,7 @@ Requires strong authentication.
 POST /api/v1/upis/pin/change
 ```
 
-Requires the existing PIN plus the configured strong authentication flow.
+Send `currentPin` and `newPin`. The current PIN is required on both requests.
 
 ## 64.3 Reset UPI PIN
 
@@ -4506,15 +4550,26 @@ Requires the existing PIN plus the configured strong authentication flow.
 POST /api/v1/upis/pin/reset
 ```
 
-Requires the configured strong authentication flow.
+Send `newPin`. Change and reset return `409 UPI_PIN_NOT_SET` until setup is
+complete.
 
-The exact request fields and verification sequence will be finalized with the security-hardening work, but the API contract must guarantee:
+## 64.4 Email OTP and completion
 
-- PIN is never stored in plaintext.
-- PIN material is never returned in a normal response.
-- Wrong attempts are limited by policy.
-- Repeated failures can temporarily block the relevant operation.
-- Reset/change/setup does not use the customer's phone number as an authentication channel.
+1. Submit the action to get `202 Accepted` with `status`, `challengeId`,
+   and `expiresAt`. Use the code delivered to the current registered email.
+2. Send `{"code":"<email code>"}` to
+   `POST /api/v1/upis/pin/challenges/{challengeId}/verify`.
+   Successful verification returns `200 OK` with status `VERIFIED`.
+3. Resubmit the same action and PIN inputs with the verified UUID in
+   `verificationChallengeId`. The credential update consumes the proof and
+   returns `204 No Content`. A missing, mismatched, expired, or consumed
+   proof cannot complete a change.
+
+The proof binds the customer, action, current authentication and credential
+revisions, and intended new PIN. A wrong current PIN returns
+`403 INVALID_UPI_PIN`. The failed-attempt threshold triggers
+`429 UPI_PIN_TEMPORARILY_BLOCKED`. The temporary window is shared with
+payments and continues to expire normally after an email OTP reset.
 
 ---
 
@@ -4596,7 +4651,8 @@ Customer account B
 
 The customer transaction contains the required account effects.
 
-No branch customer-deposit movement is created for the transfer because the money remains within the same branch.
+A fee-free same-branch transfer has no branch customer-deposit movement.
+A nonzero fee decreases the source branch’s deposit position by the fee.
 
 ### Cross branch
 
@@ -4632,7 +4688,10 @@ The following codes are reserved for the transfer/UPI APIs where applicable:
 | `INSUFFICIENT_FUNDS` | Required source balance is not available |
 | `TRANSFER_AUTHENTICATION_REQUIRED` | Required authentication has not been completed |
 | `INVALID_UPI_PIN` | Supplied UPI PIN is invalid |
-| `UPI_OPERATION_BLOCKED` | UPI/PIN operation is temporarily blocked by security policy |
+| `UPI_PIN_TEMPORARILY_BLOCKED` | The shared failed-attempt policy has temporarily blocked PIN verification |
+| `UPI_PIN_NOT_SET` | The customer has no payment credential |
+| `UPI_PIN_UNAVAILABLE` | PIN verification cannot establish required security state |
+| `UPI_OPERATION_BLOCKED` | Reserved for other UPI security blocks |
 | `RECIPIENT_VERIFICATION_FAILED` | Destination could not be safely verified |
 | `UPI_NOT_ELIGIBLE` | UPI identifier cannot currently be used for the requested operation |
 | `UPI_LIMIT_EXCEEDED` | Custom UPI limit for the account has been reached |

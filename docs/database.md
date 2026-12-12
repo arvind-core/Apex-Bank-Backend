@@ -366,6 +366,7 @@ Key fields:
 - `customer_id`
 - `type` — `DEFAULT_PHONE` or `CUSTOM`
 - lifecycle/status fields, including `RESERVED` and `ACTIVE` where applicable
+- `custom_primary` — true only for a selected custom UPI
 - timestamps
 
 Rules:
@@ -388,10 +389,30 @@ The partial unique index keeps one default phone UPI per customer.
 An `ACTIVE` UPI row identifies a current account mapping. Routing
 eligibility also requires the destination account to be `ACTIVE`.
 Remapping changes only the destination on the same UPI row. Final closure
-clears the mapping only if that row still points to the closing account.
+reserves the default UPI if it still points to the closing account.
+
+V39 adds `CUSTOM` rows with permanent account ownership, one optional
+custom primary per account enforced by a partial unique index, and immutable
+identity fields. Custom mappings require an account and persist through
+suspension or cooling. Final closure deletes those custom rows in the same
+transaction. `bank_configuration.max_custom_upis_per_account` is positive and
+defaults to three. The current count excludes the default phone UPI.
 
 
 ---
+
+## 5.2.1 `customer_upi_pin`
+
+V40 stores a single credential per customer. `customer_id` is the primary key
+and ownership foreign key, `pin_hash` holds the Argon2id hash of the
+customer-scoped HMAC value, and `revision` changes on every successful PIN
+update. `updated_at` records the most recent update. PIN rows have no
+association with individual addresses or accounts.
+
+The existing OTP challenge stores the PIN management purpose and the
+customer, current credential generation and authentication revision. Its
+fingerprint is keyed with a dedicated secret and binds the intended action
+and new PIN. Credential mutation and proof consumption commit together.
 
 ## 5.3 `beneficiary`
 
@@ -788,7 +809,11 @@ V37 binds transfer authorization to the existing OTP challenge lifecycle.
 Account number, holder name and IFSC snapshots are recorded for newly
 posted transfer parties. Rows recorded before V37 retain their previous
 snapshot data. History reads authorized permanent events and per-account
-effects directly.
+effects directly. Both UPI and phone payments use the `UPI` method in the
+permanent event and the same account party and effect rows. The original
+UPI UUID and address are absent from the permanent financial records. The
+temporary OTP fingerprint binds stable routing identity and credential
+revision. V40 is sufficient for immediate UPI payments.
 
 # 8. Double-Entry Ledger
 

@@ -570,7 +570,13 @@ Normal UPI flow:
 UPI ID → Verify recipient → Show recipient details → Amount → Review → Submit with UPI PIN
 ```
 
-The backend evaluates whether the transfer amount exceeds the active Admin-configured OTP threshold. If the amount is within the threshold, the backend verifies the UPI PIN and processes the transfer directly. If the amount exceeds the threshold, the backend automatically triggers and sends a purpose-bound OTP challenge and returns a response indicating that OTP verification is required. After the customer verifies the challenge, the customer submits the transfer with the verified `verificationChallengeId` to complete the payment.
+The backend verifies the UPI PIN and applies the current amount, fee and
+limit policies. An amount above the threshold requires a purpose-bound email
+OTP. The customer verifies the code and submits the same transfer, PIN and
+idempotency key with the verified `verificationChallengeId`. The proof
+identifies the recipient UPI resource, its resolved account and the
+sender’s credential revision. Address reuse, an intervening remap to
+another account, or a PIN change requires fresh authorization.
 
 ## 9.3 Phone-number payment
 
@@ -592,7 +598,10 @@ normal UPI payment flow
 
 The generated UPI ID is an internal detail of the flow. The customer interface shows the phone number and verified recipient details rather than requiring the customer to enter the generated UPI ID.
 
-Before payment, the system shows enough recipient information for the sender to confirm the intended person.
+Before payment, the system shows the addressed phone number and the account
+holder’s name. The mapped account must be eligible to receive the payment.
+Phone and UPI payments both use the UPI limits, fee, posting and history
+rules.
 
 ## 9.4 Own-account transfer
 
@@ -818,7 +827,9 @@ Rules:
 
 - Customer chooses the prefix.
 - Bank suffix/domain is added by the backend.
-- Prefix character and length rules are fixed product rules unless explicitly changed later.
+- A prefix contains 3–30 ASCII characters. The first is a letter or digit.
+  Subsequent characters may also include period, underscore, and hyphen.
+  The backend normalizes letters to lowercase.
 - UPI ID must be unique.
 - One UPI ID points to exactly one account at a time.
 - A custom UPI cannot be moved from one account to another.
@@ -827,18 +838,19 @@ Rules:
 - A custom UPI cannot use an entirely numeric 8–12 digit prefix before the bank domain because that pattern is reserved for phone-number payment addressing.
 - Default phone UPI is not counted in the custom UPI limit.
 - When the default phone UPI is mapped to an account, that account can therefore have up to 3 custom UPI IDs plus the default phone UPI.
+- A lower limit applies to future creations. Existing addresses and the selected primary continue to work on an eligible account.
+- Suspension and closure cooling make mapped addresses unavailable for payments. Timely account reactivation restores eligibility. Final closure releases the account’s custom addresses and preserves its permanent financial history.
 
 ## 14.3 UPI PIN
 
-UPI PIN setup, change and reset require strong authentication.
+Each customer can set one six-digit UPI PIN for payments. The PIN is a string
+and can start with zero. Setup, change and reset require a verified email OTP.
+Changing the PIN also requires the current PIN.
 
-Wrong attempts are limited by policy.
-
-Repeated failures temporarily block the relevant payment/PIN operation.
-
-Attempt and block events are recorded as required for security/audit purposes.
-
-UPI PIN is never stored in plain text.
+Wrong PIN attempts share a per-customer limit across payments and changes.
+Reaching the limit temporarily blocks operations that require the PIN.
+The bank audits failed attempts and block activation. The PIN is never stored
+in plaintext.
 
 ---
 

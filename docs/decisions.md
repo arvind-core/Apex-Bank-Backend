@@ -1005,6 +1005,41 @@ client-IP extraction, and HTTP framing and request-size validation.
   it with beneficiary creation. Derive eligibility from the stored cooling
   deadline and apply configured limits only to new beneficiaries.
 
+## Custom UPI management (Increment 20A)
+
+- Use the existing UPI table and owner-aware account foreign key. Generate
+  addresses with the configured suffix and a lowercase ASCII prefix.
+- Identify each resource by UUID. Creation replay resolves that UUID or
+  reports removal. An address reused after deletion receives a fresh UUID.
+- Derive routing eligibility from account state. Final closure releases the
+  account’s custom addresses in the same transaction. The default phone UPI
+  keeps its independent reservation and mapping.
+
+## Customer UPI PIN (Increment 20B)
+
+- Use one six-digit payment credential per customer. The existing Argon2id
+  encoder hashes a customer-scoped HMAC value under a dedicated external
+  secret. A separate HMAC purpose binds the new PIN intent to the OTP.
+- Reuse the email challenge for setup, change and reset. Require the current
+  PIN for each change submission. The credential revision advances when
+  verified proof is consumed.
+- Apply one Redis failed-attempt window across every current-PIN operation.
+  A successful OTP reset leaves the temporary block on its configured expiry.
+  Payment proof is request-local and checked against the latest credential
+  revision under the user lock.
+
+## Immediate UPI and phone payments (Increment 20C)
+
+- Send UPI and phone requests through the shared Account transfer flow,
+  daily limits and ledger posting. The permanent rail for both is `UPI`.
+- Lock and compare the current mapping after locking the accounts. Bind
+  the stable UPI UUID, matched account and current PIN revision to the
+  existing transfer OTP. Keep outstanding verification required for the
+  same payment key if the threshold is lowered.
+- Resolve retained results by the same request fingerprint and the
+  finalized event. Store permanent participant account snapshots and
+  present the counterparty name for UPI payments.
+
 # Part IV — Phase 11: Implementation and development workflow decisions
 
 ## 17. Implementation workflow (Decisions 11.1–11.12)

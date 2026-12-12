@@ -252,7 +252,7 @@ class AccountPersistenceIntegrationTest {
     }
 
     @Test
-    void upgradesV29ThroughV36WithoutChangingFinancialHistoryOrExistingIdentities() {
+    void upgradesV29ThroughV39WithoutChangingFinancialHistoryOrExistingIdentities() {
         String schema = "account_upgrade_" + UUID.randomUUID().toString().replace("-", "");
         var flyway = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema);
         try {
@@ -323,6 +323,40 @@ class AccountPersistenceIntegrationTest {
             assertThat(jdbc.sql("SELECT balance FROM " + schema + ".ledger_account"
                     + " WHERE account_code IN ('TRANSFER_FEE_BACKING', 'FEE_INCOME')")
                     .query(BigDecimal.class).list()).hasSize(2).allMatch(balance -> balance.signum() == 0);
+
+            var beneficiarySchema = flyway.target("38").load();
+            assertThat(beneficiarySchema.migrate().migrationsExecuted).isEqualTo(2);
+            var v38Checksums = jdbc.sql(history).query().listOfRows();
+            String upiSnapshot = "SELECT to_jsonb(u) - 'custom_primary' AS snapshot FROM " + schema
+                    + ".upi u ORDER BY id";
+            transaction().executeWithoutResult(status -> {
+                jdbc.sql("SET LOCAL search_path TO " + schema).update();
+                jdbc.sql("""
+                        INSERT INTO account (id, customer_id, branch_id, account_type, status, balance, created_at, updated_at)
+                        SELECT gen_random_uuid(), u.customer_id, b.id, 'SAVINGS', 'ACTIVE', 0, now(), now()
+                        FROM upi u CROSS JOIN (SELECT id FROM branch ORDER BY id LIMIT 1) b
+                        """).update();
+                jdbc.sql("""
+                        UPDATE upi u SET status = 'ACTIVE', account_id = a.id, updated_at = now()
+                        FROM account a WHERE a.customer_id = u.customer_id
+                        """).update();
+                UUID reservedCustomer = insertCustomer();
+                jdbc.sql("""
+                        INSERT INTO upi (id, customer_id, upi_address, type, status, created_at, updated_at)
+                        SELECT gen_random_uuid(), id, phone_number || '@bank.test', 'DEFAULT_PHONE', 'RESERVED', now(), now()
+                        FROM customer WHERE id = :id
+                        """).param("id", reservedCustomer).update();
+            });
+            var mappedUpi = jdbc.sql(upiSnapshot).query().listOfRows();
+            var customUpiSchema = flyway.target("39").load();
+            assertThat(customUpiSchema.migrate().migrationsExecuted).isOne();
+            customUpiSchema.validate();
+            assertThat(jdbc.sql(history).query().listOfRows().subList(0, 38)).isEqualTo(v38Checksums);
+            assertThat(jdbc.sql(upiSnapshot).query().listOfRows()).isEqualTo(mappedUpi);
+            assertThat(jdbc.sql("SELECT custom_primary FROM " + schema + ".upi").query(Boolean.class).list())
+                    .containsExactly(false, false);
+            assertThat(jdbc.sql("SELECT max_custom_upis_per_account FROM " + schema + ".bank_configuration")
+                    .query(Integer.class).single()).isEqualTo(3);
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }

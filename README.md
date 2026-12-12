@@ -733,7 +733,7 @@ final closure, and closure request cleanup. Tests can invoke the same
 processor directly. Production EventBridge and customer notification
 delivery are deferred. Cards, loans and scheduled payments will supply their
 own obligation checks when those modules are implemented. Branch relocation
-and UPI payments remain planned.
+remains planned.
 
 ## Core Transfers and Beneficiaries
 
@@ -767,6 +767,55 @@ WHERE id = 1;
 The Mailpit-backed integration test above covers same-branch, cross-branch
 and own-account transfers, exact OTP binding, cooling and reconciliation.
 Transaction notification delivery is deferred and remains outside posting.
+
+## Custom UPI Management
+
+Use the same local Account HTTP activation. In Postman, select an owned,
+active `accountId` and run **Create Custom UPI ID** with `customUpiPrefix`.
+The backend appends the configured suffix. The response saves `customUpiId`
+for **Set Custom Primary UPI** and **Delete Custom UPI ID**. Clear
+`customUpiIdempotencyKey` before starting a new creation request.
+
+**List Customer UPI IDs** includes the default phone identity and the
+customer’s custom addresses. Each account can have up to three custom
+addresses by default and can select one as custom primary. The default phone
+mapping remains independent. Final account closure releases its custom
+addresses. Scheduled-payment deletion warnings are deferred until scheduled
+payments are implemented.
+
+## UPI PIN Management
+
+Enable the local Account and OTP HTTP stack described above. Provide
+`UPI_PIN_PEPPER` as a separate Base64-encoded random 32-byte secret through
+the environment. The default block activates after five wrong PINs and
+lasts 900 seconds. Local overrides use `UPI_PIN_MAX_ATTEMPTS` and
+`UPI_PIN_BLOCK_SECONDS`.
+
+In **UPI Management & PIN**, enter a six-digit string in `upiNewPin`. For a
+change, also enter the current PIN in `upiCurrentPin`. Run the appropriate
+setup, change, or reset request, enter the Mailpit code in `upiPinOtpCode`,
+and run **Verify UPI PIN OTP**. Repeat the same operation with the stored
+challenge UUID to complete it. A new operation starts with a blank
+`upiPinChallengeId`.
+
+## UPI and Phone Payments
+
+The **Transfers & Transactions** Postman group supports recipient
+verification by address or phone. Set `recipientUpiAddress` to an active
+custom or default UPI address, or set `recipientPhoneNumber` to the
+recipient’s bank-registered 10-digit number. Verify the recipient, then
+submit with the owned `accountId`, `transferAmount`, and current
+`upiPaymentPin`. Both routes use the configured UPI fee and daily limits.
+
+For a `202` response, run **Verify Transfer OTP** with the Mailpit code and
+repeat the same request with its saved idempotency key and challenge UUID.
+Clear `transferIdempotencyKey` to begin a new payment. Filter transaction
+history with `transferMethod=UPI` to see both types of payment.
+
+The genuine-login test exercises account, own-account, UPI and phone
+payments, beneficiary cooling, and reconciliation across accounts and branches.
+Production scheduling and external transaction notification delivery remain
+deferred.
 
 ## Customer Registration
 

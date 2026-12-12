@@ -4,14 +4,15 @@ import com.apexbank.modules.account.api.AccountHttpEnabled;
 import com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer;
 import com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer.Finalized;
 import com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer.NeedsVerification;
+import com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer.Submission;
 import com.apexbank.modules.account.application.transfer.ReadTransactions;
 import com.apexbank.modules.finance.application.history.TransactionHistory;
 import com.apexbank.modules.finance.application.history.TransactionHistory.Direction;
 import com.apexbank.modules.finance.application.history.TransactionHistory.Query;
-import com.apexbank.modules.account.application.query.AccountViews.Recipient;
 import com.apexbank.modules.finance.application.central.TransferFunds.Method;
 import com.apexbank.modules.finance.application.history.TransactionHistory.State;
-import com.apexbank.modules.finance.application.history.TransactionHistory.Kind;
+import com.apexbank.modules.upi.application.UpiRecipients;
+import com.apexbank.modules.upi.application.UpiRecipients.Kind;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthHttpActivation;
 import com.apexbank.shared.security.AuthenticatedIdentity;
@@ -64,18 +65,36 @@ class TransfersController {
 
     private final ExecuteAccountTransfer transfers;
     private final ReadTransactions history;
+    private final UpiRecipients upiRecipients;
     private final JsonMapper json;
     private final Environment environment;
 
     @PostMapping(path = TRANSFERS + "/verify-recipient", consumes = JSON, produces = JSON)
     ResponseEntity<Verification> verifyRecipient(@AuthenticationPrincipal AuthenticatedIdentity actor,
                                                   HttpServletRequest request, InputStream input) {
-        var body = payload(json, request, input, Set.of("transferMethod", "accountNumber", "ifsc"));
-        if (!"ACCOUNT_IFSC".equals(text(body, "transferMethod"))) {
-            throw invalid();
-        }
-        return response(HttpStatus.OK, new Verification("ACCOUNT_IFSC", true,
-                transfers.verifyRecipient(actor, number(body, "accountNumber"), ifsc(body, "ifsc"))));
+        var body = payload(json, request, input, Set.of("transferMethod", "accountNumber", "ifsc", "upiAddress", "phoneNumber"));
+        String method = text(body, "transferMethod");
+        var recipient = switch (method) {
+            case "ACCOUNT_IFSC" -> {
+                if (body.size() != 3) {
+                    throw invalid();
+                }
+                var verified = transfers.verifyRecipient(actor, number(body, "accountNumber"), ifsc(body, "ifsc"));
+                yield new VerifiedRecipient(verified.accountNumber(), verified.ifsc(), null, null, verified.accountHolderName());
+            }
+            case "UPI", "PHONE" -> {
+                if (body.size() != 2) {
+                    throw invalid();
+                }
+                Kind kind = Kind.valueOf(method);
+                var address = upiRecipients.address(text(body, kind == Kind.UPI ? "upiAddress" : "phoneNumber"), kind);
+                String holder = transfers.verifyRecipient(actor, address);
+                yield new VerifiedRecipient(null, null, kind == Kind.UPI ? address.input() : null,
+                        kind == Kind.PHONE ? address.input() : null, holder);
+            }
+            default -> throw invalid();
+        };
+        return response(HttpStatus.OK, new Verification(method, true, recipient));
     }
 
     @PostMapping(path = TRANSFERS + "/account-ifsc", consumes = JSON, produces = JSON)
@@ -99,6 +118,26 @@ class TransfersController {
         var body = payload(json, request, input, Set.of("sourceAccountId", "destinationAccountId", "amount", "remark",
                 "verificationChallengeId"));
         return submit(actor, request, body, Method.OWN_ACCOUNT, uuid(text(body, "destinationAccountId")), null, null, null);
+    }
+
+    @PostMapping(path = TRANSFERS + "/upi", consumes = JSON, produces = JSON)
+    ResponseEntity<?> payUpi(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request, InputStream input) {
+        return payAddress(actor, request, input, Kind.UPI, "destinationUpiAddress");
+    }
+
+    @PostMapping(path = TRANSFERS + "/phone", consumes = JSON, produces = JSON)
+    ResponseEntity<?> payPhone(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request, InputStream input) {
+        return payAddress(actor, request, input, Kind.PHONE, "destinationPhoneNumber");
+    }
+
+    private ResponseEntity<?> payAddress(AuthenticatedIdentity actor, HttpServletRequest request, InputStream input,
+                                          Kind kind, String destinationField) {
+        var body = payload(json, request, input, Set.of("sourceAccountId", destinationField, "amount", "remark",
+                "upiPin", "verificationChallengeId"));
+        var payment = paymentInput(request, body);
+        var address = upiRecipients.address(text(body, destinationField), kind);
+        return submitted(transfers.submitUpi(actor, payment.sourceId(), address, payment.amount(), payment.remark(),
+                text(body, "upiPin"), payment.key(), payment.proof(), payment.clientIp()));
     }
 
     @PostMapping(path = TRANSFERS + "/challenges/{challengeId}/verify", consumes = JSON, produces = JSON)
@@ -132,16 +171,24 @@ class TransfersController {
 
     private ResponseEntity<?> submit(AuthenticatedIdentity actor, HttpServletRequest request, JsonNode body,
                                      Method method, UUID destination, UUID beneficiary, String number, String ifsc) {
+        var payment = paymentInput(request, body);
+        return submitted(transfers.submit(actor, payment.sourceId(), destination, beneficiary, number, ifsc, method,
+                payment.amount(), payment.remark(), payment.key(), payment.proof(), payment.clientIp()));
+    }
+
+    private PaymentInput paymentInput(HttpServletRequest request, JsonNode body) {
         var amount = body.path("amount");
         if (!amount.isNumber()) {
             throw new ApexBankException("INVALID_TRANSFER_AMOUNT", HttpStatus.BAD_REQUEST, "A numeric amount is required.");
         }
         String proof = optionalText(body, "verificationChallengeId");
         var keys = Collections.list(request.getHeaders("Idempotency-Key"));
-        String key = keys.size() == 1 ? keys.getFirst() : null;
-        var result = transfers.submit(actor, uuid(text(body, "sourceAccountId")), destination, beneficiary, number, ifsc, method,
-                amount.decimalValue(), optionalText(body, "remark"), key, proof == null ? null : uuid(proof),
+        return new PaymentInput(uuid(text(body, "sourceAccountId")), amount.decimalValue(), optionalText(body, "remark"),
+                keys.size() == 1 ? keys.getFirst() : null, proof == null ? null : uuid(proof),
                 AuthHttpActivation.requireDirectClientIp(environment, request));
+    }
+
+    private static ResponseEntity<?> submitted(Submission result) {
         return switch (result) {
             case NeedsVerification pending -> response(HttpStatus.ACCEPTED, pending.challenge());
             case Finalized done -> {
@@ -149,8 +196,9 @@ class TransfersController {
                 yield response("SUCCESS".equals(receipt.status()) ? HttpStatus.CREATED : HttpStatus.CONFLICT,
                         new TransferResponse(receipt.transactionReference(), receipt.status(), receipt.transferMethod(), receipt.amount(),
                                 receipt.feeAmount(), receipt.transactionAt(), receipt.remark(), receipt.failureReason(),
-                                receipt.sourceAccountId(), method == Method.OWN_ACCOUNT ? receipt.destinationAccountId() : null,
-                                receipt.destinationNumber(), receipt.destinationIfsc(), receipt.destinationHolder()));
+                                receipt.sourceAccountId(), receipt.transferMethod() == Method.OWN_ACCOUNT ? receipt.destinationAccountId() : null,
+                                receipt.transferMethod() == Method.UPI ? null : receipt.destinationNumber(),
+                                receipt.transferMethod() == Method.UPI ? null : receipt.destinationIfsc(), receipt.destinationHolder()));
             }
         };
     }
@@ -163,7 +211,7 @@ class TransfersController {
         String filter = params.getFirst("accountId");
         try {
             return new Query(filter == null ? account : uuid(filter), enumeration(Direction.class, params.getFirst("direction")),
-                    enumeration(Method.class, params.getFirst("transferMethod")), enumeration(Kind.class, params.getFirst("transactionType")),
+                    enumeration(Method.class, params.getFirst("transferMethod")), enumeration(TransactionHistory.Kind.class, params.getFirst("transactionType")),
                     enumeration(State.class, params.getFirst("status")), date(params.getFirst("from")), date(params.getFirst("to")),
                     integer(params.getFirst("page"), 0), integer(params.getFirst("pageSize"), 20));
         } catch (IllegalArgumentException | DateTimeParseException e) {
@@ -199,7 +247,12 @@ class TransfersController {
         return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(body);
     }
 
-    record Verification(String transferMethod, boolean verified, Recipient recipient) {}
+    private record PaymentInput(UUID sourceId, BigDecimal amount, String remark, String key, UUID proof, String clientIp) {}
+
+    record Verification(String transferMethod, boolean verified, VerifiedRecipient recipient) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record VerifiedRecipient(String accountNumber, String ifsc, String upiAddress, String phoneNumber, String accountHolderName) {}
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record TransferResponse(String transactionReference, String status, Method transferMethod, BigDecimal amount,
                             BigDecimal fees, Instant transactionAt, String remark, String failureReason,

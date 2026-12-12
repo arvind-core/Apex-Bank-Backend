@@ -58,6 +58,7 @@ public class BankConfiguration {
     private int accountClosureCoolingDays;
 
     private Integer maxBeneficiaries;
+    private int maxCustomUpisPerAccount;
 
     private BigDecimal transferMinimum;
     private BigDecimal transferMaximum;

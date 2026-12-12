@@ -46,7 +46,16 @@ public class AccountAccess {
         if (TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
             throw new IllegalTransactionStateException("Financial account authorization requires a writable transaction");
         }
-        var account = lockOwnedAccount(identity, accountId);
+        return lockEligibleAccount(lockCustomer(identity), accountId);
+    }
+
+    /** The caller holds the eligible customer lock. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public LockedAccount lockEligibleAccount(UUID customerId, UUID accountId) {
+        if (TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
+            throw new IllegalTransactionStateException("Financial account authorization requires a writable transaction");
+        }
+        var account = lockOwnedAccount(customerId, accountId);
         expiry.reconcile(account);
         if (account.getStatus() != Status.ACTIVE) {
             throw new ApexBankException("ACCOUNT_NOT_ACTIVE", HttpStatus.CONFLICT,

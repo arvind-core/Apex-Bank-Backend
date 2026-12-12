@@ -237,6 +237,12 @@ class ArchitectureTest {
                 "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
         assertExclusiveCaller("com.apexbank.modules.auth.application.otp.CustomerAccountOtp", "authorizeTransfer",
                 "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
+        assertExclusiveCaller("com.apexbank.modules.upi.application.UpiRecipients", "lockCurrent",
+                "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
+        assertExclusiveCaller("com.apexbank.modules.auth.application.otp.UpiPinOperations", "authenticateForPayment",
+                "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
+        assertExclusiveCaller("com.apexbank.modules.auth.application.otp.UpiPinOperations", "requireCurrentPaymentProof",
+                "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
         assertExclusiveCaller("com.apexbank.modules.finance.application.history.TransactionHistory", "list",
                 "com.apexbank.modules.account.application.transfer.ReadTransactions");
     }
@@ -474,6 +480,11 @@ class ArchitectureTest {
                 "com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi");
         assertExclusiveCaller("com.apexbank.modules.account.application.query.AccountAccess", "lockForFinancialActivity",
                 "com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi");
+        assertExclusiveCaller("com.apexbank.modules.account.application.query.AccountAccess", "lockEligibleAccount",
+                "com.apexbank.modules.account.application.query.AccountAccess",
+                "com.apexbank.modules.account.application.mapping.ManageCustomUpis");
+        assertExclusiveCaller("com.apexbank.modules.upi.infrastructure.persistence.identity.UpiRepository",
+                "deleteCustomForClosedAccount", "com.apexbank.modules.upi.application.DefaultPhoneUpi");
         assertExclusiveCaller("com.apexbank.modules.upi.domain.identity.Upi", "remapDefault",
                 "com.apexbank.modules.upi.application.DefaultPhoneUpi");
     }
@@ -657,6 +668,7 @@ class ArchitectureTest {
 		assertOwnedType(OTP_APPLICATION, "PasswordChangeOperations", true);
 		assertOwnedType(OTP_APPLICATION, "ProvisioningStepUpOperations", true);
 		assertOwnedType(OTP_APPLICATION, "CustomerAccountOtp", true);
+		assertOwnedType(OTP_APPLICATION, "UpiPinOperations", true);
 		var allowed = java.util.Set.of(
 				OTP_APPLICATION + ".OtpChallengeApplicationService",
 				OTP_APPLICATION + ".OtpChallengeApplicationService$VerificationResponse",
@@ -676,6 +688,9 @@ class ArchitectureTest {
 				OTP_APPLICATION + ".CustomerAccountOtp$Challenge",
 				OTP_APPLICATION + ".CustomerAccountOtp$Operation",
 				OTP_APPLICATION + ".CustomerAccountOtp$VerifiedBeneficiary",
+				OTP_APPLICATION + ".UpiPinOperations",
+				OTP_APPLICATION + ".UpiPinOperations$Operation",
+				OTP_APPLICATION + ".UpiPinOperations$PaymentProof",
 				OTP_APPLICATION + ".ProvisioningStepUpOperations$Challenge"
 		);
 		for (JavaClass type : PRODUCTION_CLASSES) {

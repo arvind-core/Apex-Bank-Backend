@@ -15,6 +15,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 @Slf4j
 public final class OtpRateLimiter {
@@ -181,6 +182,30 @@ public final class OtpRateLimiter {
         }
 
         throw unavailable(counters);
+    }
+
+    /** The caller serializes PIN checks for this owner with the authoritative user-account lock. */
+    public boolean allowsUpiPinAttempt(UUID owner, OtpRateLimitProperties.Rule rule) {
+        return upiPinCounter(owner, rule, "CHECK") == 1L;
+    }
+
+    /** Charges one failed PIN check and reports if that failure starts a temporary block. */
+    public boolean recordUpiPinFailure(UUID owner, OtpRateLimitProperties.Rule rule) {
+        return upiPinCounter(owner, rule, "FAILURE") != 1L;
+    }
+
+    private long upiPinCounter(UUID owner, OtpRateLimitProperties.Rule rule, String mode) {
+        try {
+            Long result = redisTemplate.execute(SCRIPT, List.of(keyFactory.upiPinKey(owner)),
+                    Integer.toString(rule.maxRequests()), Long.toString(rule.window().toMillis()), mode);
+            if (result != null && (result == 0L || result == 1L || ("FAILURE".equals(mode) && result == 2L))) {
+                return result;
+            }
+        } catch (DataAccessException | IllegalStateException failure) {
+            // A missing or unavailable Redis result cannot authorize a PIN check.
+        }
+        throw new ApexBankException("UPI_PIN_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "UPI PIN verification is temporarily unavailable.");
     }
 
     private static void addRule(List<String> keys, List<String> arguments, String key,

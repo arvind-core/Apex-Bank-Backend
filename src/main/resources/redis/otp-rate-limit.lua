@@ -1,11 +1,15 @@
 -- Return values:
 --  1 = permitted
 --  0 = rate limit exceeded
+--  2 = a failed PIN check started a temporary block
 -- -1 = invalid counter state or arguments
 
 local count = #KEYS
 
-if count == 0 or #ARGV ~= count * 2 then
+local mode = ARGV[count * 2 + 1]
+
+if count == 0 or (#ARGV ~= count * 2 and (
+        count ~= 1 or #ARGV ~= 3 or (mode ~= "CHECK" and mode ~= "FAILURE"))) then
     return -1
 end
 
@@ -61,20 +65,23 @@ if exceeded then
     return 0
 end
 
+if mode == "CHECK" then
+    return 1
+end
+
 -- Every applicable scope permitted the request.
 for i = 1, count do
+    local window = ARGV[(i - 1) * 2 + 2]
+    local updated = 1
     if existing[i] then
-        redis.call("INCR", KEYS[i])
+        updated = redis.call("INCR", KEYS[i])
     else
-        local window = ARGV[(i - 1) * 2 + 2]
+        redis.call("SET", KEYS[i], "1", "PX", window)
+    end
 
-        redis.call(
-            "SET",
-            KEYS[i],
-            "1",
-            "PX",
-            window
-        )
+    if mode == "FAILURE" and updated == tonumber(ARGV[1]) then
+        redis.call("PEXPIRE", KEYS[i], window)
+        return 2
     end
 end
 

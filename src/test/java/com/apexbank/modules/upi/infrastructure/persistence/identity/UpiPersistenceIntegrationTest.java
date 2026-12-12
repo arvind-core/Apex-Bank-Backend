@@ -81,6 +81,7 @@ class UpiPersistenceIntegrationTest {
                         "type", "varchar:NO",
                         "status", "varchar:NO",
                         "account_id", "uuid:YES",
+                        "custom_primary", "bool:NO",
                         "created_at", "timestamptz:NO",
                         "updated_at", "timestamptz:NO"
                 ));

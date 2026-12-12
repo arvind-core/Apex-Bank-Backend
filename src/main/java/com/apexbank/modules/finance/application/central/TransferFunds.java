@@ -27,7 +27,7 @@ public class TransferFunds {
 
     /** The caller serializes outgoing operations by customer and holds both account locks. */
     @Transactional(propagation = Propagation.MANDATORY)
-    public UUID execute(Instruction instruction, AccountBalances accountBalances, boolean proofSupplied, Authorization authorization) {
+    public UUID execute(Instruction instruction, AccountBalances accountBalances, boolean authorizationRequired, Authorization authorization) {
         var rules = configuration.getTransferPolicies();
         var rail = switch (instruction.method()) {
             case ACCOUNT_IFSC -> rules.accountIfsc();
@@ -40,7 +40,7 @@ public class TransferFunds {
             throw limitsExceeded();
         }
         checkDailyLimit(instruction, rules);
-        if (proofSupplied || instruction.amount().value().compareTo(rules.otpThreshold().value()) > 0) {
+        if (authorizationRequired || instruction.amount().value().compareTo(rules.otpThreshold().value()) > 0) {
             boolean canSettle = instruction.source().balance().value()
                     .compareTo(instruction.amount().value().add(rail.fee().value())) >= 0;
             authorization.require(rail.fee(), canSettle);

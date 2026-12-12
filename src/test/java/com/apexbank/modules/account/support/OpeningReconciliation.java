@@ -95,6 +95,42 @@ public final class OpeningReconciliation {
         }
     }
 
+    public void verifyTransfers() {
+        verify();
+        assertThat(jdbc.sql("""
+                SELECT financial_transaction_id FROM ledger_entry GROUP BY financial_transaction_id
+                HAVING sum(CASE WHEN entry_type = 'DEBIT' THEN amount ELSE -amount END) <> 0
+                """).query(UUID.class).list()).as("Every journal balances").isEmpty();
+        assertThat(jdbc.sql("""
+                SELECT p.branch_id FROM branch_financial_position p
+                LEFT JOIN branch_financial_movement m ON m.branch_id = p.branch_id
+                    AND m.position_type = 'CUSTOMER_DEPOSIT_POSITION'
+                GROUP BY p.branch_id
+                HAVING p.customer_deposit_position IS DISTINCT FROM
+                    coalesce(sum(CASE WHEN m.direction = 'INCREASE' THEN m.amount ELSE -m.amount END), 0)
+                """).query(UUID.class).list()).as("Customer deposit positions versus net branch movements").isEmpty();
+        BigDecimal recordedFees = jdbc.sql("""
+                SELECT coalesce(sum(fee_amount), 0) FROM financial_transaction
+                WHERE transaction_type = 'ACCOUNT_TRANSFER' AND status = 'SUCCESS'
+                """).query(BigDecimal.class).single();
+        assertThat(jdbc.sql("""
+                SELECT balance FROM ledger_account WHERE account_code IN ('TRANSFER_FEE_BACKING', 'FEE_INCOME')
+                """).query(BigDecimal.class).list()).hasSize(2)
+                .allSatisfy(balance -> assertThat(balance).isEqualByComparingTo(recordedFees));
+        assertThat(jdbc.sql("""
+                SELECT f.id FROM financial_transaction f
+                WHERE f.transaction_type = 'ACCOUNT_TRANSFER' AND (
+                    EXISTS (SELECT FROM central_ledger_movement m WHERE m.financial_transaction_id = f.id)
+                    OR EXISTS (SELECT FROM branch_financial_movement m
+                        WHERE m.financial_transaction_id = f.id AND (m.position_type = 'BRANCH_FUNDS' OR f.status = 'FAILED'))
+                    OR (f.status = 'FAILED' AND (
+                        EXISTS (SELECT FROM transaction_account_effect e WHERE e.financial_transaction_id = f.id)
+                        OR EXISTS (SELECT FROM ledger_entry e WHERE e.financial_transaction_id = f.id)
+                    ))
+                )
+                """).query(UUID.class).list()).as("Failed and operating position effects").isEmpty();
+    }
+
     private void verifyOpeningJournal(Event opening) {
         var journal = jdbc.sql("""
                 SELECT e.entry_type, a.account_code, e.amount
