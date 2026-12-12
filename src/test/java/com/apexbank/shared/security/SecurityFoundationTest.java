@@ -117,6 +117,13 @@ class SecurityFoundationTest {
 
     @Test
     @WithMockUser(roles = "CUSTOMER")
+    void accountMetadataRoutesAreDeniedByDefault() throws Exception {
+        mockMvc.perform(get("/api/v1/account-types")).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/branches").param("status", "ACTIVE")).andExpect(status().isForbidden());
+    }
+
+    @Test
+    @WithMockUser(roles = "CUSTOMER")
     void actuatorMetricsIsForbiddenForCustomerRole() throws Exception {
         mockMvc.perform(get("/actuator/metrics"))
                 .andExpect(status().isForbidden())

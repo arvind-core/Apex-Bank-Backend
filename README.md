@@ -631,6 +631,17 @@ reconcile Central Ledger, System Capital, and Branch Funds against ledger
 entries. They also verify that the database rejects an unfunded active branch
 whether the branch is inserted as active or transitions to active.
 
+## Customer Account Metadata
+
+Enable JWT and set `CUSTOMER_ACCOUNT_HTTP_ENABLED=true` for a direct local or
+test connection with forwarded headers disabled. Sign in as a customer, then use
+**List Available Account Types** and **List Active Branches for Account Opening**
+in Postman. Type availability depends on the customer's current accounts and the
+Savings and Current opening policies in `bank_configuration`. For local
+testing, use explicit positive values for `initial_savings_account_funding`
+and `initial_current_account_funding` and create a funded branch through the
+Admin API. See the [account metadata contract](docs/api.md#34-account-metadata-apis).
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

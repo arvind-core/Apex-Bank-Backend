@@ -66,10 +66,10 @@ public class BankConfigurationService {
     }
 
     public AccountOpeningFunding getAccountOpeningFunding() {
-        var configuration = readConfiguration(BankConfigurationService::accountOpeningFundingUnavailable);
+        var configuration = findConfiguration(BankConfigurationService::accountOpeningFundingUnavailable);
         return new AccountOpeningFunding(
-                positiveMoney(configuration.getInitialSavingsAccountFunding()),
-                positiveMoney(configuration.getInitialCurrentAccountFunding()));
+                configuration.flatMap(settings -> positiveMoney(settings.getInitialSavingsAccountFunding())),
+                configuration.flatMap(settings -> positiveMoney(settings.getInitialCurrentAccountFunding())));
     }
 
     private static Optional<Money> positiveMoney(BigDecimal amount) {
@@ -93,8 +93,12 @@ public class BankConfigurationService {
     }
 
     private BankConfiguration readConfiguration(Supplier<ApexBankException> unavailable) {
+        return findConfiguration(unavailable).orElseThrow(unavailable);
+    }
+
+    private Optional<BankConfiguration> findConfiguration(Supplier<ApexBankException> unavailable) {
         try {
-            return repository.findById(BankConfiguration.SINGLETON_ID).orElseThrow(unavailable);
+            return repository.findById(BankConfiguration.SINGLETON_ID);
         } catch (DataAccessException | TransactionException exception) {
             throw unavailable.get();
         }

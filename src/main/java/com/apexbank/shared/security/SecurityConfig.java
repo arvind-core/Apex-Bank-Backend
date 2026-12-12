@@ -62,6 +62,7 @@ public class SecurityConfig {
         boolean emailChangeHttpEnabled = AuthHttpActivation.customerEmailChange(environment);
         boolean centralLedgerHttpEnabled = AuthHttpActivation.centralLedger(environment);
         boolean organizationHttpEnabled = AuthHttpActivation.organization(environment);
+        boolean customerAccountsHttpEnabled = AuthHttpActivation.customerAccounts(environment);
 
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -87,6 +88,12 @@ public class SecurityConfig {
                     auth.requestMatchers(
                             "/actuator/**"
                     ).hasRole("ADMIN");
+
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, "/api/v1/account-types", "/api/v1/branches")
+                                .hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers("/api/v1/account-types", "/api/v1/branches").denyAll();
 
                     if (!centralLedgerHttpEnabled) {
                         auth.requestMatchers("/api/v1/admin/ledger/central/**").denyAll();

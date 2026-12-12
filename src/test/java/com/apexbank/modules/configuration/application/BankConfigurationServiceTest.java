@@ -65,16 +65,17 @@ class BankConfigurationServiceTest {
     }
 
     @Test
-    void anUnsetAmountMakesItsTypeUnavailableAndAMissingConfigurationFailsClosed() {
+    void unsetAndMissingSettingsDisableTypesAndDatabaseFailureFailsClosed() {
         when(repository.findById(BankConfiguration.SINGLETON_ID)).thenReturn(Optional.of(settings));
         assertThat(service.getAccountOpeningFunding().savings()).isEmpty();
         assertThat(service.getAccountOpeningFunding().current()).isEmpty();
 
         when(repository.findById(BankConfiguration.SINGLETON_ID)).thenReturn(Optional.empty())
                 .thenThrow(new DataAccessResourceFailureException("internal database details"));
-        for (int attempt = 0; attempt < 2; attempt++) {
-            assertPolicyUnavailable(service::getAccountOpeningFunding, "ACCOUNT_OPENING_FUNDING_POLICY_UNAVAILABLE");
-        }
+        var missing = service.getAccountOpeningFunding();
+        assertThat(missing.savings()).isEmpty();
+        assertThat(missing.current()).isEmpty();
+        assertPolicyUnavailable(service::getAccountOpeningFunding, "ACCOUNT_OPENING_FUNDING_POLICY_UNAVAILABLE");
     }
 
     @ParameterizedTest

@@ -2656,6 +2656,13 @@ The account type and branch lists used during account creation are backend-drive
 
 The frontend must not hard-code available account types or branch choices.
 
+Both routes are off by default. Enable JWT and set
+`CUSTOMER_ACCOUNT_HTTP_ENABLED=true` (`apexbank.account.http-enabled`) in a
+direct `local` or `test` profile with `server.forward-headers-strategy=none`.
+A production profile disables these routes. Requests use a current, eligible
+customer bearer. Browser requests must be same-origin. Successful responses use
+`Cache-Control: no-store`.
+
 ## 34.1 Available Account Types
 
 ```http
@@ -2664,7 +2671,8 @@ GET /api/v1/account-types
 
 Purpose:
 
-Return account types currently available for customer account creation.
+Return the supported account types in Savings, Current order with availability
+for the authenticated customer. The route accepts no query parameters.
 
 Authentication:
 
@@ -2699,7 +2707,10 @@ Example:
 }
 ```
 
-The backend determines availability and eligibility. The frontend only displays the returned choices.
+A type is available when its positive funding policy is configured and the
+customer has no non-closed account of that type. Suspended and cooling accounts
+occupy the slot. Closed accounts release it. The response contains the
+availability decision and omits funding amounts.
 
 ## 34.2 Active Branches for Account Creation
 
@@ -2709,7 +2720,9 @@ GET /api/v1/branches?status=ACTIVE
 
 Purpose:
 
-Return active branches that may be selected during account creation.
+Return branches eligible for account creation. Supply `status=ACTIVE` exactly
+once as the sole query parameter. Both routes return `400 VALIDATION_FAILED`
+for unsupported or repeated query parameters.
 
 Authentication:
 
@@ -2725,20 +2738,25 @@ Success:
 200 OK
 ```
 
-Example item:
+Example:
 
 ```json
 {
-  "branchId": "...",
-  "branchCode": "BR001",
-  "name": "Indore Main Branch",
-  "address": "Example Street, Indore, Madhya Pradesh",
-  "active": true
+  "items": [
+    {
+      "branchId": "...",
+      "branchCode": "BR001",
+      "name": "Indore Main Branch",
+      "address": "Example Street, Indore, Madhya Pradesh",
+      "active": true
+    }
+  ]
 }
 ```
 
 The branch list returns eligible active branches ordered by branch code and UUID.
-It uses the address stored on the branch. Detailed Manager branch operations use separate Manager APIs.
+It uses the address stored on the branch. An empty result is `{"items":[]}`.
+Detailed Manager branch operations use separate Manager APIs.
 
 ---
 

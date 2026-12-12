@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 227 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning and credential lifecycle, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, and Manager branch selection. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 227 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning and credential lifecycle, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, Manager branch selection, and customer account metadata. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -2798,6 +2798,104 @@
       "name": "03 - Accounts, Closure & Branch Transfer",
       "description": "**Domain Group:** Account Metadata, Accounts Lifecycle, Closure Requests & Branch-Transfer Requests (`docs/api.md` Sections 34–41)\n**Part of Planning Group:** Authentication / Customer / Accounts (52 total endpoints in `api.md` Section 164.15; 15 concrete Account endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (15)\n1. `GET /api/v1/account-types` (34.1)\n2. `GET /api/v1/branches?status=ACTIVE` (34.2)\n3. `GET /api/v1/accounts` (35 — Paginated)\n4. `GET /api/v1/accounts/{accountId}` (36)\n5. `POST /api/v1/accounts` (37 — `Idempotency-Key` required)\n6. `POST /api/v1/accounts/{accountId}/suspend` (38 — `Idempotency-Key` required)\n7. `POST /api/v1/accounts/{accountId}/reactivate` (39 — `Idempotency-Key` required)\n8. `POST /api/v1/account-closure-requests` (40.1 — `Idempotency-Key` required)\n9. `GET /api/v1/account-closure-requests` (40.2 — Paginated)\n10. `GET /api/v1/account-closure-requests/{requestId}` (40.3)\n11. `DELETE /api/v1/account-closure-requests/{requestId}` (40.4)\n12. `POST /api/v1/branch-transfer-requests` (41.1 — `Idempotency-Key` required)\n13. `GET /api/v1/branch-transfer-requests` (41.2 — Paginated)\n14. `GET /api/v1/branch-transfer-requests/{requestId}` (41.3)\n15. `DELETE /api/v1/branch-transfer-requests/{requestId}` (41.4)",
       "item": [
+        {
+          "name": "List Available Account Types",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns account metadata without caching\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "});",
+                  "pm.test(\"Returns Savings and Current with availability\", function () {",
+                  "    const items = pm.response.json().items;",
+                  "    pm.expect(items.map(item => item.code)).to.deep.equal([\"SAVINGS\", \"CURRENT\"]);",
+                  "    items.forEach(item => {",
+                  "        pm.expect(item).to.have.all.keys(\"code\", \"name\", \"available\");",
+                  "        pm.expect(item.available).to.be.a(\"boolean\");",
+                  "    });",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/account-types",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "account-types"
+              ]
+            },
+            "description": "`docs/api.md` §34.1. Use the customer bearer in a direct local/test profile with JWT and CUSTOMER_ACCOUNT_HTTP_ENABLED=true. Shows eligibility for Savings and Current."
+          },
+          "response": []
+        },
+        {
+          "name": "List Active Branches for Account Opening",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns account metadata without caching\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "});",
+                  "pm.test(\"Returns only active branch selection fields\", function () {",
+                  "    const items = pm.response.json().items;",
+                  "    pm.expect(items).to.be.an(\"array\");",
+                  "    items.forEach(item => {",
+                  "        pm.expect(item).to.have.all.keys(\"branchId\", \"branchCode\", \"name\", \"address\", \"active\");",
+                  "        pm.expect(item.active).to.equal(true);",
+                  "    });",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/branches?status=ACTIVE",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "branches"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "ACTIVE"
+                }
+              ]
+            },
+            "description": "`docs/api.md` §34.2. Use the customer bearer and the same direct local/test account HTTP activation. Send status=ACTIVE exactly once."
+          },
+          "response": []
+        },
         {
           "name": "Create Customer Account [CONTRACT - UNIMPLEMENTED]",
           "event": [
