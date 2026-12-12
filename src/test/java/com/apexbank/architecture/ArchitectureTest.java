@@ -437,6 +437,12 @@ class ArchitectureTest {
 	}
 
     @Test
+    void financialAccountLocksUseTheAuthorizedAccountBoundary() {
+        assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository",
+                "findOwnedForUpdate", "com.apexbank.modules.account.application.query.AccountAccess");
+    }
+
+    @Test
     void accountPersistenceModelIsOwnedByTheAccountModule() {
         noClasses().that().resideOutsideOfPackage("com.apexbank.modules.account..")
                 .should().dependOnClassesThat().haveFullyQualifiedName("com.apexbank.modules.account.domain.Account")

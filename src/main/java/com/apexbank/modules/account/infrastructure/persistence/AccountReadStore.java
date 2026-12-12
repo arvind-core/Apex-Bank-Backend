@@ -1,0 +1,90 @@
+package com.apexbank.modules.account.infrastructure.persistence;
+
+import com.apexbank.modules.account.application.query.AccountListQuery;
+import com.apexbank.modules.account.application.query.AccountViews.Branch;
+import com.apexbank.modules.account.application.query.AccountViews.Details;
+import com.apexbank.modules.account.application.query.AccountViews.Page;
+import com.apexbank.modules.account.application.query.AccountViews.Summary;
+import com.apexbank.modules.account.domain.Account.Status;
+import com.apexbank.modules.account.domain.AccountType;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Repository
+@RequiredArgsConstructor
+public class AccountReadStore {
+    private static final String SUMMARY = """
+            SELECT a.id, a.account_number, a.account_type, a.status, a.balance, a.branch_id,
+                b.branch_code, b.name AS branch_name, (u.id IS NOT NULL) AS primary_for_default_upi
+            """;
+    private static final String OWNED_ACCOUNTS = """
+            FROM account a
+            JOIN branch b ON b.id = a.branch_id
+            LEFT JOIN upi u ON u.customer_id = a.customer_id AND u.type = 'DEFAULT_PHONE'
+                AND u.status = 'ACTIVE' AND u.account_id = a.id
+            WHERE a.customer_id = :customer
+            """;
+
+    private final JdbcClient jdbc;
+
+    public Page list(UUID customerId, AccountListQuery query) {
+        var parameters = new MapSqlParameterSource("customer", customerId);
+        var filters = new StringBuilder();
+        if (query.status() != null) {
+            filters.append(" AND a.status = :status");
+            parameters.addValue("status", query.status().name());
+        }
+        if (query.accountType() != null) {
+            filters.append(" AND a.account_type = :type");
+            parameters.addValue("type", query.accountType().name());
+        }
+
+        long total = jdbc.sql("SELECT count(*) FROM account a WHERE a.customer_id = :customer" + filters)
+                .paramSource(parameters).query(Long.class).single();
+        long totalPages = total == 0 ? 0 : (total - 1) / query.pageSize() + 1;
+        if (query.offset() >= total) {
+            return new Page(List.of(), query.page(), query.pageSize(), total, totalPages);
+        }
+        parameters.addValue("limit", query.pageSize()).addValue("offset", query.offset());
+        var items = jdbc.sql(SUMMARY + OWNED_ACCOUNTS + filters
+                        + " ORDER BY a.created_at DESC, a.id DESC LIMIT :limit OFFSET :offset")
+                .paramSource(parameters).query((row, index) -> summary(row)).list();
+        return new Page(List.copyOf(items), query.page(), query.pageSize(), total, totalPages);
+    }
+
+    public Optional<Details> findOwned(UUID customerId, UUID accountId) {
+        return jdbc.sql(SUMMARY + """
+                        , a.created_at, a.updated_at, a.suspended_until, a.closure_cooling_ends_at, a.closed_at
+                        """ + OWNED_ACCOUNTS + " AND a.id = :account")
+                .param("customer", customerId).param("account", accountId)
+                .query((row, index) -> {
+                    var account = summary(row);
+                    return new Details(account.accountId(), account.accountNumber(), account.accountType(), account.status(),
+                            account.branch(), account.balance(), account.isPrimaryForDefaultPhoneUpi(),
+                            instant(row, "created_at"), instant(row, "updated_at"), instant(row, "suspended_until"),
+                            instant(row, "closure_cooling_ends_at"), instant(row, "closed_at"));
+                }).optional();
+    }
+
+    private static Summary summary(ResultSet row) throws SQLException {
+        var branch = new Branch(row.getObject("branch_id", UUID.class), row.getString("branch_code"),
+                row.getString("branch_name"));
+        return new Summary(row.getObject("id", UUID.class), row.getString("account_number"),
+                AccountType.valueOf(row.getString("account_type")), Status.valueOf(row.getString("status")),
+                branch, row.getBigDecimal("balance"), row.getBoolean("primary_for_default_upi"));
+    }
+
+    private static Instant instant(ResultSet row, String column) throws SQLException {
+        var value = row.getObject(column, OffsetDateTime.class);
+        return value == null ? null : value.toInstant();
+    }
+}

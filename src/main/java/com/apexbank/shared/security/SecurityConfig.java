@@ -90,11 +90,12 @@ public class SecurityConfig {
                     ).hasRole("ADMIN");
 
                     if (customerAccountsHttpEnabled) {
-                        auth.requestMatchers(HttpMethod.GET, "/api/v1/account-types", "/api/v1/branches")
-                                .hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.GET, "/api/v1/account-types", "/api/v1/branches",
+                                "/api/v1/accounts", "/api/v1/accounts/{accountId}").hasRole("CUSTOMER");
                         auth.requestMatchers(HttpMethod.POST, "/api/v1/accounts").hasRole("CUSTOMER");
                     }
-                    auth.requestMatchers("/api/v1/account-types", "/api/v1/branches", "/api/v1/accounts").denyAll();
+                    auth.requestMatchers("/api/v1/account-types", "/api/v1/branches", "/api/v1/accounts",
+                            "/api/v1/accounts/{accountId}").denyAll();
 
                     if (!centralLedgerHttpEnabled) {
                         auth.requestMatchers("/api/v1/admin/ledger/central/**").denyAll();

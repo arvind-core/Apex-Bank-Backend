@@ -8,7 +8,7 @@ import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.modules.customer.application.identity.CustomerIdentityService;
-import com.apexbank.modules.customer.application.identity.CustomerIdentityService.OpeningCustomer;
+import com.apexbank.modules.customer.application.identity.CustomerIdentityService.AccountCustomer;
 import com.apexbank.modules.customer.application.profile.CustomerProfileIdentity;
 import com.apexbank.modules.finance.application.central.FundAccountOpening;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
@@ -94,7 +94,7 @@ public class OpenCustomerAccount {
             return transaction.execute(status -> {
                 identities.lockEligibleCustomer(identity);
                 UUID actor = identity.userId();
-                OpeningCustomer customer = customers.lockForAccountOpening(actor)
+                AccountCustomer customer = customers.lockAccountCustomer(actor)
                         .orElseThrow(() -> new ApexBankException("AUTHENTICATION_FAILED", HttpStatus.UNAUTHORIZED,
                                 "Authentication failed."));
                 var attempt = idempotency.execute(IdempotencyService.Scope.authenticated(actor, OPERATION), key,
@@ -118,7 +118,7 @@ public class OpenCustomerAccount {
         }
     }
 
-    private UUID openAndFund(UUID actor, OpeningCustomer customer, AccountType type, UUID branchId) {
+    private UUID openAndFund(UUID actor, AccountCustomer customer, AccountType type, UUID branchId) {
         UUID customerId = customer.customerId();
         if (accounts.findOccupiedTypes(customerId, Account.Status.CLOSED).contains(type)) {
             throw typeAlreadyExists();

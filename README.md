@@ -652,6 +652,16 @@ eligible funded branch. The first funded opening activates the existing default
 phone UPI. A replay with the same pinned idempotency key and request returns the
 original result. See the [account opening contract](docs/api.md#37-create-account).
 
+## Customer Account Reads
+
+With the same direct local or test activation, use **List Customer Accounts**
+and **Get Account Details** with the customer bearer. The list supports
+`status`, `accountType`, `page` and `pageSize`. Details uses the
+`accountId` saved by Postman's create request, or an owned UUID from the list.
+Both return live balances, the current branch, and the current default-phone
+UPI indicator. Suspended, cooling and closed accounts remain readable.
+See the [customer account read contracts](docs/api.md#35-customer-account-list).
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

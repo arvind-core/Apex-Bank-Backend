@@ -1,0 +1,81 @@
+package com.apexbank.modules.account.application.query;
+
+import com.apexbank.modules.account.application.query.AccountViews.Details;
+import com.apexbank.modules.account.domain.Account.Status;
+import com.apexbank.modules.account.infrastructure.persistence.AccountReadStore;
+import com.apexbank.modules.account.infrastructure.persistence.AccountRepository;
+import com.apexbank.modules.customer.application.identity.CustomerIdentityService;
+import com.apexbank.modules.customer.application.profile.CustomerProfileIdentity;
+import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.money.Money;
+import com.apexbank.shared.security.AuthenticatedIdentity;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+@Service
+@RequiredArgsConstructor
+public class AccountAccess {
+    private final CustomerProfileIdentity identities;
+    private final CustomerIdentityService customers;
+    private final AccountRepository accounts;
+    private final AccountReadStore reads;
+
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public UUID requireReadableCustomer(AuthenticatedIdentity identity) {
+        return readableCustomer(identity);
+    }
+
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public Details requireReadableAccount(AuthenticatedIdentity identity, UUID accountId) {
+        return reads.findOwned(readableCustomer(identity), accountId).orElseThrow(AccountAccess::notFound);
+    }
+
+    /** Authorizes and locks one source account in the caller's writable business transaction. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public LockedAccount lockForFinancialActivity(AuthenticatedIdentity identity, UUID accountId) {
+        if (TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
+            throw new IllegalTransactionStateException("Financial account authorization requires a writable transaction");
+        }
+        identities.lockEligibleCustomer(identity);
+        UUID customerId = customers.lockAccountCustomer(identity.userId())
+                .orElseThrow(AccountAccess::authenticationFailed).customerId();
+        var account = accounts.findOwnedForUpdate(accountId, customerId).orElseThrow(AccountAccess::notFound);
+        if (account.getStatus() != Status.ACTIVE) {
+            throw new ApexBankException("ACCOUNT_NOT_ACTIVE", HttpStatus.CONFLICT,
+                    "The account is unavailable for financial activity.");
+        }
+        return new LockedAccount(account.getId(), customerId, account.getBranchId(), account.balance());
+    }
+
+    private UUID readableCustomer(AuthenticatedIdentity identity) {
+        Integer isolation = TransactionSynchronizationManager.getCurrentTransactionIsolationLevel();
+        if (!TransactionSynchronizationManager.isCurrentTransactionReadOnly() || isolation == null
+                || isolation < TransactionDefinition.ISOLATION_REPEATABLE_READ) {
+            throw new IllegalTransactionStateException("Account reads require a repeatable read-only snapshot");
+        }
+        identities.requireEligibleCustomer(identity);
+        return customers.findCustomerIdByUserAccountId(identity.userId()).orElseThrow(AccountAccess::authenticationFailed);
+    }
+
+    private static ApexBankException authenticationFailed() {
+        return new ApexBankException("AUTHENTICATION_FAILED", HttpStatus.UNAUTHORIZED, "Authentication failed.");
+    }
+
+    private static ApexBankException notFound() {
+        return new ApexBankException("ACCOUNT_NOT_FOUND", HttpStatus.NOT_FOUND, "Account not found.");
+    }
+
+    public record LockedAccount(UUID accountId, UUID customerId, UUID branchId, Money balance) {
+        @Override
+        public String toString() {
+            return "LockedAccount[REDACTED]";
+        }
+    }
+}

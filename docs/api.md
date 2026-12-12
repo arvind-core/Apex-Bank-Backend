@@ -2777,7 +2777,9 @@ Required.
 
 Authorization:
 
-`CUSTOMER` only.
+`CUSTOMER` only. Account reads use the direct local or test account HTTP
+activation in §34 and require same-origin browser requests. Successful
+responses use `Cache-Control: no-store`.
 
 Query parameters:
 
@@ -2788,7 +2790,15 @@ page=0
 pageSize=20
 ```
 
-All filters are optional. The backend validates supported values.
+All parameters are optional. Supported `status` values are `ACTIVE`,
+`SUSPENDED`, `CLOSURE_COOLING` and `CLOSED`. Supported `accountType` values
+are `SAVINGS` and `CURRENT`. Page numbering starts at zero. The default
+page size is 20 and the maximum is 100. Unknown, repeated or invalid
+parameters return `400 VALIDATION_FAILED`.
+
+Accounts are ordered by creation time descending, then account UUID descending.
+Totals reflect the filters. Pages beyond the filtered result set return an
+empty `items` array with the filtered totals.
 
 Success:
 
@@ -2822,7 +2832,9 @@ Example:
 }
 ```
 
-The `isPrimaryForDefaultPhoneUpi` flag is only a convenience representation of the default phone UPI mapping. It does not give the account any additional business privileges.
+The response uses the current stored balance and branch summary. The
+`isPrimaryForDefaultPhoneUpi` flag reflects the current active default-phone
+mapping and grants no additional business privileges.
 
 ---
 
@@ -2843,6 +2855,9 @@ Required.
 Authorization:
 
 `CUSTOMER` only, and the account must belong to the authenticated customer.
+The endpoint uses the same activation and cache policy as the account list.
+`accountId` must be a UUID. Query parameters and malformed UUIDs return
+`400 VALIDATION_FAILED`.
 
 Success:
 
@@ -2859,11 +2874,13 @@ The response includes, as applicable:
 - Current branch
 - Current operational balance
 - Default phone-UPI primary indicator
-- Relevant suspension end time
-- Relevant closure cooling end time
-- Relevant lifecycle/request information needed by the customer UI
+- Creation and last update timestamps as `createdAt` and `updatedAt`
+- `suspendedUntil` when the account is suspended
+- `closureCoolingEndsAt` when the account is in closure cooling
+- `closedAt` when the account is closed
 
-The API must not expose another customer's balance or account information.
+The response omits lifecycle timestamps that are absent and retains read
+access for the owner's suspended, cooling and closed accounts.
 
 Not found or not visible:
 
@@ -2871,7 +2888,8 @@ Not found or not visible:
 404 Not Found
 ```
 
-The backend may intentionally use the same externally visible response for a non-existent resource and an account not owned by the caller to avoid revealing resource existence where appropriate.
+`404 ACCOUNT_NOT_FOUND` is identical for an unknown UUID and an account
+owned by a different customer.
 
 ---
 

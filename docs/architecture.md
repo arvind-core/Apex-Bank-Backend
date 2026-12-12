@@ -680,6 +680,19 @@ after current customer eligibility and ownership are checked. A replay uses
 the original record and skips policy lookup, branch locking, posting and UPI
 changes. A recorded insufficient-funds outcome returns its failure after commit.
 
+### Customer account reads and authorization
+
+Account resolves the eligible customer and scopes list and detail projections
+to that customer inside a read-only repeatable-read transaction. JDBC returns
+current account balances, branch details and the active default-phone UPI
+mapping in a joined projection. The page count and items share the same
+snapshot. Unknown accounts and foreign accounts use the same response.
+
+For financial activity, the reusable authorization boundary requires the
+caller's writable transaction and locks the user account, customer identity and
+owned account in that order. It returns an immutable snapshot for an active
+account. The caller retains the locks until its transaction ends.
+
 ### Transfer
 
 The relevant account effects, financial transaction, ledger entries, branch movements and idempotency result are committed atomically where applicable.

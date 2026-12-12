@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 227 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning and credential lifecycle, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, Manager branch selection, customer account metadata, and funded customer account opening. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 227 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning and credential lifecycle, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, Manager branch selection, customer account metadata, funded customer account opening, and customer account reads. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -2972,27 +2972,26 @@
           "response": []
         },
         {
-          "name": "List Customer Accounts [CONTRACT - UNIMPLEMENTED]",
+          "name": "List Customer Accounts",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: returns paginated customer accounts\", function () {",
-                  "        pm.expect(body).to.have.property(\"items\").that.is.an(\"array\");",
-                  "        pm.expect(body).to.have.property(\"page\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"pageSize\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"totalElements\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"totalPages\").that.is.a(\"number\");",
+                  "pm.test(\"Returns the customer account page\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "    const page = pm.response.json();",
+                  "    pm.expect(page.items).to.be.an(\"array\");",
+                  "    [\"page\", \"pageSize\", \"totalElements\", \"totalPages\"].forEach(key => pm.expect(page[key]).to.be.a(\"number\"));",
+                  "    page.items.forEach(account => {",
+                  "        pm.expect(account.accountNumber).to.match(/^[0-9]{12}$/);",
+                  "        pm.expect(account.branch.branchId).to.be.a(\"string\");",
+                  "        pm.expect(account.balance).to.be.a(\"number\");",
+                  "        pm.expect(account.isPrimaryForDefaultPhoneUpi).to.be.a(\"boolean\");",
                   "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Accounts module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "});"
                 ]
               }
             }
@@ -3035,31 +3034,30 @@
                 }
               ]
             },
-            "description": "`docs/api.md` Section 35 — Returns paginated accounts owned by the authenticated customer."
+            "description": "`docs/api.md` Section 35 — Uses the customer bearer to read a filtered account page under direct local/test account HTTP activation. Results include the current branch, balance and default-phone UPI indicator."
           },
           "response": []
         },
         {
-          "name": "Get Account Details [CONTRACT - UNIMPLEMENTED]",
+          "name": "Get Account Details",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: returns account details\", function () {",
-                  "        pm.expect(body).to.have.property(\"accountId\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"accountNumber\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"status\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"balance\").that.is.a(\"number\");",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Accounts module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.test(\"Returns the current owned account details\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "    const account = pm.response.json();",
+                  "    pm.expect(account.accountId).to.equal(pm.variables.get(\"accountId\"));",
+                  "    pm.expect(account.accountNumber).to.match(/^[0-9]{12}$/);",
+                  "    pm.expect(account.branch.branchId).to.be.a(\"string\");",
+                  "    pm.expect(account.balance).to.be.a(\"number\");",
+                  "    pm.expect(account.isPrimaryForDefaultPhoneUpi).to.be.a(\"boolean\");",
+                  "    pm.expect(account.createdAt).to.be.a(\"string\");",
+                  "    pm.expect(account.updatedAt).to.be.a(\"string\");",
+                  "});"
                 ]
               }
             }
@@ -3083,7 +3081,7 @@
                 "{{accountId}}"
               ]
             },
-            "description": "`docs/api.md` Section 36 — Returns details of a single customer-owned account."
+            "description": "`docs/api.md` Section 36 — Use the customer bearer and an owned account UUID in accountId. The response includes current balance and applicable lifecycle timestamps. Unknown and foreign accounts return the same 404."
           },
           "response": []
         }
