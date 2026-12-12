@@ -11,7 +11,7 @@ import java.util.UUID;
 public final class AccountViews {
     private AccountViews() {}
 
-    public record Branch(UUID branchId, String branchCode, String name) {}
+    public record Branch(UUID branchId, String branchCode, String ifsc, String name) {}
 
     public record Summary(UUID accountId, String accountNumber, AccountType accountType, Status status,
                           Branch branch, BigDecimal balance, boolean isPrimaryForDefaultPhoneUpi) {}

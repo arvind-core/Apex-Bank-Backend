@@ -946,7 +946,8 @@ client-IP extraction, and HTTP framing and request-size validation.
   Funding amounts are supplied through configuration for future openings.
 - Organization supplies eligible active branches in stable code and UUID order.
   Selection exposes branch ID, code, name, stored address and active status.
-  Simulated IFSC assignment and Account + IFSC transfers are deferred.
+  The simulated IFSC is separate from the branch code and remains tied to
+  the branch. The account number remains permanent after a branch change.
 - Finance records one `ACCOUNT_INITIAL_FUNDING` event for amount X. It debits
   the branch deposit backing asset and bank-wide account-opening expense by X
   each, and credits `CENTRAL_FUNDING` and the branch deposit liability by X each.

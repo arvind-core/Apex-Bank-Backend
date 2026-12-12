@@ -24,7 +24,7 @@ import org.springframework.stereotype.Repository;
 public class AccountReadStore {
     private static final String SUMMARY = """
             SELECT a.id, a.account_number, a.account_type, a.status, a.balance, a.branch_id,
-                b.branch_code, b.name AS branch_name, (u.id IS NOT NULL) AS primary_for_default_upi
+                b.branch_code, b.ifsc, b.name AS branch_name, (u.id IS NOT NULL) AS primary_for_default_upi
             """;
     private static final String OWNED_ACCOUNTS = """
             FROM account a
@@ -76,7 +76,7 @@ public class AccountReadStore {
     }
 
     private static Summary summary(ResultSet row) throws SQLException {
-        var branch = new Branch(row.getObject("branch_id", UUID.class), row.getString("branch_code"),
+        var branch = new Branch(row.getObject("branch_id", UUID.class), row.getString("branch_code"), row.getString("ifsc"),
                 row.getString("branch_name"));
         return new Summary(row.getObject("id", UUID.class), row.getString("account_number"),
                 AccountType.valueOf(row.getString("account_type")), Status.valueOf(row.getString("status")),

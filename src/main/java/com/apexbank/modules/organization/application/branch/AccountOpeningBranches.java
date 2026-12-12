@@ -26,11 +26,11 @@ public class AccountOpeningBranches {
     @Transactional(propagation = Propagation.MANDATORY)
     public SelectableBranch lockSelectableBranch(UUID branchId) {
         return lifecycle.lockBranch(branchId).filter(branch -> branch.getStatus() == Branch.Status.ACTIVE)
-                .map(branch -> new SelectableBranch(branch.getId(), branch.getBranchCode(), branch.getName(),
+                .map(branch -> new SelectableBranch(branch.getId(), branch.getBranchCode(), branch.getIfsc(), branch.getName(),
                         branch.getAddress(), true))
                 .orElseThrow(() -> new ApexBankException("BRANCH_NOT_AVAILABLE", HttpStatus.CONFLICT,
                         "The selected branch is unavailable for account opening."));
     }
 
-    public record SelectableBranch(UUID branchId, String branchCode, String name, String address, boolean active) {}
+    public record SelectableBranch(UUID branchId, String branchCode, String ifsc, String name, String address, boolean active) {}
 }

@@ -3,7 +3,11 @@ package com.apexbank.modules.finance.application.central;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.stream.Stream;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -138,9 +142,121 @@ class CentralLedgerPosting {
         return new FundAccountOpening.Funded(event.id(), event.reference(), account);
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    UUID transfer(TransferFunds.Instruction instruction, Money fee, TransferFunds.AccountBalances accountBalances) {
+        requireWritableTransaction();
+        var source = instruction.source();
+        var destination = instruction.destination();
+        Money amount = instruction.amount();
+        boolean chargesFee = !fee.equals(Money.ZERO);
+        Money totalDebit;
+        try {
+            totalDebit = amount.add(fee);
+        } catch (IllegalArgumentException overflow) {
+            throw positionLimitExceeded();
+        }
+        if (source.balance().value().compareTo(totalDebit.value()) < 0) {
+            return recordTransfer(instruction, FinancialTransaction.Status.FAILED, Money.ZERO, "INSUFFICIENT_FUNDS").id();
+        }
+
+        boolean crossBranch = !source.branchId().equals(destination.branchId());
+        var positions = new LinkedHashMap<UUID, BranchFinancialPosition>();
+        for (UUID branchId : Stream.of(source.branchId(), destination.branchId())
+                .distinct().sorted(Comparator.comparing(UUID::toString)).toList()) {
+            var position = records.find(BranchFinancialPosition.class, branchId, LockModeType.PESSIMISTIC_WRITE);
+            if (position == null) {
+                throw positionUnavailable();
+            }
+            positions.put(branchId, position);
+        }
+        var codes = new ArrayList<>(positions.keySet().stream().flatMap(branch -> Stream.of(
+                LedgerAccount.depositBackingCode(branch), LedgerAccount.depositLiabilityCode(branch))).toList());
+        if (chargesFee) {
+            codes.addAll(List.of(LedgerAccount.TRANSFER_FEE_BACKING, LedgerAccount.FEE_INCOME));
+        }
+        var locked = accounts.lockAccounts(codes);
+        var sourcePosition = positions.get(source.branchId());
+        var destinationPosition = positions.get(destination.branchId());
+        Instant timestamp = postingTime(locked, latest(instruction.timestamp(),
+                latest(sourcePosition.depositUpdatedAt(), destinationPosition.depositUpdatedAt())));
+        Money beforeSource = sourcePosition.customerDepositPosition();
+        Money beforeDestination = destinationPosition.customerDepositPosition();
+        var sourceLedger = depositAccounts(locked, source.branchId(), LedgerAccount.depositBackingCode(source.branchId()),
+                LedgerAccount.depositLiabilityCode(source.branchId()), beforeSource, timestamp);
+        var destinationLedger = crossBranch
+                ? depositAccounts(locked, destination.branchId(), LedgerAccount.depositBackingCode(destination.branchId()),
+                        LedgerAccount.depositLiabilityCode(destination.branchId()), beforeDestination, timestamp)
+                : sourceLedger;
+        Money sourceDepositDecrease = crossBranch ? totalDebit : fee;
+        var lines = new ArrayList<>(List.of(new PostingLine(sourceLedger.liability(), EntrySide.DEBIT, totalDebit),
+                new PostingLine(destinationLedger.liability(), EntrySide.CREDIT, amount)));
+        if (crossBranch || chargesFee) {
+            lines.add(new PostingLine(sourceLedger.backing(), EntrySide.CREDIT, sourceDepositDecrease));
+        }
+        if (crossBranch) {
+            lines.add(new PostingLine(destinationLedger.backing(), EntrySide.DEBIT, amount));
+        }
+        if (chargesFee) {
+            var feeBacking = requireAccount(locked, LedgerAccount.TRANSFER_FEE_BACKING, LedgerAccount.Type.ASSET);
+            var feeIncome = requireAccount(locked, LedgerAccount.FEE_INCOME, LedgerAccount.Type.INCOME);
+            lines.add(new PostingLine(feeBacking, EntrySide.DEBIT, fee));
+            lines.add(new PostingLine(feeIncome, EntrySide.CREDIT, fee));
+        }
+
+        Money debit = Money.ZERO.subtract(totalDebit);
+        Money afterSource = source.balance().subtract(totalDebit);
+        Money afterDestination;
+        try {
+            afterDestination = destination.balance().add(amount);
+        } catch (IllegalArgumentException invalid) {
+            throw positionLimitExceeded();
+        }
+        // Record the immutable event before inserting effects. This also flushes any new zero-balance ledger positions.
+        var event = recordTransfer(instruction, FinancialTransaction.Status.SUCCESS, fee, null);
+        if (crossBranch || chargesFee) {
+            sourcePosition.debitCustomerDeposits(sourceDepositDecrease, timestamp);
+            records.persist(new BranchFinancialMovement(event.id(), source.branchId(),
+                    BranchFinancialMovement.PositionType.CUSTOMER_DEPOSIT_POSITION, beforeSource,
+                    sourcePosition.customerDepositPosition()));
+        }
+        if (crossBranch) {
+            try {
+                destinationPosition.creditCustomerDeposits(amount, timestamp);
+            } catch (IllegalArgumentException invalid) {
+                throw positionLimitExceeded();
+            }
+            records.persist(new BranchFinancialMovement(event.id(), destination.branchId(),
+                    BranchFinancialMovement.PositionType.CUSTOMER_DEPOSIT_POSITION, beforeDestination,
+                    destinationPosition.customerDepositPosition()));
+        }
+        accountBalances.apply(debit, amount, timestamp);
+        records.persist(TransactionAccountEffect.transfer(event.id(), source.accountId(), source.balance(), afterSource));
+        records.persist(TransactionAccountEffect.transfer(event.id(), destination.accountId(), destination.balance(), afterDestination));
+        postJournal(event, lines, timestamp);
+        records.flush();
+        return event.id();
+    }
+
+    private FinancialTransaction recordTransfer(TransferFunds.Instruction instruction, FinancialTransaction.Status status,
+                                                Money fee, String failureReason) {
+        UUID id = UUID.randomUUID();
+        var event = FinancialTransaction.transfer(id, "FT-" + id, status, instruction.method().name(), instruction.amount(),
+                fee, instruction.timestamp(), instruction.remark(), failureReason);
+        records.persist(event);
+        records.flush();
+        var source = instruction.source();
+        var destination = instruction.destination();
+        records.persist(TransactionParty.transferAccount(event, source.accountId(), source.customerId(),
+                source.accountNumber(), TransactionParty.TransferRole.SOURCE));
+        records.persist(TransactionParty.transferAccount(event, destination.accountId(), destination.customerId(),
+                destination.accountNumber(), TransactionParty.TransferRole.DESTINATION));
+        return event;
+    }
+
     private DepositAccounts depositAccounts(List<LedgerAccount> locked, UUID branchId, String backingCode,
                                              String liabilityCode, Money deposits, Instant timestamp) {
-        if (locked.size() == 2 && deposits.equals(Money.ZERO)) {
+        if (deposits.equals(Money.ZERO) && locked.stream()
+                .noneMatch(account -> account.code().equals(backingCode) || account.code().equals(liabilityCode))) {
             // The branch position lock serializes first use. New rows are already exclusive to this transaction.
             var backing = LedgerAccount.openDepositBacking(branchId, timestamp);
             var liability = LedgerAccount.openDepositLiability(branchId, timestamp);
@@ -169,11 +285,21 @@ class CentralLedgerPosting {
         Money previousBalance = central.balance();
         applyEntries(lines, timestamp);
         var event = recordEvent(type, FinancialTransaction.Status.SUCCESS, amount, reason, null, central, timestamp);
+        recordEntries(event, lines, timestamp);
+        records.persist(new CentralLedgerMovement(event.id(), previousBalance, central.balance()));
+        return new RecordedPosting(event, event.reference(), previousBalance, central.balance());
+    }
+
+    private void postJournal(FinancialTransaction event, List<PostingLine> lines, Instant timestamp) {
+        PostingLine.requireBalanced(lines);
+        applyEntries(lines, timestamp);
+        recordEntries(event, lines, timestamp);
+    }
+
+    private void recordEntries(FinancialTransaction event, List<PostingLine> lines, Instant timestamp) {
         for (PostingLine line : lines) {
             records.persist(new LedgerEntry(event.id(), line.account().id(), line.side(), line.amount(), timestamp));
         }
-        records.persist(new CentralLedgerMovement(event.id(), previousBalance, central.balance()));
-        return new RecordedPosting(event, event.reference(), previousBalance, central.balance());
     }
 
     private FinancialTransaction recordEvent(FinancialTransaction.Type type, FinancialTransaction.Status status,

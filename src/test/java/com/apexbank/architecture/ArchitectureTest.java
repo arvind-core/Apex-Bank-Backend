@@ -227,6 +227,14 @@ class ArchitectureTest {
                 "com.apexbank.modules.organization.api.branch.AdminBranchController");
         assertExclusiveCaller("com.apexbank.modules.finance.infrastructure.persistence.LedgerAccountRepository",
                 "lockAccounts", "com.apexbank.modules.finance.application.central.CentralLedgerPosting");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "transfer",
+                "com.apexbank.modules.finance.application.central.TransferFunds");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.TransferFunds", "execute",
+                "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
+        assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "applyTransferDelta",
+                "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
+        assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository", "lockForTransfer",
+                "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
     }
 
     @Test

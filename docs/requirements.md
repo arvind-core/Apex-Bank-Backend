@@ -356,8 +356,9 @@ Initial funding:
   amount makes its account type unavailable. The migration supplies no funding amounts.
 - Does not change existing accounts when the setting is changed later.
 
-An opening uses the branch's existing code, name and address. Simulated IFSC assignment
-and Account + IFSC transfers are deferred. Account ownership controls access to current and
+An opening uses the branch's code, name, address and simulated IFSC. The
+account's current branch determines its IFSC and its account number is
+permanent. Account ownership controls access to current and
 historical account records, including suspended, cooling and closed accounts.
 The local/test account APIs cover metadata, funded opening, reads,
 suspension, reactivation, closure requests and default phone UPI remapping.
@@ -678,6 +679,12 @@ Admin can configure applicable transaction policies such as:
 Frontend uses the configured values for early validation, but backend is authoritative.
 
 Lowering a limit does not invalidate previously completed valid transactions.
+The daily boundary is midnight in Asia/Kolkata. Successful outgoing transfer
+principal and counts are aggregated across all of the customer's accounts
+and supported payment methods. Fixed per-rail fees default to zero. The
+sender pays any configured fee in addition to the transfer principal.
+Transfer fees accrue to bank-level Fee Income and use a dedicated bank
+asset for their backing.
 
 ---
 

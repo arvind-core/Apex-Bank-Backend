@@ -1,0 +1,118 @@
+package com.apexbank.modules.finance.application.central;
+
+import com.apexbank.modules.configuration.application.BankConfigurationService;
+import com.apexbank.modules.configuration.application.BankConfigurationService.TransferPolicies;
+import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.money.Money;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.util.Objects;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@RequiredArgsConstructor
+public class TransferFunds {
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Kolkata");
+    private final BankConfigurationService configuration;
+    private final CentralLedgerPosting posting;
+    private final JdbcClient jdbc;
+
+    /** The caller serializes outgoing operations by customer and holds both account locks. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public UUID execute(Instruction instruction, AccountBalances accountBalances) {
+        var rules = configuration.getTransferPolicies();
+        var rail = switch (instruction.method()) {
+            case ACCOUNT_IFSC -> rules.accountIfsc();
+            case OWN_ACCOUNT -> rules.ownAccount();
+            case UPI -> rules.upi();
+        };
+        if (instruction.amount().value().compareTo(rules.minimum().value()) < 0
+                || instruction.amount().value().compareTo(rules.maximum().value()) > 0
+                || instruction.amount().value().compareTo(rail.maximum().value()) > 0) {
+            throw limitsExceeded();
+        }
+        checkDailyLimit(instruction, rules);
+        if (instruction.amount().value().compareTo(rules.otpThreshold().value()) > 0) {
+            throw new ApexBankException("TRANSFER_AUTHENTICATION_REQUIRED", HttpStatus.FORBIDDEN,
+                    "Additional transfer authentication is required.");
+        }
+        return posting.transfer(instruction, rail.fee(), accountBalances);
+    }
+
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public Receipt read(UUID eventId, UUID customerId) {
+        return jdbc.sql("""
+                SELECT f.transaction_reference, f.status, f.payment_method, f.amount, f.fee_amount,
+                       f.transaction_at, f.remark, f.failure_reason, p.account_id AS source, d.account_id AS destination
+                FROM financial_transaction f
+                JOIN transaction_party p ON p.financial_transaction_id = f.id AND p.transfer_role = 'SOURCE'
+                JOIN transaction_party d ON d.financial_transaction_id = f.id AND d.transfer_role = 'DESTINATION'
+                WHERE f.id = :event AND f.transaction_type = 'ACCOUNT_TRANSFER' AND p.customer_id = :customer
+                """).param("event", eventId).param("customer", customerId).query((row, index) -> new Receipt(
+                row.getString("transaction_reference"), row.getString("status"), Method.valueOf(row.getString("payment_method")),
+                row.getBigDecimal("amount"), row.getBigDecimal("fee_amount"),
+                row.getObject("transaction_at", OffsetDateTime.class).toInstant(), row.getString("remark"),
+                row.getString("failure_reason"), row.getObject("source", UUID.class), row.getObject("destination", UUID.class)))
+                .single();
+    }
+
+    private void checkDailyLimit(Instruction instruction, TransferPolicies rules) {
+        var day = instruction.timestamp().atZone(BUSINESS_ZONE).toLocalDate();
+        var usage = jdbc.sql("""
+                SELECT coalesce(sum(f.amount), 0) AS total, count(*) AS attempts
+                FROM transaction_party p
+                JOIN financial_transaction f ON f.id = p.financial_transaction_id
+                WHERE p.customer_id = :customer AND p.transfer_role = 'SOURCE' AND f.transaction_type = 'ACCOUNT_TRANSFER' AND f.status = 'SUCCESS'
+                    AND f.transaction_at >= :start AND f.transaction_at < :end
+                """).param("customer", instruction.source().customerId())
+                .param("start", day.atStartOfDay(BUSINESS_ZONE).toOffsetDateTime())
+                .param("end", day.plusDays(1).atStartOfDay(BUSINESS_ZONE).toOffsetDateTime())
+                .query((row, index) -> new DailyUsage(row.getBigDecimal("total"), row.getLong("attempts"))).single();
+        if (usage.total().add(instruction.amount().value()).compareTo(rules.dailyMaximum().value()) > 0
+                || (rules.dailyCount() != null && usage.count() >= rules.dailyCount())) {
+            throw limitsExceeded();
+        }
+    }
+
+    private static ApexBankException limitsExceeded() {
+        return new ApexBankException("TRANSFER_LIMIT_EXCEEDED", HttpStatus.CONFLICT, "The configured transfer limit was exceeded.");
+    }
+
+    public enum Method { ACCOUNT_IFSC, OWN_ACCOUNT, UPI }
+
+    public record AccountSnapshot(UUID accountId, UUID customerId, UUID branchId, String accountNumber, Money balance) {}
+
+    public record Instruction(AccountSnapshot source, AccountSnapshot destination, Method method, Money amount,
+                              String remark, Instant timestamp) {
+        public Instruction {
+            Objects.requireNonNull(source);
+            Objects.requireNonNull(destination);
+            Objects.requireNonNull(method);
+            Objects.requireNonNull(timestamp);
+            amount = Money.positive(amount.value());
+            if (source.accountId().equals(destination.accountId())
+                    || method == Method.OWN_ACCOUNT && !source.customerId().equals(destination.customerId())) {
+                throw new IllegalArgumentException("Invalid transfer participants");
+            }
+        }
+    }
+
+    @FunctionalInterface
+    public interface AccountBalances {
+        void apply(Money debit, Money credit, Instant timestamp);
+    }
+
+    public record Receipt(String transactionReference, String status, Method transferMethod, BigDecimal amount,
+                          BigDecimal feeAmount, Instant transactionAt, String remark, String failureReason,
+                          UUID sourceAccountId, UUID destinationAccountId) {}
+
+    private record DailyUsage(BigDecimal total, long count) {}
+}

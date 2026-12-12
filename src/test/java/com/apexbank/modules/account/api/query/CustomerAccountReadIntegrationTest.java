@@ -155,7 +155,7 @@ class CustomerAccountReadIntegrationTest {
         assertThat(details.path("balance").decimalValue()).isEqualByComparingTo(CURRENT_BALANCE);
         assertThat(details.path("branch").path("branchCode").stringValue()).isEqualTo("READ-B");
         assertThat(details.path("branch").path("name").stringValue()).isEqualTo("Second Branch");
-        assertThat(details.path("branch").propertyNames()).containsExactlyInAnyOrder("branchId", "branchCode", "name");
+        assertThat(details.path("branch").propertyNames()).containsExactlyInAnyOrder("branchId", "branchCode", "ifsc", "name");
     }
 
     @Test

@@ -44,7 +44,7 @@ public class BranchCreationStore {
 
     public Optional<CreatedBranch> findCreatedBranch(UUID eventId) {
         return jdbc.sql("""
-                SELECT b.id, b.branch_code, i.branch_name, i.branch_address, a.manager_id, f.amount,
+                SELECT b.id, b.branch_code, b.ifsc, i.branch_name, i.branch_address, a.manager_id, f.amount,
                     f.transaction_reference, b.created_at
                 FROM branch_initial_funding i
                 JOIN branch b ON b.id = i.branch_id
@@ -52,7 +52,7 @@ public class BranchCreationStore {
                 JOIN financial_transaction f ON f.id = i.financial_transaction_id
                 WHERE f.id = :eventId AND f.status = 'SUCCESS' AND f.transaction_type = 'BRANCH_INITIAL_FUNDING'
                 """).param("eventId", eventId).query((row, index) -> new CreatedBranch(
-                row.getObject("id", UUID.class), row.getString("branch_code"), row.getString("branch_name"),
+                row.getObject("id", UUID.class), row.getString("branch_code"), row.getString("ifsc"), row.getString("branch_name"),
                 new CreatedBranch.Location(row.getString("branch_address")), row.getObject("manager_id", UUID.class),
                 "ACTIVE", row.getBigDecimal("amount"), Money.ZERO.value(), row.getString("transaction_reference"),
                 row.getObject("created_at", OffsetDateTime.class).toInstant())).optional();

@@ -3680,6 +3680,11 @@ For account creation specifically, the financial operation itself is synchronous
 
 # 47. Transactions and UPI APIs
 
+Existing branch and account representations include `ifsc` on the
+branch. This is a simulated identifier in the format `APEX0` followed by
+six decimal digits. The account number and the IFSC of its current branch
+identify the destination within Apex Bank.
+
 This section defines the V1 API contract for customer money movement, transaction history and UPI management.
 
 The design follows the financial rules already defined in the project:

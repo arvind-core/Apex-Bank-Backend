@@ -157,7 +157,7 @@ class AccountMetadataIntegrationTest {
                 .andReturn();
         var items = json.readTree(response.getResponse().getContentAsString()).get("items");
         for (var item : items) {
-            assertThat(item.propertyNames()).containsExactlyInAnyOrder("branchId", "branchCode", "name", "address", "active");
+            assertThat(item.propertyNames()).containsExactlyInAnyOrder("branchId", "branchCode", "ifsc", "name", "address", "active");
         }
     }
 

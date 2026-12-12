@@ -13,11 +13,11 @@ public final class OrganizationViews {
 
     public record Location(String address) {}
 
-    public record BranchSummary(UUID branchId, String branchCode, String name, String status) {}
+    public record BranchSummary(UUID branchId, String branchCode, String ifsc, String name, String status) {}
 
     public record ManagerSummary(UUID managerId, String employeeNumber, String fullName, String employeeStatus) {}
 
-    public record BranchView(UUID branchId, String branchCode, String name, Location location, String status,
+    public record BranchView(UUID branchId, String branchCode, String ifsc, String name, Location location, String status,
                              ManagerSummary currentManager, BigDecimal branchFunds, BigDecimal customerDepositPosition,
                              Instant createdAt, Instant updatedAt, Instant financialPositionAt) {}
 

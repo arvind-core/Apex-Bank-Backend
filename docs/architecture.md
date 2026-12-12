@@ -719,7 +719,24 @@ Production EventBridge integration and notifications are deferred.
 
 ### Transfer
 
-The relevant account effects, financial transaction, ledger entries, branch movements and idempotency result are committed atomically where applicable.
+Account locks the eligible user and customer, then the two eligible account
+rows in ascending account ID order. The customer lock serializes outgoing
+limits across the customer's source accounts. Finance locks branch positions
+in branch ID order before locking ledger accounts in ledger ID order.
+Account balance changes use the transaction-bound capability passed by
+Account to Finance. PostgreSQL checks the actual balance writes against the
+two account effects, branch effects and expected journal. The financial
+event, audit and replay result commit in that same transaction.
+
+Account and limit validation errors occur before financial finalization.
+Insufficient available funds reached after authorization produces a
+permanent failed event with zero balance effects. An unexpected error rolls
+back the event and idempotency claim, allowing a safe retry.
+
+An applied rail fee debits the sender in addition to the principal. Fee
+backing moves from the source branch’s deposit asset into the dedicated
+bank-owned Transfer Fee Backing asset and the bank credits Fee Income.
+Central Ledger and Branch Funds keep their existing balances.
 
 ### Money request acceptance
 

@@ -9,13 +9,17 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.DynamicInsert;
 import org.hibernate.annotations.Immutable;
 
 @Entity
 @Immutable
+@DynamicInsert
 @Table(name = "transaction_party")
 public class TransactionParty {
     public enum Type { ACCOUNT, BRANCH, CENTRAL_LEDGER, EXTERNAL_MERCHANT, DEBIT_CARD, CREDIT_CARD, LOAN }
+
+    public enum TransferRole { SOURCE, DESTINATION }
 
     @Id
     private UUID id;
@@ -32,6 +36,23 @@ public class TransactionParty {
 
     @Column(nullable = false, length = 160)
     private String displaySnapshot;
+
+    private UUID accountId;
+
+    private UUID customerId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(length = 16)
+    private TransferRole transferRole;
+
+    public static TransactionParty transferAccount(FinancialTransaction transaction, UUID accountId, UUID customerId,
+                                                   String accountNumber, TransferRole role) {
+        var participant = new TransactionParty(transaction, Type.ACCOUNT, accountId.toString(), accountNumber);
+        participant.accountId = accountId;
+        participant.customerId = Objects.requireNonNull(customerId);
+        participant.transferRole = Objects.requireNonNull(role);
+        return participant;
+    }
 
     protected TransactionParty() {
     }

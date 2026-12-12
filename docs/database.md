@@ -753,6 +753,30 @@ Initial branch allocations move `BRANCH_FUNDS`.
 
 ---
 
+V35 allocates branch IFSC values from `APEX0000001` through
+`APEX0999999`. The database backfills in creation-time and branch-ID order,
+allocates future values from the bounded sequence, and enforces uniqueness
+and immutability.
+
+V36 allows `ACCOUNT_TRANSFER` financial events with `ACCOUNT_IFSC`,
+`OWN_ACCOUNT` or `UPI` methods. The permanent parties identify the source
+and destination and snapshot account identity, ownership and account number.
+A successful transfer has two account effects. Within a branch, the
+journal debits and credits the same deposit liability with no net branch
+movement. Across branches, the journal moves both deposit backing and
+liability, with one deposit movement on each side. Branch operating funds
+and Central Ledger retain their balances.
+
+The bank configuration sets the minimum and maximum, optional rail caps,
+a daily monetary maximum, an optional daily count and the OTP threshold.
+Principal counts toward the daily monetary limit. Database validation
+rejects fractional cents in configuration. A rail fee is an exact fixed
+amount and defaults to zero. Fees debit the source account and its branch
+deposit liability and backing. The ledger credits bank-level `FEE_INCOME`
+and debits the dedicated `TRANSFER_FEE_BACKING` asset. A same-branch fee
+creates one deposit movement for the fee. The finalized event stores the
+applied fee separately from the principal.
+
 # 8. Double-Entry Ledger
 
 ## 8.1 `ledger_account`

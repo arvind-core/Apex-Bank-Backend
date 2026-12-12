@@ -43,14 +43,19 @@ public class TransactionAccountEffect {
     protected TransactionAccountEffect() {}
 
     public static TransactionAccountEffect openingCredit(UUID eventId, UUID accountId, Money amount) {
+        return transfer(eventId, accountId, Money.ZERO, amount);
+    }
+
+    public static TransactionAccountEffect transfer(UUID eventId, UUID accountId, Money before, Money after) {
         var effect = new TransactionAccountEffect();
         effect.id = UUID.randomUUID();
         effect.financialTransactionId = Objects.requireNonNull(eventId);
         effect.accountId = Objects.requireNonNull(accountId);
-        effect.direction = Direction.CREDIT;
-        effect.amount = Money.positive(amount.value()).value();
-        effect.previousBalance = Money.ZERO.value();
-        effect.resultingBalance = effect.amount;
+        var change = after.subtract(before).value();
+        effect.direction = change.signum() < 0 ? Direction.DEBIT : Direction.CREDIT;
+        effect.amount = Money.positive(change.abs()).value();
+        effect.previousBalance = Money.nonnegative(before.value()).value();
+        effect.resultingBalance = Money.nonnegative(after.value()).value();
         return effect;
     }
 }

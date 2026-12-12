@@ -39,6 +39,15 @@ public interface AccountRepository extends Repository<Account, UUID> {
             """)
     List<DueLifecycle> findDueLifecycles(Instant now, Pageable limit);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select a from Account a
+            where (a.id = :source and a.customerId = :owner)
+                or (a.id = :destination and (:anyDestination = true or a.customerId = :owner))
+            order by a.id
+            """)
+    List<Account> lockForTransfer(UUID source, UUID destination, UUID owner, boolean anyDestination);
+
     interface DueLifecycle {
         UUID getAccountId();
         Account.Status getStatus();

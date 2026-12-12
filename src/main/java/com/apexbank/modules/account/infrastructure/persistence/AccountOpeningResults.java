@@ -23,7 +23,7 @@ public class AccountOpeningResults {
     public Optional<Result> find(UUID eventId, UUID customerId) {
         return jdbc.sql("""
                 SELECT f.status, a.id AS account_id, a.account_number, a.account_type,
-                    b.id AS branch_id, b.branch_code, party.display_snapshot AS branch_name,
+                    b.id AS branch_id, b.branch_code, b.ifsc, party.display_snapshot AS branch_name,
                     effect.resulting_balance, r.primary_for_default_phone_upi
                 FROM account_opening_funding funding
                 JOIN financial_transaction f ON f.id = funding.financial_transaction_id
@@ -46,7 +46,7 @@ public class AccountOpeningResults {
                     return new Success(new CreatedAccount(row.getObject("account_id", UUID.class),
                             row.getString("account_number"), AccountType.valueOf(row.getString("account_type")),
                             "ACTIVE", new CreatedAccount.Branch(row.getObject("branch_id", UUID.class),
-                            row.getString("branch_code"), row.getString("branch_name")),
+                            row.getString("branch_code"), row.getString("ifsc"), row.getString("branch_name")),
                             row.getBigDecimal("resulting_balance"), row.getBoolean("primary_for_default_phone_upi")));
                 }).optional();
     }

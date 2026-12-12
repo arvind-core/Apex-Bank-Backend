@@ -19,6 +19,8 @@ public class LedgerAccount {
     public static final String CENTRAL_FUNDING = "CENTRAL_FUNDING";
     public static final String SYSTEM_CAPITAL = "SYSTEM_CAPITAL";
     public static final String ACCOUNT_OPENING_EXPENSE = "ACCOUNT_OPENING_EXPENSE";
+    public static final String TRANSFER_FEE_BACKING = "TRANSFER_FEE_BACKING";
+    public static final String FEE_INCOME = "FEE_INCOME";
     private static final String BRANCH_FUNDS_PREFIX = "BRANCH_FUNDS:";
 
     public enum Type {
@@ -141,6 +143,7 @@ public class LedgerAccount {
     }
 
     private boolean requiresNonnegativeBalance() {
-        return branchId != null || CENTRAL_FUNDING.equals(accountCode) || ACCOUNT_OPENING_EXPENSE.equals(accountCode);
+        return branchId != null || CENTRAL_FUNDING.equals(accountCode) || ACCOUNT_OPENING_EXPENSE.equals(accountCode)
+                || TRANSFER_FEE_BACKING.equals(accountCode) || FEE_INCOME.equals(accountCode);
     }
 }
