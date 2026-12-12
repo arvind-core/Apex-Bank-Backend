@@ -2,7 +2,7 @@ package com.apexbank.modules.auth.application.otp;
 
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
-import com.apexbank.modules.auth.application.login.AdminPasswordVerification;
+import com.apexbank.modules.auth.application.login.EmployeeCurrentPasswordVerification;
 import com.apexbank.modules.auth.application.provisioning.ProvisioningIntent.Target;
 import com.apexbank.modules.auth.application.otp.OtpChallengeIssuer.IssuanceResult;
 import com.apexbank.modules.auth.application.otp.ProvisioningChallengeBinding.Admin;
@@ -12,6 +12,7 @@ import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPolicy;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.EmployeeRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.PendingEmployeeProvisioningStore;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.PendingEmployeeProvisioningStore.Pending;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
@@ -50,9 +51,10 @@ public class ProvisioningStepUpOperations {
 
     private final UserAccountRepository accounts;
     private final OtpChallengeRepository challenges;
+    private final EmployeeRepository employees;
     private final PendingEmployeeProvisioningStore pendingStore;
     private final AuthenticationEmailResolver emails;
-    private final AdminPasswordVerification passwords;
+    private final EmployeeCurrentPasswordVerification passwords;
     private final HmacOtpCodeHasher hasher;
     private final LoginOtpPolicyResolver policies;
     private final OtpAbuseProtection abuse;
@@ -67,14 +69,15 @@ public class ProvisioningStepUpOperations {
     private final TransactionTemplate transaction;
 
     ProvisioningStepUpOperations(UserAccountRepository accounts, OtpChallengeRepository challenges,
-            PendingEmployeeProvisioningStore pendingStore, AuthenticationEmailResolver emails,
-            AdminPasswordVerification passwords, HmacOtpCodeHasher hasher, LoginOtpPolicyResolver policies,
+            EmployeeRepository employees, PendingEmployeeProvisioningStore pendingStore, AuthenticationEmailResolver emails,
+            EmployeeCurrentPasswordVerification passwords, HmacOtpCodeHasher hasher, LoginOtpPolicyResolver policies,
             OtpAbuseProtection abuse, OtpChallengeIssuer issuer, OtpChallengeRotator rotator,
             OtpChallengeVerifier verifier, OtpChallengeConsumer consumer, OtpIssuanceDelivery delivery,
             OtpActiveCache cache, AuditRecorder audit, IdempotencyService idempotency,
             PlatformTransactionManager transactions) {
         this.accounts = accounts;
         this.challenges = challenges;
+        this.employees = employees;
         this.pendingStore = pendingStore;
         this.emails = emails;
         this.passwords = passwords;
@@ -102,7 +105,7 @@ public class ProvisioningStepUpOperations {
         var context = OtpChallengeApplicationService.requestContext(trustedIp);
         try {
             String loginId = transaction.execute(status -> lockAdmin(owner, null).account().getLoginId());
-            var evidence = passwords.reverify(owner, loginId, password, trustedIp);
+            var evidence = passwords.reverify(owner, UserRole.ADMIN, loginId, password, trustedIp);
             abuse.admitEmployeeIssue(context);
             OtpPolicy policy = policies.resolve(UserRole.ADMIN);
             UUID rotationReference = issuer.plannedRotation(challenges.findByOwnerAndPurpose(owner, route.purpose(), ACTIVE)
@@ -284,8 +287,13 @@ public class ProvisioningStepUpOperations {
     }
 
     private Pending lockTarget(Route route) {
-        return route.employeeId() == null ? null
-                : pendingStore.lockPending(route.employeeId()).orElseThrow(ProvisioningStepUpOperations::invalidChallenge);
+        if (route.employeeId() == null) {
+            return null;
+        }
+        UUID accountId = pendingStore.accountId(route.employeeId()).orElseThrow(ProvisioningStepUpOperations::invalidChallenge);
+        employees.findLockedByUserAccountId(accountId).filter(employee -> route.employeeId().equals(employee.getId()))
+                .orElseThrow(ProvisioningStepUpOperations::invalidChallenge);
+        return pendingStore.lockPending(route.employeeId()).orElseThrow(ProvisioningStepUpOperations::invalidChallenge);
     }
 
     private static boolean sameRequest(OtpChallenge challenge, String fingerprint, String keyDigest) {

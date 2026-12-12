@@ -61,6 +61,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.auth.employee-security.http-enabled=true",
         "apexbank.organization.http-enabled=true",
         "apexbank.organization.branch-creation-retention=24h",
+        "apexbank.finance.central-ledger.http-enabled=true",
+        "apexbank.finance.central-ledger.injection-retention=24h",
         "apexbank.auth.session.enabled=true",
         "apexbank.auth.session.rate-limit.hmac-key=R0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0c=",
         "apexbank.auth.session.rate-limit.max-requests=30",
@@ -118,8 +120,9 @@ class LoginHttpLifecycleIntegrationTest {
     static void setPolicy(@Autowired JdbcClient jdbc) {
         jdbc.sql("""
                 INSERT INTO bank_configuration (id, otp_length, otp_validity_seconds, otp_max_attempts,
-                    otp_consumption_seconds, otp_resend_cooldown_seconds, initial_trust_score, created_at, updated_at)
-                VALUES (1, 6, 300, 3, 120, 60, 50, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    otp_consumption_seconds, otp_resend_cooldown_seconds, initial_trust_score,
+                    manager_deactivation_grace_days, initial_branch_funding, created_at, updated_at)
+                VALUES (1, 6, 300, 3, 120, 60, 50, 30, 25.00, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """).update();
     }
 
@@ -234,7 +237,7 @@ class LoginHttpLifecycleIntegrationTest {
     }
 
     @Test
-    void bootstrappedAdminSignsInWithMailpitOtpAndUsesEmployeeSession(
+    void bootstrappedAdminProvisionsManagerThroughMailpitAndAssignsAfterCredentialEstablishment(
             @Autowired FirstAdminProvisioningService bootstrap) throws Exception {
         var adminId = bootstrap.provision("http-first-admin", "local fixture", "Synthetic Administrator",
                 "HTTP-FIRST-ADMIN", "admin-http@example.com");
@@ -272,15 +275,38 @@ class LoginHttpLifecycleIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, bearer))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("VERIFIED"))
                 .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
-        mvc.perform(jsonPost("/api/v1/admin/managers", """
+        var created = response(mvc.perform(jsonPost("/api/v1/admin/managers", """
                 {"loginId":"mailpit-manager","employeeNumber":"MAILPIT-MANAGER","fullName":"Mailpit Manager",
                  "email":"target-manager@example.com","verificationChallengeId":"%s"}
                 """.formatted(authorization.path("challengeId").stringValue()))
                         .header(HttpHeaders.AUTHORIZATION, bearer).header("Idempotency-Key", provisioningKey))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("PENDING_CREDENTIALS"))
-                .andExpect(jsonPath("$.secret").doesNotExist());
-        assertThat(latestMail()).contains("target-manager@example.com", "Login ID: mailpit-manager",
-                "Invitation reference:", "Setup credential:");
+                .andExpect(jsonPath("$.secret").doesNotExist()).andReturn());
+        String mail = latestMail();
+        assertThat(mail).contains("target-manager@example.com", "Login ID: mailpit-manager");
+        var reference = Pattern.compile("Invitation reference: ([a-f0-9-]{36})").matcher(mail);
+        var setup = Pattern.compile("Setup credential: ([A-Za-z0-9_-]{43})").matcher(mail);
+        assertThat(reference.find() && setup.find()).isTrue();
+        String employeePassword = "Mailpit Synthetic Manager Credential";
+        mvc.perform(jsonPost(employee + "/accept-invitation", """
+                {"invitationReference":"%s","invitationSecret":"%s","newPassword":"%s"}
+                """.formatted(reference.group(1), setup.group(1), employeePassword)))
+                .andExpect(status().isNoContent()).andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+        mvc.perform(jsonPost("/api/v1/admin/ledger/central/injections", """
+                {"amount":50,"reason":"Employee onboarding fixture"}
+                """).header(HttpHeaders.AUTHORIZATION, bearer).header("Idempotency-Key", UUID.randomUUID().toString()))
+                .andExpect(status().isCreated());
+        mvc.perform(jsonPost("/api/v1/admin/branches", """
+                {"branchCode":"MAILPIT-TEST","name":"Mailpit Test Branch","location":{"address":"10 Test Road"},"managerId":"%s"}
+                """.formatted(created.path("employeeId").asString()))
+                .header(HttpHeaders.AUTHORIZATION, bearer).header("Idempotency-Key", UUID.randomUUID().toString()))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.managerId").value(created.path("employeeId").asString()));
+        var managerLogin = response(mvc.perform(jsonPost(employee + "/login", """
+                {"loginId":"mailpit-manager","password":"%s"}
+                """.formatted(employeePassword))).andExpect(status().isOk()).andReturn());
+        mvc.perform(jsonPost(employee + "/verify-second-factor",
+                challengeBody(managerLogin.path("challengeId").asString(), latestCode(8))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.user.role").value("MANAGER"));
         var refreshed = mvc.perform(employeeSession(employee + "/refresh", refreshCookie(signedIn)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.refreshToken").doesNotExist()).andReturn();
         mvc.perform(employeeSession(employee + "/refresh", refreshCookie(signedIn)))

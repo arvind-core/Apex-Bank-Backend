@@ -83,9 +83,12 @@ final class LoginService {
         return identity;
     }
 
-    VerifiedIdentity verifyAdminPassword(UUID actorId, String loginId, String password, String trustedClientIp) {
+    VerifiedIdentity verifyEmployeePassword(UUID actorId, UserRole role, String loginId, String password, String trustedClientIp) {
+        if (!role.isEmployee()) {
+            throw new IllegalArgumentException("An employee role is required");
+        }
         return verifyAdmitted(loginId, password, trustedClientIp, LoginAudience.EMPLOYEE,
-                identity -> identity.role() == UserRole.ADMIN && identity.accountId().equals(actorId));
+                identity -> identity.role() == role && identity.accountId().equals(actorId));
     }
 
     private VerifiedIdentity verifyAdmitted(String loginId, String password, String trustedClientIp,

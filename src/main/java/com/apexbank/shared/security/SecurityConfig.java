@@ -110,10 +110,12 @@ public class SecurityConfig {
                     auth.requestMatchers("/api/v1/admin/employee-provisioning/step-up",
                             "/api/v1/admin/employee-provisioning/step-up/**").denyAll();
                     if (employeeHttpEnabled) {
-                        auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/managers", "/api/v1/admin/admins")
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/managers", "/api/v1/admin/admins",
+                                "/api/v1/admin/employees/{employeeId}/invitation/reissue")
                                 .hasRole("ADMIN");
                     } else {
-                        auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/managers", "/api/v1/admin/admins").denyAll();
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/managers", "/api/v1/admin/admins",
+                                "/api/v1/admin/employees/{employeeId}/invitation/reissue").denyAll();
                     }
                     auth.requestMatchers("/api/v1/admin/**").hasRole("ADMIN");
 
@@ -152,7 +154,10 @@ public class SecurityConfig {
                     if (employeeHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST, "/api/v1/auth/employee/login",
                                 "/api/v1/auth/employee/verify-second-factor", "/api/v1/auth/employee/challenges/{challengeId}/resend",
-                                "/api/v1/auth/employee/refresh", "/api/v1/auth/employee/logout").permitAll();
+                                "/api/v1/auth/employee/refresh", "/api/v1/auth/employee/logout",
+                                "/api/v1/auth/employee/accept-invitation").permitAll();
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/auth/employee/change-password",
+                                "/api/v1/auth/employee/change-password/{challengeId}/verify").hasAnyRole("MANAGER", "ADMIN");
                         if (!loginHttpEnabled) {
                             auth.requestMatchers(HttpMethod.GET, "/api/v1/auth/me").hasAnyRole("MANAGER", "ADMIN");
                         }

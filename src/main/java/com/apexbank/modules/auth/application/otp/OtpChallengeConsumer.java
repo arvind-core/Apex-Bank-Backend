@@ -274,15 +274,18 @@ class OtpChallengeConsumer {
         markConsumed(lockedChallenge, requireVerifiedRecovery(lockedChallenge, ownerId, purpose));
     }
 
-    Instant requireVerifiedPasswordChange(OtpChallenge lockedChallenge, UUID ownerId) {
+    Instant requireVerifiedPasswordChange(OtpChallenge lockedChallenge, UUID ownerId, OtpPurpose purpose) {
         requireWritableTransaction();
-        Instant now = requireConsumable(lockedChallenge, ownerId, OtpPurpose.CHANGE_PASSWORD, ConsumptionMode.OWNED_UNBOUND);
+        if (purpose != OtpPurpose.CHANGE_PASSWORD && purpose != OtpPurpose.EMPLOYEE_CHANGE_PASSWORD) {
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
+        Instant now = requireConsumable(lockedChallenge, ownerId, purpose, ConsumptionMode.OWNED_UNBOUND);
         validateBinding(lockedChallenge, null, null, ConsumptionMode.OWNED_UNBOUND);
         return now;
     }
 
-    void consumeVerifiedPasswordChange(OtpChallenge lockedChallenge, UUID ownerId) {
-        markConsumed(lockedChallenge, requireVerifiedPasswordChange(lockedChallenge, ownerId));
+    void consumeVerifiedPasswordChange(OtpChallenge lockedChallenge, UUID ownerId, OtpPurpose purpose) {
+        markConsumed(lockedChallenge, requireVerifiedPasswordChange(lockedChallenge, ownerId, purpose));
     }
 
     void consumeVerifiedProvisioning(OtpChallenge challenge, UUID adminId, OtpPurpose purpose,

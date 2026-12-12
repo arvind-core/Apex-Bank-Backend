@@ -3056,6 +3056,10 @@ class RegistrationHttpLifecycleIntegrationTest {
         if (purpose.isProvisioningStepUp()) {
             return Map.of("version", 1, "binding", "c".repeat(64));
         }
+        if (purpose == OtpPurpose.EMPLOYEE_CHANGE_PASSWORD) {
+            return Map.of("passwordChangeBindingVersion", 2, "authRevision", 1,
+                    "passwordBinding", "c".repeat(64), "employeeId", UUID.randomUUID().toString(), "role", "MANAGER");
+        }
         if (purpose == OtpPurpose.FORGOT_USER_ID
                 || purpose == OtpPurpose.FORGOT_PASSWORD) {
 

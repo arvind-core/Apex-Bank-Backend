@@ -31,10 +31,16 @@ public final class OtpRateLimiter {
         PUBLIC_RECOVERY_IDENTITY,
         PUBLIC_RECOVERY_IP,
         PROTECTED_SUBMISSION_IP,
-        PROTECTED_SUBMISSION_IDENTITY;
+        PROTECTED_SUBMISSION_IDENTITY,
+        INVITATION_ACCEPT_IP,
+        INVITATION_ACCEPT_REFERENCE;
 
         boolean employeeOnly() {
-            return this == PROTECTED_SUBMISSION_IP || this == PROTECTED_SUBMISSION_IDENTITY;
+            return switch (this) {
+                case PROTECTED_SUBMISSION_IP, PROTECTED_SUBMISSION_IDENTITY, INVITATION_ACCEPT_IP,
+                        INVITATION_ACCEPT_REFERENCE -> true;
+                default -> false;
+            };
         }
     }
 

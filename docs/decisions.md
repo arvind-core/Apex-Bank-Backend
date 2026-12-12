@@ -921,8 +921,13 @@ idempotency claim and business effect. Increment 16D uses the boundary for
 Manager and additional Admin creation. The creation result retains the
 employee reference for a 24-hour matching replay. The transaction creates
 the inactive identity, pending marker and invitation digest. SMTP receives
-the credential after commit. Invitation reissue and acceptance are scheduled
-for Increment 16E.
+the credential after commit. Increment 16E implements reissue and acceptance,
+applies the existing Manager grace schedule on first activation, and adds the
+employee-only password-change OTP purpose. Acceptance and password change
+return empty `204` responses and require ordinary login for new credentials.
+Reissue also returns an empty `204` for a committed result. Matching retained
+retries perform no delivery. Expired invitation rows are eligible for deletion
+by the existing bounded authentication cleanup service.
 
 # Part IV — Phase 11: Implementation and development workflow decisions
 

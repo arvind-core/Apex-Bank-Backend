@@ -130,6 +130,19 @@ public final class HmacOtpCodeHasher {
                 + "\0" + revision + "\0" + newPassword);
     }
 
+    public String bindEmployeePasswordChange(String subject, String newPassword) {
+        return HEX.formatHex(employeePasswordChangeDigest(subject, newPassword));
+    }
+
+    public boolean matchesEmployeePasswordChange(String subject, String newPassword, String binding) {
+        return isValidVerifier(binding) && MessageDigest.isEqual(HEX.parseHex(binding),
+                employeePasswordChangeDigest(subject, newPassword));
+    }
+
+    private byte[] employeePasswordChangeDigest(String subject, String newPassword) {
+        return computeMac("apexbank:employee-password-change:v1\0" + subject + "\0" + newPassword);
+    }
+
     public String bindEmailChange(String authorization) {
         return HEX.formatHex(computeMac("apexbank:customer-email-change:v1\0" + authorization));
     }

@@ -1139,6 +1139,35 @@ SMTP failure or an ambiguous result leaves the committed identity pending.
 The creation response confirms the commit and replay performs no delivery.
 Pending Managers remain excluded by the existing assignment eligibility check.
 
+### Credential establishment and reissue
+
+Acceptance charges the trusted client IP and invitation reference in Redis
+before database lookup. It checks the digest before Argon2 work and checks it
+again under account, employee, pending-marker and invitation locks. Invitation
+consumption, password and eligibility updates, and audit commit together.
+Auth reads the Manager grace duration through the Configuration application
+service and uses the existing employee schedule operation and V24 trigger.
+This leaves assignment and deactivation processing in Organization.
+
+Reissue uses the same target account and employee locks before pending and
+invitation locks. It consumes exact reissue proof, advances the generation and
+changes the open invitation in a single transaction. Acceptance and reissue
+can therefore commit only one effect against the previous generation.
+Authentication cleanup selects expired invitations with `SKIP LOCKED` and
+retains permanent identities, pending markers and audits.
+
+### Employee password change
+
+The employee HTTP routes use a distinct OTP purpose, the protected employee
+policy, and the existing global and employee admission budgets. The current
+password checker shares the protected login verification path. The password
+binding covers the exact new value and authoritative employee identity,
+including the current authentication revision. It is rechecked under account
+and OTP locks after Argon2 hashing outside the transaction. The password
+update consumes the proof and records audit atomically. V11 invalidates
+prior refresh credentials and revision-bound challenges. Ordinary stateless
+access-token expiry remains five minutes.
+
 ### Atomic second-factor completion
 
 `LoginCompletionService` uses the login-only `LoginOtpOperations` boundary.

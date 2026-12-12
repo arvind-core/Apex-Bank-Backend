@@ -894,8 +894,26 @@ the same target, key, and verified challenge. A successful request returns
 `PENDING_CREDENTIALS` status. Open Mailpit using the target employee email to
 find the invitation. The creation response confirms the database commit.
 A matching retry within the 24-hour retention window returns the same result.
-Pending employees cannot sign in or be assigned to a branch. Invitation
-acceptance and reissue are scheduled for Increment 16E.
+In **Employee Authentication**, use **Accept Employee Invitation** with the
+reference and setup credential from the employee's Mailpit message. Set a new
+password of 16–128 Unicode code points. A successful `204` establishes the
+credential. Sign in normally using the employee's login ID and new password.
+A newly activated Manager is eligible for assignment during the configured
+15–90-day deactivation grace period. Configure that policy before onboarding.
+
+When delivery is unconfirmed or the invitation expires, an Admin can use
+**Start Invitation Reissue Step-Up**, **Verify Admin Provisioning OTP**, then
+**Reissue Employee Invitation**. Set `provisioningEmployeeId` to the pending
+employee UUID and use one fresh key throughout the reissue workflow.
+
+### Employee password change
+
+With the employee's bearer, use **Start Employee Password Change** and
+**Verify Employee Password Change OTP**. Get the OTP from the employee's
+Mailpit inbox. Use **Complete Employee Password Change** with the same current
+and new passwords and verified challenge. A successful `204` requires a fresh
+employee login to obtain a new session. An existing access token can remain
+valid until its five-minute expiry, subject to current identity eligibility.
 
 ### Customer login
 

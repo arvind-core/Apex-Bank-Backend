@@ -46,6 +46,21 @@ public class PendingEmployeeProvisioningStore {
                 .optional();
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public long advance(Pending pending) {
+        return jdbc.sql("""
+                UPDATE pending_employee_provisioning SET generation = generation + 1
+                WHERE id = :id AND generation = :generation RETURNING generation
+                """).param("id", pending.id()).param("generation", pending.generation()).query(Long.class).single();
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean complete(Pending pending) {
+        return jdbc.sql("""
+                DELETE FROM pending_employee_provisioning WHERE id = :id AND generation = :generation
+                """).param("id", pending.id()).param("generation", pending.generation()).update() == 1;
+    }
+
     public record Pending(UUID id, long generation, UUID accountId, long revision, String email, UserRole role) {
         @Override public String toString() { return "PendingEmployeeProvisioning[REDACTED]"; }
     }

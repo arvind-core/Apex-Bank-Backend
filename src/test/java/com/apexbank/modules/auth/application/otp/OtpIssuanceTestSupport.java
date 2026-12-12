@@ -80,7 +80,7 @@ final class OtpIssuanceTestSupport {
         if (purpose == OtpPurpose.LOGIN) {
             return LoginChallengeState.context(owner);
         }
-        if (purpose.isProvisioningStepUp()) {
+        if (purpose.isProvisioningStepUp() || purpose == OtpPurpose.EMPLOYEE_CHANGE_PASSWORD) {
             return Map.of("version", 1, "binding", "c".repeat(64));
         }
         if (purpose != OtpPurpose.FORGOT_USER_ID

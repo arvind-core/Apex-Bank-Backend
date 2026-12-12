@@ -52,7 +52,7 @@ class PasswordChangeController {
                 .orElseGet(() -> ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build());
     }
 
-    private static String requiredString(JsonNode value) {
+    static String requiredString(JsonNode value) {
         if (value == null || !value.isString()) {
             throw invalidBody();
         }

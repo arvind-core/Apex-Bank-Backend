@@ -13,7 +13,8 @@ public enum OtpPurpose {
     TELEGRAM_UNLINK,
     ADMIN_CREATE_MANAGER,
     ADMIN_CREATE_ADMIN,
-    ADMIN_REISSUE_INVITATION;
+    ADMIN_REISSUE_INVITATION,
+    EMPLOYEE_CHANGE_PASSWORD;
 
     public boolean isProvisioningStepUp() {
         return this == ADMIN_CREATE_MANAGER || this == ADMIN_CREATE_ADMIN || this == ADMIN_REISSUE_INVITATION;

@@ -1724,7 +1724,58 @@ cannot authorize provisioning. Use the verified challenge as
 `verificationChallengeId` for Manager creation (§131.3) or Admin creation
 (§131.7). The creation transaction consumes proof for a new operation. A
 matching retained replay rechecks current Admin authorization and returns
-the original committed result. Invitation reissue is scheduled for Increment 16E.
+the original committed result. For invitation reissue, use the verified
+`REISSUE_INVITATION` challenge on the endpoint in §131.8.
+
+## 28.15 Accept Employee Invitation
+
+```http
+POST /api/v1/auth/employee/accept-invitation
+```
+
+Uses the employee HTTP activation and same-origin browser rules in §28.13.
+Send the canonical UUID `invitationReference` and the `invitationSecret` from
+the employee's email with `newPassword`. All three fields are JSON strings.
+The password must be nonblank, valid Unicode and 16–128 code points. Spaces
+and all other supplied characters are preserved.
+
+`204 No Content` confirms that credential establishment committed. Sign in
+through the ordinary employee login flow to obtain a session. An activated
+Manager receives the configured 15–90-day grace period and can be assigned
+during that time. A missing grace policy returns
+`503 MANAGER_DEACTIVATION_POLICY_UNAVAILABLE` and leaves the invitation usable
+until its expiry. Additional Admins become active without a Manager deadline.
+
+Wrong, expired, revoked, consumed or stale credentials return
+`400 INVALID_EMPLOYEE_INVITATION`. A password outside policy returns
+`400 PASSWORD_POLICY_VIOLATION`. Mandatory IP and invitation-reference
+limits can return `429`, and Redis unavailability returns `503`.
+
+## 28.16 Change Employee Password
+
+All requests require a currently eligible Manager or Admin bearer, same-origin
+browser requests and the employee HTTP activation in §28.13.
+
+| Method and path | Request | Success |
+|---|---|---|
+| `POST /api/v1/auth/employee/change-password` | JSON strings `currentPassword` and `newPassword` | `202` with `status`, `challengeId` and `expiresAt` |
+| `POST /api/v1/auth/employee/change-password/{challengeId}/verify` | JSON string `code` | `200 VERIFIED` with the same reference and consumption deadline |
+| `POST /api/v1/auth/employee/change-password` | Same two passwords plus JSON string `verificationChallengeId` | `204 No Content` |
+
+The OTP goes to the employee's authoritative email. Retry the initiation with
+the same passwords to request a resend after cooldown. A still-verified match
+returns `202 VERIFIED`. Starting with a different new password replaces the
+previous authorization. Completion with a mismatched password fails with
+`400 INVALID_CHALLENGE`. Standard OTP attempt, expiry and protected admission
+limits apply. An incorrect current password returns `400 CURRENT_PASSWORD_INVALID`.
+The new password follows §28.15.
+
+Successful completion revokes prior refresh credentials through the durable
+authentication revision and invalidates outstanding authentication challenges.
+The response has an empty body and sets no cookie. Existing stateless access
+tokens can remain valid until their five-minute expiry, subject to current
+identity eligibility. Complete a fresh employee login to obtain new credentials.
+All employee credential lifecycle responses use `Cache-Control: no-store`.
 
 # 29. Authentication Authorization Rules
 
@@ -9098,6 +9149,28 @@ idempotency scopes. Employee creation has no customer or financial effects.
 
 ---
 
+## 131.8 Reissue Employee Invitation
+
+```http
+POST /api/v1/admin/employees/{employeeId}/invitation/reissue
+Idempotency-Key: <key used for step-up>
+```
+
+Requires an eligible Admin bearer and `REISSUE_INVITATION` authorization from
+§28.14 for this exact employee UUID and key. Send a JSON object with
+`verificationChallengeId`. The existing employee must still be pending initial
+credential establishment. The backend uses the authoritative current email.
+
+`204 No Content` confirms that the previous invitation was revoked and a
+replacement committed. The replacement is submitted by email after commit.
+A matching retry within 24 hours returns the original `204` and may omit the
+challenge field. It performs no delivery. A new operation requires a new key
+and usable reissue proof for the current pending generation. After activation,
+an earlier retained replay still returns its original result. A new reissue
+requires a pending employee and fails with `400 INVALID_CHALLENGE` otherwise.
+
+---
+
 # 132. Central Ledger APIs
 
 Central Ledger is the only place where simulated money can be introduced from nowhere.
@@ -9841,6 +9914,7 @@ Application logging and audit logging remain separate concerns.
 | Schedule Manager deactivation | `POST` | `/api/v1/admin/managers/{managerId}/deactivation` | `200 OK` |
 | Activate Manager | `POST` | `/api/v1/admin/managers/{managerId}/activation` | `200 OK` |
 | Create Admin | `POST` | `/api/v1/admin/admins` | `201 Created` |
+| Reissue employee invitation | `POST` | `/api/v1/admin/employees/{employeeId}/invitation/reissue` | `204 No Content` |
 | Central Ledger position | `GET` | `/api/v1/admin/ledger/central/position` | `200 OK` |
 | Central Ledger movements | `GET` | `/api/v1/admin/ledger/central/movements` | `200 OK` |
 | Inject Central Ledger funds | `POST` | `/api/v1/admin/ledger/central/injections` | `201 Created` |

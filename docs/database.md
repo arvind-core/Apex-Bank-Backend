@@ -1238,7 +1238,8 @@ instance ID, generation, employee/account/role identity, authoritative email,
 authentication revision, protected secret digest, issuance and expiry, and
 nullable consumption or revocation metadata. A composite foreign key ties the
 employee, account and role to the same employee record. The pending instance
-ID is retained in invitation history after the pending marker is removed.
+ID is retained in invitation history after the pending marker is removed, until authentication cleanup removes the
+expired temporary invitation.
 Unique indexes enforce one invitation per pending instance and generation
 and at most one open invitation per employee. Usability also requires the
 invitation to be unexpired and bound to current identity and pending state.
@@ -1249,6 +1250,28 @@ memory for post-commit email. The independently generated placeholder for the
 mandatory account password column is persisted as an Argon2 hash. The inactive
 account and employee, pending marker, invitation digest, creation audit,
 consumed proof and completed idempotency record commit together.
+
+Acceptance locks the account, employee, pending marker and invitation, then
+rechecks the binding and expiry. It consumes the invitation, removes the pending
+marker, and persists the password and eligible identity state with the audit.
+Manager acceptance writes `DEACTIVATION_SCHEDULED` with the configured deadline.
+The V24 trigger supplies the scheduling UUID. V11 advances the authentication
+revision for both account and employee changes.
+
+Reissue increases the pending generation and revokes any open invitation in the
+same transaction as the replacement digest, step-up consumption and audit.
+V29 indexes expiry for bounded authentication cleanup. Cleanup skips locked
+rows and deletes expired invitation records only. The pending marker, employee
+and audit history are preserved.
+
+### Employee password-change challenges
+
+V29 adds the dedicated `EMPLOYEE_CHANGE_PASSWORD` OTP purpose and enforces a
+single pending or verified row per owning account. Its versioned context holds
+the revision, employee UUID, role and keyed password binding. The HMAC scope
+also includes authoritative email, account and challenge reference. Consumption
+clears the context. The account hash, consumed challenge and actor audit commit
+together, and V11 invalidates prior refresh credentials by revision.
 
 ---
 

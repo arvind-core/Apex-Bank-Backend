@@ -839,7 +839,7 @@ class ArchitectureTest {
 				application + ".LoginHttpOperations$Challenge", application + ".LoginHttpOperations$Session",
 				application + ".LoginAbuseProtection",
 				application + ".LoginAbuseProtection$Reservation", application + ".LoginAbuseProtection$Outcome",
-				application + ".AdminPasswordVerification", application + ".AdminPasswordVerification$Evidence");
+				application + ".EmployeeCurrentPasswordVerification", application + ".EmployeeCurrentPasswordVerification$Evidence");
 		for (JavaClass type : PRODUCTION_CLASSES) {
 			if (inPackageTree(type, application) && type.getModifiers().contains(JavaModifier.PUBLIC)) {
 				assertThat(allowedPublicTypes).as("Public login application type: %s", type.getName())
@@ -864,8 +864,8 @@ class ArchitectureTest {
 					boolean authHttp = inPackageTree(origin, AUTH + "api.login")
 							&& (target.getName().equals(application + ".LoginHttpOperations")
 							|| target.getName().startsWith(application + ".LoginHttpOperations$"));
-					boolean provisioning = origin.getName().equals(OTP_APPLICATION + ".ProvisioningStepUpOperations")
-							&& isAdminPasswordVerification(target, application);
+					boolean provisioning = isEmployeePrivilegedOtpBoundary(origin)
+							&& isEmployeeCurrentPasswordVerification(target, application);
 					assertThat(authHttp || provisioning || (loginInfrastructure && (target.getName().equals(boundary)
 							|| target.getName().startsWith(boundary + "$"))))
 							.as(dependency.getDescription()).isTrue();
@@ -908,8 +908,8 @@ class ArchitectureTest {
                 }
                 if (inPackageTree(origin, OTP_APPLICATION)) {
                     if (inPackageTree(target, login)) {
-                        assertThat(origin.getName().equals(OTP_APPLICATION + ".ProvisioningStepUpOperations")
-                                && isAdminPasswordVerification(target, login))
+                        assertThat(isEmployeePrivilegedOtpBoundary(origin)
+                                && isEmployeeCurrentPasswordVerification(target, login))
                                 .as(dependency.getDescription()).isTrue();
                     }
                 }
@@ -953,6 +953,10 @@ class ArchitectureTest {
         assertExclusiveCaller(operations, "start", controller);
         assertExclusiveCaller(operations, "verify", controller);
         assertExclusiveCaller(operations, "resend", controller);
+        String passwords = OTP_APPLICATION + ".PasswordChangeOperations";
+        String employeePasswordController = AUTH + "api.password.EmployeePasswordChangeController";
+        assertExclusiveCaller(passwords, "verifyEmployee", employeePasswordController);
+        assertExclusiveCaller(passwords, "changeEmployee", employeePasswordController);
     }
 
     @Test
@@ -981,9 +985,15 @@ class ArchitectureTest {
         assertThat(callers).as("Callers of %s.%s", target, method).containsExactly(expectedCaller);
     }
 
-    private static boolean isAdminPasswordVerification(JavaClass target, String login) {
-        return target.getName().equals(login + ".AdminPasswordVerification")
-                || target.getName().equals(login + ".AdminPasswordVerification$Evidence");
+    private static boolean isEmployeePrivilegedOtpBoundary(JavaClass origin) {
+        return origin.getName().equals(OTP_APPLICATION + ".ProvisioningStepUpOperations")
+                || origin.getName().equals(OTP_APPLICATION + ".PasswordChangeOperations")
+                || origin.getName().equals(OTP_APPLICATION + ".PasswordChangeOperations$CredentialEvidence");
+    }
+
+    private static boolean isEmployeeCurrentPasswordVerification(JavaClass target, String login) {
+        return target.getName().equals(login + ".EmployeeCurrentPasswordVerification")
+                || target.getName().equals(login + ".EmployeeCurrentPasswordVerification$Evidence");
     }
 
     private static boolean isLoginOtpBoundary(JavaClass type) {

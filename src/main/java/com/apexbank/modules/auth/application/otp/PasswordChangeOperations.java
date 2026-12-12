@@ -2,6 +2,10 @@ package com.apexbank.modules.auth.application.otp;
 
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
+import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver.Destination;
+import com.apexbank.modules.auth.application.identity.EmployeePasswordValidator;
+import com.apexbank.modules.auth.application.login.EmployeeCurrentPasswordVerification;
+import com.apexbank.modules.auth.application.login.EmployeeCurrentPasswordVerification.Evidence;
 import com.apexbank.modules.auth.application.identity.CustomerPasswordValidator;
 import com.apexbank.modules.auth.application.otp.OtpChallengeIssuer.IssuanceResult;
 import com.apexbank.modules.auth.domain.identity.AuthenticationPasswordHash;
@@ -17,11 +21,13 @@ import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepo
 import com.apexbank.modules.auth.infrastructure.security.otp.HmacOtpCodeHasher;
 import com.apexbank.shared.email.EmailDeliveryException;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.security.AuthenticatedIdentity;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.dao.DataAccessException;
@@ -36,10 +42,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Slf4j
 @Service
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-@ConditionalOnProperty(name = {"apexbank.auth.otp.enabled", "apexbank.auth.jwt.enabled",
-        "apexbank.auth.password-change.http-enabled"}, havingValue = "true")
+@ConditionalOnProperty(name = {"apexbank.auth.otp.enabled", "apexbank.auth.jwt.enabled"}, havingValue = "true")
 public class PasswordChangeOperations {
-    private static final OtpPurpose PURPOSE = OtpPurpose.CHANGE_PASSWORD;
     private static final List<OtpChallengeStatus> ACTIVE = List.of(OtpChallengeStatus.PENDING, OtpChallengeStatus.VERIFIED);
     private final UserAccountRepository accounts;
     private final OtpChallengeRepository challenges;
@@ -48,6 +52,9 @@ public class PasswordChangeOperations {
     private final HmacOtpCodeHasher hasher;
     private final OtpAbuseProtection abuse;
     private final OtpPolicyResolver policies;
+    private final LoginOtpPolicyResolver employeePolicies;
+    private final ObjectProvider<EmployeeCurrentPasswordVerification> employeePasswords;
+    private final OtpChallengeVerifier verifier;
     private final OtpChallengeIssuer issuer;
     private final OtpChallengeRotator rotator;
     private final OtpIssuanceDelivery delivery;
@@ -60,7 +67,10 @@ public class PasswordChangeOperations {
                              AuthenticationEmailResolver emails, PasswordEncoder encoder, HmacOtpCodeHasher hasher,
                              OtpAbuseProtection abuse, OtpPolicyResolver policies, OtpChallengeIssuer issuer,
                              OtpChallengeRotator rotator, OtpIssuanceDelivery delivery, OtpActiveCache cache,
-                             OtpChallengeConsumer consumer, AuditRecorder audit, PlatformTransactionManager transactions) {
+                             OtpChallengeConsumer consumer, AuditRecorder audit, PlatformTransactionManager transactions,
+                             LoginOtpPolicyResolver employeePolicies,
+                             ObjectProvider<EmployeeCurrentPasswordVerification> employeePasswords,
+                             OtpChallengeVerifier verifier) {
         this.accounts = accounts;
         this.challenges = challenges;
         this.emails = emails;
@@ -68,6 +78,9 @@ public class PasswordChangeOperations {
         this.hasher = hasher;
         this.abuse = abuse;
         this.policies = policies;
+        this.employeePolicies = employeePolicies;
+        this.employeePasswords = employeePasswords;
+        this.verifier = verifier;
         this.issuer = issuer;
         this.rotator = rotator;
         this.delivery = delivery;
@@ -80,99 +93,164 @@ public class PasswordChangeOperations {
 
     public Optional<Challenge> change(UUID ownerId, String currentPassword, String newPassword, UUID reference,
                                       String trustedIp) {
+        return change(ownerId, UserRole.CUSTOMER, currentPassword, newPassword, reference, trustedIp);
+    }
+
+    public Optional<Challenge> changeEmployee(AuthenticatedIdentity actor, String currentPassword, String newPassword,
+                                              UUID reference, String trustedIp) {
+        UserRole role = employeeRole(actor);
+        return change(actor.userId(), role, currentPassword, newPassword, reference, trustedIp);
+    }
+
+    public Challenge verifyEmployee(AuthenticatedIdentity actor, UUID reference, String code, String trustedIp) {
+        OtpChallengeIssuer.requireStandaloneTransaction();
+        UserRole role = employeeRole(actor);
+        OtpVerificationContract.requireReference(reference);
+        OtpVerificationContract.validateCode(code);
+        UUID owner = actor.userId();
+        var context = OtpChallengeApplicationService.requestContext(trustedIp);
+        try {
+            abuse.admitEmployeeVerification(reference, context);
+            abuse.verifyEmployee(owner);
+            OtpPolicy policy = employeePolicies.resolve(role);
+            long started = System.nanoTime();
+            var cached = cache.evaluate(reference, OtpPurpose.EMPLOYEE_CHANGE_PASSWORD, code);
+            var result = transaction.execute(status -> {
+                var locked = lockEligible(owner, role);
+                var challenge = challenges.findByChallengeReferenceForUpdate(reference)
+                        .filter(row -> matches(row, locked) && row.getStatus() == OtpChallengeStatus.PENDING)
+                        .orElseThrow(PasswordChangeOperations::invalidChallenge);
+                return verifier.verifyLockedPending(challenge, code, policy, cached, true, started);
+            });
+            verifier.afterVerification(result, reference, started);
+            if (result.outcome() != OtpVerificationOutcome.VERIFIED) {
+                throw OtpVerificationContract.rejected(result.outcome());
+            }
+            return new Challenge("VERIFIED", reference, result.verifiedChallenge().expiresAt());
+        } catch (DataAccessException | TransactionException failure) {
+            throw unavailable();
+        }
+    }
+
+    private Optional<Challenge> change(UUID ownerId, UserRole role, String currentPassword, String newPassword,
+                                       UUID reference, String trustedIp) {
         OtpChallengeIssuer.requireStandaloneTransaction();
         if (ownerId == null) {
             throw denied();
         }
         var context = OtpChallengeApplicationService.requestContext(trustedIp);
         try {
-            abuse.admitPasswordChange(ownerId, reference, context);
-            CustomerPasswordValidator.requireValid(newPassword);
-            if (!AuthenticationPasswordInput.isSupported(currentPassword)) {
-                throw currentPasswordInvalid();
-            }
-            var evidence = transaction.execute(status -> {
-                var locked = lockEligible(ownerId);
-                return new CredentialEvidence(locked.owner().getAuthRevision(), locked.owner().getPasswordHash(),
-                        locked.email());
-            });
-            if (!AuthenticationPasswordHash.supports(evidence.hash()) || !encoder.matches(currentPassword, evidence.hash())) {
-                throw currentPasswordInvalid();
-            }
-
+            CredentialEvidence evidence = checkPassword(ownerId, role, currentPassword, newPassword, reference, context, trustedIp);
             if (reference == null) {
-                return Optional.of(issue(ownerId, evidence, newPassword, context));
+                return Optional.of(issue(ownerId, role, evidence, newPassword, context));
             }
 
-            transaction.executeWithoutResult(status -> {
-                var locked = lockEligible(ownerId, evidence);
-                lockVerified(reference, locked, newPassword);
-            });
+            transaction.executeWithoutResult(status -> lockVerified(reference, lockEligible(ownerId, role, evidence), newPassword));
             String newHash = encoder.encode(newPassword);
             transaction.executeWithoutResult(status -> {
-                var locked = lockEligible(ownerId, evidence);
+                var locked = lockEligible(ownerId, role, evidence);
                 var challenge = lockVerified(reference, locked, newPassword);
-                consumer.consumeVerifiedPasswordChange(challenge, ownerId);
-                locked.owner().replaceCustomerPasswordHash(newHash, issuer.currentTime());
+                consumer.consumeVerifiedPasswordChange(challenge, ownerId, purpose(role));
+                if (role.isEmployee()) {
+                    locked.owner().replaceEmployeePasswordHash(newHash, issuer.currentTime());
+                } else {
+                    locked.owner().replaceCustomerPasswordHash(newHash, issuer.currentTime());
+                }
                 accounts.saveAndFlush(locked.owner());
-                audit.recordActorEvent(ownerId, UserRole.CUSTOMER.name(), null, "CUSTOMER_PASSWORD_CHANGED",
-                        "USER_ACCOUNT", ownerId.toString());
+                audit.recordActorEvent(ownerId, role.name(), null, action(role), "USER_ACCOUNT", ownerId.toString());
             });
-            log.atInfo().addKeyValue("event", "CUSTOMER_PASSWORD_CHANGED")
+            log.atInfo().addKeyValue("event", action(role))
                     .addKeyValue("operation", "PASSWORD_CHANGE").addKeyValue("outcome", "SUCCEEDED")
-                    .log("Customer password change committed");
+                    .log("Password change committed");
             return Optional.empty();
         } catch (OtpChallengeConsumer.ConsumptionRejectedException rejected) {
             throw OtpVerificationContract.rejected(rejected.reason() == OtpChallengeConsumer.Rejection.CHALLENGE_EXPIRED
                     ? OtpVerificationOutcome.CHALLENGE_EXPIRED : OtpVerificationOutcome.INVALID_CHALLENGE);
-        } catch (DataAccessException | TransactionException | EmailDeliveryException unavailable) {
-            log.atError().addKeyValue("event", "PASSWORD_CHANGE_UNAVAILABLE")
-                    .addKeyValue("operation", "PASSWORD_CHANGE").addKeyValue("outcome", "FAILED")
-                    .log("Password change temporarily unavailable");
-            throw new ApexBankException("PASSWORD_CHANGE_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
-                    "Password change is temporarily unavailable.");
+        } catch (DataAccessException | TransactionException | EmailDeliveryException failure) {
+            throw unavailable();
         }
     }
 
-    private Challenge issue(UUID ownerId, CredentialEvidence evidence, String newPassword, OtpRequestContext context) {
-        abuse.admitIssue(false, context);
-        OtpPolicy policy = policies.resolve();
-        UUID rotationReference = issuer.plannedRotation(challenges.findByOwnerAndPurpose(ownerId, PURPOSE, ACTIVE),
-                policy);
-        abuse.issueOwned(ownerId, rotationReference, context);
+    private CredentialEvidence checkPassword(UUID ownerId, UserRole role, String currentPassword, String newPassword,
+                                            UUID reference, OtpRequestContext context, String trustedIp) {
+        if (role.isEmployee()) {
+            abuse.admitEmployeeSubmission(ownerId, context);
+            EmployeePasswordValidator.requireValid(newPassword);
+            var snapshot = transaction.execute(status -> evidence(lockEligible(ownerId, role)));
+            Evidence verified = employeePasswords.getObject().reverify(ownerId, role, snapshot.loginId(),
+                    currentPassword, trustedIp);
+            return snapshot.withEmployeeProof(verified);
+        }
+        abuse.admitPasswordChange(ownerId, reference, context);
+        CustomerPasswordValidator.requireValid(newPassword);
+        if (!AuthenticationPasswordInput.isSupported(currentPassword)) {
+            throw currentPasswordInvalid();
+        }
+        var snapshot = transaction.execute(status -> evidence(lockEligible(ownerId, role)));
+        if (!AuthenticationPasswordHash.supports(snapshot.hash()) || !encoder.matches(currentPassword, snapshot.hash())) {
+            throw currentPasswordInvalid();
+        }
+        return snapshot;
+    }
+
+    private Challenge issue(UUID ownerId, UserRole role, CredentialEvidence evidence, String newPassword,
+                            OtpRequestContext context) {
+        OtpPurpose purpose = purpose(role);
+        boolean employee = role.isEmployee();
+        if (employee) {
+            abuse.admitEmployeeIssue(context);
+        } else {
+            abuse.admitIssue(false, context);
+        }
+        OtpPolicy policy = employee ? employeePolicies.resolve(role) : policies.resolve();
+        UUID rotationReference = issuer.plannedRotation(challenges.findByOwnerAndPurpose(ownerId, purpose, ACTIVE), policy);
+        if (employee) {
+            abuse.issueEmployee(ownerId, rotationReference, context);
+        } else {
+            abuse.issueOwned(ownerId, rotationReference, context);
+        }
 
         var mutation = transaction.execute(status -> {
-            var locked = lockEligible(ownerId, evidence);
-            var candidates = challenges.findByOwnerAndPurposeForUpdate(ownerId, PURPOSE, ACTIVE);
+            var locked = lockEligible(ownerId, role, evidence);
+            var candidates = challenges.findByOwnerAndPurposeForUpdate(ownerId, purpose, ACTIVE);
             Instant now = issuer.currentTime();
             var existing = OtpChallengeIssuer.singleActiveChallenge(candidates, now);
-            if (existing != null && PasswordChangeChallengeState.matches(existing, locked.owner(), locked.email())) {
-                if (!matchesPassword(existing, locked.owner(), newPassword)) {
+            if (existing != null && matches(existing, locked)) {
+                if (matchesPassword(existing, locked, newPassword)) {
+                    if (existing.getStatus() == OtpChallengeStatus.PENDING && existing.getAttemptCount() >= policy.maxAttempts()) {
+                        throw OtpVerificationContract.rejected(OtpVerificationOutcome.OTP_ATTEMPTS_EXCEEDED);
+                    }
+                    var result = existing.getStatus() == OtpChallengeStatus.PENDING
+                            && existing.getChallengeReference().equals(rotationReference)
+                            ? rotator.reuseOrRotateRealChallenge(existing, locked.destination().email(), policy, now, rotationReference)
+                            : IssuanceResult.reused(existing);
+                    return new Issuance(result, null, employee && existing.getStatus() == OtpChallengeStatus.VERIFIED);
+                }
+                if (!employee) {
                     throw new ApexBankException("INVALID_CHALLENGE", HttpStatus.BAD_REQUEST,
                             "A password change for another requested password is already in progress.");
                 }
-                if (existing.getStatus() == OtpChallengeStatus.PENDING && existing.getAttemptCount() >= policy.maxAttempts()) {
-                    throw OtpVerificationContract.rejected(OtpVerificationOutcome.OTP_ATTEMPTS_EXCEEDED);
-                }
-                var result = existing.getStatus() == OtpChallengeStatus.PENDING
-                        && existing.getChallengeReference().equals(rotationReference)
-                        ? rotator.reuseOrRotateRealChallenge(existing, locked.email(), policy, now, rotationReference)
-                        : IssuanceResult.reused(existing);
-                return new Issuance(result, null);
+            }
+            // The employee partial unique index includes expired PENDING and VERIFIED rows.
+            if (employee && existing == null && !candidates.isEmpty()) {
+                existing = candidates.getFirst();
             }
             UUID stale = null;
             if (existing != null) {
                 stale = existing.getChallengeReference();
-                audit.recordSystemEvent("PASSWORD_CHANGE_CHALLENGE_INVALIDATED", "OTP_CHALLENGE",
-                        existing.getId().toString());
+                audit.recordSystemEvent("PASSWORD_CHANGE_CHALLENGE_INVALIDATED", "OTP_CHALLENGE", existing.getId().toString());
                 challenges.delete(existing);
                 challenges.flush();
             }
             UUID reference = UUID.randomUUID();
-            String binding = hasher.bindPasswordChange(reference, ownerId, evidence.revision(), newPassword);
-            var result = issuer.createRealChallengeWithContext(reference, locked.owner(), PURPOSE, locked.email(),
-                    PasswordChangeChallengeState.context(evidence.revision(), binding), policy, now);
-            return new Issuance(result, stale);
+            var binding = employee
+                    ? PasswordChangeChallengeState.employeeContext(locked.owner(), locked.destination(),
+                        hasher.bindEmployeePasswordChange(employeeSubject(reference, locked), newPassword))
+                    : PasswordChangeChallengeState.context(evidence.revision(),
+                        hasher.bindPasswordChange(reference, ownerId, evidence.revision(), newPassword));
+            var result = issuer.createRealChallengeWithContext(reference, locked.owner(), purpose, locked.destination().email(),
+                    binding, policy, now);
+            return new Issuance(result, stale, false);
         });
 
         if (mutation.staleReference() != null) {
@@ -181,48 +259,96 @@ public class PasswordChangeOperations {
         var result = mutation.result();
         var issued = delivery.complete(result.issued(), result.snapshot(), () -> {
             Boolean current = transaction.execute(status -> {
-                var locked = lockEligible(ownerId, evidence);
+                var locked = lockEligible(ownerId, role, evidence);
                 return challenges.findByChallengeReferenceForUpdate(result.issued().challengeReference())
-                        .filter(row -> PasswordChangeChallengeState.matches(row, locked.owner(), locked.email()))
-                        .filter(row -> row.getStatus() == OtpChallengeStatus.PENDING
-                                && !row.isExpiredAt(issuer.currentTime()))
+                        .filter(row -> matches(row, locked))
+                        .filter(row -> row.getStatus() == OtpChallengeStatus.PENDING && !row.isExpiredAt(issuer.currentTime()))
                         .map(OtpActiveCache.Snapshot::from).filter(result.snapshot()::equals).isPresent();
             });
             if (!Boolean.TRUE.equals(current)) {
                 throw invalidChallenge();
             }
         });
-        return new Challenge("SECOND_FACTOR_REQUIRED", issued.challengeReference(), issued.expiresAt());
+        String status = mutation.verified() ? "VERIFIED" : "SECOND_FACTOR_REQUIRED";
+        return new Challenge(status, issued.challengeReference(), issued.expiresAt());
     }
 
-    private OtpChallenge lockVerified(UUID reference, LockedCustomer locked, String newPassword) {
+    private OtpChallenge lockVerified(UUID reference, LockedIdentity locked, String newPassword) {
         var challenge = challenges.findByChallengeReferenceForUpdate(reference)
-                .filter(row -> PasswordChangeChallengeState.matches(row, locked.owner(), locked.email()))
-                .filter(row -> matchesPassword(row, locked.owner(), newPassword))
+                .filter(row -> matches(row, locked))
+                .filter(row -> matchesPassword(row, locked, newPassword))
                 .orElseThrow(PasswordChangeOperations::invalidChallenge);
-        consumer.requireVerifiedPasswordChange(challenge, locked.owner().getId());
+        consumer.requireVerifiedPasswordChange(challenge, locked.owner().getId(), purpose(locked.owner().getRole()));
         return challenge;
     }
 
-    private boolean matchesPassword(OtpChallenge challenge, UserAccount owner, String newPassword) {
-        return hasher.matchesPasswordChange(challenge.getChallengeReference(), owner.getId(), owner.getAuthRevision(),
-                newPassword, PasswordChangeChallengeState.binding(challenge));
+    private static boolean matches(OtpChallenge challenge, LockedIdentity locked) {
+        return locked.owner().getRole().isEmployee()
+                ? PasswordChangeChallengeState.matchesEmployee(challenge, locked.owner(), locked.destination())
+                : PasswordChangeChallengeState.matches(challenge, locked.owner(), locked.destination().email());
     }
 
-    private LockedCustomer lockEligible(UUID ownerId) {
-        var owner = accounts.findByIdForUpdate(ownerId).filter(account -> account.getRole() == UserRole.CUSTOMER)
+    private boolean matchesPassword(OtpChallenge challenge, LockedIdentity locked, String newPassword) {
+        var owner = locked.owner();
+        String binding = PasswordChangeChallengeState.binding(challenge);
+        return owner.getRole().isEmployee()
+                ? hasher.matchesEmployeePasswordChange(employeeSubject(challenge.getChallengeReference(), locked), newPassword, binding)
+                : hasher.matchesPasswordChange(challenge.getChallengeReference(), owner.getId(), owner.getAuthRevision(), newPassword, binding);
+    }
+
+    private static String employeeSubject(UUID reference, LockedIdentity locked) {
+        return PasswordChangeChallengeState.employeeSubject(reference, locked.owner(), locked.destination());
+    }
+
+    private LockedIdentity lockEligible(UUID ownerId, UserRole role) {
+        var owner = accounts.findByIdForUpdate(ownerId).filter(account -> account.getRole() == role)
                 .orElseThrow(PasswordChangeOperations::denied);
-        return new LockedCustomer(owner, emails.resolve(owner).orElseThrow(PasswordChangeOperations::denied));
+        var destination = emails.resolveDestination(owner).orElseThrow(PasswordChangeOperations::denied);
+        return new LockedIdentity(owner, destination);
     }
 
-    private LockedCustomer lockEligible(UUID ownerId, CredentialEvidence evidence) {
-        var locked = lockEligible(ownerId);
+    private LockedIdentity lockEligible(UUID ownerId, UserRole role, CredentialEvidence evidence) {
+        var locked = lockEligible(ownerId, role);
         if (evidence.revision() != locked.owner().getAuthRevision()
                 || !evidence.hash().equals(locked.owner().getPasswordHash())
-                || !evidence.email().equals(locked.email())) {
+                || !evidence.destination().equals(locked.destination())
+                || (role.isEmployee() && !evidence.proof().matches(locked.owner()))) {
             throw invalidChallenge();
         }
         return locked;
+    }
+
+    private static CredentialEvidence evidence(LockedIdentity locked) {
+        var owner = locked.owner();
+        return new CredentialEvidence(owner.getAuthRevision(), owner.getPasswordHash(), owner.getLoginId(),
+                locked.destination(), null);
+    }
+
+    private static UserRole employeeRole(AuthenticatedIdentity actor) {
+        if (actor == null || actor.userId() == null) {
+            throw denied();
+        }
+        return switch (actor.role()) {
+            case "MANAGER" -> UserRole.MANAGER;
+            case "ADMIN" -> UserRole.ADMIN;
+            case null, default -> throw denied();
+        };
+    }
+
+    private static OtpPurpose purpose(UserRole role) {
+        return role.isEmployee() ? OtpPurpose.EMPLOYEE_CHANGE_PASSWORD : OtpPurpose.CHANGE_PASSWORD;
+    }
+
+    private static String action(UserRole role) {
+        return role.isEmployee() ? "EMPLOYEE_PASSWORD_CHANGED" : "CUSTOMER_PASSWORD_CHANGED";
+    }
+
+    private static ApexBankException unavailable() {
+        log.atError().addKeyValue("event", "PASSWORD_CHANGE_UNAVAILABLE")
+                .addKeyValue("operation", "PASSWORD_CHANGE").addKeyValue("outcome", "FAILED")
+                .log("Password change temporarily unavailable");
+        return new ApexBankException("PASSWORD_CHANGE_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "Password change is temporarily unavailable.");
     }
 
     private static ApexBankException denied() {
@@ -238,15 +364,18 @@ public class PasswordChangeOperations {
                 "The current password is invalid.");
     }
 
-    private record LockedCustomer(UserAccount owner, String email) {
-        @Override public String toString() { return "PasswordChangeCustomer[REDACTED]"; }
+    private record LockedIdentity(UserAccount owner, Destination destination) {
+        @Override public String toString() { return "PasswordChangeIdentity[REDACTED]"; }
     }
 
-    private record CredentialEvidence(long revision, String hash, String email) {
+    private record CredentialEvidence(long revision, String hash, String loginId, Destination destination, Evidence proof) {
+        CredentialEvidence withEmployeeProof(Evidence credential) {
+            return new CredentialEvidence(revision, hash, loginId, destination, credential);
+        }
         @Override public String toString() { return "PasswordChangeEvidence[REDACTED]"; }
     }
 
-    private record Issuance(IssuanceResult result, UUID staleReference) {
+    private record Issuance(IssuanceResult result, UUID staleReference, boolean verified) {
         @Override public String toString() { return "PasswordChangeIssuance[REDACTED]"; }
     }
 

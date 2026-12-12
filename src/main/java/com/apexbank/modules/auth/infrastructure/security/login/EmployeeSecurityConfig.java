@@ -42,17 +42,19 @@ class EmployeeSecurityConfig {
 
     @Bean
     EmployeeRules employeeOtpRules(EmployeeSecurityProperties policy) {
-        return new EmployeeRules(Map.of(
-                Scope.ISSUE_IP, policy.otpIssue().ip(),
-                Scope.ISSUE_IDENTITY, policy.otpIssue().identity(),
-                Scope.VERIFY_IP, policy.otpVerify().ip(),
-                Scope.VERIFY_IDENTITY, policy.otpVerify().identity(),
-                Scope.VERIFY_CHALLENGE, policy.otpVerify().reference(),
-                Scope.RESEND_IP, policy.otpResend().ip(),
-                Scope.RESEND_IDENTITY, policy.otpResend().identity(),
-                Scope.RESEND_CHALLENGE, policy.otpResend().reference(),
-                Scope.PROTECTED_SUBMISSION_IP, policy.protectedSubmission().ip(),
-                Scope.PROTECTED_SUBMISSION_IDENTITY, policy.protectedSubmission().identity()));
+        return new EmployeeRules(Map.ofEntries(
+                Map.entry(Scope.ISSUE_IP, policy.otpIssue().ip()),
+                Map.entry(Scope.ISSUE_IDENTITY, policy.otpIssue().identity()),
+                Map.entry(Scope.VERIFY_IP, policy.otpVerify().ip()),
+                Map.entry(Scope.VERIFY_IDENTITY, policy.otpVerify().identity()),
+                Map.entry(Scope.VERIFY_CHALLENGE, policy.otpVerify().reference()),
+                Map.entry(Scope.RESEND_IP, policy.otpResend().ip()),
+                Map.entry(Scope.RESEND_IDENTITY, policy.otpResend().identity()),
+                Map.entry(Scope.RESEND_CHALLENGE, policy.otpResend().reference()),
+                Map.entry(Scope.PROTECTED_SUBMISSION_IP, policy.protectedSubmission().ip()),
+                Map.entry(Scope.PROTECTED_SUBMISSION_IDENTITY, policy.protectedSubmission().identity()),
+                Map.entry(Scope.INVITATION_ACCEPT_IP, policy.invitationAcceptance().ip()),
+                Map.entry(Scope.INVITATION_ACCEPT_REFERENCE, policy.invitationAcceptance().reference())));
     }
 
     @Bean

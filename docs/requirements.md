@@ -138,7 +138,12 @@ employee establishes their own password by accepting a single-use email
 invitation. Pending employees are ineligible for login and assignment.
 Invitation acceptance requires subsequent ordinary login. An eligible
 unassigned Manager then has the configured 15–90-day grace period to receive
-an assignment.
+an assignment. An eligible Admin can reissue an invitation only while initial
+credential establishment is pending. Reissue advances the pending generation
+and invalidates the previous invitation. Changing an active employee password
+requires the current password and a dedicated OTP bound to the exact new
+password. Completion invalidates earlier refresh credentials and requires
+ordinary login to obtain a new session.
 
 New employee credentials and password changes require a nonblank valid Unicode
 password of 16–128 code points, preserved exactly. First Admin bootstrap

@@ -87,7 +87,7 @@ class AuthenticationDataCleanupIntegrationTest {
         inTransaction(() -> audit.recordSystemEvent("OTP_CHALLENGE_ISSUED", "OTP_CHALLENGE",
                 abandoned.getId().toString()));
 
-        assertThat(cleanup.runBatch(100)).isEqualTo(new AuthenticationDataCleanup.Result(4, 2, 1));
+        assertThat(cleanup.runBatch(100)).isEqualTo(new AuthenticationDataCleanup.Result(4, 2, 1, 0));
         for (var removed : java.util.List.of(abandoned, exact, synthetic, expiredDelivery)) {
             assertThat(challenges.existsById(removed.getId())).isFalse();
         }
@@ -99,7 +99,7 @@ class AuthenticationDataCleanupIntegrationTest {
         assertThat(recordExists(liveRecord)).isTrue();
         assertThat(jdbc.sql("SELECT count(*) FROM audit_log WHERE entity_id = :id")
                 .param("id", abandoned.getId().toString()).query(Long.class).single()).isOne();
-        assertThat(cleanup.runBatch(100)).isEqualTo(new AuthenticationDataCleanup.Result(0, 0, 0));
+        assertThat(cleanup.runBatch(100)).isEqualTo(new AuthenticationDataCleanup.Result(0, 0, 0, 0));
     }
 
     @Test
@@ -111,10 +111,10 @@ class AuthenticationDataCleanupIntegrationTest {
             idempotencyRecord(owner, expiry, true);
         }
 
-        assertThat(cleanup.runBatch(2)).isEqualTo(new AuthenticationDataCleanup.Result(2, 2, 2));
-        assertThat(cleanup.runBatch(2)).isEqualTo(new AuthenticationDataCleanup.Result(2, 2, 2));
-        assertThat(cleanup.runBatch(2)).isEqualTo(new AuthenticationDataCleanup.Result(1, 1, 1));
-        assertThat(cleanup.runBatch(2)).isEqualTo(new AuthenticationDataCleanup.Result(0, 0, 0));
+        assertThat(cleanup.runBatch(2)).isEqualTo(new AuthenticationDataCleanup.Result(2, 2, 2, 0));
+        assertThat(cleanup.runBatch(2)).isEqualTo(new AuthenticationDataCleanup.Result(2, 2, 2, 0));
+        assertThat(cleanup.runBatch(2)).isEqualTo(new AuthenticationDataCleanup.Result(1, 1, 1, 0));
+        assertThat(cleanup.runBatch(2)).isEqualTo(new AuthenticationDataCleanup.Result(0, 0, 0, 0));
         assertThatThrownBy(() -> cleanup.runBatch(0)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> cleanup.runBatch(101)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> inTransaction(() -> cleanup.runBatch(1)))
@@ -147,7 +147,7 @@ class AuthenticationDataCleanupIntegrationTest {
             try {
                 await(locked);
                 var background = executor.submit(() -> cleanup.runBatch(5));
-                assertThat(background.get(5, TimeUnit.SECONDS)).isEqualTo(new AuthenticationDataCleanup.Result(1, 1, 1));
+                assertThat(background.get(5, TimeUnit.SECONDS)).isEqualTo(new AuthenticationDataCleanup.Result(1, 1, 1, 0));
                 assertThat(challenges.existsById(lockedChallenge)).isTrue();
                 assertThat(challenges.existsById(lockedIntent)).isTrue();
                 assertThat(recordExists(lockedRecord)).isTrue();
@@ -157,7 +157,7 @@ class AuthenticationDataCleanupIntegrationTest {
             foreground.get(5, TimeUnit.SECONDS);
         }
 
-        assertThat(cleanup.runBatch(5)).isEqualTo(new AuthenticationDataCleanup.Result(2, 1, 1));
+        assertThat(cleanup.runBatch(5)).isEqualTo(new AuthenticationDataCleanup.Result(2, 1, 1, 0));
     }
 
     @Test
@@ -208,10 +208,10 @@ class AuthenticationDataCleanupIntegrationTest {
             var second = executor.submit(batch);
             await(ready);
             start.countDown();
-            assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo(new AuthenticationDataCleanup.Result(2, 2, 2));
-            assertThat(second.get(5, TimeUnit.SECONDS)).isEqualTo(new AuthenticationDataCleanup.Result(2, 2, 2));
+            assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo(new AuthenticationDataCleanup.Result(2, 2, 2, 0));
+            assertThat(second.get(5, TimeUnit.SECONDS)).isEqualTo(new AuthenticationDataCleanup.Result(2, 2, 2, 0));
         }
-        assertThat(cleanup.runBatch(2)).isEqualTo(new AuthenticationDataCleanup.Result(0, 0, 0));
+        assertThat(cleanup.runBatch(2)).isEqualTo(new AuthenticationDataCleanup.Result(0, 0, 0, 0));
     }
 
     @Test
@@ -237,7 +237,7 @@ class AuthenticationDataCleanupIntegrationTest {
             jdbc.sql("DROP TRIGGER fixture_reject_cleanup ON otp_challenge").update();
             jdbc.sql("DROP FUNCTION fixture_reject_cleanup()").update();
         }
-        assertThat(cleanup.runBatch(10)).isEqualTo(new AuthenticationDataCleanup.Result(1, 1, 1));
+        assertThat(cleanup.runBatch(10)).isEqualTo(new AuthenticationDataCleanup.Result(1, 1, 1, 0));
     }
 
     @Test

@@ -48,6 +48,7 @@ class AuthHttpBoundaryConfig implements WebMvcConfigurer {
                         "/api/v1/auth/employee/**",
                         "/api/v1/admin/managers",
                         "/api/v1/admin/admins",
+                        "/api/v1/admin/employees/{employeeId}/invitation/reissue",
                         "/api/v1/admin/employee-provisioning/step-up",
                         "/api/v1/admin/employee-provisioning/step-up/**",
                         "/api/v1/auth/register",

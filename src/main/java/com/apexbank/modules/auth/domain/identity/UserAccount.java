@@ -110,6 +110,15 @@ public class UserAccount {
         this.updatedAt = Objects.requireNonNull(now, "now must not be null");
     }
 
+    public void replaceEmployeePasswordHash(String encodedPassword, Instant now) {
+        if (!role.isEmployee() || id == null || status == UserAccountStatus.LOCKED
+                || !AuthenticationPasswordHash.supports(encodedPassword)) {
+            throw new IllegalStateException("Cannot set the employee credential");
+        }
+        this.passwordHash = encodedPassword;
+        this.updatedAt = Objects.requireNonNull(now, "now must not be null");
+    }
+
     public void recordLogin(Instant loginAt) {
         Instant timestamp = Objects.requireNonNull(loginAt, "loginAt must not be null");
         this.lastLoginAt = timestamp;

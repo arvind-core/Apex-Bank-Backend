@@ -4,6 +4,7 @@ import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.auth.application.identity.IdentityUniqueConstraint;
 import com.apexbank.modules.auth.application.otp.ProvisioningStepUpOperations;
+import com.apexbank.modules.auth.application.provisioning.ProvisioningIntent.Operation;
 import com.apexbank.modules.auth.application.provisioning.ProvisioningIntent.Target;
 import com.apexbank.modules.auth.domain.identity.AuthenticationPasswordHash;
 import com.apexbank.modules.auth.domain.identity.Employee;
@@ -12,10 +13,12 @@ import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.EmployeeInvitationStore;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.EmployeeRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.PendingEmployeeProvisioningStore;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.PendingEmployeeProvisioningStore.Pending;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.auth.infrastructure.security.invitation.EmployeeInvitationSecrets;
 import com.apexbank.modules.auth.infrastructure.security.invitation.EmployeeInvitationSecrets.Binding;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
+import com.apexbank.shared.email.EmailAddressValidator;
 import com.apexbank.shared.email.EmailSender;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
@@ -82,12 +85,7 @@ public class EmployeeProvisioning {
         if (target.operation().creationRole() == null) {
             throw new IllegalArgumentException("An employee creation target is required");
         }
-        if (TransactionSynchronizationManager.isActualTransactionActive()
-                || TransactionSynchronizationManager.isSynchronizationActive()) {
-            throw new IllegalStateException("Employee provisioning owns its transaction");
-        }
-        IdempotencyService.digestKey(key);
-        stepUp.admitSubmission(actor, trustedIp);
+        admit(actor, key, trustedIp);
         var delivery = new AtomicReference<Delivery>();
         Created created;
         try {
@@ -116,6 +114,50 @@ public class EmployeeProvisioning {
         return created;
     }
 
+    public void reissue(AuthenticatedIdentity actor, Target target, String key, UUID proof, String trustedIp) {
+        if (target.operation() != Operation.REISSUE_INVITATION) {
+            throw new IllegalArgumentException("An invitation reissue target is required");
+        }
+        admit(actor, key, trustedIp);
+        var delivery = new AtomicReference<Delivery>();
+        try {
+            transaction.executeWithoutResult(status -> stepUp.executeAuthorized(actor, target, key, proof, RETENTION,
+                    authorizedTarget -> replaceInvitation(actor, authorizedTarget.employeeId(), delivery)));
+        } catch (DataAccessException | TransactionException failure) {
+            throw unavailable();
+        }
+        if (delivery.get() != null) {
+            deliver(delivery.get());
+        }
+    }
+
+    private void admit(AuthenticatedIdentity actor, String key, String trustedIp) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                || TransactionSynchronizationManager.isSynchronizationActive()) {
+            throw new IllegalStateException("Employee provisioning owns its transaction");
+        }
+        IdempotencyService.digestKey(key);
+        stepUp.admitSubmission(actor, trustedIp);
+    }
+
+    private UUID replaceInvitation(AuthenticatedIdentity actor, UUID employeeId, AtomicReference<Delivery> delivery) {
+        // The authorization boundary holds the target account, employee and pending locks.
+        Pending current = pending.lockPending(employeeId).orElseThrow(EmployeeProvisioning::unavailable);
+        if (!EmailAddressValidator.isValid(current.email())) {
+            throw unavailable();
+        }
+        var account = accounts.findById(current.accountId()).orElseThrow(EmployeeProvisioning::unavailable);
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        long generation = pending.advance(current);
+        invitations.revokeOpen(employeeId, now);
+        var binding = new Binding(UUID.randomUUID(), current.id(), employeeId, current.accountId(),
+                current.role(), current.email(), current.revision(), generation);
+        delivery.set(issue(binding, account.getLoginId(), now));
+        audit.recordActorEvent(actor.userId(), UserRole.ADMIN.name(), null, "EMPLOYEE_INVITATION_REISSUED",
+                "EMPLOYEE", employeeId.toString());
+        return employeeId;
+    }
+
     private UUID createPending(AuthenticatedIdentity actor, Target target, String placeholderHash,
                                AtomicReference<Delivery> delivery) {
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
@@ -132,14 +174,18 @@ public class EmployeeProvisioning {
         UUID pendingId = pending.create(employee.getId());
         var binding = new Binding(UUID.randomUUID(), pendingId, employee.getId(), account.getId(), role,
                 employee.getEmail(), account.getAuthRevision(), 1);
-        var issued = secrets.issue(binding);
-        Instant expiresAt = now.plus(secrets.validity());
-        invitations.insert(binding, issued.digest(), now, expiresAt);
+        delivery.set(issue(binding, account.getLoginId(), now));
         audit.recordActorEvent(actor.userId(), UserRole.ADMIN.name(), null,
                 role == UserRole.MANAGER ? "MANAGER_CREATED" : "ADMIN_CREATED",
                 "EMPLOYEE", employee.getId().toString(), null, AuditState.status("INACTIVE"), null);
-        delivery.set(new Delivery(binding.email(), account.getLoginId(), binding.reference(), issued.secret(), expiresAt));
         return employee.getId();
+    }
+
+    private Delivery issue(Binding binding, String loginId, Instant now) {
+        var issued = secrets.issue(binding);
+        Instant expiresAt = now.plus(secrets.validity());
+        invitations.insert(binding, issued.digest(), now, expiresAt);
+        return new Delivery(binding.email(), loginId, binding.reference(), issued.secret(), expiresAt);
     }
 
     private void deliver(Delivery invitation) {

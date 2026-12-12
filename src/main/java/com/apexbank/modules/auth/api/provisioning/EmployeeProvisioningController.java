@@ -19,6 +19,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -55,6 +56,16 @@ class EmployeeProvisioningController {
         return create(Operation.CREATE_ADMIN, actor, key, body, request);
     }
 
+    @PostMapping("/employees/{employeeId}/invitation/reissue")
+    ResponseEntity<Void> reissue(@AuthenticationPrincipal AuthenticatedIdentity actor,
+            @PathVariable String employeeId, @RequestHeader(name = "Idempotency-Key", required = false) String key,
+            @RequestBody ReissueRequest body, HttpServletRequest request) {
+        AuthBrowserOrigin.requireSameOrigin(request);
+        var target = intents.normalize(Operation.REISSUE_INVITATION, null, null, null, null, canonical(employeeId));
+        employees.reissue(actor, target, key, proof(body.verificationChallengeId()), clientIp.resolve(request));
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    }
+
     private ResponseEntity<EmployeeProvisioning.Created> create(Operation operation, AuthenticatedIdentity actor,
             String key, CreateRequest body, HttpServletRequest request) {
         AuthBrowserOrigin.requireSameOrigin(request);
@@ -69,7 +80,10 @@ class EmployeeProvisioningController {
         if (node == null) {
             return null;
         }
-        String reference = text(node);
+        return canonical(text(node));
+    }
+
+    static UUID canonical(String reference) {
         UUID uuid = ChallengeReferenceParser.parse(reference);
         if (!uuid.toString().equals(reference)) throw invalid();
         return uuid;
@@ -82,6 +96,11 @@ class EmployeeProvisioningController {
 
     private static ApexBankException invalid() {
         return new ApexBankException("VALIDATION_FAILED", HttpStatus.BAD_REQUEST, "Invalid employee provisioning request.");
+    }
+
+    record ReissueRequest(JsonNode verificationChallengeId) {
+        @JsonAnySetter void rejectUnknown(String name, JsonNode value) { throw invalid(); }
+        @Override public String toString() { return "EmployeeInvitationReissueRequest[REDACTED]"; }
     }
 
     record CreateRequest(JsonNode loginId, JsonNode employeeNumber, JsonNode fullName, JsonNode email,
