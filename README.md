@@ -849,6 +849,20 @@ For **Decline Money Request**, sign in as the payer. For **Cancel Money
 Request**, sign in as the requester. Both operations return `204` and use
 the idempotency key supplied by the collection.
 
+An expired request stops appearing in lists immediately. Its participants
+can still read `active=false` until cleanup, and attempted resolution
+returns `409 MONEY_REQUEST_EXPIRED`. With direct Account HTTP enabled in
+the `local` profile, the lifecycle worker runs every 30 seconds and removes
+up to 100 expired money requests per pass. The application cleanup operation
+is also available for future scheduler integration. Cloud scheduling and
+external notifications are deferred.
+
+The Mailpit-backed `LoginHttpLifecycleIntegrationTest` covers genuine
+sign-in, UPI PIN setup, threshold OTP, both parties' history, reconciliation,
+payment replay, decline, cancellation and expiry. The focused
+`MoneyRequestsIntegrationTest` suite covers PostgreSQL locking and bounded
+cleanup.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

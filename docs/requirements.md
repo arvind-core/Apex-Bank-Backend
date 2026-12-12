@@ -772,9 +772,9 @@ Rules:
 - The payer pays the applicable UPI fee in addition to the requested principal. The receiver gets the full principal.
 - An insufficient-funds attempt preserves the pending request and records only the ordinary failed transfer.
 - Partial payment is not supported.
-- If no user action is taken, the request remains in the database until its `validTill` time and is later removed by the request cleanup job.
-- Cleanup does not need to happen exactly at `validTill` because request deletion is not time-critical.
-- If a stale request survives cleanup and someone tries to process it after `validTill`, the backend rejects the action rather than allowing the expired request to be paid.
+- A request expires when PostgreSQL time reaches its stored `validTill`. Settlement verifies the deadline again while holding the request lock.
+- Bounded local cleanup removes expired rows. Requests can remain stored after expiry until a worker can lock and remove them.
+- An authorized action against a retained expired row returns `MONEY_REQUEST_EXPIRED`. A removed row uses the ordinary not-found response.
 - Money-request deletion does not remove or change any permanent financial transaction that was already created.
 - The resulting financial transaction does not store that the payment came from a money request.
 - Concurrent actions must allow only one valid state transition.

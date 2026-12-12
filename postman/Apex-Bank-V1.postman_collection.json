@@ -4993,7 +4993,7 @@
     },
     {
       "name": "07 - Money Requests",
-      "description": "Customer UPI money requests (API §74). Configure bank_configuration.money_request_validity_hours before creating. Acceptance uses the existing UPI PIN and OTP configuration. The requester and payer use their own signed-in sessions.",
+      "description": "Customer UPI money requests (API §74). Configure bank_configuration.money_request_validity_hours before creating. Acceptance uses the existing UPI PIN and OTP configuration. The requester and payer use their own signed-in sessions. Stored deadlines govern expiry and local cleanup removes expired requests in bounded batches.",
       "item": [
         {
           "name": "Create Money Request by UPI",
@@ -5175,9 +5175,28 @@
                 }
               ]
             },
-            "description": "API §74.2. Lists the authenticated customer’s unexpired requests."
+            "description": "API §74.2. Lists the authenticated customer’s unexpired requests. The response excludes expired requests even while cleanup is pending."
           },
-          "response": []
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Lists active pending requests\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.items).to.be.an(\"array\");",
+                  "    for (const request of result.items) {",
+                  "        pm.expect(request.status).to.eql(\"PENDING\");",
+                  "        pm.expect(request.active).to.eql(true);",
+                  "    }",
+                  "});"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Get Money Request",
@@ -5200,7 +5219,7 @@
                 "{{moneyRequestId}}"
               ]
             },
-            "description": "API §74.3. Shows details to either participant and derives active from the stored deadline."
+            "description": "API §74.3. Shows details to either participant and derives active from the stored deadline. A retained expired request has active=false. After cleanup the request returns 404 MONEY_REQUEST_NOT_FOUND."
           },
           "response": []
         },
@@ -5280,7 +5299,7 @@
                 "accept"
               ]
             },
-            "description": "API §74.4. Send as the requested payer with the selected accountId and current upiPaymentPin. A 202 stores the challenge ID for the verification request. Keep the same key for completion and replay."
+            "description": "API §74.4. Send as the requested payer with the selected accountId and current upiPaymentPin. A 202 stores the challenge ID for the verification request. Keep the same key for completion and replay. An expired retained request returns 409 MONEY_REQUEST_EXPIRED."
           },
           "response": []
         },

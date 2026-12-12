@@ -1146,6 +1146,15 @@ Use Git history and source as implementation checkpoints. The implementation age
 - Require scoped idempotency keys for both decline and cancellation. Delete
   and audit a valid resolution together.
 
+## Money request expiry (Increment 21C)
+
+- Enforce the exclusive PostgreSQL deadline under the request lock. The local
+  account lifecycle worker removes at most 100 due requests each pass with
+  `FOR UPDATE SKIP LOCKED`. Reuse the application operation for future
+  external scheduling.
+- Keep financial records and 24-hour idempotency outcomes independent of
+  temporary request deletion.
+
 ## 19. Decisions intentionally deferred
 
 These are not silently settled by this file and must be handled in the relevant planning phase or during implementation where appropriate:

@@ -5215,26 +5215,9 @@ The requester can cancel an unexpired pending request. Send an empty body and th
 
 ## 74.7 Money request expiry
 
-Money requests do not have a persisted `EXPIRED` state.
+A request is expired at `now >= validTill` using PostgreSQL time. An authorized action on a retained expired row returns `409 MONEY_REQUEST_EXPIRED`. The detail view returns `active=false` until cleanup, and lists exclude the row as soon as it expires. Removed or unrelated resources use `404 MONEY_REQUEST_NOT_FOUND`.
 
-At processing time
-
-```text
-now >= validTill
-      ↓
-reject action
-      ↓
-remove stale request when appropriate
-```
-
-A cleanup job may remove expired requests later. Cleanup timing does not determine whether the request is payable.
-
-An authorized action on an expired request that is still stored returns 409.
-
-```text
-409 Conflict
-MONEY_REQUEST_EXPIRED
-```
+The local account lifecycle worker deletes up to 100 expired rows per pass. It leaves locked rows for a later run. Financial records and creation, acceptance, decline or cancellation replays follow their own retention policies.
 
 ## 74.8 Money request error codes
 

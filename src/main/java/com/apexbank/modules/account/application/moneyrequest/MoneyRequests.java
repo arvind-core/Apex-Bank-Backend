@@ -35,6 +35,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Service
 @RequiredArgsConstructor
 public class MoneyRequests {
+    public static final int MAX_EXPIRY_BATCH_SIZE = 100;
     private static final String CREATE = "MONEY_REQUEST_CREATION";
     private static final Duration RETENTION = Duration.ofDays(1);
     private final MoneyRequestStore requests;
@@ -143,6 +144,15 @@ public class MoneyRequests {
                     audit.recordActorEvent(actor.userId(), actor.role(), null, action, "MONEY_REQUEST", id.toString());
                     return id;
                 });
+    }
+
+    /** Deletes one batch using PostgreSQL time. Other resolution transactions can finish on locked rows. */
+    @Transactional
+    public int removeExpiredBatch(int batchSize) {
+        if (batchSize < 1 || batchSize > MAX_EXPIRY_BATCH_SIZE) {
+            throw new IllegalArgumentException("Invalid money request cleanup batch size");
+        }
+        return requests.removeExpiredBatch(time.now(), batchSize);
     }
 
     public static void requireUnexpired(Stored request, Instant now) {

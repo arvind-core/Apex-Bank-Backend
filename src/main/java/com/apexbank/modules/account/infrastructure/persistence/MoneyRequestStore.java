@@ -71,6 +71,19 @@ public class MoneyRequestStore {
         }
     }
 
+    public int removeExpiredBatch(Instant cutoff, int batchSize) {
+        return jdbc.sql("""
+                WITH expired AS (
+                    SELECT id FROM money_request
+                    WHERE valid_till <= :cutoff
+                    ORDER BY valid_till, id
+                    LIMIT :batchSize FOR UPDATE SKIP LOCKED
+                )
+                DELETE FROM money_request AS request USING expired
+                WHERE request.id = expired.id AND request.valid_till <= :cutoff
+                """).param("cutoff", atUtc(cutoff)).param("batchSize", batchSize).update();
+    }
+
     public ResultPage list(UUID customer, Direction direction, Instant now, int page, int size) {
         String filter = " FROM money_request WHERE " + participant(direction) + " AND valid_till > :now";
         var params = Map.of("customer", customer, "now", atUtc(now));

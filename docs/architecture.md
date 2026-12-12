@@ -812,6 +812,19 @@ idempotency, audit and request deletion commit together. An invalid original
 UPI commits request deletion before the API returns its conflict. A failed
 transfer receipt leaves a valid request pending.
 
+### Money request expiry
+
+A writable request action evaluates `valid_till` against PostgreSQL time
+after taking its request lock. The existing local account lifecycle worker
+invokes `MoneyRequests.removeExpiredBatch` every 30 seconds under the direct
+local Account HTTP activation. Each call removes at most 100 expired rows
+with the earliest deadlines first and skips rows already locked by another
+transaction. The cleanup takes only request row locks. Account, UPI,
+financial and idempotency records have independent lifetimes.
+
+The application operation can serve a future external scheduler. Cloud
+scheduling and external notifications are deferred.
+
 ### Manager replacement
 
 Organization owns branch and Manager assignment persistence. Branch and assignment

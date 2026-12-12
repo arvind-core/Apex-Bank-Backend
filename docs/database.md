@@ -470,7 +470,9 @@ The payer is **not bound to one payer account**. The request stores the payer cu
 
 The requester account number is retained because that account is the intended receiving account.
 
-When accepted, payment and request deletion occur in the same database transaction.
+When accepted, payment and request deletion occur in the same database transaction. A retained acceptance result points to the permanent financial transaction. Decline and cancellation have independent idempotency scopes.
+
+Incoming and outgoing indexes support participant lists ordered by `created_at DESC, id DESC`. The primary key supports scoped detail lookup. Cleanup uses the `(valid_till, id)` index to select and delete up to 100 due rows per transaction. It takes request row locks with `FOR UPDATE SKIP LOCKED`. The table and cleanup have independent lifetimes from financial transactions and retained idempotency records.
 
 ---
 

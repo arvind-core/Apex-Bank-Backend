@@ -3,6 +3,7 @@ package com.apexbank.modules.account.api.moneyrequest;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi;
 import com.apexbank.modules.account.application.mapping.ManageCustomUpis;
+import com.apexbank.modules.account.application.moneyrequest.MoneyRequests;
 import com.apexbank.modules.account.support.OpeningReconciliation;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.Employee;
@@ -17,6 +18,7 @@ import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
@@ -69,6 +71,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -112,6 +115,7 @@ class MoneyRequestsIntegrationTest {
     @Autowired private TokenOperations tokens;
     @Autowired private ChangeDefaultPhoneUpi phoneUpi;
     @Autowired private ManageCustomUpis customUpis;
+    @Autowired private MoneyRequests moneyRequests;
     @MockitoBean private EmailSender email;
     private final Map<String, String> codes = new ConcurrentHashMap<>();
 
@@ -866,6 +870,128 @@ class MoneyRequestsIntegrationTest {
                 request(employee, post(PATH + endpoint)).andExpect(status().isForbidden());
             }
         }
+    }
+
+    @Test
+    void cleanupHonorsBatchSizeSkipsLockedRowsAndPreservesCreationReplay() throws Exception {
+        moneyRequests.removeExpiredBatch(MoneyRequests.MAX_EXPIRY_BATCH_SIZE);
+        var receiver = openedCustomer();
+        var payer = openedCustomer();
+        var input = upiPayload(receiver.upi(), payer.address());
+        String key = key();
+        var original = body(create(receiver.actor(), input, key).andExpect(status().isCreated()));
+        UUID oldest = id(original);
+        UUID next = newRequest(receiver, payer, "2");
+        UUID third = newRequest(receiver, payer, "3");
+        UUID live = newRequest(receiver, payer, "4");
+        jdbc.sql("""
+                UPDATE money_request SET created_at = now() - interval '4 days',
+                    valid_till = now() - CASE WHEN id = :oldest THEN interval '3 days'
+                        WHEN id = :next THEN interval '2 days' ELSE interval '1 day' END
+                WHERE id IN (:ids)
+                """).param("oldest", oldest).param("next", next).param("ids", List.of(oldest, next, third)).update();
+        var financialBefore = financialCounts();
+
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                lockRow("money_request", oldest);
+                var cleanup = workers.submit(() -> moneyRequests.removeExpiredBatch(1));
+                await().pollInSameThread().atMost(Duration.ofSeconds(8))
+                        .until(cleanup::isDone);
+                assertThat(cleanup.resultNow()).isOne();
+                assertThat(requestExists(oldest)).isTrue();
+                assertThat(requestExists(next)).isFalse();
+                assertThat(requestExists(third)).isTrue();
+            });
+        }
+        assertThat(moneyRequests.removeExpiredBatch(1)).isOne();
+        assertThat(requestExists(oldest)).isFalse();
+        assertThat(requestExists(third)).isTrue();
+        assertThat(moneyRequests.removeExpiredBatch(MoneyRequests.MAX_EXPIRY_BATCH_SIZE)).isOne();
+        assertThat(moneyRequests.removeExpiredBatch(1)).isZero();
+        assertThat(requestExists(live)).isTrue();
+        assertThat(financialCounts()).isEqualTo(financialBefore);
+        assertThat(body(create(receiver.actor(), input, key).andExpect(status().isCreated()))).isEqualTo(original);
+        assertThat(requestExists(oldest)).isFalse();
+        for (int invalid : List.of(0, MoneyRequests.MAX_EXPIRY_BATCH_SIZE + 1)) {
+            assertThatThrownBy(() -> moneyRequests.removeExpiredBatch(invalid)).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void acceptanceRechecksExpiryAfterWaitingForTheRequestLock() throws Exception {
+        var receiver = openedCustomer();
+        var payer = openedCustomer();
+        setPin(payer.actor());
+        UUID id = newRequest(receiver, payer, "2");
+        var before = financialCounts();
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            var result = new TransactionTemplate(transactions).execute(tx -> {
+                lockRow("money_request", id);
+                var pending = workers.submit(() -> accept(payer.actor(), id, payer.account(), PIN, key(), null));
+                awaitBlockedDatabaseOperation();
+                expireRequest(id);
+                return pending;
+            });
+            result.get(15, TimeUnit.SECONDS).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("MONEY_REQUEST_EXPIRED"));
+        }
+        assertThat(requestExists(id)).isTrue();
+        assertThat(financialCounts()).isEqualTo(before);
+    }
+
+    @Test
+    void cleanupCanWinWhileAcceptanceWaitsForTheReceivingAccount() throws Exception {
+        moneyRequests.removeExpiredBatch(MoneyRequests.MAX_EXPIRY_BATCH_SIZE);
+        var receiver = openedCustomer();
+        var payer = openedCustomer();
+        setPin(payer.actor());
+        UUID id = newRequest(receiver, payer, "2");
+        var before = financialCounts();
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            var result = new TransactionTemplate(transactions).execute(tx -> {
+                lockRow("account", receiver.account());
+                var pending = workers.submit(() -> accept(payer.actor(), id, payer.account(), PIN, key(), null));
+                awaitBlockedDatabaseOperation();
+                expireRequest(id);
+                assertThat(moneyRequests.removeExpiredBatch(MoneyRequests.MAX_EXPIRY_BATCH_SIZE)).isOne();
+                return pending;
+            });
+            result.get(15, TimeUnit.SECONDS).andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.code").value("MONEY_REQUEST_NOT_FOUND"));
+        }
+        assertThat(requestExists(id)).isFalse();
+        assertThat(financialCounts()).isEqualTo(before);
+    }
+
+    @Test
+    void concurrentAccountSuspensionPreventsSettlementAndPreservesTheRequest() throws Exception {
+        var receiver = openedCustomer();
+        var payer = openedCustomer();
+        setPin(payer.actor());
+        UUID id = newRequest(receiver, payer, "2");
+        var before = financialCounts();
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            var result = new TransactionTemplate(transactions).execute(tx -> {
+                suspend(receiver.account());
+                var pending = workers.submit(() -> accept(payer.actor(), id, payer.account(), PIN, key(), null));
+                awaitBlockedDatabaseOperation();
+                return pending;
+            });
+            result.get(15, TimeUnit.SECONDS).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("REQUESTER_ACCOUNT_UNAVAILABLE"));
+        }
+        assertThat(requestExists(id)).isTrue();
+        assertThat(financialCounts()).isEqualTo(before);
+    }
+
+    private boolean requestExists(UUID request) {
+        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM money_request WHERE id = :id)").param("id", request)
+                .query(Boolean.class).single();
+    }
+
+    private void lockRow(String table, UUID id) {
+        jdbc.sql("SELECT id FROM " + table + " WHERE id = :id FOR UPDATE").param("id", id).query(UUID.class).single();
     }
 
     private long successfulTransfers() {
