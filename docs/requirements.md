@@ -332,11 +332,16 @@ Customer chooses:
 - Account type
 - Branch
 
-The backend generates the account number.
+PostgreSQL allocates a globally unique, immutable 12-digit account number from a bounded,
+non-cycling sequence. The API represents the number as a string and preserves leading
+zeroes. Sequence gaps are allowed. Customer and branch identifiers are independent of
+the account number, which is retained after final closure and across branch relocation.
 
-The first account automatically becomes the account used by the default phone UPI.
-
-Creating another account does not automatically change the default phone UPI mapping.
+The first account the customer successfully opens activates and maps the default phone UPI
+reserved during registration. Subsequent openings preserve the current mapping. If earlier
+accounts exist and the UPI is reserved without a destination, opening a replacement account
+keeps it reserved until an approved UPI lifecycle operation assigns it. A missing or
+inconsistent required UPI reservation blocks opening.
 
 The account receives the configured initial amount from the bank.
 
@@ -346,8 +351,17 @@ Initial funding:
 - Comes from the Central Ledger.
 - Is not created by the frontend.
 - Is recorded as a financial event.
-- Uses the current Admin setting when the account is created.
+- Uses the current Admin setting when the account is created. Savings and Current each require
+  an explicitly configured positive amount in INR with exact cent precision. An unset or invalid
+  amount makes its account type unavailable. The migration supplies no funding amounts.
 - Does not change existing accounts when the setting is changed later.
+
+An opening uses the branch's existing code, name and address. Simulated IFSC assignment
+and Account + IFSC transfers are deferred. Account ownership controls access to current and
+historical account records, including suspended, cooling and closed accounts.
+The account milestone implements customer metadata, funded opening and read
+APIs with explicit local or test activation. Lifecycle changes and payments
+remain separate workflows.
 
 ## 5.4 Primary account
 
@@ -1493,6 +1507,17 @@ Every injection:
 Central Ledger cannot become negative.
 
 Central Ledger funding to a branch creates the required corresponding central and branch financial entries.
+
+Initial customer account funding records one `ACCOUNT_INITIAL_FUNDING` event.
+For a credit of X, the journal debits the branch deposit backing asset and the
+bank-wide account-opening expense by X each. It credits the Central Ledger
+funding asset and branch deposit liability by X each. The customer account and
+Branch Customer Deposit Position each increase by X. Branch Funds and System
+Capital retain their balances.
+
+An otherwise eligible opening that reaches posting with insufficient Central
+Ledger funds records a permanent failed event without balance effects. A
+system error rolls back the posting and opening together.
 
 Financial records related to Central Ledger activity are permanent and immutable after finalization.
 

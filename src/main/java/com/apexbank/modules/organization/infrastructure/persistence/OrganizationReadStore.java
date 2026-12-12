@@ -1,5 +1,6 @@
 package com.apexbank.modules.organization.infrastructure.persistence;
 
+import com.apexbank.modules.organization.application.branch.AccountOpeningBranches.SelectableBranch;
 import com.apexbank.modules.organization.application.query.OrganizationQueries.AssignmentQuery;
 import com.apexbank.modules.organization.application.query.OrganizationQueries.BranchQuery;
 import com.apexbank.modules.organization.application.query.OrganizationQueries.ManagerQuery;
@@ -80,6 +81,17 @@ public class OrganizationReadStore {
         };
         return page(BRANCH_FIELDS + BRANCH_VIEW_FIELDS, from.toString(), params, query.page(), sort,
                 "b.id", OrganizationReadStore::branchView);
+    }
+
+    public List<SelectableBranch> listAccountOpeningBranches() {
+        // The active state requires both a current assignment and initial funding at commit.
+        return jdbc.sql("""
+                SELECT id, branch_code, name, address
+                FROM branch
+                WHERE status = 'ACTIVE'
+                ORDER BY branch_code COLLATE "C", id
+                """).query((row, index) -> new SelectableBranch(uuid(row, "id"), row.getString("branch_code"),
+                        row.getString("name"), row.getString("address"), true)).list();
     }
 
     public Optional<BranchView> findBranch(UUID branchId) {

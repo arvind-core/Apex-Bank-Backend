@@ -18,9 +18,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.orm.jpa.persistenceunit.PersistenceManagedTypes;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -28,14 +34,26 @@ import org.springframework.transaction.support.TransactionTemplate;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@SpringBootTest(properties = {
-        "spring.datasource.hikari.pool-name=branch-foundation-tests",
-        "spring.flyway.target=22"
-})
-@ActiveProfiles("test")
-@Import(TestcontainersConfiguration.class)
+@SpringBootTest(classes = BranchFoundationIntegrationTest.HistoricalSchemaConfiguration.class,
+        webEnvironment = SpringBootTest.WebEnvironment.NONE,
+        properties = "spring.flyway.target=22")
+@ActiveProfiles({"test", "v22-branch-fixtures"})
 class BranchFoundationIntegrationTest {
     private static final Instant NOW = Instant.parse("2026-12-10T00:00:00Z");
+
+    @Configuration(proxyBeanMethods = false)
+    @Profile("v22-branch-fixtures")
+    @EnableAutoConfiguration(exclude = DataJpaRepositoriesAutoConfiguration.class)
+    @Import(TestcontainersConfiguration.class)
+    static class HistoricalSchemaConfiguration {
+        @Bean
+        PersistenceManagedTypes branchFoundationTypes() {
+            // Validate the mappings exercised by the V22 fixtures against that historical schema.
+            return PersistenceManagedTypes.of(UserAccount.class.getName(), Employee.class.getName(),
+                    Branch.class.getName(), BranchManagerAssignment.class.getName(), LedgerAccount.class.getName(),
+                    BranchFinancialPosition.class.getName(), BranchFinancialMovement.class.getName());
+        }
+    }
 
     @Autowired private EntityManager entities;
     @Autowired private JdbcClient jdbc;

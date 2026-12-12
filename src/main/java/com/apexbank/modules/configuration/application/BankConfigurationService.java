@@ -9,7 +9,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionException;
 
+import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.Optional;
 import java.util.function.Supplier;
 
 @Service
@@ -63,6 +65,24 @@ public class BankConfigurationService {
         }
     }
 
+    public AccountOpeningFunding getAccountOpeningFunding() {
+        var configuration = findConfiguration(BankConfigurationService::accountOpeningFundingUnavailable);
+        return new AccountOpeningFunding(
+                configuration.flatMap(settings -> positiveMoney(settings.getInitialSavingsAccountFunding())),
+                configuration.flatMap(settings -> positiveMoney(settings.getInitialCurrentAccountFunding())));
+    }
+
+    private static Optional<Money> positiveMoney(BigDecimal amount) {
+        if (amount == null) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(Money.positive(amount));
+        } catch (IllegalArgumentException exception) {
+            return Optional.empty();
+        }
+    }
+
     public Duration getManagerDeactivationGracePeriod() {
         Integer days = readConfiguration(BankConfigurationService::managerDeactivationPolicyUnavailable)
                 .getManagerDeactivationGraceDays();
@@ -73,11 +93,20 @@ public class BankConfigurationService {
     }
 
     private BankConfiguration readConfiguration(Supplier<ApexBankException> unavailable) {
+        return findConfiguration(unavailable).orElseThrow(unavailable);
+    }
+
+    private Optional<BankConfiguration> findConfiguration(Supplier<ApexBankException> unavailable) {
         try {
-            return repository.findById(BankConfiguration.SINGLETON_ID).orElseThrow(unavailable);
+            return repository.findById(BankConfiguration.SINGLETON_ID);
         } catch (DataAccessException | TransactionException exception) {
             throw unavailable.get();
         }
+    }
+
+    private static ApexBankException accountOpeningFundingUnavailable() {
+        return new ApexBankException("ACCOUNT_OPENING_FUNDING_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "Initial account funding policy is temporarily unavailable.");
     }
 
     private static ApexBankException branchFundingPolicyUnavailable() {
@@ -104,6 +133,9 @@ public class BankConfigurationService {
                 HttpStatus.SERVICE_UNAVAILABLE,
                 "OTP functionality is temporarily unavailable."
         );
+    }
+
+    public record AccountOpeningFunding(Optional<Money> savings, Optional<Money> current) {
     }
 
     public record OtpSettings(

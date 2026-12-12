@@ -13,6 +13,9 @@ public final class AuditStatePolicy {
     private static final Set<String> BRANCH_CREATION_FIELDS = Set.of("managerId", "assignmentId",
             "transactionReference", "initialBranchFunding", "centralLedgerBalance");
 
+    private static final Set<String> ACCOUNT_OPENING_FIELDS = Set.of("transactionReference", "accountType",
+            "initialAccountFunding", "defaultPhoneUpiActivated");
+
     private static final Set<String> ALLOWED_STATUSES = Set.of(
             "ACTIVE",
             "INACTIVE",
@@ -66,6 +69,17 @@ public final class AuditStatePolicy {
                     || "0.00".equals(state.get("initialBranchFunding"))
                     || !matches(state.get("centralLedgerBalance"), CENTRAL_LEDGER_BALANCE.pattern())) {
                 throw new IllegalArgumentException("Invalid branch creation audit state");
+            }
+            return Map.copyOf(state);
+        }
+
+        if (state.keySet().equals(ACCOUNT_OPENING_FIELDS)) {
+            if (!matches(state.get("transactionReference"), "FT-" + UUID_TEXT)
+                    || !matches(state.get("accountType"), "SAVINGS|CURRENT")
+                    || !matches(state.get("initialAccountFunding"), CENTRAL_LEDGER_BALANCE.pattern())
+                    || "0.00".equals(state.get("initialAccountFunding"))
+                    || !matches(state.get("defaultPhoneUpiActivated"), "true|false")) {
+                throw new IllegalArgumentException("Invalid account opening audit state");
             }
             return Map.copyOf(state);
         }

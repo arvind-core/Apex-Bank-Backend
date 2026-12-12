@@ -230,10 +230,39 @@ class ArchitectureTest {
     }
 
     @Test
+    void accountOpeningBalanceMutationsAreRestrictedToFinancePosting() {
+        String central = "com.apexbank.modules.finance.application.central.";
+        String account = "com.apexbank.modules.account.";
+        assertExclusiveCaller(central + "CentralLedgerPosting", "fundOpening", central + "FundAccountOpening");
+        assertExclusiveCaller(central + "FundAccountOpening$NewAccount", "openWithCredit",
+                central + "CentralLedgerPosting");
+        assertExclusiveCaller(account + "domain.Account", "applyOpeningCredit",
+                account + "application.opening.PrepareAccountOpening");
+        assertExclusiveCaller("com.apexbank.modules.finance.domain.ledger.BranchFinancialPosition",
+                "creditCustomerDeposits", central + "CentralLedgerPosting");
+    }
+
+    @Test
+    void accountOpeningCoordinatesFinanceAndTheDefaultUpiOnlyThroughApplicationBoundaries() {
+        String useCase = "com.apexbank.modules.account.application.opening.OpenCustomerAccount";
+        String defaultUpi = "com.apexbank.modules.upi.application.opening.DefaultUpiForOpening";
+        assertExclusiveCaller(useCase, "open",
+                "com.apexbank.modules.account.api.opening.AccountOpeningController");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.FundAccountOpening", "fund", useCase);
+        assertExclusiveCaller(defaultUpi, "lock", useCase);
+        assertExclusiveCaller(defaultUpi, "activate", useCase);
+        assertExclusiveCaller("com.apexbank.modules.organization.application.branch.AccountOpeningBranches",
+                "lockSelectableBranch", useCase);
+        assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountOpeningResults",
+                "storePrimarySnapshot", useCase);
+        assertExclusiveCaller("com.apexbank.modules.upi.domain.identity.Upi", "activateDefaultForOpening", defaultUpi);
+    }
+
+    @Test
     void financeDoesNotDependOnCustomerOrPaymentModules() {
         noClasses().that().resideInAPackage("com.apexbank.modules.finance..")
                 .should().dependOnClassesThat().resideInAnyPackage("com.apexbank.modules.customer..",
-                        "com.apexbank.modules.upi..")
+                        "com.apexbank.modules.account..", "com.apexbank.modules.upi..")
                 .check(PRODUCTION_CLASSES);
     }
 
@@ -411,6 +440,20 @@ class ArchitectureTest {
 				.hasMessageContaining(Session.class.getName())
 				.hasMessageNotContaining(EmailSender.class.getName());
 	}
+
+    @Test
+    void financialAccountLocksUseTheAuthorizedAccountBoundary() {
+        assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository",
+                "findOwnedForUpdate", "com.apexbank.modules.account.application.query.AccountAccess");
+    }
+
+    @Test
+    void accountPersistenceModelIsOwnedByTheAccountModule() {
+        noClasses().that().resideOutsideOfPackage("com.apexbank.modules.account..")
+                .should().dependOnClassesThat().haveFullyQualifiedName("com.apexbank.modules.account.domain.Account")
+                .because("other modules should use Account application boundaries")
+                .check(PRODUCTION_CLASSES);
+    }
 
 	@Test
 	void upiUsesOnlyCustomerApplicationBoundary() {

@@ -2656,6 +2656,13 @@ The account type and branch lists used during account creation are backend-drive
 
 The frontend must not hard-code available account types or branch choices.
 
+Both routes are off by default. Enable JWT and set
+`CUSTOMER_ACCOUNT_HTTP_ENABLED=true` (`apexbank.account.http-enabled`) in a
+direct `local` or `test` profile with `server.forward-headers-strategy=none`.
+A production profile disables these routes. Requests use a current, eligible
+customer bearer. Browser requests must be same-origin. Successful responses use
+`Cache-Control: no-store`.
+
 ## 34.1 Available Account Types
 
 ```http
@@ -2664,7 +2671,8 @@ GET /api/v1/account-types
 
 Purpose:
 
-Return account types currently available for customer account creation.
+Return the supported account types in Savings, Current order with availability
+for the authenticated customer. The route accepts no query parameters.
 
 Authentication:
 
@@ -2699,7 +2707,10 @@ Example:
 }
 ```
 
-The backend determines availability and eligibility. The frontend only displays the returned choices.
+A type is available when its positive funding policy is configured and the
+customer has no non-closed account of that type. Suspended and cooling accounts
+occupy the slot. Closed accounts release it. The response contains the
+availability decision and omits funding amounts.
 
 ## 34.2 Active Branches for Account Creation
 
@@ -2709,7 +2720,9 @@ GET /api/v1/branches?status=ACTIVE
 
 Purpose:
 
-Return active branches that may be selected during account creation.
+Return branches eligible for account creation. Supply `status=ACTIVE` exactly
+once as the sole query parameter. Both routes return `400 VALIDATION_FAILED`
+for unsupported or repeated query parameters.
 
 Authentication:
 
@@ -2725,20 +2738,25 @@ Success:
 200 OK
 ```
 
-Example item:
+Example:
 
 ```json
 {
-  "branchId": "...",
-  "branchCode": "BR001",
-  "name": "Indore Main Branch",
-  "city": "Indore",
-  "state": "Madhya Pradesh",
-  "active": true
+  "items": [
+    {
+      "branchId": "...",
+      "branchCode": "BR001",
+      "name": "Indore Main Branch",
+      "address": "Example Street, Indore, Madhya Pradesh",
+      "active": true
+    }
+  ]
 }
 ```
 
-The branch list is reference data. Detailed Manager branch operations use separate Manager APIs.
+The branch list returns eligible active branches ordered by branch code and UUID.
+It uses the address stored on the branch. An empty result is `{"items":[]}`.
+Detailed Manager branch operations use separate Manager APIs.
 
 ---
 
@@ -2750,7 +2768,8 @@ GET /api/v1/accounts
 
 Purpose:
 
-Return all accounts owned by the authenticated customer that are visible under the customer account rules.
+Return the authenticated customer's accounts, including suspended, cooling and
+closed accounts. Financial eligibility follows the account lifecycle.
 
 Authentication:
 
@@ -2758,7 +2777,9 @@ Required.
 
 Authorization:
 
-`CUSTOMER` only.
+`CUSTOMER` only. Account reads use the direct local or test account HTTP
+activation in §34 and require same-origin browser requests. Successful
+responses use `Cache-Control: no-store`.
 
 Query parameters:
 
@@ -2769,7 +2790,15 @@ page=0
 pageSize=20
 ```
 
-All filters are optional. The backend validates supported values.
+All parameters are optional. Supported `status` values are `ACTIVE`,
+`SUSPENDED`, `CLOSURE_COOLING` and `CLOSED`. Supported `accountType` values
+are `SAVINGS` and `CURRENT`. Page numbering starts at zero. The default
+page size is 20 and the maximum is 100. Unknown, repeated or invalid
+parameters return `400 VALIDATION_FAILED`.
+
+Accounts are ordered by creation time descending, then account UUID descending.
+Totals reflect the filters. Pages beyond the filtered result set return an
+empty `items` array with the filtered totals.
 
 Success:
 
@@ -2803,7 +2832,9 @@ Example:
 }
 ```
 
-The `isPrimaryForDefaultPhoneUpi` flag is only a convenience representation of the default phone UPI mapping. It does not give the account any additional business privileges.
+The response uses the current stored balance and branch summary. The
+`isPrimaryForDefaultPhoneUpi` flag reflects the current active default-phone
+mapping and grants no additional business privileges.
 
 ---
 
@@ -2824,6 +2855,9 @@ Required.
 Authorization:
 
 `CUSTOMER` only, and the account must belong to the authenticated customer.
+The endpoint uses the same activation and cache policy as the account list.
+`accountId` must be a UUID. Query parameters and malformed UUIDs return
+`400 VALIDATION_FAILED`.
 
 Success:
 
@@ -2840,11 +2874,13 @@ The response includes, as applicable:
 - Current branch
 - Current operational balance
 - Default phone-UPI primary indicator
-- Relevant suspension end time
-- Relevant closure cooling end time
-- Relevant lifecycle/request information needed by the customer UI
+- Creation and last update timestamps as `createdAt` and `updatedAt`
+- `suspendedUntil` when the account is suspended
+- `closureCoolingEndsAt` when the account is in closure cooling
+- `closedAt` when the account is closed
 
-The API must not expose another customer's balance or account information.
+The response omits lifecycle timestamps that are absent and retains read
+access for the owner's suspended, cooling and closed accounts.
 
 Not found or not visible:
 
@@ -2852,7 +2888,8 @@ Not found or not visible:
 404 Not Found
 ```
 
-The backend may intentionally use the same externally visible response for a non-existent resource and an account not owned by the caller to avoid revealing resource existence where appropriate.
+`404 ACCOUNT_NOT_FOUND` is identical for an unknown UUID and an account
+owned by a different customer.
 
 ---
 
@@ -2872,11 +2909,20 @@ Required.
 
 Authorization:
 
-`CUSTOMER` only.
+`CUSTOMER` only. The server resolves the currently eligible customer from the
+bearer. The route uses the direct local or test account HTTP activation in §34
+and requires same-origin browser requests. Successful responses use
+`Cache-Control: no-store`.
 
 Idempotency:
 
-Required.
+Required. A matching retained key returns the original opening result, including the
+original balance and branch snapshot. If a valid attempt reaches posting and is
+finalized for insufficient funds, a matching retained key returns the same failure.
+A fresh attempt uses a new key. Configure an explicit positive duration through
+`CUSTOMER_ACCOUNT_OPENING_RETENTION` (`apexbank.account.opening-retention`).
+There is no default duration. The fingerprint covers the requested account
+type and normalized branch UUID. Replay requires current customer eligibility.
 
 Request:
 
@@ -2889,6 +2935,9 @@ Request:
 
 Validation:
 
+- Send exactly one `Idempotency-Key` header and a JSON body of up to 4,096 bytes.
+  The body accepts only the two fields shown above. Query parameters, repeated
+  fields, null fields and customer-supplied balances are rejected.
 - `accountType` must be returned by the backend as an available type.
 - `branchId` must identify an active eligible branch.
 - The customer must not already have an account of the requested type unless the previous account has reached final `CLOSED` state.
@@ -2908,10 +2957,14 @@ The backend:
 6. Records the financial transaction.
 7. Creates the required accounting ledger entries.
 8. Updates the required branch/central financial positions.
-9. Applies the default phone UPI mapping when this is the customer's first account.
-10. Commits the complete operation atomically.
+9. Activates the reserved default phone UPI on the customer's first-ever successful opening.
+   Later openings preserve the existing destination or reserved state.
+10. Commits the opening response, audit and idempotency result atomically.
 
-If any required part fails, the operation must not leave a partially created funded account.
+Insufficient Central Ledger funds records a permanent failed funding event
+without an account or any position change. Other rejected requests and
+unexpected transactional failures leave no new account or successful financial
+effects.
 
 Success:
 
@@ -2948,11 +3001,18 @@ Possible errors:
 - `IDEMPOTENCY_CONFLICT`
 - `CONCURRENT_ACCOUNT_CREATION`
 
-The initial funding amount is determined by the current Admin configuration at creation time and is not retroactively affected by later configuration changes.
+Validation and invalid idempotency headers return `400`. Account eligibility
+conflicts, insufficient funds, and conflicting retained fingerprints return
+`409`. Missing retention or unavailable storage returns `503`. An identical
+successful replay returns `201` with the original opening balance, branch name
+and primary-UPI flag, even if policy, branch details or UPI mapping have changed.
 
 ---
 
 # 38. Suspend Account
+
+Sections 38–41 specify planned lifecycle and branch-transfer workflows. The
+customer account HTTP implementation covers §§34–37.
 
 ```http
 POST /api/v1/accounts/{accountId}/suspend
@@ -9217,7 +9277,7 @@ activation as fund injection. Returns `200 OK` with `Cache-Control: no-store`.
 | --- | --- |
 | `page` | Zero-based integer, default `0` |
 | `pageSize` | Integer `1`–`100`, default `20` |
-| `type` | Optional `CENTRAL_FUND_INJECTION` or `BRANCH_INITIAL_FUNDING` |
+| `type` | Optional `CENTRAL_FUND_INJECTION`, `BRANCH_INITIAL_FUNDING`, or `ACCOUNT_INITIAL_FUNDING` |
 | `from`, `to` | Optional inclusive dates (`YYYY-MM-DD`) in the configured business time zone, `Asia/Kolkata` by default |
 | `sort` | `transactionAt,desc` (default) or `transactionAt,asc` |
 
@@ -9246,10 +9306,11 @@ An out-of-range page returns an empty `items` array and unchanged totals.
 }
 ```
 
-Movement history contains committed injections and initial branch funding
-allocations, with their original balance snapshots. An allocation has type
-`BRANCH_INITIAL_FUNDING` and direction `DECREASE`. Replays of either workflow
-leave the count unchanged. Both reads use the
+Movement history contains committed injections, branch allocations and
+successful initial account funding, with their original balance snapshots.
+Branch and account funding have direction `DECREASE`. The account-funding
+view contains the Central Ledger movement only. Failed operations and
+replays create no additional Central Ledger movements. Both reads use the
 standard `401` authentication and `403` authorization responses.
 
 ---

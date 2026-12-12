@@ -650,7 +650,50 @@ financial effects to the original Manager or branch.
 
 ### Account creation
 
-Account creation and all records that must exist for the newly created account are committed together.
+Account owns the permanent banking account identity, type, customer ownership,
+branch association and lifecycle. PostgreSQL allocates the account number during
+insert and enforces permanent identity and one non-closed account per customer
+and type. The domain initializes an account with zero balance. Configuration
+reads the two effective funding amounts together and validates each with
+`Money`. Increment 17A implements this persistence foundation.
+
+Account owns the opening transaction. It locks the user account, then the
+customer, claims idempotency, and locks the eligible branch through Organization.
+It determines first-ever status from account history and locks the customer's
+existing default phone UPI before posting. Finance locks the branch financial
+position, then all existing posting accounts in ascending ledger UUID order.
+The branch position lock serializes initialization of the two deposit ledger
+positions. A new customer account row is private to the transaction that inserts it.
+
+After checking the locked Central Ledger balance, Finance invokes a narrow
+opening balance port implemented by Account. Account inserts the zero-balance
+identity and applies the exact opening credit. Finance persists the four
+journal lines, the permanent opening reference, parties and all three
+movement snapshots. Finance's dependency is on its own port, and Account
+implements it. An insufficient-funds outcome records a permanent failed event
+before invoking the port. Unexpected exceptions roll back the transaction.
+
+After successful posting, UPI activates the locked reservation if it is the
+customer's first opening. Account stores the original mapping flag and writes
+the success audit before idempotency completes. Retained keys are resolved
+after current customer eligibility and ownership are checked. A replay uses
+the original record and skips policy lookup, branch locking, posting and UPI
+changes. A recorded insufficient-funds outcome returns its failure after commit.
+
+### Customer account reads and authorization
+
+Account resolves the eligible customer and scopes list and detail projections
+to that customer inside a read-only repeatable-read transaction. JDBC returns
+current account balances, branch details and the active default-phone UPI
+mapping in a joined projection. The page count and items share the same
+snapshot. Unknown accounts and foreign accounts use the same response.
+
+For financial activity, the reusable authorization boundary requires the
+caller's writable transaction and locks the user account, customer identity and
+owned account in that order. It returns an immutable snapshot for an active
+account. The caller retains the locks until its transaction ends. Account
+opening and a concurrent identity change serialize on the user account lock,
+so eligibility is checked against the locked row before any financial work.
 
 ### Transfer
 
