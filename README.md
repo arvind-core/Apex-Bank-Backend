@@ -642,6 +642,16 @@ testing, use explicit positive values for `initial_savings_account_funding`
 and `initial_current_account_funding` and create a funded branch through the
 Admin API. See the [account metadata contract](docs/api.md#34-account-metadata-apis).
 
+## Funded Customer Account Opening
+
+On the same direct local or test profile, set
+`CUSTOMER_ACCOUNT_OPENING_RETENTION` to an explicit positive duration, such as
+`PT1H` for a local session. Sign in as a registered customer and use **Create
+Customer Account** in Postman with a configured account type and the ID of an
+eligible funded branch. The first funded opening activates the existing default
+phone UPI. A replay with the same pinned idempotency key and request returns the
+original result. See the [account opening contract](docs/api.md#37-create-account).
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

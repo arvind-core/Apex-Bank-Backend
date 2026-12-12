@@ -657,13 +657,13 @@ and type. The domain initializes an account with zero balance. Configuration
 reads the two effective funding amounts together and validates each with
 `Money`. Increment 17A implements this persistence foundation.
 
-The Account application use case will own the opening transaction. It will
-lock the user account, then the customer, claim idempotency and lock the
-eligible branch through Organization. Finance locks the branch financial
-position, then all existing posting accounts in ascending ledger UUID order,
-as shared Central Ledger posting does for other operations. The branch
-position lock serializes initialization of the two deposit ledger positions.
-A new customer account row is private to the transaction that inserts it.
+Account owns the opening transaction. It locks the user account, then the
+customer, claims idempotency, and locks the eligible branch through Organization.
+It determines first-ever status from account history and locks the customer's
+existing default phone UPI before posting. Finance locks the branch financial
+position, then all existing posting accounts in ascending ledger UUID order.
+The branch position lock serializes initialization of the two deposit ledger
+positions. A new customer account row is private to the transaction that inserts it.
 
 After checking the locked Central Ledger balance, Finance invokes a narrow
 opening balance port implemented by Account. Account inserts the zero-balance
@@ -673,10 +673,12 @@ movement snapshots. Finance's dependency is on its own port, and Account
 implements it. An insufficient-funds outcome records a permanent failed event
 before invoking the port. Unexpected exceptions roll back the transaction.
 
-The HTTP workflow will add the original result snapshot and transactional
-audit and use the UPI application boundary for first-account mapping. Retained
-keys will replay the committed result or the recorded insufficient-funds
-failure.
+After successful posting, UPI activates the locked reservation if it is the
+customer's first opening. Account stores the original mapping flag and writes
+the success audit before idempotency completes. Retained keys are resolved
+after current customer eligibility and ownership are checked. A replay uses
+the original record and skips policy lookup, branch locking, posting and UPI
+changes. A recorded insufficient-funds outcome returns its failure after commit.
 
 ### Transfer
 

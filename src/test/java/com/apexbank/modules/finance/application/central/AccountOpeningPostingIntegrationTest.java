@@ -343,7 +343,7 @@ class AccountOpeningPostingIntegrationTest {
                 "DELETE FROM transaction_account_effect WHERE financial_transaction_id = :id",
                 "TRUNCATE transaction_account_effect",
                 "DELETE FROM account_opening_funding WHERE financial_transaction_id = :id",
-                "TRUNCATE account_opening_funding")) {
+                "TRUNCATE account_opening_funding CASCADE")) {
             assertThatThrownBy(() -> jdbc.sql(sql).param("id", opened.eventId()).update())
                     .hasStackTraceContaining("Financial history is immutable");
         }

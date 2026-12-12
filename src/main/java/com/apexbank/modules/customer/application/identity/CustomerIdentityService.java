@@ -113,6 +113,20 @@ public class CustomerIdentityService {
         return customerRepository.findPrimaryEmailByUserAccountId(userAccountId);
     }
 
+    /** The caller holds the owning user account lock before entering account opening. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<OpeningCustomer> lockForAccountOpening(UUID userAccountId) {
+        return customerRepository.findByUserAccountIdForUpdate(userAccountId)
+                .map(customer -> new OpeningCustomer(customer.getId(), customer.getPhoneNumber()));
+    }
+
+    public record OpeningCustomer(UUID customerId, String phoneNumber) {
+        @Override
+        public String toString() {
+            return "OpeningCustomer[REDACTED]";
+        }
+    }
+
     /** The caller must first lock the owning user account. */
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<String> lockPrimaryEmailForUpdate(UUID userAccountId, UUID customerId) {

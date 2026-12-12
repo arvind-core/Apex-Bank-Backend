@@ -378,6 +378,12 @@ Rules:
 
 The customer reference is useful for the default UPI because its identity belongs to the customer even when its current account destination is temporarily absent.
 
+V32 preserves existing V9 reservations and allows only the two implemented
+default phone UPI states. `RESERVED` requires a null account ID.
+`ACTIVE` requires a mapped account. A composite foreign key from
+`(account_id, customer_id)` to the owning account prevents cross-customer mappings.
+The partial unique index keeps one default phone UPI per customer.
+
 ---
 
 ## 5.3 `beneficiary`
@@ -689,6 +695,16 @@ operational changes against the recorded effects before commit. A
 transaction stamp on each ledger balance requires all four posted changes
 to have actually updated their positions once in the recording transaction.
 Failed events carry no effects, ledger entries or newly opened account.
+
+### `account_opening_result`
+
+V32 stores the original default phone UPI primary flag against the successful
+funding event. PostgreSQL requires that the result be recorded in the posting
+transaction and match the customer's mapping at commit. The primary flag is
+immutable. Account number and type, original branch code and name, and opening
+balance are reconstructed from permanent identity and financial records.
+An idempotency result points to the finalized event. For an insufficient-funds
+event the retained result is a failure and there is no successful opening snapshot.
 
 ---
 

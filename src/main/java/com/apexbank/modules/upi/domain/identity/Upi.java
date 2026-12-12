@@ -99,6 +99,15 @@ public class Upi {
         this.updatedAt = timestamp;
     }
 
+    public void activateDefaultForOpening(UUID accountId, Instant now) {
+        if (type != UpiType.DEFAULT_PHONE || status != UpiStatus.RESERVED || this.accountId != null) {
+            throw new IllegalStateException("Opening activation requires a reserved default phone UPI");
+        }
+        this.accountId = Objects.requireNonNull(accountId);
+        this.status = UpiStatus.ACTIVE;
+        this.updatedAt = now.isAfter(updatedAt) ? now : updatedAt;
+    }
+
     public static Upi reserveDefault(
             UUID customerId,
             String phoneNumber,

@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.api.metadata;
 
+import com.apexbank.modules.account.api.AccountHttpEnabled;
 import com.apexbank.modules.account.application.metadata.ReadAccountMetadata;
 import com.apexbank.modules.account.application.metadata.ReadAccountMetadata.AccountTypes;
 import com.apexbank.modules.account.application.metadata.ReadAccountMetadata.BranchOptions;

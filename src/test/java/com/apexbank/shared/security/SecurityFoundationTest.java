@@ -120,6 +120,7 @@ class SecurityFoundationTest {
     void accountMetadataRoutesAreDeniedByDefault() throws Exception {
         mockMvc.perform(get("/api/v1/account-types")).andExpect(status().isForbidden());
         mockMvc.perform(get("/api/v1/branches").param("status", "ACTIVE")).andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/accounts")).andExpect(status().isForbidden());
     }
 
     @Test

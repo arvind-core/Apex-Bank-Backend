@@ -243,6 +243,17 @@ class ArchitectureTest {
     }
 
     @Test
+    void accountOpeningCoordinatesFinanceAndTheDefaultUpiOnlyThroughApplicationBoundaries() {
+        String useCase = "com.apexbank.modules.account.application.opening.OpenCustomerAccount";
+        String defaultUpi = "com.apexbank.modules.upi.application.opening.DefaultUpiForOpening";
+        assertExclusiveCaller(useCase, "open",
+                "com.apexbank.modules.account.api.opening.AccountOpeningController");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.FundAccountOpening", "fund", useCase);
+        assertExclusiveCaller(defaultUpi, "activate", useCase);
+        assertExclusiveCaller("com.apexbank.modules.upi.domain.identity.Upi", "activateDefaultForOpening", defaultUpi);
+    }
+
+    @Test
     void financeDoesNotDependOnCustomerOrPaymentModules() {
         noClasses().that().resideInAPackage("com.apexbank.modules.finance..")
                 .should().dependOnClassesThat().resideInAnyPackage("com.apexbank.modules.customer..",

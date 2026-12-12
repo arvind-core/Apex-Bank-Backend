@@ -101,6 +101,7 @@ apexbank:
       injection-retention: ${CENTRAL_LEDGER_INJECTION_RETENTION:PT24H}
   account:
     http-enabled: ${CUSTOMER_ACCOUNT_HTTP_ENABLED:false}
+    opening-retention: ${CUSTOMER_ACCOUNT_OPENING_RETENTION:}
   organization:
     # Opt in with ORGANIZATION_HTTP_ENABLED=true and JWT_ENABLED=true.
     # Set ORGANIZATION_BRANCH_CREATION_RETENTION explicitly.

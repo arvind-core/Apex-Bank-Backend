@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.metadata;
 
+import com.apexbank.modules.account.application.opening.AccountOpeningPolicy;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.account.infrastructure.persistence.AccountRepository;
@@ -35,13 +36,8 @@ public class ReadAccountMetadata {
                         "Authentication failed."));
         var occupied = accounts.findOccupiedTypes(customerId, Account.Status.CLOSED);
         var funding = configuration.getAccountOpeningFunding();
-        var items = Arrays.stream(AccountType.values()).map(type -> {
-            boolean configured = switch (type) {
-                case SAVINGS -> funding.savings().isPresent();
-                case CURRENT -> funding.current().isPresent();
-            };
-            return new AccountTypeOption(type, type.displayName(), configured && !occupied.contains(type));
-        }).toList();
+        var items = Arrays.stream(AccountType.values()).map(type -> new AccountTypeOption(type, type.displayName(),
+                AccountOpeningPolicy.amount(funding, type).isPresent() && !occupied.contains(type))).toList();
         return new AccountTypes(items);
     }
 

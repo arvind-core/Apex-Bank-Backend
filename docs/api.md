@@ -2891,14 +2891,20 @@ Required.
 
 Authorization:
 
-`CUSTOMER` only.
+`CUSTOMER` only. The server resolves the currently eligible customer from the
+bearer. The route uses the direct local or test account HTTP activation in §34
+and requires same-origin browser requests. Successful responses use
+`Cache-Control: no-store`.
 
 Idempotency:
 
 Required. A matching retained key returns the original opening result, including the
 original balance and branch snapshot. If a valid attempt reaches posting and is
 finalized for insufficient funds, a matching retained key returns the same failure.
-A fresh attempt uses a new key. Retention requires explicit deployment configuration.
+A fresh attempt uses a new key. Configure an explicit positive duration through
+`CUSTOMER_ACCOUNT_OPENING_RETENTION` (`apexbank.account.opening-retention`).
+There is no default duration. The fingerprint covers the requested account
+type and normalized branch UUID. Replay requires current customer eligibility.
 
 Request:
 
@@ -2911,6 +2917,9 @@ Request:
 
 Validation:
 
+- Send exactly one `Idempotency-Key` header and a JSON body of up to 4,096 bytes.
+  The body accepts only the two fields shown above. Query parameters, repeated
+  fields, null fields and customer-supplied balances are rejected.
 - `accountType` must be returned by the backend as an available type.
 - `branchId` must identify an active eligible branch.
 - The customer must not already have an account of the requested type unless the previous account has reached final `CLOSED` state.
@@ -2930,10 +2939,14 @@ The backend:
 6. Records the financial transaction.
 7. Creates the required accounting ledger entries.
 8. Updates the required branch/central financial positions.
-9. Applies the default phone UPI mapping when this is the customer's first account.
-10. Commits the complete operation atomically.
+9. Activates the reserved default phone UPI on the customer's first-ever successful opening.
+   Later openings preserve the existing destination or reserved state.
+10. Commits the opening response, audit and idempotency result atomically.
 
-If any required part fails, the operation must not leave a partially created funded account.
+Insufficient Central Ledger funds records a permanent failed funding event
+without an account or any position change. Other rejected requests and
+unexpected transactional failures leave no new account or successful financial
+effects.
 
 Success:
 
@@ -2970,7 +2983,11 @@ Possible errors:
 - `IDEMPOTENCY_CONFLICT`
 - `CONCURRENT_ACCOUNT_CREATION`
 
-The initial funding amount is determined by the current Admin configuration at creation time and is not retroactively affected by later configuration changes.
+Validation and invalid idempotency headers return `400`. Account eligibility
+conflicts, insufficient funds, and conflicting retained fingerprints return
+`409`. Missing retention or unavailable storage returns `503`. An identical
+successful replay returns `201` with the original opening balance, branch name
+and primary-UPI flag, even if policy, branch details or UPI mapping have changed.
 
 ---
 

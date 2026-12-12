@@ -40,6 +40,12 @@ public final class AuditState {
                 "centralLedgerBalance", Money.nonnegative(centralBalance.value()).value().toPlainString()));
     }
 
+    public static AuditState accountOpened(String transactionReference, String accountType, Money amount, boolean primary) {
+        return new AuditState(Map.of("transactionReference", transactionReference, "accountType", accountType,
+                "initialAccountFunding", Money.positive(amount.value()).value().toPlainString(),
+                "defaultPhoneUpiActivated", Boolean.toString(primary)));
+    }
+
     public static AuditState branchManagerAssignment(UUID managerId, UUID assignmentId) {
         return new AuditState(Map.of("managerId", managerId.toString(), "assignmentId", assignmentId.toString()));
     }
