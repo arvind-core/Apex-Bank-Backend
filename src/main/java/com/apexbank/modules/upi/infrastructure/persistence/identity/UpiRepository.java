@@ -3,6 +3,7 @@ package com.apexbank.modules.upi.infrastructure.persistence.identity;
 import com.apexbank.modules.upi.domain.identity.Upi;
 import com.apexbank.modules.upi.domain.identity.UpiType;
 import jakarta.persistence.LockModeType;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -36,6 +37,16 @@ public interface UpiRepository extends Repository<Upi, UUID> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select u from Upi u where u.id = :upiId")
     Optional<Upi> lockPaymentMapping(UUID upiId);
+
+    @Query("""
+            select u.id as upiId, u.accountId as accountId from Upi u
+            where u.id = :upiId and u.customerId = :customerId and u.status = ACTIVE
+            """)
+    Optional<PaymentMapping> findOwnedPaymentMapping(UUID upiId, UUID customerId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select u from Upi u where u.id in :ids order by u.id")
+    List<Upi> lockPaymentMappings(Collection<UUID> ids);
 
     interface PaymentMapping {
         UUID getUpiId();

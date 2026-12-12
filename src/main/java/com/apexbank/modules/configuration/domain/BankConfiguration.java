@@ -57,6 +57,9 @@ public class BankConfiguration {
 
     private int accountClosureCoolingDays;
 
+    @Column(name = "money_request_validity_hours")
+    private Integer moneyRequestValidityHours;
+
     private Integer maxBeneficiaries;
     private int maxCustomUpisPerAccount;
 

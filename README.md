@@ -817,6 +817,25 @@ payments, beneficiary cooling, and reconciliation across accounts and branches.
 Production scheduling and external transaction notification delivery remain
 deferred.
 
+## Money Requests
+
+Enable local Account HTTP and JWT as for the UPI management routes. Set the
+validity explicitly in the singleton bank configuration row. For a local
+24-hour request window, apply the following after database setup.
+
+```sql
+UPDATE bank_configuration SET money_request_validity_hours = 24 WHERE id = 1;
+```
+
+Open accounts for two customers and verify the intended payer through the
+existing UPI or phone recipient verification request in Postman. From **List
+Customer UPI IDs**, copy the requester's selected receiving UPI UUID to
+`moneyRequestReceivingUpiId`. In **Money Requests**, use the matching create
+operation with the payer's address or phone. Creation saves `moneyRequestId`
+for **Get Money Request**, and both participants can use **List Money
+Requests**. The same idempotency key and normalized input replay creation for
+24 hours. The stored deadline determines when the request leaves the lists.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

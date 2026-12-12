@@ -163,6 +163,20 @@ public class BankConfigurationService {
                 "The beneficiary policy is temporarily unavailable.");
     }
 
+    public Duration getMoneyRequestValidity() {
+        Integer hours = readConfiguration(BankConfigurationService::moneyRequestPolicyUnavailable)
+                .getMoneyRequestValidityHours();
+        if (hours == null || hours <= 0) {
+            throw moneyRequestPolicyUnavailable();
+        }
+        return Duration.ofHours(hours);
+    }
+
+    private static ApexBankException moneyRequestPolicyUnavailable() {
+        return new ApexBankException("MONEY_REQUEST_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "Money request creation is temporarily unavailable.");
+    }
+
     private BankConfiguration readConfiguration(Supplier<ApexBankException> unavailable) {
         return findConfiguration(unavailable).orElseThrow(unavailable);
     }

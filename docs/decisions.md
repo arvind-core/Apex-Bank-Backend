@@ -1123,6 +1123,16 @@ Use Git history and source as implementation checkpoints. The implementation age
 
 ---
 
+## Money request creation and reads (Increment 21A)
+
+- Require the requester to select an owned receiving UPI resource. Resolve the
+  requested payer through the existing UPI or phone address resolver. Persist
+  the payer's customer identity and the original receiving account and UPI.
+- Use the explicitly configured database validity period and the PostgreSQL
+  clock. Persist only pending rows and derive visibility from the deadline.
+- Retain the normalized creation outcome in the existing idempotency record
+  for 24 hours. Replay works after deletion of the temporary request.
+
 ## 19. Decisions intentionally deferred
 
 These are not silently settled by this file and must be handled in the relevant planning phase or during implementation where appropriate:

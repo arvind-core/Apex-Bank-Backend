@@ -752,13 +752,15 @@ PENDING → PAID / DECLINED / CANCELLED
 Rules:
 
 - Amount must be greater than zero.
-- Receiver is identified and shown before request creation.
+- The requester uses the shared UPI recipient verification flow to identify the intended payer. Creation independently resolves the payer and checks both customers' UPI and account eligibility.
+- The requester selects their receiving UPI by its stable resource UUID.
 - Optional remark is supported.
 - The request stores the requester's UPI ID and the account mapped to that UPI ID at the time of request creation.
 - The request stores the requested payer's UPI ID and the requested payer's customer/user identity at the time of request creation.
 - The request does not store a fixed payer account number because the requested payer may choose any eligible active account when accepting the request.
 - Stable internal UPI/account identities needed for the requester's receiving side are stored so that a reused UPI string cannot redirect an old request to another customer.
-- The request stores `validTill` using the active Admin-configured money-request validity period.
+- The request stores `validTill` using the active Admin-configured money-request validity period. Configuration changes apply to future requests.
+- Each participant can view a pending request. Lists show requests whose stored deadline is still in the future. Participant detail reads indicate whether a retained request is still active.
 - Requester can cancel while the request is pending. The request is then deleted.
 - Requested payer can reject while the request is pending. The request is then deleted.
 - Requested payer can accept while the request is pending.

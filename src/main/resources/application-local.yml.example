@@ -104,6 +104,7 @@ apexbank:
       # Opt in with CENTRAL_LEDGER_HTTP_ENABLED=true and JWT_ENABLED=true.
       injection-retention: ${CENTRAL_LEDGER_INJECTION_RETENTION:PT24H}
   account:
+    # Money request creation also requires bank_configuration.money_request_validity_hours.
     http-enabled: ${CUSTOMER_ACCOUNT_HTTP_ENABLED:false}
     opening-retention: ${CUSTOMER_ACCOUNT_OPENING_RETENTION:}
   organization:

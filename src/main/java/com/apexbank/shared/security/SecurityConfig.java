@@ -110,6 +110,13 @@ public class SecurityConfig {
                     auth.requestMatchers("/api/v1/transfers/**", "/api/v1/transactions/**",
                             "/api/v1/accounts/{accountId}/transactions").denyAll();
 
+                    String moneyRequests = "/api/v1/money-requests";
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, moneyRequests).hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.GET, moneyRequests, moneyRequests + "/{id}").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(moneyRequests, moneyRequests + "/**").denyAll();
+
                     String savedRecipients = "/api/v1/beneficiaries";
                     if (customerAccountsHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST, savedRecipients, savedRecipients + "/verify-recipient").hasRole("CUSTOMER");

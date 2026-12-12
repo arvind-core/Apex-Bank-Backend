@@ -776,6 +776,19 @@ deletion and transfer use. Creation revalidates the recipient under its
 account lock and consumes the verified OTP in the same transaction as the
 new row. Eligibility is calculated from the stored 30-minute deadline.
 
+### Money request creation and reads
+
+Account resolves both active UPI mappings through the UPI application service.
+Creation locks the authenticated user and claims the scoped idempotency key.
+It then locks both customer FK references, both accounts in UUID order and the
+mapping rows in UUID order. After revalidation, it commits the request, its
+retained creation response and the audit event together. PostgreSQL supplies the
+timestamp used with the effective validity policy.
+
+Participant list and detail queries use a repeatable-read snapshot. The
+stored deadline controls visibility on lists and the `active` flag on
+details. Receiving account numbers are visible to the requester.
+
 ### Money request acceptance
 
 The payment and removal/finalization of the accepted money request occur in the same database transaction.

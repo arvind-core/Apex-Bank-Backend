@@ -5042,19 +5042,20 @@ POST /api/v1/money-requests
 
 Authentication: CUSTOMER
 
-The requester supplies the recipient/payer UPI address or phone-number addressing information through the normal UPI recipient-resolution flow. The backend verifies the intended payer before creating the request.
+The requester can preview the intended payer using `POST /api/v1/transfers/verify-recipient` with `transferMethod=UPI` or `transferMethod=PHONE`. Creation independently resolves and verifies the payer. Supply `requesterUpiId` as the UUID from `GET /api/v1/upis` for the receiving account.
 
-Request:
+Example request
 
 ```json
 {
+  "requesterUpiId": "f9017434-9dd5-43b9-ac42-09b95f7eba3e",
   "payerUpiId": "rahul@bank-domain",
   "amount": 500.00,
   "remark": "Dinner share"
 }
 ```
 
-A phone-number request may use the phone-number addressing input supported by the UPI API instead of requiring the customer to enter the generated default UPI text manually.
+Specify exactly one of `payerUpiId` (the payer's textual UPI address) or `payerPhoneNumber` (the payer's bank-registered 10-digit number as a string). The amount must be a positive cent-exact JSON number. The optional remark is trimmed, with blank input treated as absent, and can contain up to 500 characters without control characters.
 
 The backend stores:
 
@@ -5075,22 +5076,30 @@ Response: `201 Created`.
 {
   "moneyRequestId": "...",
   "status": "PENDING",
+  "direction": "OUTGOING",
   "amount": 500.00,
   "validTill": "2026-10-08T00:00:00Z",
+  "active": true,
+  "createdAt": "2026-10-07T00:00:00Z",
   "payer": {
     "customerId": "...",
-    "displayName": "Rahul Sharma"
+    "displayName": "Rahul Sharma",
+    "upiAddress": "rahul@bank-domain"
   },
   "receiver": {
+    "displayName": "Asha Rao",
+    "upiAddress": "asha@bank-domain",
     "accountNumber": "123456789012"
   },
   "remark": "Dinner share"
 }
 ```
 
-The exact `validTill` duration comes from the active Admin-configured money-request validity policy.
+The positive, explicitly configured `bank_configuration.money_request_validity_hours` determines the stored deadline at creation. New requests return `503 MONEY_REQUEST_POLICY_UNAVAILABLE` if the policy is unset.
 
-Idempotency: `Idempotency-Key` is required. Reusing the same key with the same request returns the original result. Reusing it with a materially different request returns `409 Conflict` with `IDEMPOTENCY_CONFLICT`.
+`Idempotency-Key` is required. Matching normalized input returns the original 201 response snapshot for 24 hours, including after the request row has been deleted. Reusing a retained key with materially different input returns `409 IDEMPOTENCY_CONFLICT`.
+
+These routes use the direct local/test customer account HTTP configuration. Creation produces an audit event and has no financial effects.
 
 ## 74.2 List money requests
 
@@ -5100,17 +5109,11 @@ GET /api/v1/money-requests
 
 Authentication: CUSTOMER
 
-The customer can retrieve requests relevant to them. The API should support filtering by direction and pending/available operational state, for example:
+Set `direction=INCOMING` or `direction=OUTGOING`. Omit direction to see both. The optional `status` accepts `PENDING`. Lists include only the caller's pending requests with `validTill` strictly in the future.
 
-```text
-direction=INCOMING
-direction=OUTGOING
-status=PENDING
-```
+The response uses `items`, `page`, `pageSize`, `totalElements` and `totalPages`. Pagination starts at page 0 with 20 items by default and accepts a page size of 1–100. The order is newest first, with descending UUID as the tie-breaker.
 
-The response uses the standard pagination envelope.
-
-The API does not expose another customer's hidden request information merely because that customer is the payer/requester on a request.
+Each item uses the creation response fields. `direction` is relative to the caller. The incoming view omits the receiving account number.
 
 ## 74.3 Get money request
 
@@ -5122,9 +5125,7 @@ Authentication: CUSTOMER
 
 Accessible only when the authenticated customer is the requester or requested payer.
 
-The response shows the current request status and the information needed by the user to act on the request.
-
-The API should calculate whether the request is still valid from `validTill`. It must not require a persisted `EXPIRED` state.
+The response uses the same fields and visibility rules as the list. An expired request that is still retained has `status=PENDING` and `active=false`. The deadline is exclusive. An unrelated or missing request returns `404 MONEY_REQUEST_NOT_FOUND`.
 
 ## 74.4 Accept money request
 
@@ -5216,10 +5217,10 @@ Idempotency is recommended for the state-changing operation.
 
 Money requests do not have a persisted `EXPIRED` state.
 
-At processing time:
+At processing time
 
 ```text
-now > validTill
+now >= validTill
       ↓
 reject action
       ↓
@@ -5239,21 +5240,24 @@ MONEY_REQUEST_EXPIRED
 
 | Code | Meaning |
 |---|---|
-| `MONEY_REQUEST_NOT_FOUND` | Request does not exist or is not visible to the caller |
-| `MONEY_REQUEST_SELF_REQUEST` | Customer cannot request money from themselves |
-| `MONEY_REQUEST_INVALID_AMOUNT` | Amount is zero, negative or otherwise invalid |
-| `MONEY_REQUEST_PAYER_NOT_FOUND` | Requested payer cannot be resolved |
+| `MONEY_REQUEST_NOT_FOUND` | 404. Missing or unrelated request |
+| `MONEY_REQUEST_SELF_REQUEST` | 400. The requester and payer are the same customer |
+| `MONEY_REQUEST_INVALID_AMOUNT` | 400. The amount is invalid, outside the supported range or requires rounding |
+| `MONEY_REQUEST_PAYER_NOT_FOUND` | 404. The requested payer or their addressing relationship is unavailable |
 | `MONEY_REQUEST_EXPIRED` | Request is past `validTill` |
 | `MONEY_REQUEST_NOT_PENDING` | Request is no longer available for the requested action |
 | `MONEY_REQUEST_UNAUTHORIZED_ACTOR` | Caller is not allowed to perform the action |
 | `REQUESTER_UPI_CHANGED` | Requester's stored UPI no longer maps to the original account |
-| `REQUESTER_ACCOUNT_UNAVAILABLE` | Intended receiving account is no longer eligible |
+| `REQUESTER_ACCOUNT_UNAVAILABLE` | 409 on creation when the receiving account is unavailable |
 | `SOURCE_ACCOUNT_NOT_ELIGIBLE` | Payer-selected source account cannot be used |
 | `INSUFFICIENT_FUNDS` | Payer does not have sufficient available funds |
 | `TRANSFER_LIMIT_EXCEEDED` | Payment would exceed configured limits |
 | `TRANSFER_AUTHENTICATION_REQUIRED` | Required additional authentication is missing |
 | `INVALID_TRANSFER_AUTHENTICATION` | Supplied transfer authentication is invalid |
-| `MONEY_REQUEST_CONCURRENT_CONFLICT` | Another valid action won the race for the request |
+| `MONEY_REQUEST_CONCURRENT_CONFLICT` | 409 on a classified concurrent write conflict |
+| `UPI_NOT_FOUND` | 404 on creation when the selected receiving UPI is unavailable to the requester |
+| `MONEY_REQUEST_POLICY_UNAVAILABLE` | 503 when creation validity is unconfigured |
+| `IDEMPOTENCY_CONFLICT` | 409 when the retained key belongs to a different normalized request or its replay has expired |
 
 ---
 
