@@ -60,7 +60,23 @@ public class IdempotencyService {
             Duration retention,
             Supplier<UUID> businessAction
     ) {
+        Objects.requireNonNull(businessAction, "Business action is required");
+        var result = executeRetained(scope, idempotencyKey, fingerprint, retention,
+                () -> new Snapshot(businessAction.get(), null));
+        return new Result(result.snapshot().reference(), result.replayed());
+    }
 
+    /** Retains a bounded logical response for operations whose result row is temporary. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Snapshot executeWithSnapshot(Scope scope, String idempotencyKey, RequestFingerprint fingerprint,
+                                        Duration retention, Supplier<Snapshot> businessAction) {
+        var result = executeRetained(scope, idempotencyKey, fingerprint, retention, businessAction).snapshot();
+        Objects.requireNonNull(result.payload(), "Retained response snapshot is missing");
+        return result;
+    }
+
+    private RetainedResult executeRetained(Scope scope, String idempotencyKey, RequestFingerprint fingerprint,
+                                           Duration retention, Supplier<Snapshot> businessAction) {
         requireWritableTransaction();
 
         Objects.requireNonNull(scope, "Scope is required");
@@ -117,17 +133,15 @@ public class IdempotencyService {
                         )
                 );
 
-        UUID resultReference = Objects.requireNonNull(
-                businessAction.get(),
-                "Business action must return a result reference"
-        );
+        Snapshot result = Objects.requireNonNull(businessAction.get(), "Business action must return a result");
 
         Instant completedAt = now();
 
         record.complete(
-                resultReference,
+                result.reference(),
                 completedAt,
-                retentionDeadline(completedAt, retention)
+                retentionDeadline(completedAt, retention),
+                result.payload()
         );
 
         repository.saveAndFlush(record);
@@ -146,7 +160,7 @@ public class IdempotencyService {
             });
         }
 
-        return new Result(resultReference, false);
+        return new RetainedResult(result, false);
     }
 
     /**
@@ -180,10 +194,18 @@ public class IdempotencyService {
                 scope,
                 keyDigest,
                 fingerprint
-        );
+        ).map(result -> new Result(result.snapshot().reference(), result.replayed()));
     }
 
-    private Result replay(
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<Result> replayAuthenticated(UUID userId, String operation, String key, RequestFingerprint fingerprint) {
+        requireWritableTransaction();
+        var scope = Scope.authenticated(userId, operation);
+        return findReplay(scope, digestKey(key), Objects.requireNonNull(fingerprint, "Request fingerprint is required"))
+                .map(result -> new Result(result.snapshot().reference(), result.replayed()));
+    }
+
+    private RetainedResult replay(
             Scope scope,
             String keyDigest,
             RequestFingerprint fingerprint
@@ -198,7 +220,7 @@ public class IdempotencyService {
         );
     }
 
-    private Optional<Result> findReplay(
+    private Optional<RetainedResult> findReplay(
             Scope scope,
             String keyDigest,
             RequestFingerprint fingerprint
@@ -216,7 +238,7 @@ public class IdempotencyService {
                 );
     }
 
-    private Result validateReplay(
+    private RetainedResult validateReplay(
             IdempotencyRecord record,
             RequestFingerprint fingerprint
     ) {
@@ -275,7 +297,7 @@ public class IdempotencyService {
             });
         }
 
-        return new Result(resultReference, true);
+        return new RetainedResult(new Snapshot(resultReference, record.getResultSnapshot()), true);
     }
 
     private Instant now() {
@@ -435,6 +457,19 @@ public class IdempotencyService {
             );
         }
     }
+
+    public record Snapshot(UUID reference, String payload) {
+        public Snapshot {
+            Objects.requireNonNull(reference, "Result reference is required");
+        }
+
+        @Override
+        public String toString() {
+            return "Snapshot[REDACTED]";
+        }
+    }
+
+    private record RetainedResult(Snapshot snapshot, boolean replayed) {}
 
     public record Result(
             UUID resultReference,

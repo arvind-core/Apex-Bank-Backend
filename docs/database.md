@@ -453,14 +453,16 @@ Key fields:
 - `id`
 - `requester_customer_id`
 - `payer_customer_id`
-- `requester_upi_id` — nullable FK to `upi(id)` with `ON DELETE SET NULL` (if the requester deletes the custom UPI before acceptance, the FK becomes `NULL` and acceptance is rejected because the current mapping no longer matches)
-- `requester_upi_snapshot`
-- `requester_account_number_snapshot`
-- requested amount
-- optional message/reason
-- `valid_till`
-- status
-- timestamps
+- `requester_account_id` — stable account UUID with an owner-aware foreign key
+- `requester_upi_id` — nullable stable UPI UUID. The owner-aware foreign key clears this column on UPI deletion and preserves the requester, account and snapshots.
+- `requester_upi_snapshot`, `requester_account_number_snapshot`, and `requester_display_name_snapshot`
+- `payer_upi_snapshot` and `payer_display_name_snapshot`
+- `amount` — positive, finite `NUMERIC(19,2)`
+- `remark` — optional, up to 500 characters
+- `created_at` and `valid_till` — finite PostgreSQL timestamps with `valid_till > created_at`
+- `status` — `PENDING` for persisted rows
+
+V41 adds this table, the positive `bank_configuration.money_request_validity_hours` setting, and the optional `idempotency_record.result_snapshot` column. Creation snapshots use the existing idempotency record retention and cleanup. There is no foreign key from that snapshot to the temporary request.
 
 Important design decision:
 
@@ -468,7 +470,9 @@ The payer is **not bound to one payer account**. The request stores the payer cu
 
 The requester account number is retained because that account is the intended receiving account.
 
-When accepted, payment and request deletion occur in the same database transaction.
+When accepted, payment and request deletion occur in the same database transaction. A retained acceptance result points to the permanent financial transaction. Decline and cancellation have independent idempotency scopes.
+
+Incoming and outgoing indexes support participant lists ordered by `created_at DESC, id DESC`. The primary key supports scoped detail lookup. Cleanup uses the `(valid_till, id)` index to select and delete up to 100 due rows per transaction. It takes request row locks with `FOR UPDATE SKIP LOCKED`. The table and cleanup have independent lifetimes from financial transactions and retained idempotency records.
 
 ---
 

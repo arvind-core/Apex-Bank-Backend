@@ -4993,10 +4993,10 @@
     },
     {
       "name": "07 - Money Requests",
-      "description": "**Domain Group:** UPI Money Requests (`docs/api.md` Section 74)\n**Part of Planning Group:** Beneficiary / Money Requests / Scheduling (16 total endpoints in `api.md` Section 164.15; 6 concrete Money Request endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (6)\n1. `POST /api/v1/money-requests` (74.1 — `Idempotency-Key` required)\n2. `GET /api/v1/money-requests` (74.2 — Paginated)\n3. `GET /api/v1/money-requests/{moneyRequestId}` (74.3)\n4. `POST /api/v1/money-requests/{moneyRequestId}/accept` (74.4 — `Idempotency-Key` required)\n5. `POST /api/v1/money-requests/{moneyRequestId}/decline` (74.5 — `Idempotency-Key` recommended)\n6. `POST /api/v1/money-requests/{moneyRequestId}/cancel` (74.6 — `Idempotency-Key` recommended)",
+      "description": "Customer UPI money requests (API §74). Configure bank_configuration.money_request_validity_hours before creating. Acceptance uses the existing UPI PIN and OTP configuration. The requester and payer use their own signed-in sessions. Stored deadlines govern expiry and local cleanup removes expired requests in bounded batches.",
       "item": [
         {
-          "name": "Create Money Request [CONTRACT - UNIMPLEMENTED]",
+          "name": "Create Money Request by UPI",
           "event": [
             {
               "listen": "prerequest",
@@ -5017,19 +5017,14 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 201) {",
+                  "pm.test(\"Creates or replays a pending money request\", function () {",
+                  "    pm.response.to.have.status(201);",
                   "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 201 Created: returns PENDING money request\", function () {",
-                  "        pm.expect(body).to.have.property(\"moneyRequestId\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"status\", \"PENDING\");",
-                  "        pm.expect(body).to.have.property(\"validTill\").that.is.a(\"string\");",
-                  "    });",
+                  "    pm.expect(body.status).to.eql(\"PENDING\");",
+                  "    pm.expect(body).to.have.property(\"validTill\").that.is.a(\"string\");",
+                  "    pm.expect(body).to.have.property(\"moneyRequestId\").that.is.a(\"string\");",
                   "    pm.environment.set(\"moneyRequestId\", body.moneyRequestId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Money Requests module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "});"
                 ]
               }
             }
@@ -5055,7 +5050,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"payerUpiId\": \"rahul@apexbank\",\n  \"amount\": 500.00,\n  \"remark\": \"Dinner share\"\n}"
+              "raw": "{\n  \"requesterUpiId\": \"{{moneyRequestReceivingUpiId}}\",\n  \"payerUpiId\": \"{{moneyRequestPayerUpiAddress}}\",\n  \"amount\": 5.00,\n  \"remark\": \"Dinner share\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/money-requests",
@@ -5066,12 +5061,12 @@
                 "money-requests"
               ]
             },
-            "description": "`docs/api.md` Section 74.1 — Creates a temporary money request storing the requester's UPI/account snapshot and the requested payer's customer identity. Requires `Idempotency-Key`."
+            "description": "API §74.1. Verify the payer with the existing transfer recipient endpoint. Idempotency-Key is required. Set moneyRequestReceivingUpiId to the stable receiving UUID from List Customer UPI IDs."
           },
           "response": []
         },
         {
-          "name": "Accept Money Request [CONTRACT - UNIMPLEMENTED]",
+          "name": "Create Money Request by Phone",
           "event": [
             {
               "listen": "prerequest",
@@ -5092,18 +5087,14 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
+                  "pm.test(\"Creates or replays a pending money request\", function () {",
+                  "    pm.response.to.have.status(201);",
                   "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: money request paid and removed atomically\", function () {",
-                  "        pm.expect(body).to.have.property(\"status\", \"PAID\");",
-                  "        pm.expect(body).to.have.property(\"transactionId\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"amount\").that.is.a(\"number\");",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Money Requests module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "    pm.expect(body.status).to.eql(\"PENDING\");",
+                  "    pm.expect(body).to.have.property(\"validTill\").that.is.a(\"string\");",
+                  "    pm.expect(body).to.have.property(\"moneyRequestId\").that.is.a(\"string\");",
+                  "    pm.environment.set(\"moneyRequestId\", body.moneyRequestId);",
+                  "});"
                 ]
               }
             }
@@ -5129,7 +5120,173 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"sourceAccountId\": \"{{accountId}}\",\n  \"upiPin\": \"123456\"\n}"
+              "raw": "{\n  \"requesterUpiId\": \"{{moneyRequestReceivingUpiId}}\",\n  \"payerPhoneNumber\": \"{{moneyRequestPayerPhoneNumber}}\",\n  \"amount\": 5.00,\n  \"remark\": \"Dinner share\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/money-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "money-requests"
+              ]
+            },
+            "description": "API §74.1. Use the payer’s registered 10-digit phone number. Verify the payer with the existing transfer recipient endpoint. Idempotency-Key is required. Set moneyRequestReceivingUpiId to the stable receiving UUID from List Customer UPI IDs."
+          },
+          "response": []
+        },
+        {
+          "name": "List Money Requests",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/money-requests?status=PENDING&page=0&pageSize=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "money-requests"
+              ],
+              "query": [
+                {
+                  "key": "direction",
+                  "value": "INCOMING",
+                  "disabled": true,
+                  "description": "Enable INCOMING or OUTGOING to filter."
+                },
+                {
+                  "key": "status",
+                  "value": "PENDING"
+                },
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "API §74.2. Lists the authenticated customer’s unexpired requests. The response excludes expired requests even while cleanup is pending."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Lists active pending requests\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.items).to.be.an(\"array\");",
+                  "    for (const request of result.items) {",
+                  "        pm.expect(request.status).to.eql(\"PENDING\");",
+                  "        pm.expect(request.active).to.eql(true);",
+                  "    }",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Money Request",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/money-requests/{{moneyRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "money-requests",
+                "{{moneyRequestId}}"
+              ]
+            },
+            "description": "API §74.3. Shows details to either participant and derives active from the stored deadline. A retained expired request has active=false. After cleanup the request returns 404 MONEY_REQUEST_NOT_FOUND."
+          },
+          "response": []
+        },
+        {
+          "name": "Accept Money Request",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get(\"moneyRequestAcceptanceKey\")) {",
+                  "    pm.environment.set(\"moneyRequestAcceptanceKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}",
+                  "const body = { sourceAccountId: pm.environment.get(\"accountId\"), upiPin: pm.environment.get(\"upiPaymentPin\") };",
+                  "const proof = pm.environment.get(\"moneyRequestVerificationChallengeId\");",
+                  "if (proof) { body.verificationChallengeId = proof; }",
+                  "pm.variables.set(\"moneyRequestAcceptanceBody\", JSON.stringify(body));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns a payment receipt or requires an OTP\", function () {",
+                  "    pm.expect([200, 202]).to.include(pm.response.code);",
+                  "    const body = pm.response.json();",
+                  "    if (pm.response.code === 202) {",
+                  "        pm.expect(body.status).to.eql(\"SECOND_FACTOR_REQUIRED\");",
+                  "        pm.expect(body.challengeId).to.be.a(\"string\");",
+                  "        pm.environment.set(\"moneyRequestChallengeId\", body.challengeId);",
+                  "    } else {",
+                  "        pm.expect(body.status).to.eql(\"PAID\");",
+                  "        pm.expect(body.transactionId).to.be.a(\"string\");",
+                  "        pm.environment.set(\"moneyRequestTransactionReference\", body.transactionId);",
+                  "        pm.environment.unset(\"moneyRequestChallengeId\");",
+                  "        pm.environment.unset(\"moneyRequestVerificationChallengeId\");",
+                  "    }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{moneyRequestAcceptanceKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{moneyRequestAcceptanceBody}}"
             },
             "url": {
               "raw": "{{baseUrl}}/money-requests/{{moneyRequestId}}/accept",
@@ -5142,7 +5299,165 @@
                 "accept"
               ]
             },
-            "description": "`docs/api.md` Section 74.4 — Pays an active money request from any eligible active account owned by the requested payer and deletes the temporary request in one PostgreSQL transaction. Requires `Idempotency-Key`."
+            "description": "API §74.4. Send as the requested payer with the selected accountId and current upiPaymentPin. A 202 stores the challenge ID for the verification request. Keep the same key for completion and replay. An expired retained request returns 409 MONEY_REQUEST_EXPIRED."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Money Request OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Verifies an acceptance OTP\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.status).to.eql(\"VERIFIED\");",
+                  "    pm.environment.set(\"moneyRequestVerificationChallengeId\", body.challengeId);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{moneyRequestOtpCode}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/money-requests/challenges/{{moneyRequestChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "money-requests",
+                "challenges",
+                "{{moneyRequestChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Verify the Mailpit code with the payer session, then repeat acceptance with the saved key and source."
+          },
+          "response": []
+        },
+        {
+          "name": "Decline Money Request",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
+                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
+                  "} else {",
+                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Resolves the pending request\", function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/money-requests/{{moneyRequestId}}/decline",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "money-requests",
+                "{{moneyRequestId}}",
+                "decline"
+              ]
+            },
+            "description": "Send as the payer with an empty body. Pin the key to retry the same resolution."
+          },
+          "response": []
+        },
+        {
+          "name": "Cancel Money Request",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
+                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
+                  "} else {",
+                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Resolves the pending request\", function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/money-requests/{{moneyRequestId}}/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "money-requests",
+                "{{moneyRequestId}}",
+                "cancel"
+              ]
+            },
+            "description": "Send as the requester with an empty body. Pin the key to retry the same resolution."
           },
           "response": []
         }

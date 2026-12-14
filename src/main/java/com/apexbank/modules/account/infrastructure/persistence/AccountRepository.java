@@ -48,6 +48,10 @@ public interface AccountRepository extends Repository<Account, UUID> {
             """)
     List<Account> lockForTransfer(UUID source, UUID destination, UUID owner, boolean anyDestination);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from Account a where a.id in :ids order by a.id")
+    List<Account> lockForMoneyRequest(List<UUID> ids);
+
     interface DueLifecycle {
         UUID getAccountId();
         Account.Status getStatus();

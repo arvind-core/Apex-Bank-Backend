@@ -817,6 +817,52 @@ payments, beneficiary cooling, and reconciliation across accounts and branches.
 Production scheduling and external transaction notification delivery remain
 deferred.
 
+## Money Requests
+
+Enable local Account HTTP and JWT as for the UPI management routes. Set the
+validity explicitly in the singleton bank configuration row. For a local
+24-hour request window, apply the following after database setup.
+
+```sql
+UPDATE bank_configuration SET money_request_validity_hours = 24 WHERE id = 1;
+```
+
+Open accounts for two customers and verify the intended payer through the
+existing UPI or phone recipient verification request in Postman. From **List
+Customer UPI IDs**, copy the requester's selected receiving UPI UUID to
+`moneyRequestReceivingUpiId`. In **Money Requests**, use the matching create
+operation with the payer's address or phone. Creation saves `moneyRequestId`
+for **Get Money Request**, and both participants can use **List Money
+Requests**. The same idempotency key and normalized input replay creation for
+24 hours. The stored deadline determines when the request leaves the lists.
+
+To pay, sign in as the intended payer, select an eligible source `accountId`
+and supply `upiPaymentPin`. Enable the same local OTP and PIN configuration
+as for UPI transfers. A `202` result uses **Verify Money Request OTP** with
+`moneyRequestOtpCode` from Mailpit. Repeat **Accept Money Request** with its
+saved key, source and proof. Clear the saved acceptance key and challenge
+variables before starting another payment. Paid requests
+disappear from both lists and the ordinary UPI transfer appears in both
+participants' transaction histories.
+
+For **Decline Money Request**, sign in as the payer. For **Cancel Money
+Request**, sign in as the requester. Both operations return `204` and use
+the idempotency key supplied by the collection.
+
+An expired request stops appearing in lists immediately. Its participants
+can still read `active=false` until cleanup, and attempted resolution
+returns `409 MONEY_REQUEST_EXPIRED`. With direct Account HTTP enabled in
+the `local` profile, the lifecycle worker runs every 30 seconds and removes
+up to 100 expired money requests per pass. The application cleanup operation
+is also available for future scheduler integration. Cloud scheduling and
+external notifications are deferred.
+
+The Mailpit-backed `LoginHttpLifecycleIntegrationTest` covers genuine
+sign-in, UPI PIN setup, threshold OTP, both parties' history, reconciliation,
+payment replay, decline, cancellation and expiry. The focused
+`MoneyRequestsIntegrationTest` suite covers PostgreSQL locking and bounded
+cleanup.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

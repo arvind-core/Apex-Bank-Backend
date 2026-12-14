@@ -1123,6 +1123,38 @@ Use Git history and source as implementation checkpoints. The implementation age
 
 ---
 
+## Money request creation and reads (Increment 21A)
+
+- Require the requester to select an owned receiving UPI resource. Resolve the
+  requested payer through the existing UPI or phone address resolver. Persist
+  the payer's customer identity and the original receiving account and UPI.
+- Use the explicitly configured database validity period and the PostgreSQL
+  clock. Persist only pending rows and derive visibility from the deadline.
+- Retain the normalized creation outcome in the existing idempotency record
+  for 24 hours. Replay works after deletion of the temporary request.
+
+## Money request resolution (Increment 21B)
+
+- Reuse the existing UPI transfer orchestration for payment and preserve the
+  financial transaction type, posting, fees and limits. Use a dedicated
+  acceptance idempotency scope with the permanent transfer as the replay result.
+- Keep the shared transfer OTP purpose and isolate acceptance by generation
+  and fingerprint. Use a separate acceptance verification route.
+- Lock accounts and the original UPI before the money request. Commit valid
+  payment and deletion together. Invalid receiving UPI deletion commits
+  before returning its conflict.
+- Require scoped idempotency keys for both decline and cancellation. Delete
+  and audit a valid resolution together.
+
+## Money request expiry (Increment 21C)
+
+- Enforce the exclusive PostgreSQL deadline under the request lock. The local
+  account lifecycle worker removes at most 100 due requests each pass with
+  `FOR UPDATE SKIP LOCKED`. Reuse the application operation for future
+  external scheduling.
+- Keep financial records and 24-hour idempotency outcomes independent of
+  temporary request deletion.
+
 ## 19. Decisions intentionally deferred
 
 These are not silently settled by this file and must be handled in the relevant planning phase or during implementation where appropriate:

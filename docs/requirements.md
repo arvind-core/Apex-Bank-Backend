@@ -752,13 +752,15 @@ PENDING → PAID / DECLINED / CANCELLED
 Rules:
 
 - Amount must be greater than zero.
-- Receiver is identified and shown before request creation.
+- The requester uses the shared UPI recipient verification flow to identify the intended payer. Creation independently resolves the payer and checks both customers' UPI and account eligibility.
+- The requester selects their receiving UPI by its stable resource UUID.
 - Optional remark is supported.
 - The request stores the requester's UPI ID and the account mapped to that UPI ID at the time of request creation.
 - The request stores the requested payer's UPI ID and the requested payer's customer/user identity at the time of request creation.
 - The request does not store a fixed payer account number because the requested payer may choose any eligible active account when accepting the request.
 - Stable internal UPI/account identities needed for the requester's receiving side are stored so that a reused UPI string cannot redirect an old request to another customer.
-- The request stores `validTill` using the active Admin-configured money-request validity period.
+- The request stores `validTill` using the active Admin-configured money-request validity period. Configuration changes apply to future requests.
+- Each participant can view a pending request. Lists show requests whose stored deadline is still in the future. Participant detail reads indicate whether a retained request is still active.
 - Requester can cancel while the request is pending. The request is then deleted.
 - Requested payer can reject while the request is pending. The request is then deleted.
 - Requested payer can accept while the request is pending.
@@ -766,11 +768,13 @@ Rules:
 - The current mapping of the requester's stored UPI identity is checked again before payment.
 - The requested payer's customer/user identity is checked before payment, and the payer may choose any of their eligible active accounts as the payment source.
 - The requester's current mapped account must match the account recorded when the request was created. If the requester's mapping no longer matches, the payment is rejected and the request is removed.
-- Payment is completed before the request is deleted when the requested payer accepts.
+- Payment and request deletion commit together after the payer authenticates with the current UPI PIN and any required OTP.
+- The payer pays the applicable UPI fee in addition to the requested principal. The receiver gets the full principal.
+- An insufficient-funds attempt preserves the pending request and records only the ordinary failed transfer.
 - Partial payment is not supported.
-- If no user action is taken, the request remains in the database until its `validTill` time and is later removed by the request cleanup job.
-- Cleanup does not need to happen exactly at `validTill` because request deletion is not time-critical.
-- If a stale request survives cleanup and someone tries to process it after `validTill`, the backend rejects the action rather than allowing the expired request to be paid.
+- A request expires when PostgreSQL time reaches its stored `validTill`. Settlement verifies the deadline again while holding the request lock.
+- Bounded local cleanup removes expired rows. Requests can remain stored after expiry until a worker can lock and remove them.
+- An authorized action against a retained expired row returns `MONEY_REQUEST_EXPIRED`. A removed row uses the ordinary not-found response.
 - Money-request deletion does not remove or change any permanent financial transaction that was already created.
 - The resulting financial transaction does not store that the payment came from a money request.
 - Concurrent actions must allow only one valid state transition.

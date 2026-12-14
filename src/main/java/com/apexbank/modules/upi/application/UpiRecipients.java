@@ -7,6 +7,7 @@ import com.apexbank.modules.upi.domain.identity.UpiType;
 import com.apexbank.modules.upi.infrastructure.config.UpiProperties;
 import com.apexbank.modules.upi.infrastructure.persistence.identity.UpiRepository;
 import com.apexbank.shared.exception.ApexBankException;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -54,11 +55,50 @@ public class UpiRecipients {
     @Transactional(propagation = Propagation.MANDATORY)
     public void lockCurrent(Address address, Mapping expected) {
         upis.lockPaymentMapping(expected.upiId())
-                .filter(row -> expected.accountId().equals(row.getAccountId()) && row.getStatus() == UpiStatus.ACTIVE
+                .filter(row -> isMapped(row, expected)
                         && address.lookup.equals(row.getUpiAddress())
                         && (address.kind != Kind.PHONE || row.getType() == UpiType.DEFAULT_PHONE))
                 .orElseThrow(address::unavailable);
     }
+
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public Mapping resolveOwnedReceivingMapping(UUID customer, UUID upiId) {
+        return upis.findOwnedPaymentMapping(upiId, customer)
+                .map(row -> new Mapping(row.getUpiId(), row.getAccountId())).orElseThrow(UpiRecipients::receivingUpiUnavailable);
+    }
+
+    /** The caller holds both account locks and has verified that the participants are different customers. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public RequestAddresses lockRequestMappings(UUID requester, Mapping receiving, Address payerAddress, Mapping payer) {
+        var rows = upis.lockPaymentMappings(List.of(receiving.upiId(), payer.upiId()));
+        var receiver = rows.stream().filter(row -> row.getId().equals(receiving.upiId())
+                        && requester.equals(row.getCustomerId()) && isMapped(row, receiving))
+                .findFirst().orElseThrow(UpiRecipients::receivingUpiUnavailable);
+        var requestedPayer = rows.stream().filter(row -> row.getId().equals(payer.upiId()) && isMapped(row, payer)
+                        && payerAddress.lookup.equals(row.getUpiAddress())
+                        && (payerAddress.kind != Kind.PHONE || row.getType() == UpiType.DEFAULT_PHONE))
+                .findFirst().orElseThrow(payerAddress::unavailable);
+        return new RequestAddresses(receiver.getUpiAddress(), requestedPayer.getUpiAddress());
+    }
+
+    /** The caller holds the destination account lock. A deleted or remapped identity cannot be substituted. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean lockOriginalReceivingMapping(UUID customer, Mapping original, String address) {
+        return upis.lockPaymentMapping(original.upiId())
+                .filter(row -> customer.equals(row.getCustomerId()) && isMapped(row, original)
+                        && address.equals(row.getUpiAddress()))
+                .isPresent();
+    }
+
+    private static boolean isMapped(Upi row, Mapping expected) {
+        return expected.accountId().equals(row.getAccountId()) && row.getStatus() == UpiStatus.ACTIVE;
+    }
+
+    private static ApexBankException receivingUpiUnavailable() {
+        return new ApexBankException("UPI_NOT_FOUND", HttpStatus.NOT_FOUND, "Receiving UPI identity is unavailable.");
+    }
+
+    public record RequestAddresses(String requester, String payer) {}
 
     private static ApexBankException invalidAddress() {
         return new ApexBankException("VALIDATION_FAILED", HttpStatus.BAD_REQUEST, "Invalid payment address.");

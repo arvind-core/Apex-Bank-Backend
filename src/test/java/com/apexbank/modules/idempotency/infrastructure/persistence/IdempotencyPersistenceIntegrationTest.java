@@ -205,6 +205,7 @@ class IdempotencyPersistenceIntegrationTest {
                         ),
                         Map.entry("status", "varchar:NO"),
                         Map.entry("result_reference", "uuid:YES"),
+                        Map.entry("result_snapshot", "text:YES"),
                         Map.entry("created_at", "timestamptz:NO"),
                         Map.entry("updated_at", "timestamptz:NO"),
                         Map.entry("expires_at", "timestamptz:NO")

@@ -63,6 +63,9 @@ public class IdempotencyRecord {
     @Column(name = "result_reference")
     private UUID resultReference;
 
+    @Column(name = "result_snapshot", columnDefinition = "text")
+    private String resultSnapshot;
+
     @Column(
             name = "created_at",
             nullable = false,
@@ -97,7 +100,10 @@ public class IdempotencyRecord {
             Instant now,
             Instant retentionDeadline
     ) {
+        complete(resultReference, now, retentionDeadline, null);
+    }
 
+    public void complete(UUID resultReference, Instant now, Instant retentionDeadline, String resultSnapshot) {
         if (status != Status.PROCESSING) {
             throw new IllegalStateException(
                     "Only a processing idempotency record "
@@ -133,6 +139,7 @@ public class IdempotencyRecord {
         }
 
         this.resultReference = resultReference;
+        this.resultSnapshot = resultSnapshot;
         this.status = Status.COMPLETED;
         this.updatedAt = now;
         this.expiresAt = retentionDeadline;

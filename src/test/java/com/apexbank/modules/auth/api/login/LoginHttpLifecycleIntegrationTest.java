@@ -3,6 +3,7 @@ package com.apexbank.modules.auth.api.login;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi;
+import com.apexbank.modules.account.application.moneyrequest.MoneyRequests;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.support.OpeningReconciliation;
@@ -137,6 +138,7 @@ class LoginHttpLifecycleIntegrationTest {
     private static final String LEDGER = "/api/v1/admin/ledger/central";
     private static final String ACCOUNTS = "/api/v1/accounts";
     private static final String PINS = "/api/v1/upis/pin";
+    private static final String MONEY_REQUESTS = "/api/v1/money-requests";
     static final String PIN_TEST_PEPPER = "UFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFA=";
     private static final Staff FIRST_ADMIN = new Staff("http-first-admin", "HTTP-FIRST-ADMIN",
             "Synthetic Administrator", "admin-http@example.com", "local fixture");
@@ -168,6 +170,7 @@ class LoginHttpLifecycleIntegrationTest {
     @Autowired JwtAuthenticationConverter jwtConverter;
     @Autowired ManagerBranchAccess branchAccess;
     @Autowired ChangeDefaultPhoneUpi defaultUpi;
+    @Autowired MoneyRequests moneyRequests;
     @Autowired PlatformTransactionManager transactions;
 
     @BeforeAll
@@ -900,6 +903,132 @@ class LoginHttpLifecycleIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, owner.bearer()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(org.hamcrest.Matchers.greaterThanOrEqualTo(4)));
         reconciliation.verifyTransfers();
+        exerciseMoneyRequests(owner, cross, current, crossSavings, branch, otherBranch, nextPin, jdbc);
+    }
+
+    private void exerciseMoneyRequests(Session payer, Session requester, UUID source, UUID destination,
+                                       UUID payerBranch, UUID receiverBranch, String pin, JdbcClient jdbc) throws Exception {
+        jdbc.sql("""
+                UPDATE bank_configuration SET money_request_validity_hours = 24, transfer_otp_threshold = .40 WHERE id = 1
+                """).update();
+        String payerPhone = "9500000132";
+        mvc.perform(verifyPaymentRecipient(requester, "PHONE", "phoneNumber", payerPhone))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.recipient.accountHolderName").isNotEmpty());
+
+        var upis = response(mvc.perform(get("/api/v1/upis").header(HttpHeaders.AUTHORIZATION, requester.bearer()))
+                .andExpect(status().isOk()).andReturn()).path("items");
+        String receivingUpi = upis.valueStream().filter(upi -> "apex.pay@upi-test".equals(upi.path("upiAddress").asString()))
+                .findFirst().orElseThrow().path("upiId").asString();
+        String payload = json.writeValueAsString(Map.of("requesterUpiId", receivingUpi, "payerPhoneNumber", payerPhone,
+                "amount", new BigDecimal(".45"), "remark", "Dinner share"));
+        var reconciliation = new OpeningReconciliation(jdbc);
+        var payerBefore = reconciliation.state(payerBranch);
+        var receiverBefore = reconciliation.state(receiverBranch);
+        BigDecimal sourceBefore = moneyRequestBalance(jdbc, source);
+        BigDecimal destinationBefore = moneyRequestBalance(jdbc, destination);
+
+        String request = createMoneyRequest(requester, payload, UUID.randomUUID()).path("moneyRequestId").asString();
+        mvc.perform(get(MONEY_REQUESTS).param("direction", "OUTGOING").header(HttpHeaders.AUTHORIZATION, requester.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].moneyRequestId").value(request))
+                .andExpect(jsonPath("$.items[0].receiver.accountNumber").isString());
+        mvc.perform(get(MONEY_REQUESTS).param("direction", "INCOMING").header(HttpHeaders.AUTHORIZATION, payer.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].moneyRequestId").value(request))
+                .andExpect(jsonPath("$.items[0].receiver.accountNumber").doesNotExist());
+        assertThat(reconciliation.state(payerBranch)).isEqualTo(payerBefore);
+
+        String accept = MONEY_REQUESTS + "/" + request + "/accept";
+        UUID payKey = UUID.randomUUID();
+        var payment = json.createObjectNode().put("sourceAccountId", source.toString()).put("upiPin", pin);
+        String lastMail = latestMail();
+        String challenge = response(mvc.perform(lifecyclePost(accept, payer.bearer(), payKey, payment.toString()))
+                .andExpect(status().isAccepted()).andExpect(jsonPath("$.status").value("SECOND_FACTOR_REQUIRED"))
+                .andReturn()).path("challengeId").asString();
+        assertThat(reconciliation.state(payerBranch)).isEqualTo(payerBefore);
+        mvc.perform(jsonPost(MONEY_REQUESTS + "/challenges/" + challenge + "/verify",
+                        codeBody(latestCode(6, payer.email(), lastMail))).header(HttpHeaders.AUTHORIZATION, payer.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("VERIFIED"));
+        payment.put("verificationChallengeId", challenge);
+        var paid = response(mvc.perform(lifecyclePost(accept, payer.bearer(), payKey, payment.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PAID"))
+                .andExpect(jsonPath("$.amount").value(.45)).andReturn());
+        assertThat(paymentProofState(jdbc, challenge)).isEqualTo("CONSUMED");
+        String reference = paid.path("transactionId").asString();
+        assertThat(transferPartyAccount(jdbc, reference)).isEqualTo(destination);
+        assertThat(moneyRequestBalance(jdbc, source)).isEqualByComparingTo(sourceBefore.subtract(new BigDecimal(".50")));
+        assertThat(moneyRequestBalance(jdbc, destination)).isEqualByComparingTo(destinationBefore.add(new BigDecimal(".45")));
+
+        for (Session actor : List.of(payer, requester)) {
+            mvc.perform(get(MONEY_REQUESTS + "/" + request).header(HttpHeaders.AUTHORIZATION, actor.bearer()))
+                    .andExpect(status().isNotFound());
+        }
+        mvc.perform(get("/api/v1/transactions/" + reference).header(HttpHeaders.AUTHORIZATION, payer.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.transactionType").value("ACCOUNT_TRANSFER"))
+                .andExpect(jsonPath("$.transferMethod").value("UPI")).andExpect(jsonPath("$.accountEffects[0].direction").value("DEBIT"));
+        mvc.perform(get("/api/v1/transactions/" + reference).header(HttpHeaders.AUTHORIZATION, requester.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.accountEffects[0].direction").value("CREDIT"))
+                .andExpect(jsonPath("$.sourceAccount.accountNumber").doesNotExist());
+
+        var payerAfter = reconciliation.state(payerBranch);
+        var receiverAfter = reconciliation.state(receiverBranch);
+        assertThat(payerAfter.deposits()).isEqualByComparingTo(payerBefore.deposits().subtract(new BigDecimal(".50")));
+        assertThat(receiverAfter.deposits()).isEqualByComparingTo(receiverBefore.deposits().add(new BigDecimal(".45")));
+        assertThat(payerAfter.branchMovements()).isEqualTo(payerBefore.branchMovements() + 2);
+        assertThat(payerAfter.ledgerEntries()).isEqualTo(payerBefore.ledgerEntries() + 6);
+        assertThat(payerAfter.branchFunds()).isEqualByComparingTo(payerBefore.branchFunds());
+        assertThat(receiverAfter.branchFunds()).isEqualByComparingTo(receiverBefore.branchFunds());
+        assertThat(payerAfter.central()).isEqualByComparingTo(payerBefore.central());
+
+        payment.remove("verificationChallengeId");
+        assertThat(response(mvc.perform(lifecyclePost(accept, payer.bearer(), payKey, payment.toString()))
+                .andExpect(status().isOk()).andReturn())).isEqualTo(paid);
+
+        resolveMoneyRequest(requester, payer, payload, "decline");
+        resolveMoneyRequest(requester, requester, payload, "cancel");
+
+        UUID expiredKey = UUID.randomUUID();
+        var created = createMoneyRequest(requester, payload, expiredKey);
+        String expired = created.path("moneyRequestId").asString();
+        jdbc.sql("""
+                UPDATE money_request SET created_at = clock_timestamp() - interval '2 days',
+                    valid_till = clock_timestamp()
+                WHERE id = :id
+                """).param("id", UUID.fromString(expired)).update();
+        mvc.perform(get(MONEY_REQUESTS + "/" + expired).header(HttpHeaders.AUTHORIZATION, payer.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false));
+        mvc.perform(get(MONEY_REQUESTS).param("direction", "INCOMING").header(HttpHeaders.AUTHORIZATION, payer.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        String expiredAccept = MONEY_REQUESTS + "/" + expired + "/accept";
+        mvc.perform(lifecyclePost(expiredAccept, payer.bearer(), UUID.randomUUID(), payment.toString()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MONEY_REQUEST_EXPIRED"));
+        assertThat(moneyRequests.removeExpiredBatch(MoneyRequests.MAX_EXPIRY_BATCH_SIZE)).isOne();
+        mvc.perform(lifecyclePost(expiredAccept, payer.bearer(), UUID.randomUUID(), payment.toString()))
+                .andExpect(status().isNotFound());
+        assertThat(createMoneyRequest(requester, payload, expiredKey)).isEqualTo(created);
+        assertThat(response(mvc.perform(lifecyclePost(accept, payer.bearer(), payKey, payment.toString()))
+                .andExpect(status().isOk()).andReturn())).isEqualTo(paid);
+        assertThat(reconciliation.state(payerBranch)).isEqualTo(payerAfter);
+        assertThat(reconciliation.state(receiverBranch)).isEqualTo(receiverAfter);
+        reconciliation.verifyTransfers();
+    }
+
+    private JsonNode createMoneyRequest(Session requester, String payload, UUID key) throws Exception {
+        return response(mvc.perform(lifecyclePost(MONEY_REQUESTS, requester.bearer(), key, payload))
+                .andExpect(status().isCreated()).andReturn());
+    }
+
+    private void resolveMoneyRequest(Session requester, Session actor, String payload, String action) throws Exception {
+        String id = createMoneyRequest(requester, payload, UUID.randomUUID()).path("moneyRequestId").asString();
+        String key = UUID.randomUUID().toString();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mvc.perform(post(MONEY_REQUESTS + "/" + id + "/" + action).header(HttpHeaders.AUTHORIZATION, actor.bearer())
+                    .header("Idempotency-Key", key)).andExpect(status().isNoContent());
+        }
+        mvc.perform(get(MONEY_REQUESTS + "/" + id).header(HttpHeaders.AUTHORIZATION, requester.bearer()))
+                .andExpect(status().isNotFound());
+    }
+
+    private BigDecimal moneyRequestBalance(JdbcClient jdbc, UUID account) {
+        return jdbc.sql("SELECT balance FROM account WHERE id = :id").param("id", account).query(BigDecimal.class).single();
     }
 
     private void verifyPaymentWaitsForRemap(Session recipient, UUID newDestination, JdbcClient jdbc,

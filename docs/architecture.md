@@ -776,9 +776,54 @@ deletion and transfer use. Creation revalidates the recipient under its
 account lock and consumes the verified OTP in the same transaction as the
 new row. Eligibility is calculated from the stored 30-minute deadline.
 
+### Money request creation and reads
+
+Account resolves both active UPI mappings through the UPI application service.
+Creation locks the authenticated user and claims the scoped idempotency key.
+It then locks both customer FK references, both accounts in UUID order and the
+mapping rows in UUID order. After revalidation, it commits the request, its
+retained creation response and the audit event together. PostgreSQL supplies the
+timestamp used with the effective validity policy.
+
+Participant list and detail queries use a repeatable-read snapshot. The
+stored deadline controls visibility on lists and the `active` flag on
+details. Receiving account numbers are visible to the requester.
+
 ### Money request acceptance
 
-The payment and removal/finalization of the accepted money request occur in the same database transaction.
+Account runs PIN authentication in the existing short transaction. Settlement
+revalidates the PIN and locks the authenticated payer and customer. It checks
+for a retained idempotency receipt before reading the temporary request.
+
+For a new attempt, settlement reads the proposed destination and acquires both
+accounts in UUID order. It locks the original receiving UPI by stable ID, then
+locks the money request and rechecks ownership and expiry. UPI deletion can
+update the request through its foreign key, so the request lock follows the
+UPI lock. Decline and cancellation take only the actor and request workflow
+locks. Acceptance reuses the ordinary transfer limit, OTP and financial
+posting path. That path locks the OTP when needed, followed by branch
+positions and ledger accounts.
+
+The transfer OTP purpose distinguishes immediate payments and acceptance by
+generation and fingerprint. Key reuse, resend, challenge verification and
+consumption enforce the same intent. OTP delivery starts only after the
+settlement attempt rolls back. Successful posting, OTP consumption,
+idempotency, audit and request deletion commit together. An invalid original
+UPI commits request deletion before the API returns its conflict. A failed
+transfer receipt leaves a valid request pending.
+
+### Money request expiry
+
+A writable request action evaluates `valid_till` against PostgreSQL time
+after taking its request lock. The existing local account lifecycle worker
+invokes `MoneyRequests.removeExpiredBatch` every 30 seconds under the direct
+local Account HTTP activation. Each call removes at most 100 expired rows
+with the earliest deadlines first and skips rows already locked by another
+transaction. The cleanup takes only request row locks. Account, UPI,
+financial and idempotency records have independent lifetimes.
+
+The application operation can serve a future external scheduler. Cloud
+scheduling and external notifications are deferred.
 
 ### Manager replacement
 
