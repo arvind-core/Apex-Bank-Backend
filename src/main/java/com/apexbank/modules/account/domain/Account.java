@@ -157,6 +157,17 @@ public class Account {
         if (status != Status.ACTIVE || delta.value().signum() == 0) {
             throw new IllegalStateException("A transfer requires an active account and nonzero effect");
         }
+        applyBalanceDelta(delta, now);
+    }
+
+    public void debitCardPurchase(Money amount, Instant now) {
+        if (status != Status.ACTIVE) {
+            throw new IllegalStateException("A card purchase requires an active account");
+        }
+        applyBalanceDelta(Money.ZERO.subtract(Money.positive(amount.value())), now);
+    }
+
+    private void applyBalanceDelta(Money delta, Instant now) {
         balance = Money.nonnegative(balance().add(delta).value()).value();
         advanceLifecycleTime(now);
     }

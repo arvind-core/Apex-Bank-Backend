@@ -20,7 +20,7 @@ import org.hibernate.annotations.Immutable;
 @DynamicInsert
 @Table(name = "financial_transaction")
 public class FinancialTransaction {
-    public enum Type { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER }
+    public enum Type { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE }
 
     public enum Status { SUCCESS, FAILED }
 
@@ -46,6 +46,21 @@ public class FinancialTransaction {
 
     @Column(columnDefinition = "numeric")
     private BigDecimal feeAmount;
+
+    private UUID debitCardId;
+
+    private UUID purchaseAccountId;
+
+    @Column(length = 40)
+    private String merchantCategory;
+
+    @Column(name = "is_international")
+    private Boolean international;
+
+    private Boolean onlinePurchase;
+
+    @Column(columnDefinition = "numeric")
+    private BigDecimal appliedFeeRate;
 
     @Column(nullable = false)
     private Instant transactionAt;
@@ -80,6 +95,22 @@ public class FinancialTransaction {
         var event = new FinancialTransaction(id, reference, Type.ACCOUNT_TRANSFER, status, amount, time, time, remark, failureReason);
         event.paymentMethod = Objects.requireNonNull(method);
         event.feeAmount = Money.nonnegative(fee.value()).value();
+        return event;
+    }
+
+    public static FinancialTransaction debitCardPurchase(UUID id, UUID card, UUID account, String category,
+                                                          boolean international, boolean online, Money amount, Money fee,
+                                                          BigDecimal feeRate, Instant time) {
+        var event = new FinancialTransaction(id, "FT-" + id, Type.DEBIT_CARD_PURCHASE, Status.SUCCESS,
+                amount, time, time, null, null);
+        event.paymentMethod = "DEBIT_CARD";
+        event.feeAmount = Money.nonnegative(fee.value()).value();
+        event.debitCardId = Objects.requireNonNull(card);
+        event.purchaseAccountId = Objects.requireNonNull(account);
+        event.merchantCategory = Objects.requireNonNull(category);
+        event.international = international;
+        event.onlinePurchase = online;
+        event.appliedFeeRate = Objects.requireNonNull(feeRate);
         return event;
     }
 

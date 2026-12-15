@@ -1,6 +1,7 @@
 package com.apexbank.modules.configuration.application;
 
 import com.apexbank.modules.configuration.domain.BankConfiguration;
+import com.apexbank.modules.configuration.domain.DebitCardPolicy;
 import com.apexbank.modules.configuration.infrastructure.persistence.BankConfigurationRepository;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.exception.ApexBankException;
@@ -175,6 +176,16 @@ public class BankConfigurationService {
     private static ApexBankException moneyRequestPolicyUnavailable() {
         return new ApexBankException("MONEY_REQUEST_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
                 "Money request creation is temporarily unavailable.");
+    }
+
+    public DebitCardPolicy getDebitCardPolicy() {
+        var row = readConfiguration(BankConfigurationService::debitCardPolicyUnavailable);
+        return Optional.ofNullable(row.getDebitCardPolicy()).orElseThrow(BankConfigurationService::debitCardPolicyUnavailable);
+    }
+
+    private static ApexBankException debitCardPolicyUnavailable() {
+        return new ApexBankException("DEBIT_CARD_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "The debit card policy is temporarily unavailable.");
     }
 
     public ScheduledPaymentPolicies getScheduledPaymentPolicies() {

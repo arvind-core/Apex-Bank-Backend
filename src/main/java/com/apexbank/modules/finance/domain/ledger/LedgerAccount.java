@@ -21,6 +21,8 @@ public class LedgerAccount {
     public static final String ACCOUNT_OPENING_EXPENSE = "ACCOUNT_OPENING_EXPENSE";
     public static final String TRANSFER_FEE_BACKING = "TRANSFER_FEE_BACKING";
     public static final String FEE_INCOME = "FEE_INCOME";
+    public static final String CARD_PURCHASE_BACKING = "CARD_PURCHASE_BACKING";
+    public static final String MERCHANT_SETTLEMENT_CLEARING = "MERCHANT_SETTLEMENT_CLEARING";
     private static final String BRANCH_FUNDS_PREFIX = "BRANCH_FUNDS:";
 
     public enum Type {

@@ -19,11 +19,19 @@ public enum OtpPurpose {
     CUSTOMER_ACCOUNT_REACTIVATION,
     CUSTOMER_TRANSFER_AUTHORIZATION,
     CUSTOMER_BENEFICIARY_CREATION,
-    CUSTOMER_UPI_PIN_MANAGEMENT;
+    CUSTOMER_UPI_PIN_MANAGEMENT,
+    CUSTOMER_DEBIT_CARD_ACTIVATION,
+    CUSTOMER_DEBIT_CARD_PIN_MANAGEMENT,
+    CUSTOMER_DEBIT_CARD_SERVICING;
 
     public boolean isCustomerBoundAction() {
         return isCustomerAccountAction() || this == CUSTOMER_TRANSFER_AUTHORIZATION
-                || this == CUSTOMER_BENEFICIARY_CREATION || this == CUSTOMER_UPI_PIN_MANAGEMENT;
+                || this == CUSTOMER_BENEFICIARY_CREATION || this == CUSTOMER_UPI_PIN_MANAGEMENT || isDebitCardAction();
+    }
+
+    public boolean isDebitCardAction() {
+        return this == CUSTOMER_DEBIT_CARD_ACTIVATION || this == CUSTOMER_DEBIT_CARD_PIN_MANAGEMENT
+                || this == CUSTOMER_DEBIT_CARD_SERVICING;
     }
 
     public boolean isCustomerAccountAction() {

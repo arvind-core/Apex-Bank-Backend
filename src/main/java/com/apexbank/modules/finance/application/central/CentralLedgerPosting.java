@@ -256,6 +256,71 @@ class CentralLedgerPosting {
         return event.id();
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    DebitCardPurchasePosting.Posted postDebitCardPurchase(DebitCardPurchasePosting.Instruction purchase,
+                                                          DebitCardPurchasePosting.AccountDebit debit) {
+        requireWritableTransaction();
+        Money total;
+        try {
+            total = purchase.amount().add(purchase.fee());
+        } catch (IllegalArgumentException overflow) {
+            throw positionLimitExceeded();
+        }
+        if (purchase.balance().value().compareTo(total.value()) < 0) {
+            throw new ApexBankException("INSUFFICIENT_FUNDS", HttpStatus.CONFLICT,
+                    "The account cannot cover the purchase and applicable fee.");
+        }
+
+        UUID branch = purchase.branchId();
+        var position = records.find(BranchFinancialPosition.class, branch, LockModeType.PESSIMISTIC_WRITE);
+        if (position == null) {
+            throw positionUnavailable();
+        }
+        String backing = LedgerAccount.depositBackingCode(branch);
+        String liability = LedgerAccount.depositLiabilityCode(branch);
+        var codes = new ArrayList<>(List.of(backing, liability, LedgerAccount.CARD_PURCHASE_BACKING,
+                LedgerAccount.MERCHANT_SETTLEMENT_CLEARING));
+        if (!purchase.fee().equals(Money.ZERO)) {
+            codes.add(LedgerAccount.FEE_INCOME);
+        }
+        var locked = accounts.lockAccounts(codes);
+        var beforeDeposits = position.customerDepositPosition();
+        Instant now = postingTime(locked, latest(clock.instant(), position.depositUpdatedAt()));
+        var deposits = depositAccounts(locked, branch, backing, liability, beforeDeposits, now);
+        if (beforeDeposits.value().compareTo(total.value()) < 0) {
+            throw positionUnavailable();
+        }
+        var merchant = requireAccount(locked, LedgerAccount.MERCHANT_SETTLEMENT_CLEARING, LedgerAccount.Type.LIABILITY);
+        var purchaseBacking = requireAccount(locked, LedgerAccount.CARD_PURCHASE_BACKING, LedgerAccount.Type.ASSET);
+        var lines = new ArrayList<>(List.of(new PostingLine(deposits.liability(), EntrySide.DEBIT, total),
+                new PostingLine(merchant, EntrySide.CREDIT, purchase.amount()),
+                new PostingLine(deposits.backing(), EntrySide.CREDIT, total),
+                new PostingLine(purchaseBacking, EntrySide.DEBIT, total)));
+        if (!purchase.fee().equals(Money.ZERO)) {
+            var fees = requireAccount(locked, LedgerAccount.FEE_INCOME, LedgerAccount.Type.INCOME);
+            lines.add(new PostingLine(fees, EntrySide.CREDIT, purchase.fee()));
+        }
+
+        debit.apply(total, now);
+        UUID id = UUID.randomUUID();
+        var event = FinancialTransaction.debitCardPurchase(id, purchase.cardId(), purchase.accountId(),
+                purchase.merchantCategory(), purchase.international(), purchase.online(), purchase.amount(), purchase.fee(),
+                purchase.feeRate(), now);
+        records.persist(event);
+        records.flush();
+        var remaining = purchase.balance().subtract(total);
+        position.debitCustomerDeposits(total, now);
+        records.persist(new BranchFinancialMovement(id, branch, BranchFinancialMovement.PositionType.CUSTOMER_DEPOSIT_POSITION,
+                beforeDeposits, position.customerDepositPosition()));
+        records.persist(TransactionAccountEffect.transfer(id, purchase.accountId(), purchase.balance(), remaining));
+        records.persist(new TransactionParty(event, TransactionParty.Type.DEBIT_CARD, purchase.cardId().toString(), purchase.maskedCard()));
+        records.persist(new TransactionParty(event, TransactionParty.Type.ACCOUNT, purchase.accountId().toString(), purchase.accountNumber()));
+        records.persist(new TransactionParty(event, TransactionParty.Type.EXTERNAL_MERCHANT, "SIMULATED", purchase.merchantName()));
+        postJournal(event, lines, now);
+        records.flush();
+        return new DebitCardPurchasePosting.Posted(id, event.reference(), now, remaining);
+    }
+
     private static void requireScheduledCapacity(TransferFunds.Instruction instruction, Money fee, boolean crossBranch,
                                                  BranchFinancialPosition destination, List<LedgerAccount> locked) {
         try {

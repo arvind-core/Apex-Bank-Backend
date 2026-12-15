@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -28,6 +29,7 @@ public class AccountExpiry {
     private final ScheduledPaymentLifecycle schedules;
     private final JdbcClient jdbc;
     private final PlatformTransactionManager transactions;
+    private final ApplicationEventPublisher events;
 
     public Instant now() {
         return jdbc.sql("select clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
@@ -50,6 +52,7 @@ public class AccountExpiry {
             if (account.getStatus() == Status.CLOSED) {
                 upi.clearClosedAccount(account.getCustomerId(), account.getId(), now,
                         customUpis -> schedules.removeForFinalClosure(account.getId(), customUpis));
+                events.publishEvent(new AccountClosed(account.getId(), account.getBranchId(), now));
             }
             String event = before == Status.SUSPENDED ? "ACCOUNT_SUSPENSION_EXPIRED" : "ACCOUNT_CLOSURE_COMPLETED";
             audit.recordSystemEvent(event, "ACCOUNT", account.getId().toString(),

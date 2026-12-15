@@ -1690,6 +1690,44 @@ Core principles:
 
 The project does not claim PCI compliance or real banking regulatory compliance.
 
+The debit-card module owns card state. PostgreSQL protects the unique
+current-card relationship and stores the policy values applied at issuance.
+Card-number encryption authenticates the card and account identifiers as
+associated data. A separate HMAC key supports number uniqueness, and a
+card-bound, peppered input feeds the shared Argon2id encoder for card PINs.
+Card writes lock the authenticated owner and linked account before locking
+the card. PIN management and purchases use one Redis attempt counter per
+card. Concurrent checks
+serialize on the card lock. A database rollback leaves the Redis count
+intact and Redis failures deny PIN operations.
+
+Reversible debit-card blocking, unblocking, and usage-control edits use
+the same owner, account and card lock order as activation and PIN
+management. Servicing OTP evidence is bound to the action, request and
+card revision. Consuming the proof, updating the card and recording the
+audit event share one transaction. Unblocking leaves the Redis PIN
+attempt counter intact.
+
+Limit changes, permanent blocking and replacement use the same card
+lock. The Manager decision holds the branch authorization, then locks
+the linked account and card before validating the request and policy.
+Manager reads use the current account branch in a repeatable-read
+snapshot. Final account closure synchronously deactivates the card in
+the account lifecycle transaction. The local expiry worker takes the
+account lock before the card lock. Each operation also checks the stored
+card expiry against server time.
+
+Purchase settlement keeps the owner, account and card locks through
+commit. Finance then locks the branch deposit position and the required
+ledger accounts in the same order as existing postings. The final
+posting timestamp determines the business month. The account lock
+serializes the monthly aggregate with other debits, closure and
+replacement. The balance, deposit position, balanced ledger, purchase
+event, audit and idempotency receipt commit together with any consumed
+OTP evidence. Card history reads the exact card identifier, while
+monthly usage reads successful purchases by the immutable account
+association. Both use permanent financial records.
+
 ---
 
 # 18. Logging and Audit Architecture

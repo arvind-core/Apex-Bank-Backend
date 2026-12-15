@@ -80,6 +80,11 @@ public class CustomerAccountOtp {
         return startBound(identity, customerId, PIN, fingerprint, operation, ip, lockCredential, null);
     }
 
+    public Challenge startCardAction(AuthenticatedIdentity identity, UUID cardId, CardAction action,
+                                     RequestFingerprint request, String ip, Supplier<String> lockCard) {
+        return startBound(identity, cardId, action.purpose, request.digest(), action.name(), ip, lockCard, null);
+    }
+
     private Challenge startBound(AuthenticatedIdentity identity, UUID subjectId, OtpPurpose purpose, String fingerprint,
                                  String key, String ip, Supplier<String> lockSubject, TransferIntent intent) {
         OtpChallengeIssuer.requireStandaloneTransaction();
@@ -108,7 +113,8 @@ public class CustomerAccountOtp {
             }
             var previous = OtpChallengeIssuer.singleActiveChallenge(active.stream()
                     .filter(row -> subjectId.toString().equals(row.getContextPayload().get(subjectKey(purpose)))
-                            && (intent != TransferIntent.SCHEDULED_PAYMENT || digest.equals(row.getIdempotencyKey())))
+                            && (intent != TransferIntent.SCHEDULED_PAYMENT && purpose != OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING
+                                || digest.equals(row.getIdempotencyKey())))
                     .toList(), now);
             if (previous != null && matches(previous, subjectId, generation, owner, email)
                     && fingerprint.equals(previous.getRequestFingerprint()) && digest.equals(previous.getIdempotencyKey())) {
@@ -186,6 +192,24 @@ public class CustomerAccountOtp {
     Challenge verifyPin(AuthenticatedIdentity identity, UUID reference, String code, String ip,
                         Supplier<String> lockCredential) {
         return verifyBound(identity, null, reference, code, ip, lockCredential, PIN::equals);
+    }
+
+    public Challenge verifyCardAction(AuthenticatedIdentity identity, UUID cardId, CardAction action,
+                                      UUID reference, String code, String ip, Supplier<String> lockCard) {
+        return verifyBound(identity, cardId, reference, code, ip, lockCard, action.purpose::equals);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void consumeCardAction(AuthenticatedIdentity identity, UUID cardId, CardAction action,
+                                  RequestFingerprint request, String generation, UUID reference) {
+        var owner = lockOwner(identity);
+        var row = lockBound(owner, cardId, generation, reference, action.purpose::equals);
+        try {
+            consumer.authorizeCustomerAction(row, owner.getId(), action.purpose, request.digest(),
+                    IdempotencyService.digestKey(action.name()), true);
+        } catch (OtpChallengeConsumer.ConsumptionRejectedException rejected) {
+            throw required();
+        }
     }
 
     private Challenge verifyBound(AuthenticatedIdentity identity, UUID accountId, UUID reference, String code, String ip,
@@ -332,6 +356,9 @@ public class CustomerAccountOtp {
     }
 
     private static String subjectKey(OtpPurpose purpose) {
+        if (purpose.isDebitCardAction()) {
+            return "cardId";
+        }
         return purpose == PIN ? "customerId" : "accountId";
     }
 
@@ -354,6 +381,24 @@ public class CustomerAccountOtp {
 
         TransferIntent(String generation) {
             this.generation = generation;
+        }
+    }
+
+    public enum CardAction {
+        ACTIVATE(OtpPurpose.CUSTOMER_DEBIT_CARD_ACTIVATION),
+        SET_PIN(OtpPurpose.CUSTOMER_DEBIT_CARD_PIN_MANAGEMENT),
+        CHANGE_PIN(OtpPurpose.CUSTOMER_DEBIT_CARD_PIN_MANAGEMENT),
+        BLOCK(OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING),
+        UNBLOCK(OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING),
+        UPDATE_CONTROLS(OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING),
+        CHANGE_LIMIT(OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING),
+        REPLACE_CARD(OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING),
+        PURCHASE(OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING);
+
+        private final OtpPurpose purpose;
+
+        CardAction(OtpPurpose purpose) {
+            this.purpose = purpose;
         }
     }
 

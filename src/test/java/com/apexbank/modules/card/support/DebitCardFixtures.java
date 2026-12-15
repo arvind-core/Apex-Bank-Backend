@@ -1,0 +1,112 @@
+package com.apexbank.modules.card.support;
+
+import com.apexbank.modules.account.application.opening.OpenCustomerAccount;
+import com.apexbank.modules.account.domain.AccountType;
+import com.apexbank.modules.auth.domain.identity.Employee;
+import com.apexbank.modules.auth.domain.identity.UserAccount;
+import com.apexbank.modules.auth.domain.identity.UserRole;
+import com.apexbank.modules.customer.application.identity.CustomerIdentityService;
+import com.apexbank.modules.finance.application.central.InjectCentralFunds;
+import com.apexbank.modules.organization.application.branch.CreateBranch;
+import com.apexbank.modules.upi.application.initialization.DefaultUpiReservationService;
+import com.apexbank.shared.security.AuthenticatedIdentity;
+import jakarta.persistence.EntityManager;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeAll;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+public abstract class DebitCardFixtures {
+    @Autowired protected JdbcClient jdbc;
+    @Autowired private EntityManager entities;
+    @Autowired protected PlatformTransactionManager transactions;
+    @Autowired private CustomerIdentityService customers;
+    @Autowired private DefaultUpiReservationService reservations;
+    @Autowired private CreateBranch createBranch;
+    @Autowired private InjectCentralFunds centralFunds;
+    @Autowired private OpenCustomerAccount opening;
+
+    protected Actor admin;
+    protected UUID branch;
+    protected Actor branchManager;
+    private long phone = 7_100_000_000L;
+
+    @BeforeAll
+    protected void prepareBank() {
+        jdbc.sql("""
+                INSERT INTO bank_configuration (id, otp_length, otp_validity_seconds, otp_max_attempts,
+                    otp_consumption_seconds, otp_resend_cooldown_seconds, initial_branch_funding,
+                    initial_savings_account_funding, initial_current_account_funding, created_at, updated_at)
+                VALUES (1, 6, 300, 5, 120, 30, 5, 20, 20, now(), now())
+                """).update();
+        admin = actor(UserRole.ADMIN);
+        branchManager = actor(UserRole.MANAGER);
+        centralFunds.inject(admin, key(), new BigDecimal("10000"), "Debit card test funding");
+        branch = createBranch.create(admin, key(), "DEBIT-CARD", "Debit Card Fixture Branch",
+                "Fixture Address", branchManager.employeeId()).branchId();
+    }
+
+    protected UUID account() {
+        return account(actor(UserRole.CUSTOMER), AccountType.SAVINGS);
+    }
+
+    protected UUID account(Actor actor, AccountType type) {
+        return account(actor, type, branch);
+    }
+
+    protected UUID account(Actor actor, AccountType type, UUID branchId) {
+        return opening.open(actor, key(), type, branchId).accountId();
+    }
+
+    protected UUID createBranchFor(Actor manager) {
+        return createBranch.create(admin, key(), "CARD-" + key().substring(0, 8).toUpperCase(java.util.Locale.ROOT), "Other Card Branch",
+                "Other Fixture Address", manager.employeeId()).branchId();
+    }
+
+    protected UUID zeroBalanceAccount(Actor owner) {
+        return jdbc.sql("""
+                INSERT INTO account (id, customer_id, branch_id, account_type, balance, status, created_at, updated_at)
+                SELECT gen_random_uuid(), id, :branch, 'SAVINGS', 0, 'ACTIVE', now(), now()
+                  FROM customer WHERE user_account_id = :owner
+                RETURNING id
+                """).param("branch", branch).param("owner", owner.userId()).query(UUID.class).single();
+    }
+
+    protected Actor actor(UserRole role) {
+        return new TransactionTemplate(transactions).execute(status -> {
+            String label = key().substring(0, 20);
+            Instant now = Instant.now();
+            var user = UserAccount.create("debit-" + label, "fixture-hash", role, now);
+            entities.persist(user);
+            if (role == UserRole.CUSTOMER) {
+                entities.flush();
+                var profile = new CustomerIdentityService.Profile("Debit Card Customer", LocalDate.of(1990, 1, 1),
+                        label + "@example.test", Long.toString(++phone),
+                        new CustomerIdentityService.Address("Fixture Address", null, "Indore", "Madhya Pradesh", "452001", "IN"),
+                        null);
+                UUID customer = customers.create(user.getId(), profile, false, false);
+                reservations.reserve(customer);
+                return new Actor(user.getId(), role.name(), null);
+            }
+            var employee = Employee.create(user, label, "Debit Card Staff", label + "@example.test", now);
+            entities.persist(employee);
+            return new Actor(user.getId(), role.name(), employee.getId());
+        });
+    }
+
+    protected static String key() {
+        return UUID.randomUUID().toString();
+    }
+
+    public record Actor(UUID userId, String role, UUID employeeId) implements AuthenticatedIdentity {
+        @Override
+        public String getName() {
+            return userId.toString();
+        }
+    }
+}

@@ -4240,7 +4240,10 @@ GET /api/v1/transactions?direction=OUTGOING&page=0&pageSize=20
 GET /api/v1/transactions?from=2026-09-01&to=2026-10-01&page=0&pageSize=50
 ```
 
-The final filter names for credit-card transactions, debit-card transactions and loan EMI activity must match the final resource model rather than exposing database table names.
+Posted debit-card purchases appear as `DEBIT_CARD_PURCHASE` with the
+`DEBIT_CARD` payment rail in this history. The dedicated card query in
+§84.11 scopes results to the card used. Future credit-card and loan EMI
+filters follow their resource contracts.
 
 ## 56.2 Account-scoped history
 
@@ -5952,7 +5955,13 @@ Success:
 
 The response returns the newly issued card representation without exposing protected card secrets.
 
-A repeated request using the same idempotency key must not issue another card.
+Send `Idempotency-Key` with the issuance request. A matching retry returns
+the original `201 Created` representation for 24 hours. Reusing a retained
+key for another account returns `409 IDEMPOTENCY_CONFLICT`. A current card
+on the account returns `409 CARD_ALREADY_ISSUED` for a fresh request.
+Issuance checks the linked account's active status and configured
+product eligibility. An elapsed card is retained and recorded as expired
+if a new initial-issuance request succeeds for the same account.
 
 ## 84.2 Get debit card
 
@@ -5979,6 +5988,8 @@ Response can include:
 - Online/e-commerce setting
 - International setting
 - Current transaction/monthly limits
+- Current `monthlyUsage` with the business month (`YYYY-MM`), domestic and
+  international `used` amounts and `remainingLimit` for a current card
 - Activation state
 
 Full card number, PIN and other protected secrets are never returned through normal card-detail APIs.
@@ -5993,7 +6004,14 @@ Authentication:
 
 - CUSTOMER
 
-The response is a customer-scoped collection. Pagination is not required for normal V1 usage unless the final product rules allow a sufficiently large card count.
+The response is an array ordered newest first, including historical cards.
+The view fields are `cardId`, `accountId`, `maskedCardNumber`, `lastFour`,
+`status`, `expiresAt`, `activated`, `onlineEnabled`, `internationalEnabled`,
+`domesticTransactionLimit`, `domesticMonthlyLimit`,
+`internationalTransactionLimit` and `internationalMonthlyLimit`.
+`activated` records whether activation occurred. Use `status` to determine
+whether the card is currently active. A card past its stored expiry appears
+as `EXPIRED` even before its stored status is updated.
 
 ## 84.4 Activate debit card
 
@@ -6015,7 +6033,17 @@ Successful activation:
 200 OK
 ```
 
-The operation is idempotent from the customer's perspective: activating an already active card must not create another business effect.
+Send an empty body or `{}` to activate using the session. When policy
+requires email OTP, this request returns `202 Accepted` with
+`status = "SECOND_FACTOR_REQUIRED"`, `challengeId` and `expiresAt`.
+
+Verify that code by sending `{"code":"…"}` to
+`POST /api/v1/debit-cards/{cardId}/activation-challenges/{challengeId}/verify`.
+After verification, submit `{"verificationChallengeId":"…"}` to the
+activation endpoint. The proof is consumed atomically with activation and
+is bound to that card. A repeated activation for an already active card
+returns the current masked card with `200 OK`. The expiry and terminal
+state checks still apply.
 
 ## 84.5 Set or change debit-card PIN
 
@@ -6027,13 +6055,24 @@ Authentication:
 
 - CUSTOMER
 
-The request body contains the new PIN and any required verification material.
+Activate the card before managing its PIN. Send `{"newPin":"…"}` for
+initial setup or `{"currentPin":"…","newPin":"…"}` for a change. PINs
+are strings of ASCII digits and may include leading zeroes. The new PIN
+must match the configured length.
 
-The API must not return the PIN in the response.
+The initial request returns `202 Accepted` with
+`status = "SECOND_FACTOR_REQUIRED"`, `challengeId` and `expiresAt`.
+Verify the email code with
+`POST /api/v1/debit-cards/{cardId}/pin-challenges/{challengeId}/verify`
+and body `{"code":"…"}`. Resubmit the same PIN fields with the verified
+`verificationChallengeId`. Proof is single-use and bound to the owner,
+card, operation, credential revision and intended new PIN. A completed
+update returns `200 OK` with an empty body.
 
-The backend stores/protects the PIN according to the security design and never stores it as plain text.
-
-Wrong PIN attempts may temporarily block the relevant card operation according to policy.
+An incorrect current PIN returns `403 INVALID_DEBIT_CARD_PIN` before the
+threshold. The attempt that reaches the threshold and subsequent PIN
+operations during the block return `429 PIN_OPERATION_BLOCKED`. An
+unavailable attempt counter returns `503 DEBIT_CARD_PIN_UNAVAILABLE`.
 
 ## 84.6 Block a debit card
 
@@ -6045,14 +6084,16 @@ Authentication:
 
 - CUSTOMER
 
-The reason may be one of the supported product values, for example:
+Send `{"reason":"CUSTOMER_REQUEST"}` or `{"reason":"SUSPECTED_FRAUD"}`.
+The card must be active and unexpired. Blocking is available even when the
+linked account is ineligible for usage, so the customer can secure the
+card. Both reasons use verified email OTP. A successful request moves the
+card to `BLOCKED`. A repeat against an already blocked card returns the
+current view and preserves the original audit event.
 
-- CUSTOMER_REQUEST
-- SUSPECTED_FRAUD
-- LOST
-- STOLEN
-
-A lost/stolen card becomes permanently unusable according to the product rules and must use the corresponding terminal card state rather than a normal reversible block.
+`LOST` and `STOLEN` also require verified email OTP. An active or
+reversibly blocked card moves to `PERMANENTLY_UNUSABLE` and pending limit
+requests end. Repeating the recorded reason returns the existing card view.
 
 ## 84.7 Unblock a debit card
 
@@ -6064,17 +6105,21 @@ Authentication:
 
 - CUSTOMER
 
-Only cards in a reversibly blocked state may be unblocked.
-
-The backend rechecks account/card eligibility and the configured authentication requirement.
+Send an empty body or `{}` to start email OTP verification. Only an
+unexpired `BLOCKED` card with an eligible linked account can return to
+`ACTIVE`. When no reversible block is in place, the endpoint returns
+`409 CARD_NOT_BLOCKED`. PIN credentials, usage controls, limits, and any
+temporary PIN block or failed-attempt count are preserved.
 
 ## 84.8 Update debit-card usage controls
-
-The customer can change online/e-commerce and international usage settings.
 
 ```http
 PATCH /api/v1/debit-cards/{cardId}/controls
 ```
+
+Authentication:
+
+- CUSTOMER
 
 Example:
 
@@ -6085,9 +6130,31 @@ Example:
 }
 ```
 
-Online and international access are OFF by default.
+Send at least one boolean control. Omitted controls retain their current
+values. Nulls, duplicate fields, unknown fields, and empty patches fail
+validation. Updates require an unexpired `ACTIVE` card linked to an
+eligible account. Turning either control on requires verified email OTP.
+Turning controls off uses the authenticated session. A patch that leaves
+both values unchanged returns the current view without an audit event.
+New cards start with both controls OFF.
 
-Backend validates the requested changes against card state and policy.
+### 84.8.1 Verify and submit a servicing action
+
+An action that requires email OTP initially returns `202 Accepted` with
+`status`, `challengeId` and `expiresAt`. Verify the email code by sending
+`{"code":"…"}` to:
+
+```http
+POST /api/v1/debit-cards/{cardId}/servicing-challenges/{operation}/{challengeId}/verify
+```
+
+Use `block`, `unblock`, `controls`, `limit-change`, `replacement` or `purchase` for
+`operation`. After verification,
+resubmit the original request with `verificationChallengeId`. Proof
+authorizes that card, action, submitted fields and card revision. A
+successful completion returns the result defined by the operation. If the
+state changes before proof can be used, start a fresh challenge for the
+current state.
 
 ## 84.9 Request debit-card limit change
 
@@ -6095,31 +6162,20 @@ Backend validates the requested changes against card state and policy.
 POST /api/v1/debit-cards/{cardId}/limit-requests
 ```
 
-Authentication:
+Requires CUSTOMER ownership and `Idempotency-Key`. Submit `limitType` and
+`requestedLimit` as an exact INR amount. The limit types are
+`DOMESTIC_PER_TRANSACTION`, `DOMESTIC_MONTHLY`,
+`INTERNATIONAL_PER_TRANSACTION` and `INTERNATIONAL_MONTHLY`.
 
-- CUSTOMER
-
-Whether the request is applied immediately or requires Manager approval depends on the configured card policy.
-
-The API contract must not allow the frontend to assume that a requested limit is automatically effective.
-
-Possible result:
-
-```text
-201 Created
-```
-
-with a business status such as:
-
-```json
-{
-  "status": "PENDING_MANAGER_REVIEW"
-}
-```
-
-when approval is required.
-
-When Manager review is required, the request is persisted in card_limit_request targeting the debit card.
+The first submission returns `202 Accepted` with a verification challenge.
+Verify it through §84.8.1's servicing challenge route with operation
+`limit-change`. Resubmit the same fields and key with
+`verificationChallengeId`. Verification is bound to the card, selected
+limit type, amount and card revision. The application response contains
+`status`, `card` (the effective card view) and `request` (when pending).
+`200 OK` reports `APPLIED` or `UNCHANGED`. `201 Created` reports
+`PENDING_MANAGER_REVIEW` and the persisted request. A conflicting pending
+increase for the same limit type returns `409 ACTIVE_LIMIT_REQUEST_EXISTS`.
 
 ## 84.10 Replace debit card
 
@@ -6131,14 +6187,15 @@ Authentication:
 
 - CUSTOMER
 
-Replacement rules:
-
-- The old card is made unusable according to the replacement flow.
-- The new card remains linked to the same account.
-- Card history is retained.
-- Protected card secrets are not returned in ordinary responses.
-
-A replacement operation must be protected against duplicate submission with idempotency handling.
+Supply `Idempotency-Key`. The initial submission takes an empty body or
+object and returns `202 Accepted`. Verify via §84.8.1 with operation
+`replacement`, then submit `verificationChallengeId` with the same key.
+`201 Created` returns the masked successor and its `Location`. The latest
+card may be replaced when active, blocked, expired or permanently unusable
+and its account is eligible. Other attempts return
+`409 CARD_REPLACEMENT_NOT_ELIGIBLE`. The successor uses current issuance
+defaults for its limits, starts with both controls off and requires
+activation and PIN setup. Old card records and financial history are retained.
 
 ## 84.10.1 Simulated Debit-Card Purchase
 
@@ -6168,6 +6225,19 @@ The backend validates card/account ownership, activation/status, account eligibi
 
 The base purchase and any international fee are posted as one permanent financial transaction. The active Admin-configured international purchase fee rate is a percentage of the base purchase amount, initially 0%, rounded to two decimal places. The applied fee is recorded separately in `fee_amount` and credited to bank-level Fee Income.
 
+Both flags are required booleans. `merchantName` accepts 1–160 characters.
+`merchantCategory` is a code of up to 40 uppercase ASCII letters, digits or
+underscores, starting with a letter. The amount must be positive and exact
+to two INR decimal places. Amount-based limits count the base amount.
+
+When purchase verification is enabled, submit the original purchase to
+receive `202 Accepted`. Verify through §84.8.1 with operation `purchase`,
+then resubmit the original details and PIN with the same `Idempotency-Key`
+and `verificationChallengeId`. The proof binds the merchant details,
+classifications, amount, card revision, purchase key and applied fee rate.
+Every new purchase requires a valid debit-card PIN. A successful replay
+returns its original receipt.
+
 For a purchase of amount `A` with fee `F`, the customer account and its branch's Customer Deposit Position decrease by `A + F`. The balanced ledger debits Customer Deposits by `A + F`, credits Merchant Settlement Clearing by `A`, and credits Fee Income by `F`. The transaction records the card used, merchant category and international flag. All financial effects commit atomically.
 
 Success:
@@ -6177,6 +6247,14 @@ Success:
 ```
 
 An `Idempotency-Key` is required.
+
+The receipt fields are `transactionReference`, `status`, `cardId`,
+`accountId`, `amount`, `feeAmount`, `appliedFeeRate`, `totalDebit`,
+`balanceAfter`, `merchantName`, `merchantCategory`, `isInternational`,
+`onlinePurchase` and `transactionAt`. Business conflicts include
+`CARD_ONLINE_DISABLED`, `CARD_INTERNATIONAL_DISABLED`,
+`CARD_TRANSACTION_LIMIT_EXCEEDED`, `CARD_MONTHLY_LIMIT_EXCEEDED` and
+`INSUFFICIENT_FUNDS`.
 
 ---
 
@@ -6204,6 +6282,16 @@ status
 The final response uses the common paginated response format defined earlier in this document.
 
 Debit-card transaction history is customer-facing history. It filters permanent financial transaction records by the specific `debit_card_id` used and does not replace the permanent financial transaction and accounting records. Monthly-limit checks aggregate current and replaced cards linked to the same account.
+
+The owner can list history after expiry, replacement or account closure.
+`from` and `to` are inclusive `YYYY-MM-DD` dates in `Asia/Kolkata`. Results
+are newest first with a transaction ID tie-breaker. `page` starts at zero
+and `pageSize` defaults to 20 and accepts 1–100. Only posted purchases appear,
+so the `INCOMING` direction and `FAILED` status return an empty page.
+Items include `transactionReference`, `status`, `direction`, `transactionAt`,
+`amount`, `feeAmount`, `appliedFeeRate`, `totalDebit`, `merchantName`,
+`merchantCategory`, `isInternational` and `onlinePurchase`. Account history
+also includes posted purchases as outgoing `DEBIT_CARD_PURCHASE` events.
 
 ---
 
@@ -6794,6 +6882,8 @@ Common card-specific error codes include:
 | `CARD_NOT_ACTIVE` | Operation requires an active card |
 | `CARD_ALREADY_ACTIVE` | Activation was already completed |
 | `CARD_BLOCKED` | Card is currently blocked |
+| `CARD_NOT_BLOCKED` | The card has no reversible block to remove |
+| `CARD_REPLACEMENT_NOT_ELIGIBLE` | The card is outside the replacement lifecycle or already superseded |
 | `CARD_PERMANENTLY_UNUSABLE` | Card cannot be reactivated or reused |
 | `CARD_EXPIRED` | Card has passed its expiry |
 | `PIN_OPERATION_BLOCKED` | PIN operation is temporarily blocked |
@@ -6862,13 +6952,17 @@ The frontend must never rely on button disabling or local state alone to prevent
 | Request debit card | `POST` | `/api/v1/debit-cards` | CUSTOMER | `201 Created` |
 | List debit cards | `GET` | `/api/v1/debit-cards` | CUSTOMER | `200 OK` |
 | Get debit card | `GET` | `/api/v1/debit-cards/{id}` | CUSTOMER | `200 OK` |
-| Activate debit card | `POST` | `/api/v1/debit-cards/{id}/activate` | CUSTOMER | `200 OK` |
-| Change debit PIN | `PUT` | `/api/v1/debit-cards/{id}/pin` | CUSTOMER | `200 OK` |
-| Block debit card | `POST` | `/api/v1/debit-cards/{id}/block` | CUSTOMER | `200 OK` |
-| Unblock debit card | `POST` | `/api/v1/debit-cards/{id}/unblock` | CUSTOMER | `200 OK` |
-| Update debit controls | `PATCH` | `/api/v1/debit-cards/{id}/controls` | CUSTOMER | `200 OK` |
-| Request debit limit change | `POST` | `/api/v1/debit-cards/{id}/limit-requests` | CUSTOMER | `201 Created` / direct result |
-| Replace debit card | `POST` | `/api/v1/debit-cards/{id}/replacement` | CUSTOMER | `201 Created` |
+| Activate debit card | `POST` | `/api/v1/debit-cards/{id}/activate` | CUSTOMER | `200 OK` / `202 Accepted` |
+| Verify debit activation OTP | `POST` | `/api/v1/debit-cards/{id}/activation-challenges/{challengeId}/verify` | CUSTOMER | `200 OK` |
+| Set or change debit PIN | `PUT` | `/api/v1/debit-cards/{id}/pin` | CUSTOMER | `200 OK` / `202 Accepted` |
+| Verify debit PIN OTP | `POST` | `/api/v1/debit-cards/{id}/pin-challenges/{challengeId}/verify` | CUSTOMER | `200 OK` |
+| Block debit card | `POST` | `/api/v1/debit-cards/{id}/block` | CUSTOMER | `200 OK` / `202 Accepted` |
+| Unblock debit card | `POST` | `/api/v1/debit-cards/{id}/unblock` | CUSTOMER | `200 OK` / `202 Accepted` |
+| Update debit controls | `PATCH` | `/api/v1/debit-cards/{id}/controls` | CUSTOMER | `200 OK` / `202 Accepted` |
+| Verify debit servicing OTP | `POST` | `/api/v1/debit-cards/{id}/servicing-challenges/{operation}/{challengeId}/verify` | CUSTOMER | `200 OK` |
+| Request debit limit change | `POST` | `/api/v1/debit-cards/{id}/limit-requests` | CUSTOMER | `200 OK` / `201 Created` / `202 Accepted` |
+| Replace debit card | `POST` | `/api/v1/debit-cards/{id}/replacement` | CUSTOMER | `201 Created` / `202 Accepted` |
+| Simulate debit purchase | `POST` | `/api/v1/debit-cards/{id}/purchases` | CUSTOMER | `200 OK` / `202 Accepted` |
 | Debit transactions | `GET` | `/api/v1/debit-cards/{id}/transactions` | CUSTOMER | `200 OK` |
 | Apply for credit card | `POST` | `/api/v1/credit-card-applications` | CUSTOMER | `201 Created` |
 | List credit-card applications | `GET` | `/api/v1/credit-card-applications` | CUSTOMER | `200 OK` |
@@ -8407,6 +8501,13 @@ pageSize
 sort
 ```
 
+`from` is inclusive and `until` exclusive. Both are ISO-8601 timestamps.
+`sort` accepts `createdAt,asc`, `createdAt,desc`, `validTill,asc` or
+`validTill,desc`. The default is newest first. `pageSize` accepts 1–100.
+Request statuses are `PENDING`, `APPROVED`, `REJECTED`, `EXPIRED` and
+`INVALIDATED`. `branchId` reflects the current branch. `submittedBranchId`
+and `reviewedBranchId` record the historical branches.
+
 ## 116.2 Get debit-card limit request
 
 ```http
@@ -8414,6 +8515,12 @@ GET /api/v1/manager/branches/{branchId}/debit-card-limit-requests/{requestId}
 ```
 
 The Manager can access the request only within the selected branch scope.
+
+The response contains `requestId`, `cardId`, `accountId`, `customerId`,
+`branchId`, `submittedBranchId`, `limitType`, `previousLimit`,
+`requestedLimit`, `approvedLimit`, `status`, `createdAt`, `validTill`,
+`reviewedBy`, `reviewedBranchId`, `reviewedAt` and `reviewReason`.
+Decision fields are populated after review as applicable.
 
 ## 116.3 Approve or reject debit-card limit request
 
@@ -8431,7 +8538,12 @@ Example:
 }
 ```
 
-The decision is accepted only when the request is still pending, has not passed `validTill`, and the new limit satisfies the active debit-card policy.
+Approval requires a pending request before `validTill`, an active card and
+an eligible account. Both the requested limit and the approved limit must
+satisfy current policy. The approved amount must exceed the effective
+amount and be no greater than the requested amount. Rejections omit
+`approvedLimit`. Resolved requests return `409 REQUEST_ALREADY_RESOLVED`
+and expired requests return `409 REQUEST_ALREADY_EXPIRED`.
 
 The operation uses `Idempotency-Key`.
 
@@ -9743,6 +9855,26 @@ Admin configuration is centralized.
 The API treats configuration as controlled business policy rather than generic key/value storage exposed directly to clients.
 
 The current requirement is one active bank-wide configuration with history.
+
+The debit-card category key is `debit-cards`. It exposes the versioned
+`debitCardPolicy` object setting. A PATCH supplies the complete policy
+under `value`, the current `expectedVersion`, and a reason. The policy
+contains `savingsEligible`, `currentEligible`, `expiryDays`,
+`domesticTransaction`, `domesticMonthly`, `internationalTransaction`,
+`internationalMonthly`, `activationVerification`, `pinLength`,
+`maxPinAttempts`, `pinBlockSeconds`, `requireManagerApprovalForLimitIncrease`
+`limitRequestValidityHours`, `requirePurchaseOtp` and
+`internationalPurchaseFeeRate`. Each limit object contains
+`minimum`, `defaultAmount` and `maximum` in INR. Activation verification
+is either `SESSION` or `EMAIL_OTP`. PIN length accepts 4–12 ASCII digits,
+the threshold accepts 1–10 attempts, and expiry days and block seconds
+accept positive integers. Existing expiry and limit values are preserved.
+Limit request validity is a positive number of hours. The international
+purchase fee is a percentage from 0 to 100 with up to four decimal
+places. Its initial value is zero. Manager approval for limit increases
+and purchase OTP default to enabled when reading earlier policies.
+The history endpoint returns up to 100 changes per request in descending
+version order. Pass the last seen version as `beforeVersion` to continue.
 
 ## 136.1 List configuration categories
 
