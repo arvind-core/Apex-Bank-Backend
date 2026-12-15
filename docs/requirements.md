@@ -1003,14 +1003,20 @@ Initial debit-card issuance does not require Manager approval. Backend eligibili
 
 Rules:
 
-- One debit card per eligible bank account in the current scope.
+- One current debit card per eligible bank account. Historical cards and their purchases are retained.
 - Debit card belongs to exactly one account.
 - The card cannot be moved to another account.
 - Card activation is required.
 - PIN is explicitly created and protected.
-- Block/unblock is customer controlled.
-- Lost/stolen cards become permanently unusable.
-- Replacement card is supported.
+- Customers can reversibly block active cards for `CUSTOMER_REQUEST` or
+  `SUSPECTED_FRAUD`. Blocking and unblocking require verified email OTP.
+  Unblocking requires an eligible account and an unexpired reversibly
+  blocked card. PIN-operation blocks are independent of card status.
+- Lost and stolen reports use verified email OTP and make the card permanently unusable.
+- The latest active, blocked, expired or permanently unusable card on an
+  eligible account can be replaced after verified email OTP. The successor
+  uses the current issuance defaults, starts with both controls off and
+  requires activation and a new PIN.
 - Expired cards become unusable while their history remains.
 - Account closure deactivates the related debit card.
 - Branch transfer does not break the card-account relationship.
@@ -1025,20 +1031,45 @@ Customer controls include:
 - International monthly limit
 
 Online and international access are OFF by default and the customer must explicitly enable them.
+Usage controls can be edited independently on an active card linked to an
+eligible account. Turning a control on requires verified email OTP.
+Turning a control off uses the authenticated session.
 
 Limit defaults and allowed ranges are configurable by Admin according to card policy.
 
-Higher customer limits may require Manager approval where the configured rule requires it.
+All four customer limit changes require verified email OTP. Admin can require
+Manager approval for every increase with one policy setting. Decreases and
+increases eligible for direct application take effect after verification.
+While review is pending the existing limit stays effective. A Manager may
+approve a qualifying amount above the effective limit and at or below the
+requested amount. Each card can have one pending request per limit type.
 
 Debit-card purchases are simulated inside the banking system and have a dedicated history linked to the specific debit card used. A purchase records the merchant category and whether it is international, validates card/account state, PIN, online/international controls, transaction limits and required OTP policy, and creates its financial/accounting effects atomically.
 
-Domestic and international monthly usage is counted across the relevant debit-card purchase history for the same bank account, including replaced cards, so replacing a card cannot reset the monthly usage total. Per-transaction controls remain attached to the active card.
+Domestic and international usage count successful base purchase amounts in
+the `Asia/Kolkata` calendar month across all cards on the same account.
+Replacement preserves the usage total. The currently used card supplies
+the per-transaction and monthly limits. Card details show both usage
+totals and the remaining limit for a current card.
 
 An international card-purchase fee is calculated using the active Admin-configured percentage rate, with an initial rate of 0%. The rate and fee applied to a purchase are retained with the permanent transaction. The fee is bank-level Fee Income, not Branch Funds or Central Ledger funding.
 
 Wrong card PIN attempts can cause temporary blocking.
 
 Card expiry period is Admin-configurable for newly issued cards.
+
+The debit-card policy defines Savings and Current account eligibility, the
+expiry period in days, the four INR limit ranges, approval and validity for
+limit requests, purchase OTP and the international purchase fee
+percentage. Admin supplies setup values. Changes to expiry and limit
+ranges preserve values already stored on a card.
+
+The customer activates an issued card before setting its PIN. Admin chooses
+whether activation requires the authenticated session or a verified email
+OTP. PIN setup and changes require a verified email OTP, and changes
+additionally require the current debit-card PIN. Admin configures numeric
+PIN length, the failed-attempt threshold, and the duration of a temporary
+PIN-operation block. The debit-card credential is independent of UPI.
 
 There are no separate card tiers such as Classic, Gold or Platinum in the current scope.
 

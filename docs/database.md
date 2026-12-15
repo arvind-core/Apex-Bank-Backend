@@ -667,8 +667,8 @@ Key fields:
 - payment method/rail
 - status
 - amount — `NUMERIC(19,2)`, represented as `BigDecimal` in Java; all monetary values are in INR
-- `fee_amount` — `NUMERIC(19,2) NOT NULL DEFAULT 0.00` for a separately recorded applied fee
-- `applied_fee_rate NUMERIC(7,4) NOT NULL DEFAULT 0.0000` — the percentage rate snapshotted when an international card-purchase fee is applied (`2.5000` means `2.5%`)
+- `fee_amount` — exact INR `NUMERIC NOT NULL DEFAULT 0`, constrained to two decimal places
+- `applied_fee_rate` — exact `NUMERIC` percentage to four decimal places. Debit-card purchases store the applied percentage, including zero. Other implemented event types leave it null.
 - `credit_balance_applied_amount NUMERIC(19,2) NOT NULL DEFAULT 0.00` — the card credit balance consumed by a credit-card purchase
 - nullable `debit_card_id`, `credit_card_id`, `loan_id` and `credit_card_billing_cycle_id` references where the event relates to those resources
 - `merchant_category` where applicable
@@ -690,6 +690,20 @@ administrative event and has a null payment method. V15 stores the final
 `SUCCESS` and `FAILED` statuses and requires a reason for a recorded failure.
 Card-specific and other resource-dependent fields are introduced with their
 own workflows.
+
+V51 adds `DEBIT_CARD_PURCHASE` with rail `DEBIT_CARD` and the exact
+`debit_card_id` and `purchase_account_id`. A composite foreign key proves
+the card belongs to the account. The row stores the merchant category,
+online and international flags, base amount, fee and fee percentage. The
+merchant display name is the `EXTERNAL_MERCHANT` party snapshot. A
+partial index orders the exact card's history by transaction time and
+ID. Another partial index covers account and date-range usage with the
+base amount and international classification.
+
+A deferred purchase check requires the account debit, matching branch
+deposit movement, the exact set of ledger entries and balance changes
+in the recording transaction. The existing immutable financial history
+and balanced journal checks also apply.
 
 Database triggers reject updates, deletes and truncation of financial history.
 A party snapshot must be inserted within the same PostgreSQL transaction as its
@@ -899,6 +913,13 @@ For account opening, both branch deposit ledger balances reconcile to the
 Branch Customer Deposit Position. Individual customer balances reconcile
 through account effects. Branch Funds retain their separate operating asset.
 
+V51 seeds zero-balance bank positions `MERCHANT_SETTLEMENT_CLEARING`
+(liability) and `CARD_PURCHASE_BACKING` (asset). A debit-card purchase
+credits settlement clearing by the base amount and credits bank
+`FEE_INCOME` by any fee. It debits Customer Deposit Liability by their
+sum. The branch Customer Deposit Backing credit and bank Card Purchase
+Backing debit reclassify the same sum and preserve branch reconciliation.
+
 Key fields:
 
 - `id`
@@ -978,6 +999,30 @@ CVV is not stored. PIN is never stored in plaintext.
 
 One eligible account can have at most one active debit-card relationship in V1.
 
+V45 stores the simulated number as an AES-GCM envelope and enforces global
+uniqueness on its keyed fingerprint. An account FK and update trigger
+enforce the permanent card-to-account relationship. The partial unique
+index includes issued and blocked cards. Terminal status is immutable.
+The card row includes `expires_at`, `activated_at`, an optional Argon2id
+hash and credential revision, the four exact INR limits, and an optimistic
+row version. The online and international flags default to false. V46
+adds the card-bound activation purpose to `otp_challenge`. The proof
+records its card, account generation and owner authentication revision
+and is consumed in the activation transaction. V47 adds the debit-card PIN
+management purpose with the same card binding and a credential-revision
+check. Redis holds temporary PIN attempts and blocks, outside the
+PostgreSQL business transaction. V48 registers the debit-card servicing OTP
+purpose and its card binding in `otp_challenge`. Blocking, unblocking, and
+control changes use the existing status, control and row version fields.
+The blocking reason is retained with the audit event.
+
+V50 adds the permanent block reason and immutable `replaces_card_id`.
+A unique constraint allows one successor per predecessor and a composite
+FK keeps them on the same account. The partial current-card uniqueness
+continues to apply during replacement. A partial expiry index covers
+issued, active and blocked cards. The account closure transaction marks
+the current card closed, or expired when the expiry boundary has elapsed.
+
 ---
 
 ## 9.2 `credit_card`
@@ -1042,7 +1087,16 @@ Key fields:
 
 Exactly one card target is associated with a request. The implementation may use two nullable FKs with a database check constraint or another equivalent representation, but a request must never point to both a debit card and a credit card at the same time.
 
-Only one active request for the same target card is allowed at a time.
+V49 implements the debit-card target. The card and account composite foreign
+key fixes the request to the card used at submission. The account and
+customer foreign key fixes its customer. Requests record the original and
+approved amounts, limit type, submission branch, validity, status and any
+Manager decision and decision branch. An exact numeric constraint bounds
+the amounts and the partial unique index permits one pending request per
+debit card and limit type. Expired, invalidated and decided rows are retained.
+Manager reads and decisions use the linked account's current branch. Future
+credit-card support may add its own target FK and active-request uniqueness
+while preserving the invariant that exactly one target is present.
 
 ---
 
@@ -1596,6 +1650,18 @@ to reject amounts that would require rounding on assignment. Both settings
 start unset. Policy readers handle the two types independently, and changes
 apply to future openings.
 
+V45 adds `debit_card_policy` and `configuration_version` to the singleton.
+The typed policy starts unset and the version starts at zero. Admin policy
+changes update the version and append a `configuration_history` row and
+an audit event in the same transaction. Changes leave stored card expiry
+and limits intact.
+
+The typed setting includes Manager approval for increases, the pending
+request lifetime in hours, the purchase OTP switch and the international
+purchase fee percentage. The fee starts at zero. Older JSON remains
+readable with Manager approval and purchase OTP enabled. Admin supplies
+request validity before a review-required increase can be submitted.
+
 ---
 
 ## 15.2 `configuration_history`
@@ -1723,7 +1789,7 @@ One active branch-transfer request per account
 One active profile-change request per customer
 One active unexpired Telegram link challenge per customer
 One active funding request per branch
-One active card-limit request per card
+One pending debit-card limit request per card and limit type
 ```
 
 A typical PostgreSQL approach is a partial unique index on the active state, for example:

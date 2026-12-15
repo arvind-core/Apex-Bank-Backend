@@ -5793,7 +5793,7 @@
       "description": "**Domain Group:** Debit Cards (`docs/api.md` Sections 84–85)\n**Part of Planning Group:** Cards (36 total endpoints in `api.md` Section 164.15; 12 concrete Debit Card endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (12)\n1. `POST /api/v1/debit-cards` (84.1 — `Idempotency-Key` required)\n2. `GET /api/v1/debit-cards` (84.3)\n3. `GET /api/v1/debit-cards/{cardId}` (84.2)\n4. `POST /api/v1/debit-cards/{cardId}/activate` (84.4)\n5. `PUT /api/v1/debit-cards/{cardId}/pin` (84.5)\n6. `POST /api/v1/debit-cards/{cardId}/block` (84.6)\n7. `POST /api/v1/debit-cards/{cardId}/unblock` (84.7)\n8. `PATCH /api/v1/debit-cards/{cardId}/controls` (84.8)\n9. `POST /api/v1/debit-cards/{cardId}/limit-requests` (84.9)\n10. `POST /api/v1/debit-cards/{cardId}/replacement` (84.10 — `Idempotency-Key` required)\n11. `POST /api/v1/debit-cards/{cardId}/purchases` (84.10.1 — `Idempotency-Key` required)\n12. `GET /api/v1/debit-cards/{cardId}/transactions` (84.11 — Paginated)",
       "item": [
         {
-          "name": "Request Debit Card Issuance [CONTRACT - UNIMPLEMENTED]",
+          "name": "Request Debit Card Issuance",
           "event": [
             {
               "listen": "prerequest",
@@ -5814,15 +5814,13 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
                   "if (pm.response.code === 201) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 201 Created: debit card issued without exposing full PAN/PIN\", function () {",
-                  "        pm.expect(body).to.be.an(\"object\");",
-                  "        pm.expect(body).to.not.have.property(\"pin\");",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Debit Cards module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
+                  "    const card = pm.response.json();",
+                  "    pm.environment.set(\"debitCardId\", card.cardId);",
+                  "    pm.test(\"Masked card identifier\", () => pm.expect(card.maskedCardNumber).to.match(/^\\*{12}[0-9]{4}$/));",
+                  "    pm.test(\"No card secrets\", () => {",
+                  "        for (const field of [\"cardNumber\", \"numberCiphertext\", \"pinHash\", \"cvv\"]) pm.expect(card).not.to.have.property(field);",
                   "    });",
                   "}"
                 ]
@@ -5866,36 +5864,86 @@
           "response": []
         },
         {
-          "name": "Simulated Debit-Card Purchase [CONTRACT - UNIMPLEMENTED]",
+          "name": "List Debit Cards",
           "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
-                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
-                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
-                  "} else {",
-                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
-                  "}"
-                ]
-              }
-            },
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    pm.test(\"Contract 200 OK: debit card purchase completed\", function () {",
-                  "        pm.response.to.have.status(200);",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Debit Cards module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards"
+              ]
+            },
+            "description": "Lists the authenticated customer’s current and historical cards."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Debit Card",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}"
+              ]
+            },
+            "description": "Returns an owned card with a masked number and current limits."
+          },
+          "response": []
+        },
+        {
+          "name": "Activate Debit Card",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
                 ]
               }
             }
@@ -5912,17 +5960,1658 @@
                 "key": "Accept",
                 "value": "application/json",
                 "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/activate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "activate"
+              ]
+            },
+            "description": "Activates with the current session or starts the configured email OTP verification.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Debit Card Activation OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
               },
               {
-                "key": "Idempotency-Key",
-                "value": "{{idempotencyKey}}",
+                "key": "Accept",
+                "value": "application/json",
                 "type": "text"
               }
             ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/activation-challenges/{{debitCardChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "activation-challenges",
+                "{{debitCardChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Verifies email OTP for this card’s activation.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"amount\": 2500.00,\n  \"merchantName\": \"Example Merchant\",\n  \"merchantCategory\": \"GENERAL\",\n  \"isInternational\": false,\n  \"onlinePurchase\": true,\n  \"pin\": \"1234\"\n}"
+              "raw": "{\n  \"code\": \"{{debitCardOtp}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Complete Debit Card Activation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/activate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "activate"
+              ]
             },
+            "description": "Consumes verified activation proof and activates the card.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"verificationChallengeId\": \"{{debitCardChallengeId}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Start Debit Card PIN Setup",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([202]));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/pin",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "pin"
+              ]
+            },
+            "description": "Starts email OTP verification for setting a PIN on an activated card.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"newPin\": \"{{debitCardNewPin}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Start Debit Card PIN Change",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([202]));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/pin",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "pin"
+              ]
+            },
+            "description": "Checks the current PIN and starts email OTP verification for the requested change.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currentPin\": \"{{debitCardCurrentPin}}\",\n  \"newPin\": \"{{debitCardNewPin}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Debit Card PIN OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/pin-challenges/{{debitCardChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "pin-challenges",
+                "{{debitCardChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Verifies email OTP for this card’s pending PIN update.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{debitCardOtp}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Complete Debit Card PIN Setup",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/pin",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "pin"
+              ]
+            },
+            "description": "Consumes verified setup proof and returns an empty success response.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"newPin\": \"{{debitCardNewPin}}\",\n  \"verificationChallengeId\": \"{{debitCardChallengeId}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Complete Debit Card PIN Change",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/pin",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "pin"
+              ]
+            },
+            "description": "Consumes verified change proof and returns an empty success response.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currentPin\": \"{{debitCardCurrentPin}}\",\n  \"newPin\": \"{{debitCardNewPin}}\",\n  \"verificationChallengeId\": \"{{debitCardChallengeId}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Start Block",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(202));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/block",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "block"
+              ]
+            },
+            "description": "Starts email OTP verification for this debit-card operation.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"CUSTOMER_REQUEST\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Block OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/servicing-challenges/block/{{debitCardChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "servicing-challenges",
+                "block",
+                "{{debitCardChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Verifies the emailed code for this operation and card.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{debitCardOtp}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Complete Block",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/block",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "block"
+              ]
+            },
+            "description": "Submits the original requested change with single-use verification proof.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"CUSTOMER_REQUEST\",\n  \"verificationChallengeId\": \"{{debitCardChallengeId}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Start Unblock",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(202));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/unblock",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "unblock"
+              ]
+            },
+            "description": "Starts email OTP verification for this debit-card operation.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Unblock OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/servicing-challenges/unblock/{{debitCardChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "servicing-challenges",
+                "unblock",
+                "{{debitCardChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Verifies the emailed code for this operation and card.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{debitCardOtp}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Complete Unblock",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/unblock",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "unblock"
+              ]
+            },
+            "description": "Submits the original requested change with single-use verification proof.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"verificationChallengeId\": \"{{debitCardChallengeId}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Start Enable Online Usage",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(202));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/controls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "controls"
+              ]
+            },
+            "description": "Starts email OTP verification for this debit-card operation.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"onlineEnabled\": true\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Enable Online Usage OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/servicing-challenges/controls/{{debitCardChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "servicing-challenges",
+                "controls",
+                "{{debitCardChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Verifies the emailed code for this operation and card.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{debitCardOtp}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Complete Enable Online Usage",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/controls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "controls"
+              ]
+            },
+            "description": "Submits the original requested change with single-use verification proof.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"onlineEnabled\": true,\n  \"verificationChallengeId\": \"{{debitCardChallengeId}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Disable International Usage",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/controls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "controls"
+              ]
+            },
+            "description": "Uses the authenticated session. The online setting is preserved.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"internationalEnabled\": false\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Start Enable International Usage",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/controls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "controls"
+              ]
+            },
+            "description": "Start email verification to enable international purchases for the active card.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"internationalEnabled\": true\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([202]));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Verify Enable International Usage OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/servicing-challenges/controls/{{debitCardChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "servicing-challenges",
+                "controls",
+                "{{debitCardChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Enter the email code in the secret debitCardOtp variable for this challenge.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{debitCardOtp}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Complete Enable International Usage",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/controls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "controls"
+              ]
+            },
+            "description": "Enable international purchases using the verified proof.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"internationalEnabled\": true,\n  \"verificationChallengeId\": \"{{debitCardChallengeId}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Disable Online Usage",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/controls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "controls"
+              ]
+            },
+            "description": "Disable online purchases using the authenticated session.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"onlineEnabled\": false\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Start Debit Card Limit Change",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{debitCardLimitKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/limit-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "limit-requests"
+              ]
+            },
+            "description": "Set debitCardLimitType and debitCardRequestedLimit, then start the email OTP flow.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"limitType\": \"{{debitCardLimitType}}\",\n  \"requestedLimit\": {{debitCardRequestedLimit}}\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinned = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "pm.environment.set(\"debitCardLimitKey\", (pinned && pinned.trim()) || pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([202, 200, 201]));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Verify Debit Card Limit Change OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/servicing-challenges/limit-change/{{debitCardChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "servicing-challenges",
+                "limit-change",
+                "{{debitCardChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Enter the email code in the secret debitCardOtp variable for this challenge.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{debitCardOtp}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Complete Debit Card Limit Change",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{debitCardLimitKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/limit-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "limit-requests"
+              ]
+            },
+            "description": "Keep the amount, type and key from the initial request. Review-required increases return a pending request.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"limitType\": \"{{debitCardLimitType}}\",\n  \"requestedLimit\": {{debitCardRequestedLimit}},\n  \"verificationChallengeId\": \"{{debitCardChallengeId}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200, 201]));",
+                  "const result = pm.response.json();",
+                  "if (result.request) pm.environment.set(\"debitCardLimitRequestId\", result.request.requestId);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Start Report Lost Card",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/block",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "block"
+              ]
+            },
+            "description": "Use the email OTP to permanently block the card. Repeating an existing report returns its current state.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"LOST\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([202, 200]));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Verify Report Lost Card OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/servicing-challenges/block/{{debitCardChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "servicing-challenges",
+                "block",
+                "{{debitCardChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Enter the email code in the secret debitCardOtp variable for this challenge.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{debitCardOtp}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Complete Report Lost Card",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/block",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "block"
+              ]
+            },
+            "description": "Send the original reason and the verified challenge. The card becomes permanently unusable.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"LOST\",\n  \"verificationChallengeId\": \"{{debitCardChallengeId}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Start Report Stolen Card",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/block",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "block"
+              ]
+            },
+            "description": "Use the email OTP to permanently block the card. Repeating an existing report returns its current state.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"STOLEN\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([202, 200]));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Verify Report Stolen Card OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/servicing-challenges/block/{{debitCardChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "servicing-challenges",
+                "block",
+                "{{debitCardChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Enter the email code in the secret debitCardOtp variable for this challenge.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{debitCardOtp}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Complete Report Stolen Card",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/block",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "block"
+              ]
+            },
+            "description": "Send the original reason and the verified challenge. The card becomes permanently unusable.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"STOLEN\",\n  \"verificationChallengeId\": \"{{debitCardChallengeId}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Start Debit Card Replacement",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{debitCardReplacementKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardReplacementSourceId}}/replacement",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardReplacementSourceId}}",
+                "replacement"
+              ]
+            },
+            "description": "Captures debitCardId as the predecessor. Start replacement for the latest eligible card.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.set(\"debitCardReplacementSourceId\", pm.environment.get(\"debitCardId\"));",
+                  "const pinned = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "pm.environment.set(\"debitCardReplacementKey\", (pinned && pinned.trim()) || pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([202, 201]));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Verify Debit Card Replacement OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardReplacementSourceId}}/servicing-challenges/replacement/{{debitCardChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardReplacementSourceId}}",
+                "servicing-challenges",
+                "replacement",
+                "{{debitCardChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Enter the email code in the secret debitCardOtp variable for this challenge.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{debitCardOtp}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Complete Debit Card Replacement",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{debitCardReplacementKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardReplacementSourceId}}/replacement",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardReplacementSourceId}}",
+                "replacement"
+              ]
+            },
+            "description": "Submit the verified challenge and the same key. Activate the successor and set a new PIN before using it.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"verificationChallengeId\": \"{{debitCardChallengeId}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([201]));",
+                  "if (pm.response.code === 201) {",
+                  "    pm.environment.set(\"previousDebitCardId\", pm.environment.get(\"debitCardReplacementSourceId\"));",
+                  "    pm.environment.set(\"debitCardId\", pm.response.json().cardId);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Start Domestic Debit Card Purchase",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{debitCardDomesticPurchaseKey}}",
+                "type": "text"
+              }
+            ],
             "url": {
               "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/purchases",
               "host": [
@@ -5934,8 +7623,402 @@
                 "purchases"
               ]
             },
-            "description": "`docs/api.md` Section 84.10.1 — Posts a simulated debit-card purchase and any applicable international fee as one atomic financial transaction. Requires `Idempotency-Key`."
+            "description": "Use the current PIN and an eligible card. For the international example, enable both controls. A 202 response requires verification.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": {{debitCardPurchaseAmount}},\n  \"merchantName\": \"Example Domestic Merchant\",\n  \"merchantCategory\": \"GENERAL\",\n  \"isInternational\": false,\n  \"onlinePurchase\": false,\n  \"pin\": \"{{debitCardCurrentPin}}\"\n}"
+            }
           },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinned = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "pm.environment.set(\"debitCardDomesticPurchaseKey\", (pinned && pinned.trim()) || pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);",
+                  "if (pm.response.code === 200) pm.environment.set(\"transactionReference\", pm.response.json().transactionReference);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Verify Domestic Debit Card Purchase OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/servicing-challenges/purchase/{{debitCardChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "servicing-challenges",
+                "purchase",
+                "{{debitCardChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Enter the email code in the secret debitCardOtp variable for this challenge.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{debitCardOtp}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Complete Domestic Debit Card Purchase",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{debitCardDomesticPurchaseKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/purchases",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "purchases"
+              ]
+            },
+            "description": "After verification, reuse the original purchase details, PIN and idempotency key.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": {{debitCardPurchaseAmount}},\n  \"merchantName\": \"Example Domestic Merchant\",\n  \"merchantCategory\": \"GENERAL\",\n  \"isInternational\": false,\n  \"onlinePurchase\": false,\n  \"pin\": \"{{debitCardCurrentPin}}\",\n  \"verificationChallengeId\": \"{{debitCardChallengeId}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if (pm.response.code === 200) pm.environment.set(\"transactionReference\", pm.response.json().transactionReference);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Start International Debit Card Purchase",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{debitCardInternationalPurchaseKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/purchases",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "purchases"
+              ]
+            },
+            "description": "Use the current PIN and an eligible card. For the international example, enable both controls. A 202 response requires verification.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": {{debitCardPurchaseAmount}},\n  \"merchantName\": \"Example International Merchant\",\n  \"merchantCategory\": \"GENERAL\",\n  \"isInternational\": true,\n  \"onlinePurchase\": true,\n  \"pin\": \"{{debitCardCurrentPin}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinned = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "pm.environment.set(\"debitCardInternationalPurchaseKey\", (pinned && pinned.trim()) || pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                  "if (pm.response.code === 202) pm.environment.set(\"debitCardChallengeId\", pm.response.json().challengeId);",
+                  "if (pm.response.code === 200) pm.environment.set(\"transactionReference\", pm.response.json().transactionReference);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Verify International Debit Card Purchase OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/servicing-challenges/purchase/{{debitCardChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "servicing-challenges",
+                "purchase",
+                "{{debitCardChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Enter the email code in the secret debitCardOtp variable for this challenge.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{debitCardOtp}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Complete International Debit Card Purchase",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{debitCardInternationalPurchaseKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/purchases",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "purchases"
+              ]
+            },
+            "description": "After verification, reuse the original purchase details, PIN and idempotency key.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": {{debitCardPurchaseAmount}},\n  \"merchantName\": \"Example International Merchant\",\n  \"merchantCategory\": \"GENERAL\",\n  \"isInternational\": true,\n  \"onlinePurchase\": true,\n  \"pin\": \"{{debitCardCurrentPin}}\",\n  \"verificationChallengeId\": \"{{debitCardChallengeId}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if (pm.response.code === 200) pm.environment.set(\"transactionReference\", pm.response.json().transactionReference);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "List Debit Card Transactions",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/transactions?page=0&pageSize=20&direction=OUTGOING&status=SUCCESS",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{debitCardId}}",
+                "transactions"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                },
+                {
+                  "key": "direction",
+                  "value": "OUTGOING"
+                },
+                {
+                  "key": "status",
+                  "value": "SUCCESS"
+                }
+              ]
+            },
+            "description": "Read posted purchases for debitCardId. Card details show account-wide usage for the current month."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "List Previous Debit Card Transactions",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/debit-cards/{{previousDebitCardId}}/transactions?page=0&pageSize=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "debit-cards",
+                "{{previousDebitCardId}}",
+                "transactions"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "Read only the previous card's permanent purchase history after replacement."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
           "response": []
         }
       ]
@@ -6630,6 +8713,225 @@
             },
             "description": "Set managerClosureDecision to APPROVE or REJECT. Approval rechecks zero balance before starting cooling."
           },
+          "response": []
+        },
+        {
+          "name": "List Branch Debit Card Limit Requests",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/debit-card-limit-requests?status=PENDING&page=0&pageSize=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "debit-card-limit-requests"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "PENDING"
+                },
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "Use the Manager bearer token and select a currently assigned branch."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Get Branch Debit Card Limit Request",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/debit-card-limit-requests/{{debitCardLimitRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "debit-card-limit-requests",
+                "{{debitCardLimitRequestId}}"
+              ]
+            },
+            "description": "Load a request for the card's current branch. Set debitCardLimitRequestId from the customer response or list."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Approve Branch Debit Card Limit Request",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{debitCardReviewKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/debit-card-limit-requests/{{debitCardLimitRequestId}}/decision",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "debit-card-limit-requests",
+                "{{debitCardLimitRequestId}}",
+                "decision"
+              ]
+            },
+            "description": "Set debitCardApprovedLimit above the effective limit and at or below the requested amount.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"APPROVE\",\n  \"approvedLimit\": {{debitCardApprovedLimit}},\n  \"reason\": \"Local limit approval\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinned = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "pm.environment.set(\"debitCardReviewKey\", (pinned && pinned.trim()) || pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject Branch Debit Card Limit Request",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{debitCardReviewKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/debit-card-limit-requests/{{debitCardLimitRequestId}}/decision",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "debit-card-limit-requests",
+                "{{debitCardLimitRequestId}}",
+                "decision"
+              ]
+            },
+            "description": "Reject the pending request under the current branch assignment.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"REJECT\",\n  \"reason\": \"Local limit rejection\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinned = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "pm.environment.set(\"debitCardReviewKey\", (pinned && pinned.trim()) || pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
           "response": []
         },
         {
@@ -8264,6 +10566,261 @@
             "description": "`docs/api.md` Section 137.1 — Searches bank-wide audit records with pagination and dynamic filters."
           },
           "response": []
+        },
+        {
+          "name": "Debit Card Policy",
+          "item": [
+            {
+              "name": "List Configuration Categories",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/categories",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "categories"
+                  ]
+                },
+                "description": "",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{employeeAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "List Debit Card Settings",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/categories/debit-cards/settings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "categories",
+                    "debit-cards",
+                    "settings"
+                  ]
+                },
+                "description": "",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{employeeAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Get Debit Card Policy",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                      "if (pm.response.code === 200) pm.environment.set(\"debitCardPolicyVersion\", pm.response.json().version);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/settings/debitCardPolicy",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "settings",
+                    "debitCardPolicy"
+                  ]
+                },
+                "description": "Reads the active policy and saves its version for the next update.",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{employeeAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Update Debit Card Policy",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                      "if (pm.response.code === 200) pm.environment.set(\"debitCardPolicyVersion\", pm.response.json().version);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/settings/debitCardPolicy",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "settings",
+                    "debitCardPolicy"
+                  ]
+                },
+                "description": "Set debitCardPolicyJson to the complete policy object approved for this environment. See API §136. Include requireManagerApprovalForLimitIncrease (recommended true), limitRequestValidityHours, requirePurchaseOtp (recommended true), and internationalPurchaseFeeRate (initially 0).",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{employeeAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"value\": {{debitCardPolicyJson}},\n  \"expectedVersion\": {{debitCardPolicyVersion}},\n  \"reason\": \"{{debitCardPolicyReason}}\"\n}"
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "List Debit Card Policy History",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/history",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "history"
+                  ]
+                },
+                "description": "",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{employeeAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "response": []
+            }
+          ]
         }
       ]
     },

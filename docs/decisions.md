@@ -566,6 +566,12 @@ Use Spring Security for route-level authentication and role-level checks. Applic
 
 Use a centralized bank-configuration service to read typed effective settings from PostgreSQL. Cache only where safe, and snapshot applied values where necessary to preserve historical results. Configuration changes must follow the non-retroactive behavior defined in existing project requirements unless a particular rule explicitly says otherwise.
 
+The debit-card policy is updated as one typed setting because expiry,
+eligibility, PIN policy and the four limit ranges must form a complete
+configuration. V45 leaves the setting unset until authorized setup. The
+configuration version guards the write and the history stores the old and
+new policy.
+
 ### 10.25 — External integrations
 
 Use dedicated adapters/clients for Redis, Cloudflare R2, Telegram, notification services, and other external integrations. Give them explicit configuration, timeouts, and appropriate failure handling; avoid coupling domain logic directly to provider-specific APIs.
@@ -1197,3 +1203,132 @@ When a decision changes, record:
 2. The previous decision.
 3. The newly approved decision and rationale.
 4. Any affected requirements, database, API, frontend, backend, testing, security, or deployment documents.
+
+## Debit-card secret configuration
+
+Set three independently generated Base64-encoded 32-byte secrets in the
+local runtime environment or the ignored `application-local.yml` under
+`apexbank.card.debit`. Future deployments inject the same settings through
+the runtime environment. Generate each secret independently with
+`openssl rand -base64 32`.
+
+| Runtime environment variable | Local YAML key | Purpose |
+|---|---|---|
+| `DEBIT_CARD_ENCRYPTION_KEY` | `encryption-key` | AES-256-GCM number encryption |
+| `DEBIT_CARD_FINGERPRINT_KEY` | `fingerprint-key` | HMAC-SHA-256 number uniqueness |
+| `DEBIT_CARD_PIN_PEPPER` | `pin-pepper` | Card-bound HMAC input for Argon2id |
+
+Configure all three together. With all three unset, card credential and
+number operations return a service-unavailable error. A partial, malformed
+or duplicate configuration fails startup. Preserve the active keys across
+restarts and back them up according to deployment policy. Key rotation
+requires a coordinated data migration or credential reset strategy before
+replacing any key. Full-card reveal and CVV are deferred.
+
+Authenticate as an eligible Admin to initialize the typed policy through
+the configuration API after the standard bank-configuration setup. Use
+the `local` profile with `server.forward-headers-strategy=none` and
+enable `JWT_ENABLED`, `CUSTOMER_ACCOUNT_HTTP_ENABLED`,
+`ORGANIZATION_HTTP_ENABLED` and `OTP_CRYPTO_ENABLED`. Use the existing JWT
+and OTP keys and reachable PostgreSQL, Redis and email services. Local
+email delivery can use the project's Mailpit service.
+
+The existing direct-connection HTTP activation supports local and test
+profiles. A future production release needs HTTP activation for its
+deployment profile, the card keys and supporting services, and database
+migrations through V51. The existing production archive allowlist
+requires the card PIN-attempt script and includes all SQL migrations.
+The configured PIN block duration also sets the pre-threshold counting
+window. A block lasts for that duration starting with the threshold
+failure. Rejected requests and successful PIN changes leave any active
+block in effect. Retain Redis state for at least its configured TTL to
+preserve this protection across an infrastructure restart.
+
+23A–23D cover issuance, masked reads, activation, PIN management,
+reversible blocking and unblocking, and online and international usage
+controls. Blocking, unblocking and turning a control on use the existing
+customer email OTP policy. Turning a control off requires the
+authenticated session. Control changes require an active card. These
+rules apply independently of the Admin activation setting.
+
+## Debit-card limit changes (Increment 23E)
+
+Every customer limit change uses verified email OTP bound to the customer,
+card, operation, limit type, exact requested amount, card revision and
+idempotency key.
+`requireManagerApprovalForLimitIncrease` controls all four limit types.
+Enable it during initial setup and configure `limitRequestValidityHours`.
+An earlier policy without the new fields treats approval as enabled and
+requires Admin to configure validity before accepting increases for review.
+Decreases use direct application. A submission equal to the effective
+amount produces a receipt without a limit-change audit event.
+
+One request per card and limit type can be pending. An expired request or
+one made incompatible by another limit change ends its pending lifecycle
+and remains available for historical review. Approval requires both the
+original request and approved amount to qualify under current policy. The
+approved amount must exceed the effective limit and cannot exceed the
+request. Review authority follows the current account branch. The stored
+submission and decision branch IDs preserve the historical context.
+
+## Debit-card replacement and account lifecycle (Increment 23F)
+
+Replacement follows the existing new-card defaults for a new issuance.
+The successor uses the current expiry and limit defaults. Both controls
+start off and the customer activates the successor and sets its PIN.
+Replacement is available to the latest active, reversibly blocked, expired
+or permanently unusable card on an eligible account. It uses email OTP
+and a retained idempotency result. Terminal cards retain their original
+terminal status once replaced. The successor stores its predecessor.
+
+Lost and stolen reports use the block OTP and preserve the reason on the
+card and in audit. Permanent card transitions invalidate open requests.
+Closure cooling prevents card use through eligibility checks. Final
+closure deactivates the current card in the account's transaction. Local
+expiry processing persists elapsed status. Request-time checks apply the
+expiry boundary independently of that job. Manager review follows the
+current linked-account branch. The card association and submission branch
+are preserved when that branch changes.
+
+A balance-only posting can complete while the owner holds verified
+evidence to report or replace the card. That evidence binds the card
+revision and account identity. The application still checks current
+lifecycle and replacement eligibility after locking the account and card.
+
+## Simulated debit-card purchases (Increment 23G)
+
+The Admin debit-card policy has a purchase OTP switch enabled by default.
+Every new purchase still verifies the current debit-card PIN. The purchase
+challenge also binds the merchant, category, amount, flags, idempotency key,
+fee rate and card revision. The successful idempotency receipt stores the
+business result and the fingerprint omits the PIN and verification proof.
+
+The card's per-transaction and monthly limits apply to the base purchase in
+INR. The account must cover both the base and the fee. Monthly usage includes
+successful purchases by account, separated by domestic or international
+classification for the calendar month in `Asia/Kolkata`. Use the timestamp
+chosen after locking the financial positions to select that month.
+
+Use half-up rounding to two decimal places for international purchase fees.
+To preserve deposit backing and liability reconciliation, the purchase
+journal also credits the branch's Customer Deposit Backing and debits bank
+Card Purchase Backing by the total debit. Merchant Settlement Clearing is a
+bank liability. Bank Fee Income receives any fee credit. These positions
+do not move Branch Funds or Central Ledger funding.
+
+## Debit-card history and deployment scope
+
+The specific card history remains available to its owner after expiry,
+replacement and account closure. Current-card details show used and
+remaining amounts. Historical-card details show account-wide usage and
+omit remaining capacity. The business month, successful-event
+definition and base amounts are shared by the read and purchase paths.
+
+Normal idempotency receipts for limit changes, decisions, replacement and
+purchases are retained for 24 hours. Pending request and permanent
+financial histories are retained independently of those receipts.
+Scheduled expiry processing uses the existing local scheduling profile.
+There is no additional deployed scheduler in this milestone.
+
+Real payment networks, gateway integrations, foreign exchange, card tiers,
+full-card reveal, CVV and credit-card workflows remain deferred.
