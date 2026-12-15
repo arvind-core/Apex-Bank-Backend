@@ -48,6 +48,13 @@ public final class AuditState {
         return new AuditState(Map.of("accountId", accountId.toString(), "status", status));
     }
 
+    public static AuditState scheduledPayment(UUID customerId, UUID accountId, String status, String reference) {
+        return new AuditState(reference == null
+                ? Map.of("customerId", customerId.toString(), "accountId", accountId.toString(), "status", status)
+                : Map.of("customerId", customerId.toString(), "accountId", accountId.toString(), "status", status,
+                        "transactionReference", reference));
+    }
+
     public static AuditState accountOpened(String transactionReference, String accountType, Money amount, boolean primary) {
         return new AuditState(Map.of("transactionReference", transactionReference, "accountType", accountType,
                 "initialAccountFunding", Money.positive(amount.value()).value().toPlainString(),

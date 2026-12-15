@@ -1,0 +1,102 @@
+package com.apexbank.build;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.jar.Attributes;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
+import java.util.zip.ZipFile;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class DeploymentArtifactsTest {
+    private static final String HANDLER =
+            "com/apexbank/modules/account/infrastructure/scheduling/ScheduledJobsHandler.class";
+    private static final String MIGRATION = "V1__fixture.sql";
+    private static final byte[] FIXTURE = {1, 2, 3};
+    @TempDir private Path directory;
+
+    @Test
+    void producesAReproducibleFlatArchiveWithProductionResourcesAndRuntimeLibraries() throws Exception {
+        var jar = writeHttpFixture(null);
+        var first = directory.resolve("scheduled-jobs.zip");
+        var second = directory.resolve("scheduled-jobs-rebuilt.zip");
+
+        assertThat(run(jar, first)).isZero();
+        assertThat(run(jar, second)).isZero();
+        assertThat(Files.mismatch(first, second)).isEqualTo(-1);
+        try (var zip = new ZipFile(first.toFile())) {
+            assertThat(zip.stream().map(entry -> entry.getName()).toList())
+                    .contains(HANDLER, "application.yml", "application-prod.yml",
+                            "db/migration/" + MIGRATION, "lib/scheduler-fixture.jar")
+                    .noneMatch(name -> name.startsWith("BOOT-INF/"));
+            try (var input = zip.getInputStream(zip.getEntry("lib/scheduler-fixture.jar"))) {
+                assertThat(input.readAllBytes()).containsExactly(FIXTURE);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"BOOT-INF/classes/application-local.yml", "BOOT-INF/classes/application-local.yaml",
+            "BOOT-INF/classes/application-local.properties", "BOOT-INF/classes/application-local.yml.example",
+            "BOOT-INF/classes/application-test.yml", "BOOT-INF/classes/employee-security-test.properties",
+            "application-local.yml", "BOOT-INF/classes/config/private.yml"})
+    void rejectsDevelopmentAndPrivateResourcesEvenIfTheyReachTheBootJar(String forbidden) throws Exception {
+        var jar = writeHttpFixture(forbidden);
+        var zip = directory.resolve("scheduled-jobs.zip");
+
+        assertThat(run(jar, zip)).isNotZero();
+        assertThat(zip).doesNotExist();
+    }
+
+    @Test
+    void rejectsAnArtifactWithAnOmittedMigration() throws Exception {
+        var jar = writeHttpFixture(null);
+        Files.createFile(directory.resolve("V2__missing.sql"));
+
+        assertThat(run(jar, directory.resolve("scheduled-jobs.zip"))).isNotZero();
+    }
+
+    private int run(Path jar, Path zip) throws IOException, InterruptedException {
+        return new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                ".mvn/DeploymentArtifacts.java", jar.toString(), zip.toString(), directory.toString())
+                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor();
+    }
+
+    private Path writeHttpFixture(String forbidden) throws IOException {
+        Files.createFile(directory.resolve(MIGRATION));
+        var manifest = new Manifest();
+        manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        manifest.getMainAttributes().put(Attributes.Name.MAIN_CLASS, "org.springframework.boot.loader.launch.JarLauncher");
+        manifest.getMainAttributes().putValue("Start-Class", "com.apexbank.ApexBankBackendApplication");
+        var jar = directory.resolve("http.jar");
+        try (var output = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
+            for (String file : List.of(HANDLER, "com/apexbank/ApexBankBackendApplication.class",
+                    "application.yml", "application-prod.yml", "logback-spring.xml", "db/migration/" + MIGRATION,
+                    "redis/login-rate-limit.lua", "redis/otp-rate-limit.lua", "redis/refresh-token-state.lua")) {
+                write(output, "BOOT-INF/classes/" + file);
+            }
+            for (String library : List.of("spring-boot", "scheduler", "aws-lambda-java-core", "postgresql",
+                    "flyway-core", "flyway-database-postgresql")) {
+                write(output, "BOOT-INF/lib/" + library + "-fixture.jar");
+            }
+            if (forbidden != null) {
+                write(output, forbidden);
+            }
+        }
+        return jar;
+    }
+
+    private static void write(JarOutputStream output, String name) throws IOException {
+        output.putNextEntry(new JarEntry(name));
+        output.write(FIXTURE);
+        output.closeEntry();
+    }
+}

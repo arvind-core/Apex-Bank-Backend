@@ -416,7 +416,13 @@ The backend must not depend on Redis for the long suspension window.
 
 The stored suspension end time remains authoritative. If a scheduled invocation is delayed and an account-related operation reaches the account after the suspension end time, the backend can reconcile the overdue suspension before continuing so that the account does not remain frozen only because the scheduler was delayed.
 
-A customer cannot suspend an account when the suspension would leave an incompatible scheduled payment or automatic credit-card payment relationship unresolved. The customer must resolve the conflict first.
+A customer cannot suspend an account when an unexpired outgoing or incoming
+scheduled payment uses the account and is scheduled before the proposed
+suspension end. This includes payments already due and still within the
+execution grace period. A suspension ending at or before the scheduled time
+is compatible. The backend checks at OTP issuance and again when applying
+the suspension. Automatic credit-card payment conflicts belong to the
+credit-card workflow.
 
 ### Manager suspension
 
@@ -430,7 +436,9 @@ Manager suspension requires:
 
 Manager may reactivate an account where the workflow allows it.
 
-Manager suspension may remove incompatible scheduled payments according to the defined product rules.
+Manager suspension removes unexpired outgoing schedules scheduled before the
+suspension end as part of the suspension transaction. Incoming instructions
+stay with their senders and are subject to account eligibility at execution.
 
 ---
 
@@ -469,7 +477,12 @@ Manager can approve or reject.
 
 Rejection produces a notification and may include the Manager's reason.
 
-Approval moves the account into the closure cooling state.
+Approval moves the account into the closure cooling state and deletes the
+account's outgoing scheduled payments in the same transaction. Pending
+closure requests leave schedules and account operations intact. Final
+closure removes any remaining outgoing schedules before releasing custom
+UPIs. Incoming instructions stay with their senders and are evaluated
+against the original account and UPI at execution.
 
 When approval moves the account into cooling, the current Account Closure cooling period is used and its exact end date and time are stored.
 
@@ -505,9 +518,10 @@ The account itself is not physically deleted. The final state is CLOSED and the 
 In local operation a bounded worker uses stored PostgreSQL deadlines for
 suspension expiry, closure and request cleanup. The test profile can invoke
 the same processor. Production EventBridge and customer notifications will
-be integrated with the planned infrastructure. Scheduled payments and
-automatic card payments will add suspension conflict checks. Loans and
-credit-card obligations will add closure checks at request and approval time.
+be integrated with the planned infrastructure. Scheduled payment conflict
+checks are implemented. Automatic card payment conflict checks remain
+deferred to the card workflow. Loan and credit-card obligations will add
+closure checks at request and approval time.
 
 ---
 # 8. Customer Financial Dashboard
@@ -872,7 +886,9 @@ Flow:
 Recipient → Amount → Date/Time → Review → Authenticate → Scheduled
 ```
 
-A customer can cancel a scheduled payment while cancellation is allowed.
+A customer can cancel a retained schedule while it is `SCHEDULED` and its
+execution deadline has not passed. Cancellation competes with execution
+under the database locks.
 
 Editing a schedule is done by cancelling the existing schedule and creating a new one.
 
@@ -888,6 +904,19 @@ The temporary scheduled-payment record stores the exact identities needed for th
 - Scheduled date/time
 - Execution deadline
 - Current processing state
+
+Creation reserves neither funds nor daily transfer usage. Creation
+policies apply to new schedules and tightening them leaves existing
+instructions intact.
+
+Execution compares the PIN and authentication revisions saved at creation
+with current authoritative revisions. Current OTP policy can require the
+stored proof, and previously completed OTP authorization remains sufficient
+regardless of later threshold changes. Execution applies the current UPI fee
+up to the original authorized fee and shares current outgoing daily amount
+and transaction-count limits with ordinary transfers and Money Request
+acceptance. Insufficient funds produces a permanent failed transfer with
+zero financial movement. Pre-posting rejections produce an audit event.
 
 The system does not re-resolve the receiver from the current phone number at execution time.
 
@@ -914,6 +943,10 @@ If the receiver deletes a UPI ID that has future payments scheduled to it:
 If another customer later uses the same phone number or creates the same textual UPI ID, old scheduled payments must not be redirected to the new customer.
 
 At execution time, the backend verifies the stored UPI identity and its current account relationship before moving money.
+A default phone UPI remap is compatible only if the original UPI and
+account relationship is current at execution. Restoring that same mapping
+before execution is compatible. Phone-based instructions also require
+the customer's current registered phone to match the saved number.
 
 ### Execution timing
 
@@ -952,6 +985,13 @@ The resulting financial transaction remains as permanent financial history.
 The transaction history does not need to expose that a transaction originally came from a scheduled payment.
 
 If the same scheduled event is delivered again after successful completion, there must be no second financial effect.
+
+Customer APIs, local execution and lifecycle checks are implemented. The
+Scheduler adapter, dedicated handler and durable registration, deletion and
+recovery are verified locally. The deployment-stage review covers live AWS
+verification, production HTTP activation, recovery cadence and its Neon
+compute impact, artifact delivery, Flyway ownership and asynchronous retry
+settings. Notification delivery remains pending.
 
 ---
 

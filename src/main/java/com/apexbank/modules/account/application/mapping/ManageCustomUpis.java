@@ -1,6 +1,7 @@
 package com.apexbank.modules.account.application.mapping;
 
 import com.apexbank.modules.account.application.query.AccountAccess;
+import com.apexbank.modules.account.application.scheduled.ScheduledPaymentLifecycle;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
 import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerprint;
@@ -28,6 +29,7 @@ public class ManageCustomUpis {
     private final CustomUpis upis;
     private final IdempotencyService idempotency;
     private final AuditRecorder audit;
+    private final ScheduledPaymentLifecycle schedules;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<Details> list(AuthenticatedIdentity actor) {
@@ -69,7 +71,16 @@ public class ManageCustomUpis {
 
     @Transactional
     public void delete(AuthenticatedIdentity actor, UUID upiId) {
+        delete(actor, upiId, false);
+    }
+
+    @Transactional
+    public void delete(AuthenticatedIdentity actor, UUID upiId, boolean confirmScheduledPaymentDeletion) {
         UUID customer = access.lockCustomer(actor);
+        var owned = upis.requireOwnedCustom(customer, upiId);
+        var account = access.lockOwnedAccount(customer, owned.accountId());
+        upis.lockForDeletion(customer, upiId, account.getId());
+        schedules.removeForSourceUpiDeletion(actor, customer, upiId, account.getBranchId(), confirmScheduledPaymentDeletion);
         upis.delete(customer, upiId);
         audit.recordActorEvent(actor.userId(), actor.role(), null, "CUSTOM_UPI_DELETED", "UPI", upiId.toString());
     }

@@ -8,6 +8,7 @@ import com.apexbank.modules.upi.infrastructure.config.UpiProperties;
 import com.apexbank.modules.upi.infrastructure.persistence.identity.UpiRepository;
 import com.apexbank.shared.exception.ApexBankException;
 import java.util.List;
+import java.util.Optional;
 import java.util.Locale;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -47,8 +48,30 @@ public class UpiRecipients {
 
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
     public Mapping resolve(Address address) {
+        return findMapping(address).orElseThrow(address::unavailable);
+    }
+
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public Optional<Mapping> findMapping(Address address) {
         return upis.findPaymentMapping(address.lookup, address.kind == Kind.PHONE)
-                .map(row -> new Mapping(row.getUpiId(), row.getAccountId())).orElseThrow(address::unavailable);
+                .map(row -> new Mapping(row.getUpiId(), row.getAccountId()));
+    }
+
+    /** Locks both original rows in UUID order. The caller already holds the account locks. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<LockedMapping> lockScheduledMappings(UUID source, UUID receiver) {
+        return upis.lockPaymentMappings(List.of(source, receiver)).stream()
+                .filter(row -> row.getStatus() == UpiStatus.ACTIVE)
+                .map(row -> new LockedMapping(row.getId(), row.getCustomerId(), row.getAccountId(),
+                        row.getUpiAddress(), row.getType() == UpiType.DEFAULT_PHONE))
+                .toList();
+    }
+
+    public record LockedMapping(UUID upiId, UUID customerId, UUID accountId, String address, boolean defaultPhone) {
+        public boolean matches(UUID upi, UUID account, UUID customer, String addressSnapshot) {
+            return upiId.equals(upi) && account.equals(accountId) && customer.equals(customerId)
+                    && address.equals(addressSnapshot);
+        }
     }
 
     /** The caller locks both accounts before acquiring and revalidating the current UPI mapping. */
@@ -123,6 +146,10 @@ public class UpiRecipients {
 
         public String input() {
             return input;
+        }
+
+        public String lookup() {
+            return lookup;
         }
 
         public ApexBankException unavailable() {

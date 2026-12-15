@@ -107,7 +107,9 @@ public class CustomerAccountOtp {
                         "This key already identifies a different transfer authorization.");
             }
             var previous = OtpChallengeIssuer.singleActiveChallenge(active.stream()
-                    .filter(row -> subjectId.toString().equals(row.getContextPayload().get(subjectKey(purpose)))).toList(), now);
+                    .filter(row -> subjectId.toString().equals(row.getContextPayload().get(subjectKey(purpose)))
+                            && (intent != TransferIntent.SCHEDULED_PAYMENT || digest.equals(row.getIdempotencyKey())))
+                    .toList(), now);
             if (previous != null && matches(previous, subjectId, generation, owner, email)
                     && fingerprint.equals(previous.getRequestFingerprint()) && digest.equals(previous.getIdempotencyKey())) {
                 if (previous.getStatus() == OtpChallengeStatus.VERIFIED) {
@@ -345,7 +347,8 @@ public class CustomerAccountOtp {
     }
 
     public enum TransferIntent {
-        IMMEDIATE("TRANSFER"), MONEY_REQUEST("MONEY_REQUEST_ACCEPTANCE");
+        IMMEDIATE("TRANSFER"), MONEY_REQUEST("MONEY_REQUEST_ACCEPTANCE"),
+        SCHEDULED_PAYMENT("SCHEDULED_PAYMENT_CREATION");
 
         private final String generation;
 

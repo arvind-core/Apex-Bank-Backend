@@ -1,0 +1,149 @@
+package com.apexbank.modules.account.infrastructure.scheduling;
+
+import com.amazonaws.services.lambda.runtime.Context;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class ScheduledJobsHandlerTest {
+
+    private final ArrayList<UUID> executed = new ArrayList<>();
+
+    private final ScheduledJobsHandler handler =
+            new ScheduledJobsHandler(executed::add);
+
+    @Test
+    void delegatesValidPaymentEvent() {
+        UUID id = UUID.randomUUID();
+
+        handler.handleRequest(Map.of(
+                "type", "SCHEDULED_PAYMENT",
+                "scheduledPaymentId", id.toString()
+        ), null);
+
+        assertThat(executed).containsExactly(id);
+    }
+
+    @Test
+    void acceptsTheActualWireEventAndRejectsDuplicateKeysAndTrailingJson() throws Exception {
+        var id = UUID.randomUUID();
+        var output = new ByteArrayOutputStream();
+        var event = "{\"type\":\"SCHEDULED_PAYMENT\",\"scheduledPaymentId\":\"" + id + "\"}";
+        handler.handleRequest(stream(event), output, null);
+        assertThat(output.toString(StandardCharsets.UTF_8)).isEqualTo("null");
+        assertThatThrownBy(() -> handler.handleRequest(stream(event + "{}"), output, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> handler.handleRequest(stream(event.replaceFirst("\\{", "{\"type\":\"SCHEDULED_PAYMENT\",")),
+                output, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> handler.handleRequest(stream(" ".repeat(1025)), output, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(executed).containsExactly(id);
+    }
+
+    private static ByteArrayInputStream stream(String value) {
+        return new ByteArrayInputStream(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void rejectsUnknownEventType() {
+        assertThatThrownBy(() -> handler.handleRequest(Map.of(
+                "type", "UNKNOWN",
+                "scheduledPaymentId", UUID.randomUUID().toString()
+        ), null))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(executed).isEmpty();
+    }
+
+    @Test
+    void rejectsInvalidPaymentIdentifier() {
+        assertThatThrownBy(() -> handler.handleRequest(Map.of(
+                "type", "SCHEDULED_PAYMENT",
+                "scheduledPaymentId", "invalid-uuid"
+        ), null))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(executed).isEmpty();
+    }
+
+    @Test
+    void rejectsNonCanonicalUuidAndMissingEvent() {
+        assertThatThrownBy(() -> handler.handleRequest(Map.of("type", "SCHEDULED_PAYMENT",
+                "scheduledPaymentId", "1-1-1-1-1"), null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> handler.handleRequest(null, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(executed).isEmpty();
+    }
+
+    @Test
+    void dispatchesRecoveryWithTheLiveRemainingTimeAndRejectsMalformedRecovery() {
+        var budget = new ArrayList<Integer>();
+        var recovery = new ScheduledJobsHandler(executed::add, remaining -> budget.add(remaining.getAsInt()));
+        var context = mock(Context.class);
+        when(context.getRemainingTimeInMillis()).thenReturn(150_000, 110_000);
+        var event = Map.<String, Object>of("type", "SCHEDULED_PAYMENT_RECOVERY");
+
+        recovery.handleRequest(event, context);
+        recovery.handleRequest(event, context);
+
+        assertThat(budget).containsExactly(150_000, 110_000);
+        assertThatThrownBy(() -> recovery.handleRequest(event, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> recovery.handleRequest(Map.of("type", "SCHEDULED_PAYMENT_RECOVERY",
+                "scheduledPaymentId", UUID.randomUUID().toString()), context)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(executed).isEmpty();
+    }
+
+    @Test
+    void refusesToBeginAnIndividualExecutionNearLambdaTimeout() {
+        var context = mock(Context.class);
+        when(context.getRemainingTimeInMillis()).thenReturn(45_000);
+        assertThatThrownBy(() -> handler.handleRequest(Map.of("type", "SCHEDULED_PAYMENT",
+                "scheduledPaymentId", UUID.randomUUID().toString()), context)).isInstanceOf(IllegalStateException.class);
+        assertThat(executed).isEmpty();
+    }
+
+    @Test
+    void rejectsMissingPaymentIdentifier() {
+        assertThatThrownBy(() -> handler.handleRequest(Map.of(
+                "type", "SCHEDULED_PAYMENT"
+        ), null))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(executed).isEmpty();
+    }
+
+    @Test
+    void rejectsUnexpectedFields() {
+        assertThatThrownBy(() -> handler.handleRequest(Map.of(
+                "type", "SCHEDULED_PAYMENT",
+                "scheduledPaymentId", UUID.randomUUID().toString(),
+                "amount", 500
+        ), null))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(executed).isEmpty();
+    }
+
+    @Test
+    void propagatesExecutionFailure() {
+        var failingHandler = new ScheduledJobsHandler(id -> {
+            throw new IllegalStateException("Execution unavailable");
+        });
+
+        assertThatThrownBy(() -> failingHandler.handleRequest(Map.of(
+                "type", "SCHEDULED_PAYMENT",
+                "scheduledPaymentId", UUID.randomUUID().toString()
+        ), null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Execution unavailable");
+    }
+}

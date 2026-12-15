@@ -89,6 +89,12 @@ Activate the `local` Spring profile when running the application:
 SPRING_PROFILES_ACTIVE=local ./mvnw spring-boot:run
 ```
 
+The Maven run goal loads the local profile from the source resources on disk.
+The packaged JAR and scheduled-jobs ZIP contain production resources. For a
+direct Java or IDE launch that needs your private local settings, set
+`SPRING_CONFIG_ADDITIONAL_LOCATION=optional:file:./src/main/resources/`
+from the repository root and activate `local`.
+
 The local sender address is `no-reply@apexbank.example`.
 
 SMTP authentication and TLS are disabled in the local and test

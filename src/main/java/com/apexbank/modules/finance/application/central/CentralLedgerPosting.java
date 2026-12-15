@@ -1,6 +1,7 @@
 package com.apexbank.modules.finance.application.central;
 
 import java.time.Clock;
+import java.util.function.UnaryOperator;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -144,6 +145,17 @@ class CentralLedgerPosting {
 
     @Transactional(propagation = Propagation.MANDATORY)
     UUID transfer(TransferFunds.Instruction instruction, Money fee, TransferFunds.AccountBalances accountBalances) {
+        return postTransfer(instruction, fee, accountBalances, null);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = TransferFunds.ScheduledRejection.class)
+    UUID transfer(TransferFunds.Instruction instruction, Money fee, TransferFunds.AccountBalances accountBalances,
+                  UnaryOperator<TransferFunds.Instruction> beforePosting) {
+        return postTransfer(instruction, fee, accountBalances, beforePosting);
+    }
+
+    private UUID postTransfer(TransferFunds.Instruction instruction, Money fee, TransferFunds.AccountBalances accountBalances,
+                              UnaryOperator<TransferFunds.Instruction> beforePosting) {
         requireWritableTransaction();
         var source = instruction.source();
         var destination = instruction.destination();
@@ -153,9 +165,12 @@ class CentralLedgerPosting {
         try {
             totalDebit = amount.add(fee);
         } catch (IllegalArgumentException overflow) {
-            throw positionLimitExceeded();
+            throw transferCapacityExceeded(beforePosting);
         }
         if (source.balance().value().compareTo(totalDebit.value()) < 0) {
+            if (beforePosting != null) {
+                instruction = beforePosting.apply(instruction);
+            }
             return recordTransfer(instruction, FinancialTransaction.Status.FAILED, Money.ZERO, "INSUFFICIENT_FUNDS").id();
         }
 
@@ -177,6 +192,10 @@ class CentralLedgerPosting {
         var locked = accounts.lockAccounts(codes);
         var sourcePosition = positions.get(source.branchId());
         var destinationPosition = positions.get(destination.branchId());
+        if (beforePosting != null) {
+            instruction = beforePosting.apply(instruction);
+            requireScheduledCapacity(instruction, fee, crossBranch, destinationPosition, locked);
+        }
         Instant timestamp = postingTime(locked, latest(instruction.timestamp(),
                 latest(sourcePosition.depositUpdatedAt(), destinationPosition.depositUpdatedAt())));
         Money beforeSource = sourcePosition.customerDepositPosition();
@@ -235,6 +254,27 @@ class CentralLedgerPosting {
         postJournal(event, lines, timestamp);
         records.flush();
         return event.id();
+    }
+
+    private static void requireScheduledCapacity(TransferFunds.Instruction instruction, Money fee, boolean crossBranch,
+                                                 BranchFinancialPosition destination, List<LedgerAccount> locked) {
+        try {
+            instruction.destination().balance().add(instruction.amount());
+            if (crossBranch) {
+                destination.customerDepositPosition().add(instruction.amount());
+            }
+            if (!fee.equals(Money.ZERO)) {
+                requireAccount(locked, LedgerAccount.TRANSFER_FEE_BACKING, LedgerAccount.Type.ASSET).balance().add(fee);
+                requireAccount(locked, LedgerAccount.FEE_INCOME, LedgerAccount.Type.INCOME).balance().add(fee);
+            }
+        } catch (IllegalArgumentException overflow) {
+            throw new TransferFunds.ScheduledRejection("FINANCIAL_POSITION_LIMIT_EXCEEDED");
+        }
+    }
+
+    private static RuntimeException transferCapacityExceeded(UnaryOperator<TransferFunds.Instruction> beforePosting) {
+        return beforePosting == null ? positionLimitExceeded()
+                : new TransferFunds.ScheduledRejection("FINANCIAL_POSITION_LIMIT_EXCEEDED");
     }
 
     private FinancialTransaction recordTransfer(TransferFunds.Instruction instruction, FinancialTransaction.Status status,

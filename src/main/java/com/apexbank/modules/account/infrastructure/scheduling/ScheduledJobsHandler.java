@@ -1,0 +1,168 @@
+package com.apexbank.modules.account.infrastructure.scheduling;
+
+import com.amazonaws.services.lambda.runtime.Context;
+import com.amazonaws.services.lambda.runtime.RequestStreamHandler;
+import com.apexbank.ApexBankBackendApplication;
+import com.apexbank.modules.account.application.scheduled.ExecuteScheduledPayment;
+import com.apexbank.modules.account.application.scheduled.ScheduledPaymentRecovery;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.context.ConfigurableApplicationContext;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.IntSupplier;
+
+public final class ScheduledJobsHandler implements RequestStreamHandler {
+    private static final int MAX_EVENT_BYTES = 1024;
+    private static final int MIN_PAYMENT_REMAINING_MILLIS = 45_000;
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
+    private static final TypeReference<Map<String, Object>> EVENT = new TypeReference<>() {};
+
+    private final Consumer<IntSupplier> recovery;
+
+    private final BiConsumer<UUID, Context> execution;
+
+    private ConfigurableApplicationContext applicationContext;
+
+
+    public ScheduledJobsHandler() {
+        this.execution = this::executeInSpring;
+        this.recovery = this::recoverInSpring;
+    }
+
+    ScheduledJobsHandler(Consumer<UUID> execution) {
+        this(execution, remaining -> {
+            throw new IllegalStateException(
+                    "Recovery is not configured"
+            );
+        });
+    }
+
+    ScheduledJobsHandler(
+            Consumer<UUID> execution,
+            Consumer<IntSupplier> recovery
+    ) {
+        Objects.requireNonNull(execution);
+        this.execution = (id, context) -> execution.accept(id);
+        this.recovery = Objects.requireNonNull(recovery);
+    }
+
+    @Override
+    public void handleRequest(InputStream input, OutputStream output, Context context) throws IOException {
+        byte[] payload = input.readNBytes(MAX_EVENT_BYTES + 1);
+        if (payload.length > MAX_EVENT_BYTES) {
+            throw new IllegalArgumentException("Invalid scheduled job event size");
+        }
+        Map<String, Object> event;
+        try {
+            event = JSON.readValue(payload, EVENT);
+        } catch (tools.jackson.core.JacksonException invalid) {
+            throw new IllegalArgumentException("Invalid scheduled job JSON");
+        }
+        handleRequest(event, context);
+        output.write(new byte[] {'n', 'u', 'l', 'l'});
+    }
+
+    void handleRequest(
+            Map<String, Object> event,
+            Context context
+    ) {
+        if (event != null
+                && "SCHEDULED_PAYMENT_RECOVERY"
+                .equals(event.get("type"))) {
+
+            if (event.size() != 1 || context == null) {
+                throw new IllegalArgumentException(
+                        "Invalid scheduled payment recovery event"
+                );
+            }
+
+            recovery.accept(context::getRemainingTimeInMillis);
+
+            return;
+        }
+
+        UUID paymentId = validateEvent(event);
+
+        requirePaymentTime(context);
+        execution.accept(paymentId, context);
+
+    }
+
+    private static void requirePaymentTime(Context context) {
+        if (context != null && context.getRemainingTimeInMillis() <= MIN_PAYMENT_REMAINING_MILLIS) {
+            throw new IllegalStateException("Insufficient time to execute scheduled payment");
+        }
+    }
+
+    private void executeInSpring(UUID paymentId, Context context) {
+        var application = applicationContext();
+        requirePaymentTime(context);
+        application.getBean(ExecuteScheduledPayment.class).execute(paymentId);
+    }
+
+    private synchronized ConfigurableApplicationContext applicationContext() {
+        if (applicationContext == null) {
+            applicationContext = new SpringApplicationBuilder(
+                    ApexBankBackendApplication.class
+            )
+                    .web(WebApplicationType.NONE)
+                    .properties(Map.of(
+                            "spring.datasource.hikari.data-source-properties[connectTimeout]", "10",
+                            "spring.datasource.hikari.data-source-properties[socketTimeout]", "15"))
+                    .run();
+        }
+
+        return applicationContext;
+    }
+
+    private static UUID validateEvent(Map<String, Object> event) {
+        if (event == null
+                || event.size() != 2
+                || !"SCHEDULED_PAYMENT".equals(event.get("type"))
+                || !(event.get("scheduledPaymentId") instanceof String value)) {
+
+            throw new IllegalArgumentException(
+                    "Invalid scheduled payment event"
+            );
+        }
+
+        UUID paymentId;
+
+        try {
+            paymentId = UUID.fromString(value);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException(
+                    "Invalid scheduled payment identifier"
+            );
+        }
+
+        if (!paymentId.toString().equalsIgnoreCase(value)) {
+            throw new IllegalArgumentException(
+                    "Invalid scheduled payment identifier"
+            );
+        }
+
+        return paymentId;
+    }
+
+    private void recoverInSpring(IntSupplier remainingMillis) {
+        applicationContext()
+                .getBean(ScheduledPaymentRecovery.class)
+                .recover(remainingMillis);
+    }
+}

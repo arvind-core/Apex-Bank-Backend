@@ -2,7 +2,12 @@ package com.apexbank.modules.account.api.moneyrequest;
 
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi;
+import com.apexbank.modules.account.application.closure.AccountClosures;
+import com.apexbank.modules.account.application.lifecycle.AccountLifecycle;
 import com.apexbank.modules.account.application.mapping.ManageCustomUpis;
+import com.apexbank.modules.account.application.scheduled.ExecuteScheduledPayment;
+import com.apexbank.modules.auth.application.otp.CustomerAccountOtp.Operation;
+import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.modules.account.application.moneyrequest.MoneyRequests;
 import com.apexbank.modules.account.support.OpeningReconciliation;
 import com.apexbank.modules.auth.application.token.TokenOperations;
@@ -98,6 +103,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class MoneyRequestsIntegrationTest {
     private static final String PATH = "/api/v1/money-requests";
+    private static final String SCHEDULES = "/api/v1/scheduled-payments";
     private static final String PIN_PATH = "/api/v1/upis/pin";
     private static final String PIN = "064751";
     private static final String NEXT_PIN = "807429";
@@ -116,6 +122,9 @@ class MoneyRequestsIntegrationTest {
     @Autowired private ChangeDefaultPhoneUpi phoneUpi;
     @Autowired private ManageCustomUpis customUpis;
     @Autowired private MoneyRequests moneyRequests;
+    @Autowired private ExecuteScheduledPayment scheduledExecution;
+    @Autowired private AccountLifecycle accountLifecycle;
+    @Autowired private AccountClosures accountClosures;
     @MockitoBean private EmailSender email;
     private final Map<String, String> codes = new ConcurrentHashMap<>();
 
@@ -155,7 +164,10 @@ class MoneyRequestsIntegrationTest {
         jdbc.sql("""
                 UPDATE bank_configuration SET money_request_validity_hours = 24, transfer_minimum = .01,
                     transfer_maximum = 100, transfer_daily_maximum = 100, transfer_daily_count = NULL,
-                    transfer_otp_threshold = 100, upi_maximum = 100, upi_fee = .25
+                    transfer_otp_threshold = 100, upi_maximum = 100, upi_fee = .25,
+                    scheduled_payment_min_lead_seconds = 1, scheduled_payment_max_lead_seconds = 7200,
+                    scheduled_payment_max_amount = 100, scheduled_payment_max_count = 10,
+                    account_closure_request_validity_hours = 24
                 """).update();
         codes.clear();
         doAnswer(invocation -> {
@@ -166,6 +178,150 @@ class MoneyRequestsIntegrationTest {
             }
             return null;
         }).when(email).send(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void scheduledOtpVerificationAndReplayDoNotCreateAnotherInstruction() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        setPin(payer.actor());
+        setOtpThreshold("1");
+        var payload = schedulePayload(payer, payer.address(), receiver.address(), Instant.now().plusSeconds(3600));
+        var key = key();
+        var before = financialCounts();
+        UUID challenge = challenge(body(schedule(payer, payload, key).andExpect(status().isAccepted()).andReturn()));
+
+        verifyOtp(payer.actor(), SCHEDULES, challenge, latestCode(payer.actor())).andExpect(status().isOk());
+
+        assertThat(otpStatus(challenge)).isEqualTo("VERIFIED");
+        assertThat(jdbc.sql("SELECT count(*) FROM scheduled_payment WHERE source_customer_id = :customer")
+                .param("customer", payer.actor().customerId()).query(Long.class).single()).isZero();
+        var created = body(schedule(payer, payload.deepCopy().put("verificationChallengeId", challenge.toString()), key)
+                .andExpect(status().isCreated()).andReturn());
+        UUID id = UUID.fromString(created.path("id").asString());
+        assertThat(otpStatus(challenge)).isEqualTo("CONSUMED");
+        assertThat(desiredScheduleState(id)).isEqualTo("PRESENT:1");
+        request(receiver.actor(), get(SCHEDULES + "/" + id)).andExpect(status().isNotFound());
+        request(receiver.actor(), delete(SCHEDULES + "/" + id)).andExpect(status().isNotFound());
+        request(manager, get(SCHEDULES + "/" + id)).andExpect(status().isForbidden());
+        request(payer.actor(), delete(SCHEDULES + "/" + id)).andExpect(status().isNoContent());
+
+        assertThat(body(schedule(payer, payload, key).andExpect(status().isCreated()).andReturn())).isEqualTo(created);
+        assertThat(desiredScheduleState(id)).isEqualTo("ABSENT:2");
+        assertThat(financialCounts()).isEqualTo(before);
+    }
+
+    @Test
+    void expiredScheduledPaymentProofCannotCreateAnInstruction() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        setPin(payer.actor());
+        setOtpThreshold("1");
+        var payload = schedulePayload(payer, payer.address(), receiver.address(), Instant.now().plusSeconds(3600));
+        String key = key();
+        UUID proof = challenge(body(schedule(payer, payload, key).andExpect(status().isAccepted()).andReturn()));
+        verifyOtp(payer.actor(), SCHEDULES, proof, latestCode(payer.actor())).andExpect(status().isOk());
+        jdbc.sql("UPDATE otp_challenge SET expires_at = verified_at + interval '1 microsecond' WHERE challenge_reference = :id")
+                .param("id", proof).update();
+
+        var replacement = schedule(payer, payload.put("verificationChallengeId", proof.toString()), key)
+                .andExpect(status().isAccepted()).andReturn();
+
+        assertThat(challenge(body(replacement))).isNotEqualTo(proof);
+        assertThat(jdbc.sql("SELECT count(*) FROM scheduled_payment WHERE source_customer_id = :customer")
+                .param("customer", payer.actor().customerId()).query(Long.class).single()).isZero();
+    }
+
+    @Test
+    void suspensionAndClosureWriteDurableAbsenceOnlyForAffectedOutgoingPayments() throws Exception {
+        var owner = openedCustomer();
+        var peer = openedCustomer();
+        setPin(owner.actor());
+        setPin(peer.actor());
+        var at = Instant.now().plusSeconds(1800);
+        UUID outgoing = scheduledId(owner, schedulePayload(owner, owner.address(), peer.address(), at));
+        UUID incoming = scheduledId(peer, schedulePayload(peer, peer.address(), owner.address(), at));
+        assertThatThrownBy(() -> accountLifecycle.start(owner.actor(), owner.account(), Operation.SUSPEND,
+                1, key(), "127.0.0.1")).isInstanceOfSatisfying(ApexBankException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo("ACCOUNT_SUSPENSION_NOT_ALLOWED"));
+
+        accountLifecycle.changeManager(manager, branch, owner.account(), Operation.SUSPEND, Duration.ofHours(1),
+                "Fixture suspension", key());
+        assertThat(desiredScheduleState(outgoing)).isEqualTo("ABSENT:2");
+        assertThat(desiredScheduleState(incoming)).isEqualTo("PRESENT:1");
+
+        accountLifecycle.changeManager(manager, branch, owner.account(), Operation.REACTIVATE, null, null, key());
+        UUID another = open(owner.actor(), "CURRENT");
+        ownTransfer(owner, owner.account(), another, "20.00").andExpect(status().isCreated());
+        UUID beforeClosure = scheduledId(owner, schedulePayload(owner, owner.address(), peer.address(), at));
+        UUID request = accountClosures.create(owner.actor(), owner.account(), "Fixture closure", key()).requestId();
+        assertThat(desiredScheduleState(beforeClosure)).isEqualTo("PRESENT:1");
+        accountClosures.decide(manager, branch, request, AccountClosures.Decision.APPROVE, null, key());
+
+        assertThat(desiredScheduleState(beforeClosure)).isEqualTo("ABSENT:2");
+        assertThat(desiredScheduleState(incoming)).isEqualTo("PRESENT:1");
+    }
+
+    @Test
+    void confirmedSourceUpiDeletionWritesAbsenceAndReusedReceiverStaysInvalid() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        var unrelated = openedCustomer();
+        setPin(payer.actor());
+        String prefix = "schedule-" + key().substring(0, 10);
+        UUID source = customUpi(payer.actor(), payer.account());
+        UUID original = customUpi(receiver.actor(), receiver.account(), prefix);
+        String sourceAddress = upiAddress(source);
+        String recipientAddress = upiAddress(original);
+        var at = Instant.now().plusSeconds(5);
+        UUID outgoing = scheduledId(payer, schedulePayload(payer, sourceAddress, receiver.address(), at.plusSeconds(3600)));
+        UUID incoming = scheduledId(payer, schedulePayload(payer, payer.address(), recipientAddress, at));
+
+        request(payer.actor(), delete("/api/v1/upis/" + source)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SCHEDULED_PAYMENT_DELETION_CONFIRMATION_REQUIRED"));
+        assertThat(desiredScheduleState(outgoing)).isEqualTo("PRESENT:1");
+        request(payer.actor(), delete("/api/v1/upis/" + source + "?confirmScheduledPaymentDeletion=true"))
+                .andExpect(status().isNoContent());
+        assertThat(desiredScheduleState(outgoing)).isEqualTo("ABSENT:2");
+        customUpis.delete(receiver.actor(), original);
+        assertThat(customUpi(unrelated.actor(), unrelated.account(), prefix)).isNotEqualTo(original);
+        assertThat(desiredScheduleState(incoming)).isEqualTo("PRESENT:1");
+
+        await().atMost(Duration.ofSeconds(10)).until(() -> jdbc.sql("""
+                SELECT scheduled_at <= clock_timestamp() FROM scheduled_payment WHERE id = :id
+                """).param("id", incoming).query(Boolean.class).single());
+        var before = financialCounts();
+        scheduledExecution.execute(incoming);
+        assertThat(desiredScheduleState(incoming)).isEqualTo("ABSENT:2");
+        assertThat(jdbc.sql("SELECT reason FROM audit_log WHERE entity_id = :id").param("id", incoming.toString())
+                .query(String.class).list()).contains("RECIPIENT_ADDRESS_CHANGED");
+        assertThat(financialCounts()).isEqualTo(before);
+    }
+
+    private UUID scheduledId(Participant payer, ObjectNode payload) throws Exception {
+        var response = body(schedule(payer, payload, key()).andExpect(status().isCreated()).andReturn());
+        return UUID.fromString(response.path("id").asString());
+    }
+
+    private ResultActions schedule(Participant payer, ObjectNode payload, String key) throws Exception {
+        return request(payer.actor(), jsonPost(SCHEDULES, payload).header("Idempotency-Key", key));
+    }
+
+    private ObjectNode schedulePayload(Participant payer, String source, String recipient, Instant at) {
+        var payload = json.createObjectNode().put("sourceAccountId", payer.account().toString())
+                .put("sourceUpiId", source).put("scheduledAt", at.truncatedTo(ChronoUnit.MICROS).toString())
+                .put("upiPin", PIN).put("amount", new BigDecimal("5.00"));
+        payload.putObject("recipient").put("type", "UPI_ID").put("value", recipient);
+        return payload;
+    }
+
+    private String desiredScheduleState(UUID id) {
+        return jdbc.sql("SELECT desired_state || ':' || revision FROM scheduled_payment_sync WHERE scheduled_payment_id = :id")
+                .param("id", id).query(String.class).single();
+    }
+
+    private String upiAddress(UUID id) {
+        return jdbc.sql("SELECT upi_address FROM upi WHERE id = :id").param("id", id).query(String.class).single();
     }
 
     @Test
@@ -463,7 +619,7 @@ class MoneyRequestsIntegrationTest {
                     + schema + ".bank_configuration").query(Boolean.class).single()).isTrue();
             assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".money_request").query(Long.class).single()).isZero();
             assertThat(jdbc.sql("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1")
-                    .query(String.class).single()).isEqualTo("41");
+                    .query(String.class).single()).isEqualTo("44");
         } finally {
             jdbc.sql("DROP SCHEMA " + schema + " CASCADE").update();
         }

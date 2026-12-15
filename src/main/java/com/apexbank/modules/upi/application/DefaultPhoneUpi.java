@@ -1,5 +1,6 @@
 package com.apexbank.modules.upi.application;
 
+import com.apexbank.modules.upi.domain.identity.Upi;
 import com.apexbank.modules.upi.domain.identity.UpiStatus;
 import com.apexbank.modules.upi.domain.identity.UpiType;
 import com.apexbank.modules.upi.infrastructure.persistence.identity.UpiRepository;
@@ -7,7 +8,9 @@ import com.apexbank.shared.exception.ApexBankException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -38,9 +41,13 @@ public class DefaultPhoneUpi {
     }
 
     /** The caller holds the closed account lock. An intervening default remap must be preserved. */
-    public void clearClosedAccount(UUID customerId, UUID accountId, Instant now) {
-        upis.lockByCustomerAndType(customerId, UpiType.DEFAULT_PHONE)
-                .ifPresent(upi -> upi.reserveAfterClosure(accountId, now));
+    public void clearClosedAccount(UUID customerId, UUID accountId, Instant now,
+                                   Consumer<List<UUID>> beforeCustomDeletion) {
+        var locked = upis.lockForAccountClosure(customerId, accountId);
+        beforeCustomDeletion.accept(locked.stream().filter(upi -> upi.getType() == UpiType.CUSTOM)
+                .map(Upi::getId).toList());
+        locked.stream().filter(upi -> upi.getType() == UpiType.DEFAULT_PHONE)
+                .forEach(upi -> upi.reserveAfterClosure(accountId, now));
         upis.deleteCustomForClosedAccount(accountId, customerId);
     }
 

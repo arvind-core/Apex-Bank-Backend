@@ -48,6 +48,14 @@ public interface UpiRepository extends Repository<Upi, UUID> {
     @Query("select u from Upi u where u.id in :ids order by u.id")
     List<Upi> lockPaymentMappings(Collection<UUID> ids);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select u from Upi u where u.customerId = :customer
+                and (u.type = DEFAULT_PHONE or u.type = CUSTOM and u.accountId = :account)
+            order by u.id
+            """)
+    List<Upi> lockForAccountClosure(UUID customer, UUID account);
+
     interface PaymentMapping {
         UUID getUpiId();
         UUID getAccountId();

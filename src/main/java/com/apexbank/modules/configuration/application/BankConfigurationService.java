@@ -177,6 +177,52 @@ public class BankConfigurationService {
                 "Money request creation is temporarily unavailable.");
     }
 
+    public ScheduledPaymentPolicies getScheduledPaymentPolicies() {
+        var row = readConfiguration(
+                BankConfigurationService::scheduledPaymentPolicyUnavailable
+        );
+
+        Integer minimumLead = row.getScheduledPaymentMinLeadSeconds();
+        Integer maximumLead = row.getScheduledPaymentMaxLeadSeconds();
+        Integer maximumCount = row.getScheduledPaymentMaxCount();
+
+        if (minimumLead == null
+                || maximumLead == null
+                || maximumCount == null
+                || minimumLead <= 0
+                || maximumLead < minimumLead
+                || maximumCount <= 0) {
+            throw scheduledPaymentPolicyUnavailable();
+        }
+
+        try {
+            return new ScheduledPaymentPolicies(
+                    Duration.ofSeconds(minimumLead),
+                    Duration.ofSeconds(maximumLead),
+                    Money.positive(row.getScheduledPaymentMaxAmount()),
+                    maximumCount
+            );
+        } catch (IllegalArgumentException | NullPointerException invalid) {
+            throw scheduledPaymentPolicyUnavailable();
+        }
+    }
+
+    private static ApexBankException scheduledPaymentPolicyUnavailable() {
+        return new ApexBankException(
+                "SCHEDULED_PAYMENT_POLICY_UNAVAILABLE",
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "Scheduled payment creation is temporarily unavailable."
+        );
+    }
+
+    public record ScheduledPaymentPolicies(
+            Duration minimumLead,
+            Duration maximumLead,
+            Money maximumAmount,
+            int maximumCount
+    ) {
+    }
+
     private BankConfiguration readConfiguration(Supplier<ApexBankException> unavailable) {
         return findConfiguration(unavailable).orElseThrow(unavailable);
     }

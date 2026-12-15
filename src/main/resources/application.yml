@@ -168,3 +168,10 @@ apexbank:
         hmac-key: ${SESSION_RATE_LIMIT_HMAC_KEY:}
         max-requests: ${SESSION_RATE_LIMIT_MAX_REQUESTS:}
         window: ${SESSION_RATE_LIMIT_WINDOW:}
+  scheduling:
+    aws:
+      enabled: ${AWS_SCHEDULER_ENABLED:false}
+      region: ${APEXBANK_SCHEDULER_REGION:ap-south-1}
+      group-name: ${AWS_SCHEDULER_GROUP_NAME:}
+      lambda-arn: ${AWS_SCHEDULED_JOBS_LAMBDA_ARN:}
+      execution-role-arn: ${AWS_SCHEDULER_EXECUTION_ROLE_ARN:}

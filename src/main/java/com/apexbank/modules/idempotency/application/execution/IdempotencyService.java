@@ -70,8 +70,14 @@ public class IdempotencyService {
     @Transactional(propagation = Propagation.MANDATORY)
     public Snapshot executeWithSnapshot(Scope scope, String idempotencyKey, RequestFingerprint fingerprint,
                                         Duration retention, Supplier<Snapshot> businessAction) {
-        var result = executeRetained(scope, idempotencyKey, fingerprint, retention, businessAction).snapshot();
-        Objects.requireNonNull(result.payload(), "Retained response snapshot is missing");
+        return executeWithSnapshotResult(scope, idempotencyKey, fingerprint, retention, businessAction).snapshot();
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public RetainedResult executeWithSnapshotResult(Scope scope, String idempotencyKey, RequestFingerprint fingerprint,
+                                                    Duration retention, Supplier<Snapshot> businessAction) {
+        var result = executeRetained(scope, idempotencyKey, fingerprint, retention, businessAction);
+        Objects.requireNonNull(result.snapshot().payload(), "Retained response snapshot is missing");
         return result;
     }
 
@@ -203,6 +209,12 @@ public class IdempotencyService {
         var scope = Scope.authenticated(userId, operation);
         return findReplay(scope, digestKey(key), Objects.requireNonNull(fingerprint, "Request fingerprint is required"))
                 .map(result -> new Result(result.snapshot().reference(), result.replayed()));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<Snapshot> replaySnapshot(Scope scope, String key, RequestFingerprint fingerprint) {
+        requireWritableTransaction();
+        return findReplay(scope, digestKey(key), fingerprint).map(RetainedResult::snapshot);
     }
 
     private RetainedResult replay(
@@ -469,7 +481,7 @@ public class IdempotencyService {
         }
     }
 
-    private record RetainedResult(Snapshot snapshot, boolean replayed) {}
+    public record RetainedResult(Snapshot snapshot, boolean replayed) {}
 
     public record Result(
             UUID resultReference,

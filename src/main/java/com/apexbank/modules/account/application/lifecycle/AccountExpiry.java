@@ -1,6 +1,7 @@
 package com.apexbank.modules.account.application.lifecycle;
 
 import com.apexbank.modules.account.domain.Account;
+import com.apexbank.modules.account.application.scheduled.ScheduledPaymentLifecycle;
 import com.apexbank.modules.account.domain.Account.Status;
 import com.apexbank.modules.account.infrastructure.persistence.AccountRepository;
 import com.apexbank.modules.audit.application.AuditRecorder;
@@ -24,6 +25,7 @@ public class AccountExpiry {
     private final AccountRepository accounts;
     private final AuditRecorder audit;
     private final DefaultPhoneUpi upi;
+    private final ScheduledPaymentLifecycle schedules;
     private final JdbcClient jdbc;
     private final PlatformTransactionManager transactions;
 
@@ -46,7 +48,8 @@ public class AccountExpiry {
         Status before = account.getStatus();
         if (account.expireLifecycle(now)) {
             if (account.getStatus() == Status.CLOSED) {
-                upi.clearClosedAccount(account.getCustomerId(), account.getId(), now);
+                upi.clearClosedAccount(account.getCustomerId(), account.getId(), now,
+                        customUpis -> schedules.removeForFinalClosure(account.getId(), customUpis));
             }
             String event = before == Status.SUSPENDED ? "ACCOUNT_SUSPENSION_EXPIRED" : "ACCOUNT_CLOSURE_COMPLETED";
             audit.recordSystemEvent(event, "ACCOUNT", account.getId().toString(),

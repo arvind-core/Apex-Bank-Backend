@@ -122,6 +122,17 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(moneyRequests, moneyRequests + "/**").denyAll();
 
+                    String scheduledPayments = "/api/v1/scheduled-payments";
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, scheduledPayments, scheduledPayments + "/{id}").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.DELETE, scheduledPayments + "/{id}").hasRole("CUSTOMER");
+                    }
+                    if (AuthHttpActivation.customerAccountVerification(environment)) {
+                        auth.requestMatchers(HttpMethod.POST, scheduledPayments,
+                                scheduledPayments + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(scheduledPayments, scheduledPayments + "/**").denyAll();
+
                     String savedRecipients = "/api/v1/beneficiaries";
                     if (customerAccountsHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST, savedRecipients, savedRecipients + "/verify-recipient").hasRole("CUSTOMER");

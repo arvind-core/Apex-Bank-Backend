@@ -2,7 +2,17 @@ package com.apexbank.modules.account.application.transfer;
 
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.opening.OpenCustomerAccount;
+import com.apexbank.modules.account.application.scheduled.ExecuteScheduledPayment;
+import com.apexbank.modules.account.application.scheduled.ScheduledPaymentRecovery;
+import com.apexbank.modules.account.application.scheduled.ScheduledPaymentSyncWorker;
+import com.apexbank.modules.account.application.scheduled.ScheduledPayments;
+import com.apexbank.modules.account.infrastructure.persistence.ScheduledPaymentReadStore;
+import com.apexbank.modules.account.infrastructure.persistence.ScheduledPaymentSyncStore;
+import com.apexbank.modules.account.infrastructure.persistence.ScheduledPaymentSyncStore.DesiredState;
 import com.apexbank.modules.account.domain.AccountType;
+import com.apexbank.modules.account.domain.ScheduledPayment;
+import com.apexbank.modules.account.domain.ScheduledPayment.Party;
+import com.apexbank.modules.account.infrastructure.persistence.ScheduledPaymentRepository;
 import com.apexbank.modules.account.support.OpeningReconciliation;
 import com.apexbank.modules.auth.domain.identity.Employee;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
@@ -14,17 +24,21 @@ import com.apexbank.modules.finance.application.central.TransferFunds.Receipt;
 import com.apexbank.modules.organization.application.branch.CreateBranch;
 import com.apexbank.modules.upi.application.initialization.DefaultUpiReservationService;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -53,6 +67,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class AccountTransferIntegrationTest {
     @Autowired private JdbcClient jdbc;
+    @Autowired private DataSource dataSource;
     @Autowired private EntityManager entities;
     @Autowired private CustomerIdentityService customers;
     @Autowired private DefaultUpiReservationService upis;
@@ -61,6 +76,11 @@ class AccountTransferIntegrationTest {
     @Autowired private CreateBranch createBranch;
     @Autowired private InjectCentralFunds inject;
     @Autowired private ExecuteAccountTransfer transfers;
+    @Autowired private ExecuteScheduledPayment scheduledExecution;
+    @Autowired private ScheduledPaymentRepository scheduledPayments;
+    @Autowired private ScheduledPayments scheduledPaymentCommands;
+    @Autowired private ScheduledPaymentSyncStore scheduleSync;
+    @Autowired private ScheduledPaymentReadStore scheduledRead;
     private UUID branch;
     private UUID anotherBranch;
     private int phone;
@@ -90,7 +110,7 @@ class AccountTransferIntegrationTest {
         jdbc.sql("""
                 UPDATE bank_configuration SET transfer_minimum = .01, transfer_maximum = 100,
                     transfer_daily_maximum = 100, transfer_daily_count = NULL, transfer_otp_threshold = 100,
-                    account_ifsc_maximum = NULL, account_ifsc_fee = 0
+                    account_ifsc_maximum = NULL, account_ifsc_fee = 0, upi_fee = 0
                 """).update();
     }
 
@@ -307,6 +327,284 @@ class AccountTransferIntegrationTest {
         assertThat(second).matches("APEX0[0-9]{6}");
         assertThatThrownBy(() -> jdbc.sql("UPDATE branch SET ifsc = 'APEX0999999' WHERE id = :id")
                 .param("id", branch).update()).hasMessageContaining("Branch IFSC is immutable");
+    }
+
+    @Test
+    void scheduledPaymentSettlesOnceAtTheLowerFeeAndRetainsAnInsufficientFundsEvent() throws Exception {
+        Principal sender = createUser(UserRole.CUSTOMER), recipient = createUser(UserRole.CUSTOMER);
+        UUID source = open(sender, AccountType.SAVINGS, branch), destination = open(recipient, AccountType.SAVINGS, anotherBranch);
+        UUID pinRevision = seedScheduledPin(source);
+        var first = insertDueSchedule(sender, source, destination, pinRevision, "5.00", "1.00");
+        jdbc.sql("UPDATE bank_configuration SET upi_fee = .75").update();
+
+        var sync = org.mockito.Mockito.mock(ScheduledPaymentSyncWorker.class);
+        org.mockito.Mockito.when(sync.synchronizeNext(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(ScheduledPaymentSyncWorker.Outcome.IDLE);
+        var recovery = new ScheduledPaymentRecovery(scheduledRead, scheduledExecution, sync, scheduleSync);
+        together(() -> executeSchedule(first), () -> {
+            recovery.recover(() -> 180_000);
+            return first;
+        });
+        scheduledExecution.execute(first);
+
+        assertThat(balance(source)).isEqualByComparingTo("19.25");
+        assertThat(balance(destination)).isEqualByComparingTo("30.00");
+        assertThat(scheduledAuditReason(first)).isEqualTo("SCHEDULED_PAYMENT_SUCCEEDED");
+        var unfunded = insertDueSchedule(sender, source, destination, pinRevision, "20.00", "1.00");
+        scheduledExecution.execute(unfunded);
+        assertThat(scheduledAuditReason(unfunded)).isEqualTo("INSUFFICIENT_FUNDS");
+        assertThat(jdbc.sql("""
+                SELECT status || ':' || fee_amount::text FROM financial_transaction
+                JOIN transaction_party p ON p.financial_transaction_id = financial_transaction.id
+                WHERE payment_method = 'UPI' AND p.account_id = :source AND p.transfer_role = 'SOURCE'
+                """).param("source", source).query(String.class).list())
+                .containsExactlyInAnyOrder("SUCCESS:0.75", "FAILED:0.00");
+        assertThat(balance(source)).isEqualByComparingTo("19.25");
+        assertThat(balance(destination)).isEqualByComparingTo("30.00");
+        new OpeningReconciliation(jdbc).verify();
+    }
+
+    @Test
+    void scheduledPolicyRejectionsCommitRemovalWithoutCreatingFinancialHistory() {
+        Principal sender = createUser(UserRole.CUSTOMER), recipient = createUser(UserRole.CUSTOMER);
+        UUID source = open(sender, AccountType.SAVINGS, branch), destination = open(recipient, AccountType.SAVINGS, anotherBranch);
+        UUID pinRevision = seedScheduledPin(source);
+        var higherFee = insertDueSchedule(sender, source, destination, pinRevision, "5.00", "0.50");
+        jdbc.sql("UPDATE bank_configuration SET upi_fee = .75").update();
+        scheduledExecution.execute(higherFee);
+        assertThat(scheduledAuditReason(higherFee)).isEqualTo("AUTHORIZED_FEE_EXCEEDED");
+
+        jdbc.sql("UPDATE bank_configuration SET transfer_daily_count = 1").update();
+        assertThat(transfer(sender, source, destination, "1.00", key()).status()).isEqualTo("SUCCESS");
+        var dailyLimit = insertDueSchedule(sender, source, destination, pinRevision, "5.00", "1.00");
+        scheduledExecution.execute(dailyLimit);
+        assertThat(scheduledAuditReason(dailyLimit)).isEqualTo("TRANSFER_LIMIT_EXCEEDED");
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM financial_transaction JOIN transaction_party p ON p.financial_transaction_id = financial_transaction.id
+                WHERE payment_method = 'UPI' AND p.account_id = :source
+                """).param("source", source).query(Long.class).single()).isZero();
+    }
+
+    @Test
+    void scheduledPaymentChecksEarliestTimeDeadlineCredentialRevisionAndCurrentOtpPolicy() {
+        Principal sender = createUser(UserRole.CUSTOMER), recipient = createUser(UserRole.CUSTOMER);
+        UUID source = open(sender, AccountType.SAVINGS, branch), destination = open(recipient, AccountType.SAVINGS, branch);
+        UUID revision = seedScheduledPin(source);
+        UUID future = insertSchedule(sender, source, destination, revision, "5.00", "0", 600);
+        var expired = insertSchedule(sender, source, destination, revision, "5.00", "0", -601);
+        var changedPin = insertDueSchedule(sender, source, destination, revision, "5.00", "0");
+        jdbc.sql("UPDATE customer_upi_pin SET revision = :new WHERE revision = :old")
+                .param("new", UUID.randomUUID()).param("old", revision).update();
+        var currentPin = jdbc.sql("SELECT revision FROM customer_upi_pin WHERE customer_id = (SELECT customer_id FROM account WHERE id = :id)")
+                .param("id", source).query(UUID.class).single();
+        var newOtpPolicy = insertDueSchedule(sender, source, destination, currentPin, "5.00", "0");
+        jdbc.sql("UPDATE bank_configuration SET transfer_otp_threshold = 1").update();
+
+        scheduledExecution.execute(future);
+        assertThat(jdbc.sql("SELECT status FROM scheduled_payment WHERE id = :id").param("id", future)
+                .query(String.class).single()).isEqualTo("SCHEDULED");
+        assertThat(scheduledAuditReason(executeSchedule(expired))).isEqualTo("SCHEDULE_EXPIRED");
+        assertThat(scheduledAuditReason(executeSchedule(changedPin))).isEqualTo("SOURCE_AUTHORIZATION_INVALIDATED");
+        assertThat(scheduledAuditReason(executeSchedule(newOtpPolicy))).isEqualTo("SCHEDULED_AUTHORIZATION_INSUFFICIENT");
+        assertThat(balance(source)).isEqualByComparingTo("25.00");
+        assertThat(balance(destination)).isEqualByComparingTo("25.00");
+    }
+
+    @Test
+    void cancellationPreservesTheActiveRegistrationLeaseAndFencesItsOutcome() {
+        Principal sender = createUser(UserRole.CUSTOMER), recipient = createUser(UserRole.CUSTOMER);
+        UUID source = open(sender, AccountType.SAVINGS, branch), destination = open(recipient, AccountType.SAVINGS, branch);
+        UUID id = insertSchedule(sender, source, destination, seedScheduledPin(source), "5.00", "0", 600);
+        var registration = scheduleSync.claimPayment(id).orElseThrow();
+        assertThat(registration.desiredState()).isEqualTo(DesiredState.PRESENT);
+        rejects("SCHEDULE_NOT_FOUND", () -> scheduledPaymentCommands.cancel(recipient, id));
+
+        scheduledPaymentCommands.cancel(sender, id);
+
+        assertThat(scheduleSync.canSynchronize(registration)).isFalse();
+        assertThat(scheduleSync.claimPayment(id)).isEmpty();
+        assertThat(scheduleSync.markSynchronized(registration)).isFalse();
+        assertThat(scheduleSync.markFailed(registration, "AWS_SCHEDULER_REQUEST_FAILED", 5)).isFalse();
+        scheduleSync.requeueAbsence(id);
+        scheduleSync.release(registration);
+        var deletion = scheduleSync.claimPayment(id).orElseThrow();
+        assertThat(deletion.desiredState()).isEqualTo(DesiredState.ABSENT);
+        assertThat(deletion.revision()).isGreaterThan(registration.revision());
+        assertThat(scheduleSync.markSynchronized(deletion)).isTrue();
+        scheduledExecution.execute(id);
+        assertThat(balance(source)).isEqualByComparingTo("25.00");
+    }
+
+    @Test
+    void concurrentExecutionAndCancellationHaveOneTerminalResult() throws Exception {
+        Principal sender = createUser(UserRole.CUSTOMER), recipient = createUser(UserRole.CUSTOMER);
+        UUID source = open(sender, AccountType.SAVINGS, branch), destination = open(recipient, AccountType.SAVINGS, branch);
+        UUID id = insertDueSchedule(sender, source, destination, seedScheduledPin(source), "5.00", "0");
+
+        together(() -> executeSchedule(id), () -> {
+            try {
+                scheduledPaymentCommands.cancel(sender, id);
+            } catch (ApexBankException cancelledTooLate) {
+                assertThat(cancelledTooLate.getErrorCode()).isEqualTo("SCHEDULE_NOT_FOUND");
+            }
+            return id;
+        });
+
+        var action = jdbc.sql("SELECT action FROM audit_log WHERE entity_type = 'SCHEDULED_PAYMENT' AND entity_id = :id")
+                .param("id", id.toString()).query(String.class).single();
+        assertThat(action).isIn("SCHEDULED_PAYMENT_CANCELLED", "SCHEDULED_PAYMENT_SUCCEEDED");
+        assertThat(balance(source)).isEqualByComparingTo(action.equals("SCHEDULED_PAYMENT_SUCCEEDED") ? "20.00" : "25.00");
+        assertThat(scheduleSync.claimPayment(id).orElseThrow().desiredState()).isEqualTo(DesiredState.ABSENT);
+    }
+
+    @Test
+    void verifiesV42GuardAndBackfillsV43OnAnExistingInstruction() {
+        Principal sender = createUser(UserRole.CUSTOMER), recipient = createUser(UserRole.CUSTOMER);
+        UUID source = open(sender, AccountType.SAVINGS, branch), destination = open(recipient, AccountType.SAVINGS, branch);
+        UUID id = insertSchedule(sender, source, destination, seedScheduledPin(source), "5.00", "0", 600);
+        assertThatThrownBy(() -> jdbc.sql("UPDATE scheduled_payment SET amount = 6 WHERE id = :id")
+                .param("id", id).update()).hasMessageContaining("Invalid scheduled payment update");
+
+        String schema = "schedule_upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        var upgrade = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema)
+                .baselineVersion("42").target("43").load();
+        try {
+            upgrade.baseline();
+            // Clone the V42 table shape without V43's trigger and install V43 over a populated fixture.
+            jdbc.sql("CREATE TABLE " + schema + ".scheduled_payment (LIKE public.scheduled_payment INCLUDING ALL)").update();
+            jdbc.sql("INSERT INTO " + schema + ".scheduled_payment SELECT * FROM public.scheduled_payment WHERE id = :id")
+                    .param("id", id).update();
+            assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(1);
+            upgrade.validate();
+            assertThat(jdbc.sql("""
+                    SELECT desired_state || ':' || revision
+                    FROM %s.scheduled_payment_sync sync
+                    JOIN %s.scheduled_payment payment ON payment.id = sync.scheduled_payment_id
+                    WHERE payment.id = :id AND payment.scheduled_at = sync.scheduled_at
+                      AND payment.execution_deadline = sync.execution_deadline
+                    """.formatted(schema, schema)).param("id", id).query(String.class).single()).isEqualTo("PRESENT:1");
+            new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                jdbc.sql("DELETE FROM " + schema + ".scheduled_payment WHERE id = :id").param("id", id).update();
+                assertThat(jdbc.sql("SELECT desired_state FROM " + schema + ".scheduled_payment_sync WHERE scheduled_payment_id = :id")
+                        .param("id", id).query(String.class).single()).isEqualTo("ABSENT");
+                tx.setRollbackOnly();
+            });
+            assertThat(jdbc.sql("SELECT desired_state FROM " + schema + ".scheduled_payment_sync WHERE scheduled_payment_id = :id")
+                    .param("id", id).query(String.class).single()).isEqualTo("PRESENT");
+            var recoveryUpgrade = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema)
+                    .target("44").load();
+            assertThat(recoveryUpgrade.migrate().migrationsExecuted).isOne();
+            recoveryUpgrade.validate();
+            assertThat(jdbc.sql("""
+                    SELECT desired_state = 'PRESENT' AND revision = 1 AND execution_retry_at IS NULL
+                    FROM %s.scheduled_payment_sync WHERE scheduled_payment_id = :id
+                    """.formatted(schema)).param("id", id).query(Boolean.class).single()).isTrue();
+        } finally {
+            jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void executionDeferralLetsLaterRecoveryCandidatesThrough(boolean expired) {
+        Principal sender = createUser(UserRole.CUSTOMER), recipient = createUser(UserRole.CUSTOMER);
+        UUID source = open(sender, AccountType.SAVINGS, branch), destination = open(recipient, AccountType.SAVINGS, branch);
+        UUID revision = seedScheduledPin(source);
+        int earlierOffset = expired ? -720 : -120;
+        UUID earlier = insertSchedule(sender, source, destination, revision, "5.00", "0", earlierOffset);
+        UUID later = insertSchedule(sender, source, destination, revision, "5.00", "0", earlierOffset + 5);
+        try {
+            assertThat(scheduledRead.findRecoveryCandidates(expired, 1)).containsExactly(earlier);
+            scheduleSync.deferRecovery(earlier);
+            assertThat(scheduledRead.findRecoveryCandidates(expired, 10)).contains(later).doesNotContain(earlier);
+            jdbc.sql("""
+                    UPDATE scheduled_payment_sync SET execution_retry_at = clock_timestamp() - INTERVAL '1 second'
+                    WHERE scheduled_payment_id = :id
+                    """).param("id", earlier).update();
+            assertThat(scheduledRead.findRecoveryCandidates(expired, 2)).containsExactly(later, earlier);
+            scheduledExecution.execute(earlier);
+            assertThat(scheduleSync.claimPayment(earlier).orElseThrow().desiredState()).isEqualTo(DesiredState.ABSENT);
+        } finally {
+            jdbc.sql("DELETE FROM scheduled_payment WHERE id IN (:earlier, :later)")
+                    .param("earlier", earlier).param("later", later).update();
+        }
+    }
+
+    @Test
+    void financialPostingAndAuditRollBackWhenTerminalDeletionFails() {
+        Principal sender = createUser(UserRole.CUSTOMER), recipient = createUser(UserRole.CUSTOMER);
+        UUID source = open(sender, AccountType.SAVINGS, branch), destination = open(recipient, AccountType.SAVINGS, branch);
+        UUID id = insertDueSchedule(sender, source, destination, seedScheduledPin(source), "5.00", "0");
+        jdbc.sql("""
+                CREATE FUNCTION fail_test_schedule_deletion() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'test-only terminal write failure' USING ERRCODE = '40001'; END;
+                $$
+                """).update();
+        try {
+            jdbc.sql("""
+                    CREATE TRIGGER fail_test_schedule_deletion BEFORE DELETE ON scheduled_payment
+                    FOR EACH ROW WHEN (OLD.id = '%s') EXECUTE FUNCTION fail_test_schedule_deletion()
+                    """.formatted(id)).update();
+            assertThatThrownBy(() -> scheduledExecution.execute(id)).isInstanceOf(RuntimeException.class);
+            assertThat(balance(source)).isEqualByComparingTo("25.00");
+            assertThat(balance(destination)).isEqualByComparingTo("25.00");
+            assertThat(jdbc.sql("SELECT status FROM scheduled_payment WHERE id = :id").param("id", id)
+                    .query(String.class).single()).isEqualTo("SCHEDULED");
+            assertThat(jdbc.sql("SELECT count(*) FROM audit_log WHERE entity_id = :id").param("id", id.toString())
+                    .query(Long.class).single()).isZero();
+        } finally {
+            jdbc.sql("DROP FUNCTION fail_test_schedule_deletion() CASCADE").update();
+        }
+        assertThat(scheduledAuditReason(executeSchedule(id))).isEqualTo("SCHEDULED_PAYMENT_SUCCEEDED");
+        assertThat(balance(source)).isEqualByComparingTo("20.00");
+    }
+
+    private UUID seedScheduledPin(UUID source) {
+        UUID revision = UUID.randomUUID();
+        jdbc.sql("""
+                INSERT INTO customer_upi_pin (customer_id, revision, pin_hash, updated_at)
+                SELECT customer_id, :revision, '$argon2id$fixture', clock_timestamp() FROM account WHERE id = :source
+                """).param("revision", revision).param("source", source).update();
+        return revision;
+    }
+
+    private UUID insertDueSchedule(Principal sender, UUID source, UUID receiver, UUID pinRevision, String amount, String fee) {
+        return insertSchedule(sender, source, receiver, pinRevision, amount, fee, -60);
+    }
+
+    private UUID insertSchedule(Principal sender, UUID source, UUID receiver, UUID pinRevision,
+                                String amount, String fee, int offsetSeconds) {
+        return new TransactionTemplate(transactions).execute(tx -> {
+            Instant due = jdbc.sql("SELECT clock_timestamp() + :offset * interval '1 second'")
+                    .param("offset", offsetSeconds).query(OffsetDateTime.class)
+                    .single().toInstant();
+            long authRevision = jdbc.sql("SELECT auth_revision FROM user_account WHERE id = :user")
+                    .param("user", sender.userId()).query(Long.class).single();
+            return scheduledPayments.saveAndFlush(ScheduledPayment.create(sender.userId(),
+                    scheduledParty(source), scheduledParty(receiver), null, new Money(new BigDecimal(amount)),
+                    new Money(new BigDecimal(fee)), null, pinRevision, authRevision, false, due, due.minusSeconds(60)))
+                    .getId();
+        });
+    }
+
+    private Party scheduledParty(UUID account) {
+        return jdbc.sql("SELECT id, customer_id, upi_address FROM upi WHERE account_id = :account AND type = 'DEFAULT_PHONE'")
+                .param("account", account).query((row, index) -> new Party(row.getObject("customer_id", UUID.class),
+                        account, row.getObject("id", UUID.class), row.getString("upi_address"))).single();
+    }
+
+    private UUID executeSchedule(UUID schedule) {
+        scheduledExecution.execute(schedule);
+        return schedule;
+    }
+
+    private String scheduledAuditReason(UUID schedule) {
+        assertThat(jdbc.sql("SELECT count(*) FROM scheduled_payment WHERE id = :id")
+                .param("id", schedule).query(Long.class).single()).isZero();
+        return jdbc.sql("""
+                SELECT coalesce(reason, action) FROM audit_log
+                WHERE entity_type = 'SCHEDULED_PAYMENT' AND entity_id = :id AND actor_role IS NULL AND user_account_id IS NULL
+                """).param("id", schedule.toString()).query(String.class).single();
     }
 
     private String submit(Principal sender, UUID source, UUID destination, Method method) {
