@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 227 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning and credential lifecycle, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, Manager branch selection, customer account metadata, funded customer account opening, and customer account reads. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 228 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning and credential lifecycle, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, Manager branch selection, customer account metadata, funded customer account opening, and customer account reads. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -4394,8 +4394,13 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Responds with 204\", function () {",
-                  "    pm.response.to.have.status(204);",
+                  "pm.test(\"Deletes the UPI or reports the number of affected outgoing schedules\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([204, 409]);",
+                  "    if (pm.response.code === 409) {",
+                  "        const error = pm.response.json();",
+                  "        pm.expect(error.code).to.eql(\"SCHEDULED_PAYMENT_DELETION_CONFIRMATION_REQUIRED\");",
+                  "        pm.expect(error.details.affectedScheduledPaymentCount).to.be.above(0);",
+                  "    }",
                   "});"
                 ]
               }
@@ -4420,7 +4425,51 @@
                 "{{customUpiId}}"
               ]
             },
-            "description": "Release a custom address using the identity UUID."
+            "description": "Release an owned custom UPI. If the response warns about outgoing schedules, show the affected count and use the confirmed deletion request only after customer confirmation."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete Custom UPI ID with Schedule Confirmation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 204\", function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/upis/{{customUpiId}}?confirmScheduledPaymentDeletion=true",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "upis",
+                "{{customUpiId}}"
+              ],
+              "query": [
+                {
+                  "key": "confirmScheduledPaymentDeletion",
+                  "value": "true"
+                }
+              ]
+            },
+            "description": "Confirm removal of the UPI and the outgoing schedules shown in the preceding warning."
           },
           "response": []
         },
@@ -5468,19 +5517,17 @@
       "description": "**Domain Group:** Scheduled Future UPI Payments (`docs/api.md` Sections 77–83)\n**Part of Planning Group:** Beneficiary / Money Requests / Scheduling (16 total endpoints in `api.md` Section 164.15; 4 concrete Scheduled Payment endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (4)\n1. `POST /api/v1/scheduled-payments` (77.1 — `Idempotency-Key` required)\n2. `GET /api/v1/scheduled-payments` (77.2 — Paginated)\n3. `GET /api/v1/scheduled-payments/{scheduledPaymentId}` (77.3)\n4. `DELETE /api/v1/scheduled-payments/{scheduledPaymentId}` (77.4)",
       "item": [
         {
-          "name": "Create Scheduled UPI Payment [CONTRACT - UNIMPLEMENTED]",
+          "name": "Create Scheduled UPI Payment",
           "event": [
             {
               "listen": "prerequest",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
-                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
-                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
-                  "} else {",
-                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
-                  "}"
+                  "if (!pm.environment.get(\"scheduledPaymentIdempotencyKey\")) {",
+                  "    pm.environment.set(\"scheduledPaymentIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}",
+                  "pm.variables.set(\"scheduledPaymentProofJson\", JSON.stringify(pm.environment.get(\"scheduledPaymentVerificationChallengeId\") || null));"
                 ]
               }
             },
@@ -5489,20 +5536,19 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 201) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 201 Created: returns SCHEDULED payment with 10-min executionDeadline\", function () {",
-                  "        pm.expect(body).to.have.property(\"id\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"status\", \"SCHEDULED\");",
-                  "        pm.expect(body).to.have.property(\"scheduledAt\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"executionDeadline\").that.is.a(\"string\");",
-                  "    });",
-                  "    pm.environment.set(\"scheduledPaymentId\", body.id);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Scheduled Payments module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.test(\"Creates a schedule or returns a scheduled-payment challenge\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([201, 202]);",
+                  "    const result = pm.response.json();",
+                  "    if (pm.response.code === 201) {",
+                  "        pm.expect(result.status).to.eql(\"SCHEDULED\");",
+                  "        pm.expect(Date.parse(result.executionDeadline) - Date.parse(result.scheduledAt)).to.eql(600000);",
+                  "        pm.environment.set(\"scheduledPaymentId\", result.id);",
+                  "    } else {",
+                  "        pm.expect(result.status).to.eql(\"SECOND_FACTOR_REQUIRED\");",
+                  "        pm.expect(result.challengeId).to.be.a(\"string\");",
+                  "        pm.environment.set(\"scheduledPaymentChallengeId\", result.challengeId);",
+                  "    }",
+                  "});"
                 ]
               }
             }
@@ -5522,13 +5568,13 @@
               },
               {
                 "key": "Idempotency-Key",
-                "value": "{{idempotencyKey}}",
+                "value": "{{scheduledPaymentIdempotencyKey}}",
                 "type": "text"
               }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"sourceAccountId\": \"{{accountId}}\",\n  \"sourceUpiId\": \"{{upiId}}\",\n  \"recipient\": {\n    \"type\": \"UPI_ID\",\n    \"value\": \"rahul@apexbank\"\n  },\n  \"amount\": 2500.00,\n  \"scheduledAt\": \"2026-11-15T10:30:00+05:30\",\n  \"remark\": \"Monthly subscription\",\n  \"upiPin\": \"123456\"\n}"
+              "raw": "{\n  \"sourceAccountId\": \"{{accountId}}\",\n  \"sourceUpiId\": \"{{scheduledPaymentSourceUpiAddress}}\",\n  \"recipient\": {\n    \"type\": \"{{scheduledPaymentRecipientType}}\",\n    \"value\": \"{{scheduledPaymentRecipientValue}}\"\n  },\n  \"amount\": 5.00,\n  \"scheduledAt\": \"{{scheduledPaymentScheduledAt}}\",\n  \"remark\": \"Scheduled payment\",\n  \"upiPin\": \"{{scheduledPaymentUpiPin}}\",\n  \"verificationChallengeId\": {{scheduledPaymentProofJson}}\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/scheduled-payments",
@@ -5539,7 +5585,204 @@
                 "scheduled-payments"
               ]
             },
-            "description": "`docs/api.md` Section 77.1 — Creates a future UPI payment instruction with a fixed 10-minute grace window (`executionDeadline`). Requires `Idempotency-Key`."
+            "description": "Set the scheduled time within the configured lead range and enter the source UPI address and PIN locally. Use UPI_ID or PHONE_NUMBER for the recipient type. After a 202, verify the challenge and retry this request with the same key, time, and payment fields. Clear scheduledPaymentIdempotencyKey and scheduledPaymentVerificationChallengeId for a new instruction."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Scheduled Payment Challenge",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Verifies the scheduled-payment challenge\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.status).to.eql(\"VERIFIED\");",
+                  "    pm.environment.set(\"scheduledPaymentVerificationChallengeId\", result.challengeId);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{scheduledPaymentOtpCode}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/scheduled-payments/challenges/{{scheduledPaymentChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "scheduled-payments",
+                "challenges",
+                "{{scheduledPaymentChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Verify the scheduled-payment challenge using the code delivered by email. Submit the verified challenge with the original create request and idempotency key to create the payment."
+          },
+          "response": []
+        },
+        {
+          "name": "List Scheduled Payments",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/scheduled-payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "scheduled-payments"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "SCHEDULED",
+                  "disabled": true
+                },
+                {
+                  "key": "sourceAccountId",
+                  "value": "{{accountId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "fromDate",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "toDate",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "0",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "List retained customer-owned schedules. Enable filters as needed."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Scheduled Payment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/scheduled-payments/{{scheduledPaymentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "scheduled-payments",
+                "{{scheduledPaymentId}}"
+              ]
+            },
+            "description": "Get a retained customer-owned schedule."
+          },
+          "response": []
+        },
+        {
+          "name": "Cancel Scheduled Payment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 204\", function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/scheduled-payments/{{scheduledPaymentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "scheduled-payments",
+                "{{scheduledPaymentId}}"
+              ]
+            },
+            "description": "Cancel a retained schedule within its execution window."
           },
           "response": []
         }

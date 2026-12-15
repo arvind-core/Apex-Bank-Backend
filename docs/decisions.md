@@ -621,6 +621,26 @@ Use **AWS Lambda Web Adapter** to run the standard Spring Boot HTTP application.
 
 EventBridge Scheduler invokes dedicated scheduled-job Lambda handler(s) directly, rather than calling internal/public HTTP endpoints. Handlers reuse application use cases and remain idempotent. Final wiring and deployment packaging are deferred to Phase 16.
 
+Milestone 22 uses a dedicated non-web Spring entry point. With Java 25,
+`./mvnw clean package` builds both the executable HTTP JAR and
+`target/apex-bank-backend-0.0.1-SNAPSHOT-scheduled-jobs.zip`. Maven verifies
+the application resources and runtime layout, then builds and verifies the
+ZIP with application classes at the archive root and runtime JARs under
+`lib/`. The artifacts include production configuration and Flyway migrations.
+Local settings are loaded externally by `spring-boot:run` and test profile
+settings live in the test resources. A local `prod` startup exercised both
+event types against disposable PostgreSQL through V44.
+This configuration starts the shared production beans and requires the
+usual database, Redis and SMTP settings, including `SMTP_FROM`, even though
+scheduled payments send no mail. The ZIP exceeds the direct Lambda upload
+limit. Reusing an approved artifact bucket or reducing package size are
+deployment options. The final delivery path, Flyway migration owner, Lambda
+asynchronous retry settings, production HTTP activation, recovery cadence
+and live AWS verification remain open. Each recurring recovery scan queries
+PostgreSQL even with no pending work, which can prevent Neon from scaling to
+zero. Artifact delivery and recovery scheduling require review against the
+₹0 out-of-pocket target.
+
 ## 16A. Authentication abuse protection (Decision 10.36)
 
 ### 10.36 — OTP rate limiting

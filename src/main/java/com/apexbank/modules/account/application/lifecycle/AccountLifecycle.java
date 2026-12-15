@@ -2,6 +2,7 @@ package com.apexbank.modules.account.application.lifecycle;
 
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.domain.Account;
+import com.apexbank.modules.account.application.scheduled.ScheduledPaymentLifecycle;
 import com.apexbank.modules.account.domain.Account.Status;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
@@ -33,15 +34,19 @@ public class AccountLifecycle {
     private final IdempotencyService idempotency;
     private final ObjectProvider<CustomerAccountOtp> otpProvider;
     private final AuditRecorder audit;
+    private final ScheduledPaymentLifecycle schedules;
 
     public Challenge start(AuthenticatedIdentity identity, UUID accountId, Operation operation, Integer hours,
                            String key, String ip) {
-        customerDuration(operation, hours);
+        Duration duration = customerDuration(operation, hours);
         return otp().start(identity, accountId, operation, hours, key, ip, () -> {
             var account = access.lockOwnedAccount(identity, accountId);
             Instant now = expiry.now();
             expiry.reconcile(account, now);
             requireAllowed(account, operation, true);
+            if (operation == Operation.SUSPEND) {
+                schedules.requireCompatibleSuspension(accountId, now, now.plus(duration));
+            }
             return generation(account);
         });
     }
@@ -71,6 +76,9 @@ public class AccountLifecycle {
                         throw conflict("REACTIVATION_WINDOW_EXPIRED", "The closure cooling period has ended.");
                     }
                     requireAllowed(account, operation, true);
+                    if (operation == Operation.SUSPEND) {
+                        schedules.requireCompatibleSuspension(accountId, now, now.plus(duration));
+                    }
                     otp().consume(identity, accountId, generation(account), operation, hours, key, challenge);
                     apply(identity, account, operation, duration, null, now);
                     return accountId;
@@ -101,6 +109,9 @@ public class AccountLifecycle {
                     Instant now = expiry.now();
                     expiry.reconcile(account, now);
                     requireAllowed(account, operation, false);
+                    if (operation == Operation.SUSPEND) {
+                        schedules.removeForManagerSuspension(identity, account, now, now.plus(duration));
+                    }
                     apply(identity, account, operation, duration, auditReason, now);
                     return accountId;
                 });

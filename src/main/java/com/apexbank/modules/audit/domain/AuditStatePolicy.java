@@ -36,6 +36,17 @@ public final class AuditStatePolicy {
             return null;
         }
 
+        if (state.keySet().equals(Set.of("customerId", "accountId", "status"))
+                || state.keySet().equals(Set.of("customerId", "accountId", "status", "transactionReference"))) {
+            if (!matches(state.get("customerId"), UUID_TEXT) || !matches(state.get("accountId"), UUID_TEXT)
+                    || !Set.of("SUCCESS", "FAILED", "REMOVED").contains(state.get("status"))
+                    || state.containsKey("transactionReference")
+                        && !matches(state.get("transactionReference"), "FT-" + UUID_TEXT)) {
+                throw new IllegalArgumentException("Invalid scheduled payment audit state");
+            }
+            return Map.copyOf(state);
+        }
+
         if (state.keySet().equals(Set.of("accountId"))) {
             if (!matches(state.get("accountId"), UUID_TEXT)) {
                 throw new IllegalArgumentException("Invalid default UPI destination audit state");

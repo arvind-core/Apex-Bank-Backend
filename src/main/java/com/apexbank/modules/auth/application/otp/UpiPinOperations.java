@@ -305,6 +305,10 @@ public class UpiPinOperations {
         public UUID revision() {
             return revision;
         }
+
+        public long authRevision() {
+            return authRevision;
+        }
     }
 
     private enum PinCheck { ACCEPTED, NOT_SET, BLOCKED, INVALID }

@@ -478,31 +478,63 @@ Incoming and outgoing indexes support participant lists ordered by `created_at D
 
 ## 6.2 `scheduled_payment`
 
-Purpose: temporary future UPI payment instruction.
+V42 creates the temporary future UPI payment instruction. The row stores
+the source user, customer and account, receiver customer and account,
+nullable source and receiver UPI foreign keys, original UPI UUIDs and
+addresses, and the original receiver phone for phone-based instructions.
+It also stores cent-exact `NUMERIC(19,2)` principal and authorized fee,
+optional remark, PIN revision, authentication revision, OTP completion
+evidence, status, and creation, update, scheduled and deadline timestamps.
 
-Key fields:
-
-- `id`
-- source customer/account references
-- `source_upi_id` — nullable FK to `upi(id)` with `ON DELETE SET NULL`
-- `receiver_upi_id` — nullable FK to `upi(id)` with `ON DELETE SET NULL`
-- source UPI identity/address snapshot
-- receiver UPI identity/address snapshot
-- receiver phone-number snapshot when the recipient was resolved through phone-number addressing
-- receiver account identity/number snapshot where required for execution validation
-- amount
-- scheduled time
-- execution deadline
-- status
-- timestamps
-
-Lifecycle:
+Composite account and UPI foreign keys enforce ownership. The transaction
+validates the source user/customer association against the locked identity.
+Both UPI foreign keys use column-specific `ON DELETE SET NULL`. The original
+UPI UUIDs survive deletion and must match any present foreign key. V42
+checks monetary bounds, distinct accounts, finite and ordered timestamps
+and the fixed deadline of scheduled time plus 10 minutes. An update guard
+preserves the immutable instruction and permits status transitions and UPI
+invalidation.
 
 ```text
 SCHEDULED → PROCESSING → SUCCESS / FAILED
 ```
 
-Terminal scheduled-payment records are deleted. The resulting financial transaction, when successful, remains permanently.
+Processing and terminal deletion share one transaction. A successful or
+insufficient-funds transfer event is permanent. PostgreSQL indexes cover
+owner/time, source and receiver accounts, outstanding count, UPI foreign
+keys, and due and missed scans.
+
+The four V42 bank configuration values start unset. The lead-time range and
+positive count are validated. `scheduled_payment_max_amount` uses
+unconstrained `NUMERIC` with a cent-exact check so PostgreSQL rejects an
+out-of-precision write before assignment can round it. The instruction
+table carries no external scheduler registration or recovery state.
+
+### `scheduled_payment_sync` (V43)
+
+This outbox has one row per payment UUID and no foreign key to the temporary
+instruction. It stores the scheduled time and deadline, a `PRESENT` or
+`ABSENT` desired state, a revision, an attempt count and next-attempt time,
+a lease token and expiry, a synchronization timestamp and a sanitized error
+code. The migration backfills retained `SCHEDULED` instructions. An
+insert/delete trigger records intent for every write path in the same
+transaction. Deletion advances the revision and clears the previous result
+while preserving any outstanding lease.
+
+Recovery claims rows using `FOR UPDATE SKIP LOCKED`. Completion requires the
+same revision and lease token and an unexpired lease. Registration claims
+stop at the scheduled time. An absence confirmed early must be rechecked
+after the execution deadline plus 15 minutes. Cleanup removes at most 100
+unleased absences per batch after a post-recheck confirmation has aged more
+than seven days. Pending and failed intents remain recoverable.
+
+V44 adds nullable `execution_retry_at` to the outbox. Existing rows remain
+eligible with a null timestamp. A failed recovery attempt sets the timestamp
+one minute ahead while the corresponding desired state is still `PRESENT`.
+Due and expired recovery scans exclude deferred instructions and order their
+next eligible attempts by the retry timestamp. The field affects recovery
+scans only. Individual execution still uses the original timestamps, locks
+and financial checks. This field is independent of Scheduler retry metadata.
 
 ---
 

@@ -60,6 +60,18 @@ public class BankConfiguration {
     @Column(name = "money_request_validity_hours")
     private Integer moneyRequestValidityHours;
 
+    @Column(name = "scheduled_payment_min_lead_seconds")
+    private Integer scheduledPaymentMinLeadSeconds;
+
+    @Column(name = "scheduled_payment_max_lead_seconds")
+    private Integer scheduledPaymentMaxLeadSeconds;
+
+    @Column(name = "scheduled_payment_max_amount")
+    private BigDecimal scheduledPaymentMaxAmount;
+
+    @Column(name = "scheduled_payment_max_count")
+    private Integer scheduledPaymentMaxCount;
+
     private Integer maxBeneficiaries;
     private int maxCustomUpisPerAccount;
 

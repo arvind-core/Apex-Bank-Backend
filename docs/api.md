@@ -3089,7 +3089,7 @@ Possible errors:
 
 - `ACCOUNT_NOT_ELIGIBLE_FOR_SUSPENSION`
 - `SUSPENSION_DURATION_INVALID`
-- `SUSPENSION_CONFLICT`
+- `ACCOUNT_SUSPENSION_NOT_ALLOWED` for an unexpired schedule whose execution time is before the requested suspension end
 - `STRONG_AUTHENTICATION_REQUIRED`
 - `ACCOUNT_STATE_CONFLICT`
 - `CONCURRENT_ACCOUNT_UPDATE`
@@ -4443,9 +4443,14 @@ suspended or cooling. Requests to delete the owner’s default phone identity
 return `409 DEFAULT_UPI_MANAGED_BY_BANK`. Foreign and absent UUIDs both return
 `404 UPI_NOT_FOUND`.
 
-When scheduled payments are implemented, deletion must check for future
-payments that use the UPI as a source and show the required warning before
-confirmation.
+When the UPI has retained outgoing schedules, the initial deletion returns
+`409 SCHEDULED_PAYMENT_DELETION_CONFIRMATION_REQUIRED`. The response
+contains `details.affectedScheduledPaymentCount` for the owner's schedules.
+After explicit customer confirmation, retry with
+`DELETE /api/v1/upis/{upiId}?confirmScheduledPaymentDeletion=true` and an
+empty body. The server rechecks and removes the affected outgoing schedules
+within the UPI deletion transaction. Incoming schedules from other senders
+remain available to their owners and may fail later at execution.
 
 The deletion does not modify any permanent financial transaction that already used the UPI.
 
@@ -5341,7 +5346,11 @@ Normal UPI payment service
 FinancialTransaction + LedgerEntry
 ```
 
-The API must never treat the EventBridge schedule itself as the business source of truth.
+PostgreSQL is the source of truth. The customer APIs, internal execution,
+durable Scheduler synchronization and recovery are implemented locally.
+AWS integration is disabled by default and has not been deployed.
+The HTTP endpoints follow the existing account route activation. Creation
+and OTP verification also require customer account verification activation.
 
 ---
 
@@ -5383,7 +5392,19 @@ Example request:
 }
 ```
 
-If the amount exceeds the active Admin-configured OTP threshold and no verified `verificationChallengeId` is supplied, the backend automatically triggers a purpose-bound OTP challenge and returns `202 Accepted` with `status = "SECOND_FACTOR_REQUIRED"`, `challengeId` and `expiresAt`. The scheduled-payment request is created only after the required verification has succeeded.
+The `sourceUpiId` field is the textual UPI address. Supply the six-digit
+PIN as a string and an offset timestamp with up to microsecond precision.
+
+If the active policy requires OTP, the backend returns `202 Accepted` with
+`status = "SECOND_FACTOR_REQUIRED"`, `challengeId` and `expiresAt` until
+valid scheduled-payment proof is submitted. Verify with authenticated
+`POST /api/v1/scheduled-payments/challenges/{challengeId}/verify` and
+`{"code":"<email OTP>"}`. A verified response has `status = "VERIFIED"`,
+`challengeId` and `expiresAt`. Resubmit the same normalized instruction, PIN
+and idempotency key with `verificationChallengeId`. A retained in-flight
+challenge still requires proof after the threshold changes. Immediate
+transfer, Money Request acceptance and scheduled-payment challenges are
+isolated.
 
 A phone-number recipient may also be accepted by the public API through the existing phone-payment addressing flow:
 
@@ -5435,7 +5456,18 @@ Example response:
 
 The execution deadline is derived by the backend from the fixed 10-minute late-execution grace period. The client does not choose this value.
 
-The response does not expose internal EventBridge schedule identifiers unless there is a genuine operational reason to do so.
+A matching authenticated creation replay with current PIN verification
+returns the original `201` response within the 24-hour retention period,
+including after the instruction has been removed. A conflicting key returns
+`409 IDEMPOTENCY_CONFLICT`. The response represents local persistence and
+contains only customer-visible instruction fields.
+
+Creation requires explicit values for `scheduled_payment_min_lead_seconds`,
+`scheduled_payment_max_lead_seconds`, `scheduled_payment_max_amount` and
+`scheduled_payment_max_count`. The limits govern the earliest and latest
+offset from database time, principal, and the customer's total unexpired
+outstanding instructions across accounts. Unavailable creation policy
+returns `503 SCHEDULED_PAYMENT_POLICY_UNAVAILABLE`.
 
 ---
 
@@ -5450,14 +5482,12 @@ Authentication:
 - Customer only.
 - Results are limited to the authenticated customer's own scheduled payments.
 
-Supported filters may include:
-
-- `status`
-- `sourceAccountId`
-- `fromDate`
-- `toDate`
-
-Pagination should follow the common API pagination contract.
+The supported filters are `status`, `sourceAccountId`, `fromDate` and
+`toDate`. Dates use inclusive `YYYY-MM-DD` bounds on scheduled time in
+Asia/Kolkata. Results are ordered by scheduled time and UUID, ascending.
+The response includes `items`, `page`, `pageSize`, `totalElements` and
+`totalPages`. Pages start at zero, default to 20 items and accept a page
+size from 1 through 100.
 
 Because scheduled-payment records are temporary, this endpoint represents currently retained operational schedules rather than permanent historical payment history.
 
@@ -5499,9 +5529,11 @@ A terminal scheduled-payment record may no longer exist because terminal records
 DELETE /api/v1/scheduled-payments/{scheduledPaymentId}
 ```
 
-Cancellation is allowed only while the scheduled payment remains cancellable.
-
-The backend must re-check current state before deleting it.
+Cancellation is allowed when the owner-visible row is still `SCHEDULED`
+and its deadline has not passed. The DELETE request has an empty body and
+requires no idempotency key. Unknown, removed and foreign UUIDs return
+`404 SCHEDULE_NOT_FOUND`. A retained non-cancellable instruction returns
+`409 SCHEDULE_NOT_CANCELLABLE`.
 
 A successful cancellation returns:
 
@@ -5513,8 +5545,8 @@ After cancellation:
 
 - No financial movement is created.
 - The temporary scheduled-payment record is deleted.
-- The external scheduler should be removed where practical.
-- If scheduler deletion fails, the database state remains authoritative and a later invocation becomes a harmless no-op.
+- The same transaction records the external deletion intent. When AWS is enabled, the HTTP path attempts synchronization after the commit.
+- If Scheduler deletion fails, the committed response stays `204` and recovery retries the deletion. A later invocation finds no executable instruction.
 
 Cancellation racing with execution must allow only one valid outcome.
 
@@ -5550,9 +5582,13 @@ A new Idempotency-Key is used for the new schedule creation request.
 
 Actual execution is not a normal public customer endpoint.
 
-It is triggered by EventBridge Scheduler and handled by the backend job-processing path.
-
-The external scheduler event should contain only enough information to identify the intended scheduled-payment record/job.
+The implemented EventBridge adapter targets a dedicated non-web Lambda handler.
+The payment event is `{"type":"SCHEDULED_PAYMENT","scheduledPaymentId":"<UUID>"}`.
+The recovery event is `{"type":"SCHEDULED_PAYMENT_RECOVERY"}`. Recovery
+exposes infrastructure failures to the Lambda invocation boundary after
+attempting independent work within its time budget. Lambda retries can
+resume after previously committed steps. Recovery cadence, asynchronous
+retry settings and live AWS delivery are pending deployment review.
 
 The backend must reload the authoritative record from PostgreSQL before doing any financial work.
 
@@ -5748,26 +5784,20 @@ A duplicate invocation must never create a second transfer, second ledger moveme
 
 # 79. Scheduled Payment Error Contracts
 
-Common errors include:
-
-| Code | Meaning |
+| HTTP | Codes |
 |---|---|
-| `SCHEDULE_NOT_FOUND` | Scheduled payment does not exist or is no longer retained |
-| `SCHEDULE_NOT_CANCELLABLE` | Payment has already entered a non-cancellable state |
-| `SCHEDULE_TIME_INVALID` | Scheduled time is outside the allowed range |
-| `SCHEDULE_LIMIT_EXCEEDED` | Amount/count/future-range scheduling policy is exceeded |
-| `SOURCE_ACCOUNT_NOT_ELIGIBLE` | Source account cannot be used for the scheduled payment |
-| `SOURCE_UPI_INVALID` | Source UPI does not belong to or cannot be used by the source account |
-| `RECIPIENT_NOT_FOUND` | Recipient cannot be resolved |
-| `RECIPIENT_ADDRESS_CHANGED` | Stored recipient identity no longer maps to the original account |
-| `SELF_TRANSFER_NOT_ALLOWED` | Source and destination resolve to the same account |
-| `SCHEDULE_ALREADY_PROCESSING` | Another execution already owns processing |
-| `SCHEDULE_EXPIRED` | Execution window has passed |
-| `PAYMENT_NOT_ALLOWED` | Current account or payment policy prevents execution |
-| `INSUFFICIENT_FUNDS` | Source balance is insufficient at execution time |
-| `RATE_LIMIT_EXCEEDED` | Request is temporarily rate limited |
+| 400 | `VALIDATION_FAILED`, `INVALID_TRANSFER_AMOUNT`, `SCHEDULE_TIME_INVALID`, `SELF_TRANSFER_NOT_ALLOWED` |
+| 403 | `INVALID_UPI_PIN` and the standard access-denied and OTP verification errors |
+| 404 | `SCHEDULE_NOT_FOUND`, `RECIPIENT_NOT_FOUND` |
+| 409 | `SCHEDULE_NOT_CANCELLABLE`, `SCHEDULE_LIMIT_EXCEEDED`, `SOURCE_ACCOUNT_NOT_ELIGIBLE`, `SOURCE_UPI_INVALID`, `TRANSFER_LIMIT_EXCEEDED`, `UPI_PIN_NOT_SET`, `IDEMPOTENCY_CONFLICT` |
+| 429 | `UPI_PIN_TEMPORARILY_BLOCKED`, `RATE_LIMIT_EXCEEDED` |
+| 503 | `SCHEDULED_PAYMENT_POLICY_UNAVAILABLE`, `TRANSFER_POLICY_UNAVAILABLE`, `SCHEDULED_PAYMENT_AUTHORIZATION_UNAVAILABLE` and the established PIN, UPI or OTP availability errors |
 
-Internal scheduler failures should not be exposed as raw AWS/provider errors to the customer.
+Execution has no HTTP contract. Its audit reason distinguishes missed windows,
+source authorization or identity invalidation, recipient address changes,
+policy rejection, financial position limits and insufficient funds. A
+success or permanent insufficient-funds failure has an ordinary transfer
+reference.
 
 ---
 
@@ -5868,7 +5898,8 @@ External scheduler deletion is therefore an operational optimization, not the co
 
 | Operation | Method | Endpoint | Auth | Result |
 |---|---|---|---|---|
-| Create schedule | `POST` | `/api/v1/scheduled-payments` | CUSTOMER | `201 Created` |
+| Create schedule | `POST` | `/api/v1/scheduled-payments` | CUSTOMER | `201 Created` or `202 Accepted` |
+| Verify schedule challenge | `POST` | `/api/v1/scheduled-payments/challenges/{challengeId}/verify` | CUSTOMER | `200 OK` |
 | List schedules | `GET` | `/api/v1/scheduled-payments` | CUSTOMER | `200 OK` |
 | Get schedule | `GET` | `/api/v1/scheduled-payments/{id}` | CUSTOMER | `200 OK` |
 | Cancel schedule | `DELETE` | `/api/v1/scheduled-payments/{id}` | CUSTOMER | `204 No Content` |
@@ -8125,7 +8156,9 @@ Rules:
 - Required security checks are performed by the backend.
 - The operation creates the required audit record.
 - The planned notification module must deliver the Manager suspension event after commit.
-- Manager suspension must not affect unrelated accounts.
+- Manager suspension deletes unexpired outgoing schedules whose scheduled
+  time is earlier than the suspension end. Incoming instructions remain
+  with their senders.
 
 If the account is already suspended, the API does not create a second active suspension. A conflict or idempotent repeat response is returned according to the common API policy.
 

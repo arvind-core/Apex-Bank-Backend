@@ -974,6 +974,93 @@ Important scheduled operations include:
 
 The scheduler itself is not treated as the source of truth. If a schedule fires late, twice or after a related request has been cancelled, the backend must safely evaluate the current database state.
 
+### Scheduled UPI payment execution
+
+`ExecuteScheduledPayment.execute(UUID scheduledPaymentId)` is the internal
+entry point. It owns a transaction per invocation. The operation observes
+immutable routing keys, then locks the source user, source customer, both
+accounts by UUID, original UPI rows by UUID and the schedule. Finance locks
+branch positions by branch UUID and ledger accounts by ledger UUID. Posting
+uses one transfer policy snapshot and checks PostgreSQL time and shared
+daily usage at the posting boundary after the financial locks. The same
+source customer lock serializes scheduled, immediate and Money Request
+transfers. A pre-posting business rejection commits terminal audit and
+removal. An unexpected failure rolls back processing for retry.
+
+Cancellation and source-identity cleanup lock the affected schedules in
+their own transactions. UPI deletion and final closure acquire account and
+UPI locks before locking all affected schedule rows in UUID order, including
+incoming FK targets. Cleanup deletes the appropriate outgoing schedules.
+The incoming rows retain the original identities for execution validation.
+Future phone-number replacement must lock the owner, affected accounts and
+old UPI, then call `ScheduledPaymentLifecycle.removeForSourceUpiDeletion`
+before retiring the UPI in the same transaction.
+
+The servlet local poller requires the `local` profile, active customer
+account HTTP support, and explicit
+`apexbank.account.scheduled-payment-local-enabled=true`. It checks every
+30 seconds and processes up to 50 missed and 50 due instructions per pass.
+Tests can call the internal entry point directly with the local poller
+disabled. There is no execution HTTP route.
+
+V43 records Scheduler registration and removal intent in the same
+PostgreSQL transaction as each instruction insertion or deletion. When AWS
+integration is enabled, the HTTP path attempts synchronization after a new
+creation or customer cancellation commits. Failure leaves durable work for
+recovery and preserves the committed HTTP result. OTP verification only
+verifies the challenge. A retained creation replay returns the original
+response without attempting another registration. Automatic lifecycle
+removals and terminal execution are reconciled by recovery.
+
+The Scheduler worker claims a 90-second lease and checks the revision and
+remaining lease before calling AWS outside the database transaction.
+Registration uses `payment-<UUID>` and verifies the existing configuration
+on a create conflict. The one-time UTC expression rounds up to a minute
+boundary when needed. The schedule uses automatic deletion after completion,
+flexible windows off, a 600-second maximum event age and three delivery
+retries. Its payload has only `type: SCHEDULED_PAYMENT` and
+`scheduledPaymentId`. The recovery payload has only
+`type: SCHEDULED_PAYMENT_RECOVERY`.
+
+Cancellation fences the old revision and preserves the outstanding lease.
+A worker that observes a stale registration result makes absence pending
+again. A timed-out create can still complete after the client has returned,
+its lease has expired, or the process has terminated. Recovery rechecks
+absence at or after 15 minutes past the execution deadline and keeps the
+confirmed absence record for seven days. An external creation that completes
+after the final observation can leave an orphan, including after record
+cleanup. Scheduler and Lambda retries may also deliver old events.
+PostgreSQL prevents these events from posting a cancelled, expired or
+already completed instruction. The reconciliation horizon is finite.
+
+The dedicated non-web handler validates the input JSON and dispatches to the
+existing use cases. Recovery interleaves up to ten due, expired, registration
+and deletion operations per invocation and performs one bounded cleanup pass
+when time permits. It stops admitting work when the Lambda context reports
+75 seconds or less. Recovery continues independent categories after a failed
+step, then reports a sanitized invocation failure if any admitted operation
+failed. Successful steps commit independently. An idle pass succeeds. A
+failed payment execution is deferred for one minute when time and PostgreSQL
+availability permit. Recovery orders eligible attempts by the later retry
+time for deferred rows, allowing later instructions to move forward even if
+the next invocation runs after the deferral expires. Individual payment
+delivery independently checks the original execution window. Overlapping
+passes can still contend for the same payment. Batch size, lock waits and
+remaining time limit throughput, especially during an outage or a backlog.
+
+Individual execution requires more than 45 seconds
+before starting, including a second check after cold startup. These budgets
+are admission checks. Database lock, statement, transaction, driver and
+AWS API timeouts bound individual waits. Lambda termination and delayed AWS
+side effects remain possible. Scheduler invokes Lambda asynchronously, so
+Lambda's function retry settings also need deployment review.
+
+AWS integration is disabled by default. The adapter, handler, recovery and
+both archive layouts are implemented and tested locally. AWS deployment and
+live delivery verification, the recurring recovery cadence and notification
+delivery are pending.
+
+
 ---
 
 # 13. Notification Architecture

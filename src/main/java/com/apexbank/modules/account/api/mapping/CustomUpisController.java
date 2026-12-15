@@ -61,8 +61,12 @@ class CustomUpisController {
     @DeleteMapping(PATH + "/{upiId}")
     ResponseEntity<Void> delete(@AuthenticationPrincipal AuthenticatedIdentity actor, @PathVariable String upiId,
                                 HttpServletRequest request) throws IOException {
-        requireEmptyRequest(request);
-        upis.delete(actor, uuid(upiId));
+        AuthBrowserOrigin.requireSameOrigin(request);
+        if (request.getInputStream().read() != -1 || request.getQueryString() != null
+                && !"confirmScheduledPaymentDeletion=true".equals(request.getQueryString())) {
+            throw invalid();
+        }
+        upis.delete(actor, uuid(upiId), request.getQueryString() != null);
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
     }
 

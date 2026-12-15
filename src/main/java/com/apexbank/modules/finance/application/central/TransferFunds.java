@@ -10,6 +10,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -34,11 +35,7 @@ public class TransferFunds {
             case OWN_ACCOUNT -> rules.ownAccount();
             case UPI -> rules.upi();
         };
-        if (instruction.amount().value().compareTo(rules.minimum().value()) < 0
-                || instruction.amount().value().compareTo(rules.maximum().value()) > 0
-                || instruction.amount().value().compareTo(rail.maximum().value()) > 0) {
-            throw limitsExceeded();
-        }
+        requireAmountAllowed(instruction.amount(), rules, rail.maximum());
         checkDailyLimit(instruction, rules);
         if (authorizationRequired || instruction.amount().value().compareTo(rules.otpThreshold().value()) > 0) {
             boolean canSettle = instruction.source().balance().value()
@@ -46,6 +43,71 @@ public class TransferFunds {
             authorization.require(rail.fee(), canSettle);
         }
         return posting.transfer(instruction, rail.fee(), accountBalances);
+    }
+
+    public static void requireAmountAllowed(Money amount, TransferPolicies rules, Money railMaximum) {
+        if (amount.value().compareTo(rules.minimum().value()) < 0
+                || amount.value().compareTo(rules.maximum().value()) > 0
+                || amount.value().compareTo(railMaximum.value()) > 0) {
+            throw limitsExceeded();
+        }
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public ScheduledResult executeScheduled(Instruction instruction, AccountBalances balances, Money authorizedFee,
+                                            boolean otpAuthorized, Instant scheduledAt, Instant deadline,
+                                            Supplier<Instant> databaseTime) {
+        if (instruction.method() != Method.UPI) {
+            throw new IllegalArgumentException("Scheduled transfers require UPI");
+        }
+        var rules = configuration.getTransferPolicies();
+        var fee = rules.upi().fee();
+        if (fee.value().compareTo(authorizedFee.value()) > 0) {
+            return ScheduledResult.rejected("AUTHORIZED_FEE_EXCEEDED");
+        }
+        if (!otpAuthorized && instruction.amount().value().compareTo(rules.otpThreshold().value()) > 0) {
+            return ScheduledResult.rejected("SCHEDULED_AUTHORIZATION_INSUFFICIENT");
+        }
+        try {
+            requireAmountAllowed(instruction.amount(), rules, rules.upi().maximum());
+        } catch (ApexBankException limit) {
+            return ScheduledResult.rejected(limit.getErrorCode());
+        }
+        try {
+            UUID event = posting.transfer(instruction, fee, balances, initial -> {
+                Instant now = databaseTime.get();
+                if (now.isBefore(scheduledAt)) {
+                    throw new ScheduledRejection("SCHEDULE_NOT_DUE");
+                }
+                if (now.isAfter(deadline)) {
+                    throw new ScheduledRejection("SCHEDULE_EXPIRED");
+                }
+                var current = new Instruction(initial.source(), initial.destination(), initial.method(), initial.amount(),
+                        initial.remark(), now);
+                try {
+                    checkDailyLimit(current, rules);
+                } catch (ApexBankException limit) {
+                    throw new ScheduledRejection(limit.getErrorCode());
+                }
+                return current;
+            });
+            return new ScheduledResult(event, null);
+        } catch (ScheduledRejection rejected) {
+            // Posting permits only pre-mutation business rejections to cross its transactional proxy.
+            return ScheduledResult.rejected(rejected.getMessage());
+        }
+    }
+
+    public record ScheduledResult(UUID eventId, String rejection) {
+        private static ScheduledResult rejected(String code) {
+            return new ScheduledResult(null, code);
+        }
+    }
+
+    static final class ScheduledRejection extends RuntimeException {
+        ScheduledRejection(String code) {
+            super(code);
+        }
     }
 
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)

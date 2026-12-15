@@ -95,6 +95,13 @@ public class CustomUpis {
         return Details.from(upi);
     }
 
+    /** The caller holds the eligible customer lock and the account lock, regardless of account status. */
+    public void lockForDeletion(UUID customer, UUID upiId, UUID account) {
+        upis.lockPaymentMapping(upiId).filter(row -> customer.equals(row.getCustomerId())
+                && row.getType() == UpiType.CUSTOM && account.equals(row.getAccountId()))
+                .orElseThrow(CustomUpis::notFound);
+    }
+
     /** The caller holds the eligible customer lock. */
     public void delete(UUID customer, UUID upiId) {
         ownedCustom(customer, upiId);

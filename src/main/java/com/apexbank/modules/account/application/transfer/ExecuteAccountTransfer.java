@@ -31,6 +31,7 @@ import com.apexbank.shared.security.AuthenticatedIdentity;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -41,6 +42,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -114,6 +116,35 @@ public class ExecuteAccountTransfer {
         }
     }
 
+    public PaymentProof authenticateScheduledPayment(AuthenticatedIdentity actor, String pin) {
+        return pinService().authenticateForPayment(actor, pin);
+    }
+
+    public void revalidateUpiPayment(AuthenticatedIdentity actor, PaymentProof proof) {
+        pinService().requireCurrentPaymentProof(actor, proof);
+    }
+
+    public void authorizeScheduledPayment(AuthenticatedIdentity actor, UUID sourceId, RequestFingerprint binding,
+                                          String key, UUID proof) {
+        otpService().authorizeTransfer(actor, sourceId, binding, key, proof, true, TransferIntent.SCHEDULED_PAYMENT);
+    }
+
+    /** The caller holds the source customer lock. Observe before locking and revalidate mappings afterwards. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<Account> lockAccounts(UUID sourceId, UUID destinationId, UUID customer, boolean anyDestination) {
+        return accounts.lockForTransfer(sourceId, destinationId, customer, anyDestination);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public TransferFunds.ScheduledResult postScheduled(Account source, Account destination, Money amount, String remark,
+                                                       Money authorizedFee, boolean otpAuthorized, Instant scheduledAt,
+                                                       Instant deadline, Instant now) {
+        var instruction = new TransferFunds.Instruction(snapshot(source), snapshot(destination), Method.UPI,
+                amount, remark, now);
+        return transfer.executeScheduled(instruction, balances(source, destination), authorizedFee, otpAuthorized,
+                scheduledAt, deadline, expiry::now);
+    }
+
     public Challenge verifyTransfer(AuthenticatedIdentity actor, UUID challengeId, String code, String ip) {
         return otpService().verifyTransfer(actor, challengeId, code, ip, TransferIntent.IMMEDIATE);
     }
@@ -166,7 +197,7 @@ public class ExecuteAccountTransfer {
                 .orElseThrow(MoneyRequests::notFound);
         MoneyRequests.requireUnexpired(candidate, expiry.now());
         UUID destinationId = candidate.requesterAccount();
-        var locked = accounts.lockForTransfer(sourceId, destinationId, payer, true);
+        var locked = lockAccounts(sourceId, destinationId, payer, true);
         var source = locked.stream().filter(account -> sourceId.equals(account.getId()) && payer.equals(account.getCustomerId()))
                 .findFirst().orElseThrow(ExecuteAccountTransfer::sourceNotFound);
         var destination = locked.stream().filter(account -> destinationId.equals(account.getId())
@@ -226,7 +257,7 @@ public class ExecuteAccountTransfer {
         UUID sourceId = request.sourceId();
         Mapping mapping = request.address() == null ? null : upiRecipients.resolve(request.address());
         UUID destinationId = mapping == null ? resolveDestination(customer, request) : mapping.accountId();
-        var locked = accounts.lockForTransfer(sourceId, destinationId, customer, request.method() != Method.OWN_ACCOUNT);
+        var locked = lockAccounts(sourceId, destinationId, customer, request.method() != Method.OWN_ACCOUNT);
         var source = locked.stream().filter(a -> a.getId().equals(sourceId) && a.getCustomerId().equals(customer))
                 .findFirst().orElseThrow(ExecuteAccountTransfer::sourceNotFound);
         if (sourceId.equals(destinationId)) {
@@ -258,10 +289,7 @@ public class ExecuteAccountTransfer {
                               TransferFunds.Instruction instruction, Authorization auth) {
         boolean authorizationRequired = auth.proof() != null || auth.upiId() != null
                 && otpService().hasActiveTransferChallenge(actor.userId(), auth.key(), auth.intent());
-        UUID event = transfer.execute(instruction, (debit, credit, timestamp) -> {
-            source.applyTransferDelta(debit, timestamp);
-            destination.applyTransferDelta(credit, timestamp);
-        }, authorizationRequired, (fee, settle) -> {
+        UUID event = transfer.execute(instruction, balances(source, destination), authorizationRequired, (fee, settle) -> {
             var authorization = RequestFingerprint.builder("TransferAuthorization").text("request", auth.fingerprint().digest())
                     .uuid("destination", destination.getId()).decimal("fee", fee.value());
             if (auth.upiId() != null) {
@@ -301,6 +329,13 @@ public class ExecuteAccountTransfer {
         }
         return reads.locateByAccountNumber(request.number(), request.ifsc())
                 .orElseThrow(ExecuteAccountTransfer::destinationUnavailable);
+    }
+
+    private static TransferFunds.AccountBalances balances(Account source, Account destination) {
+        return (debit, credit, timestamp) -> {
+            source.applyTransferDelta(debit, timestamp);
+            destination.applyTransferDelta(credit, timestamp);
+        };
     }
 
     private AccountSnapshot snapshot(Account account) {

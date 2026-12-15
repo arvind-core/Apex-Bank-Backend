@@ -3,6 +3,7 @@ package com.apexbank.modules.account.application.closure;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.domain.Account;
+import com.apexbank.modules.account.application.scheduled.ScheduledPaymentLifecycle;
 import com.apexbank.modules.account.domain.AccountClosureRequest;
 import com.apexbank.modules.account.domain.AccountClosureRequest.Status;
 import com.apexbank.modules.account.infrastructure.persistence.AccountClosureRequestRepository;
@@ -40,6 +41,7 @@ public class AccountClosures {
     private final BankConfigurationService configuration;
     private final IdempotencyService idempotency;
     private final AuditRecorder audit;
+    private final ScheduledPaymentLifecycle schedules;
 
     @Transactional
     public Details create(AuthenticatedIdentity actor, UUID accountId, String reason, String key) {
@@ -106,6 +108,7 @@ public class AccountClosures {
                         expiry.reconcile(account, now);
                         requireEligible(account);
                         var deadline = now.plus(configuration.getAccountClosureCoolingPeriod());
+                        schedules.removeForClosureApproval(actor, account);
                         account.beginClosureCooling(now, deadline);
                     }
                     request.decide(approve, manager, note, now);
