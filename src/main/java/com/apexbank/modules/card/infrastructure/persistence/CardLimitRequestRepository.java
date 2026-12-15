@@ -1,0 +1,49 @@
+package com.apexbank.modules.card.infrastructure.persistence;
+
+import com.apexbank.modules.card.domain.CardLimitRequest;
+import com.apexbank.modules.card.domain.Limits;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.Repository;
+
+public interface CardLimitRequestRepository extends Repository<CardLimitRequest, UUID> {
+
+    CardLimitRequest saveAndFlush(CardLimitRequest request);
+
+    @Query("select r from CardLimitRequest r where r.debitCardId = :cardId and r.status = PENDING")
+    List<CardLimitRequest> findPending(UUID cardId);
+
+    @Query("select r from CardLimitRequest r where r.debitCardId = :cardId and r.limitType = :type and r.status = PENDING")
+    Optional<CardLimitRequest> findPending(UUID cardId, Limits.Type type);
+
+    @Query("""
+            select r from CardLimitRequest r
+            where r.id = :id and exists (select 1 from Account a where a.id = r.accountId and a.branchId = :branch)
+            """)
+    Optional<CardLimitRequest> findAtBranch(UUID id, UUID branch);
+
+    @Query("""
+            select r.accountId from CardLimitRequest r
+            where r.id = :id and exists (select 1 from Account a where a.id = r.accountId and a.branchId = :branch)
+            """)
+    Optional<UUID> findAccountAtBranch(UUID id, UUID branch);
+
+    @Query("""
+            select r from CardLimitRequest r
+            where exists (select 1 from Account a where a.id = r.accountId and a.branchId = :branch)
+              and r.customerId = coalesce(:customer, r.customerId)
+              and r.debitCardId = coalesce(:card, r.debitCardId)
+              and r.createdAt >= :fromTime and r.createdAt < :untilTime
+              and case when r.status = PENDING and r.validTill <= :now then 'EXPIRED'
+                       else cast(r.status as String) end =
+                  coalesce(:state, case when r.status = PENDING and r.validTill <= :now then 'EXPIRED'
+                       else cast(r.status as String) end)
+            """)
+    Page<CardLimitRequest> list(UUID branch, UUID customer, UUID card, Instant fromTime, Instant untilTime,
+                                String state, Instant now, Pageable page);
+}

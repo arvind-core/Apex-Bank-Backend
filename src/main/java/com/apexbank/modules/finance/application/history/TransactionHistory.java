@@ -33,15 +33,20 @@ public class TransactionHistory {
             LEFT JOIN transaction_party s ON s.financial_transaction_id = f.id AND s.transfer_role = 'SOURCE'
             LEFT JOIN transaction_party d ON d.financial_transaction_id = f.id AND d.transfer_role = 'DESTINATION'
             LEFT JOIN account_opening_funding o ON o.financial_transaction_id = f.id
+            LEFT JOIN account purchase_account ON purchase_account.id = f.purchase_account_id
+            LEFT JOIN transaction_party purchase_source ON purchase_source.financial_transaction_id = f.id
+                AND purchase_source.party_type = 'ACCOUNT' AND purchase_source.party_reference = purchase_account.id::text
             LEFT JOIN transaction_party created ON created.financial_transaction_id = f.id
                 AND created.party_type = 'ACCOUNT' AND created.party_reference = o.account_id::text
             WHERE (s.customer_id = :customer OR (d.customer_id = :customer AND f.status = 'SUCCESS')
-                OR o.customer_id = :customer)
+                OR o.customer_id = :customer OR purchase_account.customer_id = :customer)
             """;
     private static final String SELECT = """
             SELECT f.id, f.transaction_reference, f.transaction_type, f.status, f.payment_method, f.amount,
-                   f.fee_amount, f.transaction_at, f.remark, f.failure_reason, s.account_id AS source_id,
-                   s.customer_id AS source_owner, s.display_snapshot AS source_number,
+                   f.fee_amount, f.transaction_at, f.remark, f.failure_reason,
+                   coalesce(s.account_id, purchase_account.id) AS source_id,
+                   coalesce(s.customer_id, purchase_account.customer_id) AS source_owner,
+                   coalesce(s.display_snapshot, purchase_source.display_snapshot) AS source_number,
                    s.account_ifsc_snapshot AS source_ifsc, s.account_holder_snapshot AS source_name,
                    coalesce(d.account_id, o.account_id) AS destination_id,
                    coalesce(d.customer_id, o.customer_id) AS destination_owner,
@@ -56,7 +61,8 @@ public class TransactionHistory {
         if (query.accountId() != null) {
             params.addValue("account", query.accountId());
         }
-        String outgoing = "(s.customer_id = :customer" + (query.accountId() == null ? ")" : " AND s.account_id = :account)");
+        String outgoing = "(coalesce(s.customer_id, purchase_account.customer_id) = :customer"
+                + (query.accountId() == null ? ")" : " AND coalesce(s.account_id, purchase_account.id) = :account)");
         String incoming = "((d.customer_id = :customer AND f.status = 'SUCCESS'"
                 + (query.accountId() == null ? ")" : " AND d.account_id = :account)")
                 + " OR (o.customer_id = :customer" + (query.accountId() == null ? "))" : " AND o.account_id = :account))");
@@ -146,7 +152,7 @@ public class TransactionHistory {
     }
 
     public enum Direction { OUTGOING, INCOMING }
-    public enum Kind { ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER }
+    public enum Kind { ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE }
     public enum State { SUCCESS, FAILED }
 
     public record Query(UUID accountId, Direction direction, Method method, Kind type, State status,

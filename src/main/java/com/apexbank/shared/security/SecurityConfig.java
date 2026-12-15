@@ -122,6 +122,25 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(moneyRequests, moneyRequests + "/**").denyAll();
 
+                    String debitCards = "/api/v1/debit-cards";
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, debitCards, debitCards + "/{cardId}",
+                                debitCards + "/{cardId}/transactions").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.POST, debitCards, debitCards + "/{cardId}/activate",
+                                debitCards + "/{cardId}/block", debitCards + "/{cardId}/unblock",
+                                debitCards + "/{cardId}/limit-requests", debitCards + "/{cardId}/replacement",
+                                debitCards + "/{cardId}/purchases").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.PATCH, debitCards + "/{cardId}/controls").hasRole("CUSTOMER");
+                    }
+                    if (AuthHttpActivation.customerAccountVerification(environment)) {
+                        auth.requestMatchers(HttpMethod.POST,
+                                debitCards + "/{cardId}/activation-challenges/{challengeId}/verify",
+                                debitCards + "/{cardId}/pin-challenges/{challengeId}/verify",
+                                debitCards + "/{cardId}/servicing-challenges/{operation}/{challengeId}/verify").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.PUT, debitCards + "/{cardId}/pin").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(debitCards, debitCards + "/**").denyAll();
+
                     String scheduledPayments = "/api/v1/scheduled-payments";
                     if (customerAccountsHttpEnabled) {
                         auth.requestMatchers(HttpMethod.GET, scheduledPayments, scheduledPayments + "/{id}").hasRole("CUSTOMER");
@@ -175,10 +194,19 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(managerClosures, managerClosures + "/**").denyAll();
 
+                    String managerCardLimits = "/api/v1/manager/branches/{branchId}/debit-card-limit-requests";
+                    if (customerAccountsHttpEnabled && organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, managerCardLimits, managerCardLimits + "/{requestId}")
+                                .hasRole("MANAGER");
+                        auth.requestMatchers(HttpMethod.POST, managerCardLimits + "/{requestId}/decision").hasRole("MANAGER");
+                    }
+                    auth.requestMatchers(managerCardLimits, managerCardLimits + "/**").denyAll();
+
                     if (!centralLedgerHttpEnabled) {
                         auth.requestMatchers("/api/v1/admin/ledger/central/**").denyAll();
                     }
                     if (!organizationHttpEnabled) {
+                        auth.requestMatchers("/api/v1/admin/configuration/**").denyAll();
                         auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/branches",
                                 "/api/v1/admin/branches/{branchId}/manager",
                                 "/api/v1/admin/managers/{managerId}/deactivation").denyAll();

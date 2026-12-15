@@ -44,6 +44,16 @@ public final class AuditState {
         return new AuditState(Map.of("accountId", accountId.toString()));
     }
 
+    public static AuditState debitCardControls(boolean online, boolean international) {
+        return new AuditState(Map.of("onlineEnabled", Boolean.toString(online),
+                "internationalEnabled", Boolean.toString(international)));
+    }
+
+    public static AuditState debitCardLimit(UUID cardId, String type, String status, Money amount) {
+        return new AuditState(Map.of("cardId", cardId.toString(), "limitType", type,
+                "status", status, "limitAmount", amount.value().toPlainString()));
+    }
+
     public static AuditState accountClosureRequest(UUID accountId, String status) {
         return new AuditState(Map.of("accountId", accountId.toString(), "status", status));
     }

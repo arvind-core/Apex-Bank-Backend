@@ -23,7 +23,7 @@ class DeploymentArtifacts {
             "com/apexbank/modules/account/infrastructure/scheduling/ScheduledJobsHandler.class";
     private static final Set<String> REQUIRED_RESOURCES = Set.of("application.yml", "application-prod.yml",
             "logback-spring.xml", "redis/login-rate-limit.lua", "redis/otp-rate-limit.lua",
-            "redis/refresh-token-state.lua");
+            "redis/refresh-token-state.lua", "redis/debit-card-pin-attempts.lua");
     private static final Set<String> BOOT_METADATA = Set.of("META-INF/MANIFEST.MF", "META-INF/BOOT.SF",
             "META-INF/maven/com.apexbank/apex-bank-backend/pom.xml",
             "META-INF/maven/com.apexbank/apex-bank-backend/pom.properties",

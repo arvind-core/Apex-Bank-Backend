@@ -1,0 +1,111 @@
+package com.apexbank.modules.organization.api.configuration;
+
+import com.apexbank.modules.configuration.application.DebitCardConfiguration;
+import com.apexbank.modules.configuration.domain.DebitCardPolicy;
+import com.apexbank.modules.organization.application.configuration.ManageDebitCardConfiguration;
+import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.security.AuthBrowserOrigin;
+import com.apexbank.shared.security.AuthHttpActivation;
+import com.apexbank.shared.security.AuthenticatedIdentity;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.InputStream;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.context.annotation.Condition;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.core.type.AnnotatedTypeMetadata;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+@RestController
+@RequestMapping(path = "/api/v1/admin/configuration", produces = MediaType.APPLICATION_JSON_VALUE)
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+@Conditional(DebitCardConfigurationController.HttpEnabled.class)
+@RequiredArgsConstructor
+class DebitCardConfigurationController {
+
+    private final ManageDebitCardConfiguration configuration;
+    private final JsonMapper json;
+
+    @GetMapping("/categories")
+    List<ManageDebitCardConfiguration.Category> categories(@AuthenticationPrincipal AuthenticatedIdentity actor) {
+        return configuration.categories(actor);
+    }
+
+    @GetMapping("/categories/{category}/settings")
+    List<DebitCardConfiguration.Setting> settings(@AuthenticationPrincipal AuthenticatedIdentity actor,
+                                                 @PathVariable String category) {
+        return configuration.settings(actor, category);
+    }
+
+    @GetMapping("/settings/{settingKey}")
+    DebitCardConfiguration.Setting current(@AuthenticationPrincipal AuthenticatedIdentity actor,
+                                           @PathVariable String settingKey) {
+        return configuration.current(actor, settingKey);
+    }
+
+    @PatchMapping(path = "/settings/{settingKey}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    DebitCardConfiguration.Setting update(@AuthenticationPrincipal AuthenticatedIdentity actor,
+                                          @PathVariable String settingKey, HttpServletRequest request,
+                                          InputStream input) {
+        AuthBrowserOrigin.requireSameOrigin(request);
+        JsonNode payload;
+        try {
+            payload = json.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                    .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(input);
+        } catch (JacksonException malformed) {
+            throw new ApexBankException("MALFORMED_REQUEST_BODY", HttpStatus.BAD_REQUEST,
+                    "Request body is missing or malformed.");
+        }
+        if (payload == null || !payload.isObject()) {
+            throw new ApexBankException("MALFORMED_REQUEST_BODY", HttpStatus.BAD_REQUEST,
+                    "Request body is missing or malformed.");
+        }
+        Update update;
+        try {
+            update = json.readerFor(Update.class)
+                    .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(payload);
+        } catch (JacksonException | IllegalArgumentException invalid) {
+            throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
+                    "Provide a complete debit card policy with valid values.");
+        }
+        return configuration.update(actor, settingKey, update.value(), update.expectedVersion(), update.reason());
+    }
+
+    @GetMapping("/history")
+    List<DebitCardConfiguration.History> history(@AuthenticationPrincipal AuthenticatedIdentity actor,
+                                                @RequestParam(required = false) String settingKey,
+                                                @RequestParam(required = false) String category,
+                                                @RequestParam(required = false) UUID actorId,
+                                                @RequestParam(required = false) OffsetDateTime from,
+                                                @RequestParam(required = false) OffsetDateTime to,
+                                                @RequestParam(required = false) Long version,
+                                                @RequestParam(required = false) Long beforeVersion) {
+        return configuration.history(actor, settingKey, category, actorId, from, to, version, beforeVersion);
+    }
+
+    record Update(DebitCardPolicy value, Long expectedVersion, String reason) {}
+
+    static class HttpEnabled implements Condition {
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            return AuthHttpActivation.organization(context.getEnvironment());
+        }
+    }
+}

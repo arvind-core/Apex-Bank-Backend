@@ -1,6 +1,7 @@
 package com.apexbank.modules.finance.api.central;
 
 import java.math.BigDecimal;
+import java.util.Map;
 
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.auth.domain.identity.UserRole;
@@ -36,9 +37,14 @@ class CentralLedgerLimitsHttpTest extends CentralLedgerHttpFixture {
         assertThat(receipt).contains("\"amount\":" + maximum, "\"resultingBalance\":" + maximum);
         inject(token, "0.01").andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("FINANCIAL_OPERATION_FAILED"));
-        assertThat(jdbc.sql("SELECT balance FROM ledger_account ORDER BY account_code").query(BigDecimal.class).list())
-                .containsExactly(new BigDecimal("0.00"), new BigDecimal(maximum), new BigDecimal("0.00"),
-                        new BigDecimal(maximum), new BigDecimal("0.00"));
+        var zero = new BigDecimal("0.00");
+        var full = new BigDecimal(maximum);
+        assertThat(jdbc.sql("SELECT account_code, balance FROM ledger_account ORDER BY account_code")
+                .query((row, index) -> Map.entry(row.getString("account_code"), row.getBigDecimal("balance"))).list())
+                .containsExactly(Map.entry("ACCOUNT_OPENING_EXPENSE", zero), Map.entry("CARD_PURCHASE_BACKING", zero),
+                        Map.entry("CENTRAL_FUNDING", full), Map.entry("FEE_INCOME", zero),
+                        Map.entry("MERCHANT_SETTLEMENT_CLEARING", zero), Map.entry("SYSTEM_CAPITAL", full),
+                        Map.entry("TRANSFER_FEE_BACKING", zero));
         assertThat(jdbc.sql("SELECT count(*) FROM central_ledger_movement").query(Long.class).single()).isEqualTo(1);
         assertThat(jdbc.sql("SELECT count(*) FROM idempotency_record").query(Long.class).single()).isEqualTo(1);
     }

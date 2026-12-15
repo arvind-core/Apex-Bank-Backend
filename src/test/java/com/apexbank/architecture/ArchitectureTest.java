@@ -233,6 +233,10 @@ class ArchitectureTest {
                 "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
         assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "applyTransferDelta",
                 "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
+        assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "debitCardPurchase",
+                "com.apexbank.modules.account.application.query.AccountAccess");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "postDebitCardPurchase",
+                "com.apexbank.modules.finance.application.central.DebitCardPurchasePosting");
         assertExclusiveCaller("com.apexbank.modules.account.infrastructure.persistence.AccountRepository", "lockForTransfer",
                 "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
         assertExclusiveCaller("com.apexbank.modules.auth.application.otp.CustomerAccountOtp", "authorizeTransfer",
@@ -687,6 +691,7 @@ class ArchitectureTest {
 				OTP_APPLICATION + ".CustomerAccountOtp",
 				OTP_APPLICATION + ".CustomerAccountOtp$Challenge",
 				OTP_APPLICATION + ".CustomerAccountOtp$Operation",
+				OTP_APPLICATION + ".CustomerAccountOtp$CardAction",
 				OTP_APPLICATION + ".CustomerAccountOtp$TransferIntent",
 				OTP_APPLICATION + ".CustomerAccountOtp$VerifiedBeneficiary",
 				OTP_APPLICATION + ".UpiPinOperations",

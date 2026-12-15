@@ -80,7 +80,8 @@ class DeploymentArtifactsTest {
         try (var output = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
             for (String file : List.of(HANDLER, "com/apexbank/ApexBankBackendApplication.class",
                     "application.yml", "application-prod.yml", "logback-spring.xml", "db/migration/" + MIGRATION,
-                    "redis/login-rate-limit.lua", "redis/otp-rate-limit.lua", "redis/refresh-token-state.lua")) {
+                    "redis/login-rate-limit.lua", "redis/otp-rate-limit.lua", "redis/refresh-token-state.lua",
+                    "redis/debit-card-pin-attempts.lua")) {
                 write(output, "BOOT-INF/classes/" + file);
             }
             for (String library : List.of("spring-boot", "scheduler", "aws-lambda-java-core", "postgresql",

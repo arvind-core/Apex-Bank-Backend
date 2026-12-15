@@ -18,11 +18,16 @@ public final class AuditStatePolicy {
 
     private static final Set<String> ALLOWED_STATUSES = Set.of(
             "ACTIVE",
+            "BLOCKED",
             "INACTIVE",
             "LOCKED",
             "DEACTIVATION_SCHEDULED",
             "SUSPENDED",
             "CLOSURE_COOLING",
+            "ISSUED",
+            "EXPIRED",
+            "REPLACED",
+            "PERMANENTLY_UNUSABLE",
             "CLOSED"
     );
 
@@ -50,6 +55,24 @@ public final class AuditStatePolicy {
         if (state.keySet().equals(Set.of("accountId"))) {
             if (!matches(state.get("accountId"), UUID_TEXT)) {
                 throw new IllegalArgumentException("Invalid default UPI destination audit state");
+            }
+            return Map.copyOf(state);
+        }
+
+        if (state.keySet().equals(Set.of("onlineEnabled", "internationalEnabled"))) {
+            if (!matches(state.get("onlineEnabled"), "true|false")
+                    || !matches(state.get("internationalEnabled"), "true|false")) {
+                throw new IllegalArgumentException("Invalid debit-card control audit state");
+            }
+            return Map.copyOf(state);
+        }
+
+        if (state.keySet().equals(Set.of("cardId", "limitType", "status", "limitAmount"))) {
+            if (!matches(state.get("cardId"), UUID_TEXT)
+                    || !matches(state.get("limitType"), "(DOMESTIC|INTERNATIONAL)_(PER_TRANSACTION|MONTHLY)")
+                    || !Set.of("EFFECTIVE", "PENDING", "APPROVED", "REJECTED", "INVALIDATED").contains(state.get("status"))
+                    || !matches(state.get("limitAmount"), CENTRAL_LEDGER_BALANCE.pattern())) {
+                throw new IllegalArgumentException("Invalid debit-card limit audit state");
             }
             return Map.copyOf(state);
         }

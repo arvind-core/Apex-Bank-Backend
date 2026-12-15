@@ -7,11 +7,16 @@ import jakarta.persistence.Table;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.DynamicUpdate;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Objects;
 
 @Entity
+@DynamicUpdate
 @Table(name = "bank_configuration")
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
@@ -87,9 +92,22 @@ public class BankConfiguration {
     private BigDecimal ownAccountFee;
     private BigDecimal upiFee;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    private DebitCardPolicy debitCardPolicy;
+
+    @Column(nullable = false)
+    private long configurationVersion;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
+
+    public void updateDebitCardPolicy(DebitCardPolicy policy, Instant now) {
+        debitCardPolicy = Objects.requireNonNull(policy);
+        configurationVersion = Math.incrementExact(configurationVersion);
+        updatedAt = now.isBefore(updatedAt) ? updatedAt : now;
+    }
 }

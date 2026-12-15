@@ -2,6 +2,7 @@ package com.apexbank.modules.account.application.query;
 
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.domain.Account;
+import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.account.application.query.AccountViews.Details;
 import com.apexbank.modules.account.domain.Account.Status;
 import com.apexbank.modules.account.infrastructure.persistence.AccountReadStore;
@@ -11,6 +12,7 @@ import com.apexbank.modules.customer.application.profile.CustomerProfileIdentity
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import java.time.Instant;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -84,6 +86,37 @@ public class AccountAccess {
     @Transactional(propagation = Propagation.MANDATORY)
     public Account lockAccountAtBranch(UUID branchId, UUID accountId) {
         return accounts.findAtBranchForUpdate(accountId, branchId).orElseThrow(AccountAccess::notFound);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public DebitCardAccount lockForDebitCard(UUID customerId, UUID accountId) {
+        return debitCardAccount(lockOwnedAccount(customerId, accountId));
+    }
+
+    /** The caller holds Manager authorization for the selected branch. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public DebitCardAccount lockBranchDebitCardAccount(UUID branchId, UUID accountId) {
+        return debitCardAccount(lockAccountAtBranch(branchId, accountId));
+    }
+
+    private DebitCardAccount debitCardAccount(Account account) {
+        expiry.reconcile(account);
+        return new DebitCardAccount(account.getAccountType(), account.getStatus() == Status.ACTIVE,
+                account.getUpdatedAt(), account.getCustomerId(), account.getBranchId(), account.getAccountNumber(), account.balance());
+    }
+
+    public record DebitCardAccount(AccountType type, boolean active, Instant lastChangedAt,
+                                   UUID customerId, UUID branchId, String number, Money balance) {
+        @Override
+        public String toString() {
+            return "DebitCardAccount[REDACTED]";
+        }
+    }
+
+    /** The caller holds this account's row lock from debit-card authorization. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void debitCardPurchase(UUID customerId, UUID accountId, Money amount, Instant postedAt) {
+        lockOwnedAccount(customerId, accountId).debitCardPurchase(amount, postedAt);
     }
 
     private UUID readableCustomer(AuthenticatedIdentity identity) {
