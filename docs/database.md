@@ -1260,6 +1260,8 @@ When a Manager approves a modified loan offer and the customer accepts that offe
 
 ---
 
+The local expiry use case deletes up to 100 expired pending reviews or open offers per call. It locks rows in deadline and ID order with `SKIP LOCKED` and records the expiry audit event in the same transaction. Resolved rows, accepted applications, product versions and any retained idempotency receipts remain available under their own retention rules.
+
 ## 10.3 `loan`
 
 Purpose: actual customer loan contract.

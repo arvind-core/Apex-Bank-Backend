@@ -2,6 +2,8 @@ package com.apexbank.modules.loan.api;
 
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.audit.application.AuditRecorder;
+import com.apexbank.modules.account.domain.AccountType;
+import com.apexbank.modules.loan.application.LoanApplicationExpiry;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.infrastructure.security.otp.SecureRandomOtpGenerator;
 import com.apexbank.modules.card.support.DebitCardFixtures;
@@ -39,6 +41,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -61,7 +65,10 @@ import tools.jackson.databind.node.ObjectNode;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -69,6 +76,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -77,6 +85,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.organization.branch-creation-retention=PT1H",
         "apexbank.organization.http-enabled=true",
         "apexbank.account.http-enabled=true",
+        "apexbank.account.opening-retention=PT1H",
         "apexbank.auth.jwt.enabled=true",
         "apexbank.auth.otp.enabled=true",
         "apexbank.auth.otp.rate-limit.issue-ip.max-requests=200",
@@ -100,6 +109,8 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private TestClock clock;
     @Autowired private TrustScoreInitializationService scores;
     @Autowired private DataSource dataSource;
+    @Autowired private LoanApplicationExpiry expiry;
+    @MockitoSpyBean private StringRedisTemplate redis;
     @MockitoSpyBean private SecureRandomOtpGenerator generator;
     @MockitoSpyBean private AuditRecorder audit;
 
@@ -117,7 +128,8 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
     @BeforeEach
     void prepare() {
         clock.set(NOW);
-        jdbc.sql("UPDATE bank_configuration SET initial_trust_score = 50 WHERE id = 1").update();
+        jdbc.sql("UPDATE bank_configuration SET initial_trust_score = 50, account_closure_request_validity_hours = 24 WHERE id = 1")
+                .update();
         doReturn(CODE).when(generator).generate(6);
     }
 
@@ -299,6 +311,212 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }
+    }
+
+    @Test
+    void competingDestinationChangesConsumeOnlyTheWinningProof() throws Exception {
+        var owner = customer();
+        UUID firstAccount = account(owner, AccountType.SAVINGS);
+        UUID secondAccount = account(owner, AccountType.CURRENT);
+        var application = create(owner, submission(product(18, 100, 50), branch), key());
+        String id = application.path("applicationId").asString();
+        String path = destinationPath(id);
+        String firstKey = key();
+        String secondKey = key();
+        var firstChange = destination(firstAccount);
+        var secondChange = destination(secondAccount);
+        UUID firstProof = proveChange(owner, path, firstChange, firstKey);
+        UUID secondProof = proveChange(owner, path, secondChange, secondKey);
+        var start = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(() -> raceChange(start, owner, path, firstChange, firstKey, firstProof));
+            var second = pool.submit(() -> raceChange(start, owner, path, secondChange, secondKey, secondProof));
+            int firstStatus = first.get(12, TimeUnit.SECONDS);
+            int secondStatus = second.get(12, TimeUnit.SECONDS);
+            assertThat(List.of(firstStatus, secondStatus)).containsExactlyInAnyOrder(200, 403);
+            boolean firstWon = firstStatus == 200;
+            var winningAccount = firstWon ? firstAccount : secondAccount;
+            var winningChange = firstWon ? firstChange : secondChange;
+            String winningKey = firstWon ? firstKey : secondKey;
+            mvc.perform(change(owner, path, winningChange, winningKey, null)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.proposedEmiAccountId").value(winningAccount.toString()));
+            mvc.perform(change(owner, path, firstWon ? secondChange : firstChange, winningKey, null))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+            assertThat(proofStatus(firstWon ? firstProof : secondProof)).isEqualTo("CONSUMED");
+            assertThat(proofStatus(firstWon ? secondProof : firstProof)).isEqualTo("VERIFIED");
+            assertThat(jdbc.sql("SELECT count(*) FROM audit_log WHERE action = 'LOAN_DISBURSEMENT_ACCOUNT_CHANGED' AND entity_id = :id")
+                    .param("id", id).query(Long.class).single()).isOne();
+        }
+    }
+
+    @Test
+    void destinationProofNeedsCurrentRevisionCorrectOperationAndUnexpiredVerification() throws Exception {
+        var owner = customer();
+        UUID account = zeroBalanceAccount(owner);
+        UUID product = product(18, 100, 50);
+        String path = destinationPath(create(owner, submission(product, branch), key()).path("applicationId").asString());
+        String key = key();
+        var target = destination(account);
+        var initial = submission(product, branch).put("disbursementAccountId", account.toString()).put("automaticEmiConsent", true);
+        UUID wrongOperation = proveSubmission(owner, initial, key);
+        mvc.perform(change(owner, path, target, key, wrongOperation)).andExpect(status().isForbidden());
+        UUID staleRevision = proveChange(owner, path, target, key);
+        jdbc.sql("UPDATE user_account SET auth_revision = auth_revision + 1 WHERE id = :id").param("id", owner.userId()).update();
+        mvc.perform(change(owner, path, target, key, staleRevision)).andExpect(status().isForbidden());
+        UUID expired = proveChange(owner, path, target, key);
+        clock.set(NOW.plusSeconds(120));
+        mvc.perform(change(owner, path, target, key, expired)).andExpect(status().isForbidden());
+        assertThat(proofStatus(expired)).isEqualTo("VERIFIED");
+    }
+
+    @Test
+    void rejectsWrongOwnerBranchAndPendingClosureAndFailsClosedWithoutRedis() throws Exception {
+        var owner = customer();
+        UUID anotherBranch = createBranchFor(actor(UserRole.MANAGER));
+        UUID outside = account(owner, AccountType.CURRENT, anotherBranch);
+        UUID active = zeroBalanceAccount(owner);
+        var other = customer();
+        UUID otherAccount = zeroBalanceAccount(other);
+        String path = destinationPath(create(owner, submission(product(18, 100, 50), branch), key()).path("applicationId").asString());
+        mvc.perform(send(other, path + "/challenges", destination(otherAccount), key())).andExpect(status().isNotFound());
+        mvc.perform(send(owner, path + "/challenges", destination(outside), key())).andExpect(status().isUnprocessableContent());
+        String changeKey = key();
+        UUID proof = proveChange(owner, path, destination(active), changeKey);
+        var closure = json.createObjectNode().put("accountId", active.toString()).put("reason", "Local closure fixture");
+        mvc.perform(send(owner, "/api/v1/account-closure-requests", closure, key())).andExpect(status().isCreated());
+        mvc.perform(change(owner, path, destination(active), changeKey, proof)).andExpect(status().isUnprocessableContent());
+        doThrow(new RedisConnectionFailureException("Fixture Redis unavailable")).when(redis).execute(
+                argThat(script -> script.getScriptAsString().contains("redis.call")), anyList(), any(Object[].class));
+        mvc.perform(send(owner, path + "/challenges", destination(active), key())).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("OTP_RATE_LIMIT_UNAVAILABLE"));
+    }
+
+    @Test
+    void expirySkipsLockedRowsThenDeletesOnlyExpiredNonfinalApplications() throws Exception {
+        var owner = customer();
+        UUID account = zeroBalanceAccount(owner);
+        var submission = submission(product(18, 100, 50), branch);
+        String submitKey = key();
+        var original = create(owner, submission, submitKey);
+        String id = original.path("applicationId").asString();
+        String path = destinationPath(id);
+        var destination = destination(account);
+        String changeKey = key();
+        UUID proof = proveChange(owner, path, destination, changeKey);
+        var response = mvc.perform(change(owner, path, destination, changeKey, proof)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String accepted = create(owner, submission(product(18, 100, 50), branch), key()).path("applicationId").asString();
+        setWorkflowState(accepted, "OFFER_PENDING");
+        String acceptedPath = destinationPath(accepted);
+        String offerKey = key();
+        UUID offerProof = proveChange(owner, acceptedPath, destination, offerKey);
+        mvc.perform(change(owner, acceptedPath, destination, offerKey, offerProof)).andExpect(status().isOk());
+        setWorkflowState(accepted, "ACCEPTED_AWAITING_FUNDS");
+
+        clock.set(NOW.plus(Duration.ofDays(14)));
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var cancellation = new TransactionTemplate(transactions).execute(tx -> {
+                jdbc.sql("SELECT id FROM loan_application WHERE id = cast(:id as uuid) FOR UPDATE")
+                        .param("id", id).query(UUID.class).single();
+                try {
+                    pool.submit(expiry::removeExpiredBatch).get(8, TimeUnit.SECONDS);
+                } catch (Exception failure) {
+                    throw new IllegalStateException("Cleanup must skip locked records", failure);
+                }
+                assertThat(applicationExists(id)).isTrue();
+                var result = pool.submit(() -> mvc.perform(post(APPLICATIONS + "/" + id + "/cancellation").with(as(owner))
+                        .header("Idempotency-Key", key())).andExpect(status().isConflict()).andReturn());
+                await().pollInSameThread().atMost(Duration.ofSeconds(8)).until(() -> jdbc.sql("""
+                        SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
+                        """).query(Boolean.class).single());
+                return result;
+            });
+            cancellation.get(8, TimeUnit.SECONDS);
+        }
+        assertThat(expiry.removeExpiredBatch()).isPositive();
+        assertThat(applicationExists(id)).isFalse();
+        assertThat(applicationExists(accepted)).isTrue();
+        assertThat(create(owner, submission, submitKey)).isEqualTo(original);
+        assertThat(mvc.perform(change(owner, path, destination, changeKey, null)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).isEqualTo(response);
+        assertThat(jdbc.sql("SELECT count(*) FROM audit_log WHERE action = 'LOAN_APPLICATION_EXPIRED' AND entity_id = :id")
+                .param("id", id).query(Long.class).single()).isOne();
+    }
+
+    @Test
+    void policyEditsDoNotExtendExistingRequests() throws Exception {
+        var owner = customer();
+        zeroBalanceAccount(owner);
+        UUID product = product(18, 100, 50);
+        var original = create(owner, submission(product, branch), key());
+        String id = original.path("applicationId").asString();
+        String policy = "/api/v1/admin/configuration/settings/loanValidityPolicy";
+        long version = parse(mvc.perform(get(policy).with(as(admin))).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("version").asLong();
+        updatePolicy(policy, version, 90);
+        try {
+            clock.set(NOW.plus(Duration.ofDays(14)));
+            expiry.removeExpiredBatch();
+            assertThat(applicationExists(id)).isFalse();
+            var later = create(owner, submission(product, branch), key());
+            assertThat(later.path("validTill").asString()).isEqualTo(clock.instant().plus(Duration.ofDays(90)).toString());
+        } finally {
+            updatePolicy(policy, version + 1, 14);
+        }
+    }
+
+    private void updatePolicy(String path, long version, int days) throws Exception {
+        mvc.perform(patch(path).with(as(admin)).contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", key())
+                .content("""
+                        {"expectedVersion":%d,"reason":"Simulated loan validity test",
+                         "value":{"applicationValidityDays":%d,"revisedOfferValidityDays":7}}
+                        """.formatted(version, days))).andExpect(status().isOk());
+    }
+
+    private boolean applicationExists(String id) {
+        return jdbc.sql("SELECT EXISTS (SELECT FROM loan_application WHERE id = cast(:id as uuid))")
+                .param("id", id).query(Boolean.class).single();
+    }
+
+    private void setWorkflowState(String id, String status) {
+        jdbc.sql("UPDATE loan_application SET status = :status WHERE id = cast(:id as uuid)")
+                .param("id", id).param("status", status).update();
+    }
+
+    private int raceChange(CyclicBarrier start, Actor owner, String path, ObjectNode body, String key, UUID proof) throws Exception {
+        start.await(8, TimeUnit.SECONDS);
+        return mvc.perform(change(owner, path, body, key, proof)).andReturn().getResponse().getStatus();
+    }
+
+    private String proofStatus(UUID reference) {
+        return jdbc.sql("SELECT status FROM otp_challenge WHERE challenge_reference = :id").param("id", reference)
+                .query(String.class).single();
+    }
+
+    private UUID proveChange(Actor owner, String path, ObjectNode body, String key) throws Exception {
+        var challenge = parse(mvc.perform(send(owner, path + "/challenges", body, key)).andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString());
+        UUID reference = UUID.fromString(challenge.path("challengeId").asString());
+        mvc.perform(send(owner, path + "/challenges/" + reference + "/verify", body.deepCopy().put("code", CODE), key))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("VERIFIED"));
+        return reference;
+    }
+
+    private static String destinationPath(String id) {
+        return APPLICATIONS + "/" + id + "/disbursement-account";
+    }
+
+    private ObjectNode destination(UUID account) {
+        return json.createObjectNode().put("accountId", account.toString()).put("automaticEmiConsent", true);
+    }
+
+    private static MockHttpServletRequestBuilder change(Actor owner, String path, ObjectNode body, String key, UUID proof) {
+        ObjectNode payload = body.deepCopy();
+        if (proof != null) {
+            payload.put("verificationChallengeId", proof.toString());
+        }
+        return put(path).with(as(owner)).contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", key)
+                .content(payload.toString());
     }
 
     protected UUID proveSubmission(Actor owner, ObjectNode body, String key) throws Exception {

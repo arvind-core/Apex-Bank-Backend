@@ -14,7 +14,6 @@ import com.apexbank.modules.customer.application.profile.CustomerProfileIdentity
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
-import java.time.Clock;
 import java.time.Instant;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -35,7 +34,6 @@ public class AccountAccess {
     private final AccountExpiry expiry;
     private final AccountReadStore reads;
     private final AccountClosureRequestRepository closures;
-    private final Clock clock;
 
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
     public UUID requireReadableCustomer(AuthenticatedIdentity identity) {
@@ -100,9 +98,10 @@ public class AccountAccess {
         if (account == null || !branchId.equals(account.getBranchId())) {
             return false;
         }
-        expiry.reconcile(account);
+        Instant now = expiry.now();
+        expiry.reconcile(account, now);
         return account.getStatus() == Status.ACTIVE
-                && !closures.existsByAccountIdAndStatusAndValidTillAfter(accountId, AccountClosureRequest.Status.PENDING, clock.instant());
+                && !closures.existsByAccountIdAndStatusAndValidTillAfter(accountId, AccountClosureRequest.Status.PENDING, now);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)

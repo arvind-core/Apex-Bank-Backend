@@ -149,7 +149,7 @@ public class CustomerAccountOtp {
             var previous = OtpChallengeIssuer.singleActiveChallenge(active.stream()
                     .filter(row -> subjectId.toString().equals(row.getContextPayload().get(subjectKey(purpose)))
                             && (intent != TransferIntent.SCHEDULED_PAYMENT && purpose != OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING
-                                || digest.equals(row.getIdempotencyKey())))
+                                && purpose != LOAN_MANDATE || digest.equals(row.getIdempotencyKey())))
                     .toList(), now);
             if (previous != null && matches(previous, subjectId, generation, owner, email)
                     && fingerprint.equals(previous.getRequestFingerprint()) && digest.equals(previous.getIdempotencyKey())) {

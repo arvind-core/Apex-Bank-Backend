@@ -10329,6 +10329,190 @@
           "response": []
         },
         {
+          "name": "Start Destination Change Verification",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinned = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "pm.environment.set(\"loanConsentIdempotencyKey\", pinned ? pinned.trim() : pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+                  "if (pm.response.code === 202) pm.environment.set(\"loanMandateChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanConsentIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"accountId\": \"{{accountId}}\",\n  \"automaticEmiConsent\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/loan-applications/{{loanApplicationId}}/disbursement-account/challenges",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-applications",
+                "{{loanApplicationId}}",
+                "disbursement-account",
+                "challenges"
+              ]
+            },
+            "description": "Send a current-email OTP for the identified application, selected account and automatic EMI mandate. Save the key for verify and update."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Destination Change",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) pm.environment.unset(\"loanMandateOtp\");"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanConsentIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"accountId\": \"{{accountId}}\",\n  \"automaticEmiConsent\": true,\n  \"code\": \"{{loanMandateOtp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/loan-applications/{{loanApplicationId}}/disbursement-account/challenges/{{loanMandateChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-applications",
+                "{{loanApplicationId}}",
+                "disbursement-account",
+                "challenges",
+                "{{loanMandateChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Use the Mailpit code, unchanged destination and original key."
+          },
+          "response": []
+        },
+        {
+          "name": "Set or Change Disbursement Account",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanConsentIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"accountId\": \"{{accountId}}\",\n  \"automaticEmiConsent\": true,\n  \"verificationChallengeId\": \"{{loanMandateChallengeId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/loan-applications/{{loanApplicationId}}/disbursement-account",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-applications",
+                "{{loanApplicationId}}",
+                "disbursement-account"
+              ]
+            },
+            "description": "Atomically consumes the verified proof and updates the proposed disbursement and EMI account. Retry with the original key and destination."
+          },
+          "response": []
+        },
+        {
           "name": "Pay Loan EMI (Due or Advance) [CONTRACT - UNIMPLEMENTED]",
           "event": [
             {

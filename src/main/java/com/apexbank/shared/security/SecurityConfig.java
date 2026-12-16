@@ -138,7 +138,11 @@ public class SecurityConfig {
                     }
                     if (AuthHttpActivation.customerAccountVerification(environment)) {
                         auth.requestMatchers(HttpMethod.POST, loanApplications + "/disbursement-account-challenges",
-                                loanApplications + "/disbursement-account-challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                                loanApplications + "/disbursement-account-challenges/{challengeId}/verify",
+                                loanApplications + "/{applicationId}/disbursement-account/challenges",
+                                loanApplications + "/{applicationId}/disbursement-account/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.PUT, loanApplications + "/{applicationId}/disbursement-account")
+                                .hasRole("CUSTOMER");
                     }
                     auth.requestMatchers(loanApplications, loanApplications + "/**").denyAll();
 

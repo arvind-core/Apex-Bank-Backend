@@ -7232,44 +7232,15 @@ Possible errors:
 
 ## 99.6 Set or Change Disbursement Account
 
-The customer may choose or replace the account that will receive a loan disbursement before final processing.
+`PUT /api/v1/loan-applications/{applicationId}/disbursement-account` requires a CUSTOMER bearer token and `Idempotency-Key`. The selected account is also the proposed initial automatic EMI debit account. The customer must consent and verify a code sent to their current email.
 
-```http
-PUT /api/v1/loan-applications/{applicationId}/disbursement-account
-```
+1. `POST /api/v1/loan-applications/{applicationId}/disbursement-account/challenges` with the intended `Idempotency-Key` and `{"accountId":"<owned-account-uuid>","automaticEmiConsent":true}`. A `202 Accepted` response contains `challengeId` and `expiresAt`.
+2. `POST /api/v1/loan-applications/{applicationId}/disbursement-account/challenges/{challengeId}/verify` with the same fields and key, plus `code`. Verification returns `200 OK`.
+3. `PUT /api/v1/loan-applications/{applicationId}/disbursement-account` with the same fields and key, plus `verificationChallengeId`. A successful response returns `200 OK` and the updated application.
 
-Authentication:
+The proof binds the authenticated owner and authentication revision to this application, its frozen product version and terms, review branch, proposed account and mandate, current destination revision, and request and key digests. It expires under the existing email OTP policy and is consumed with the update. Changes require fresh proof. A change rechecks the application's open status and exclusive deadline, current branch and eligibility, and account ownership, activation and pending closure. Destination changes are allowed during pending review and an open offer, before final processing.
 
-- CUSTOMER
-
-Request:
-
-```json
-{
-  "accountId": "acc-123",
-  "verificationChallengeId": "challenge-123"
-}
-```
-
-The backend verifies:
-
-- Application belongs to the authenticated customer.
-- Application is still eligible for a destination-account change.
-- Selected account belongs to the customer.
-- Selected account is active and eligible to receive the disbursement.
-- Required strong authentication has succeeded.
-
-The operation is not allowed after final processing/disbursement has started.
-
-The application stores the temporary destination and its `branchId` review scope. After disbursement, the final `loan.disbursement_account` becomes the historical contractual destination. The loan's servicing `branchId` is stored separately from its `emiPaymentAccountId`; changing the EMI payment account to an account in another branch does not automatically change the loan's servicing branch.
-
-Success:
-
-```text
-200 OK
-```
-
-Submitting the same valid account again is idempotent.
+An exact authorized replay returns the committed result for 91 days, including after application expiry cleanup. A conflicting request under the same key returns `409 IDEMPOTENCY_CONFLICT`. Missing or invalid proof returns `403 STRONG_AUTHENTICATION_REQUIRED`. Missing or other customers' applications return `404 LOAN_APPLICATION_NOT_FOUND`. An expired or resolved application rejects new destination changes with `409 LOAN_APPLICATION_ALREADY_RESOLVED`. Local account and OTP HTTP activation apply. Unavailable OTP rate limiting prevents new proofs from being issued or verified.
 
 # 100. Loan APIs
 

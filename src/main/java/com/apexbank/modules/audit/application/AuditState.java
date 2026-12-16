@@ -25,6 +25,10 @@ public final class AuditState {
         return new AuditState(Map.of("status", status));
     }
 
+    public static AuditState loanMandate(UUID accountId, long revision) {
+        return new AuditState(Map.of("accountId", accountId.toString(), "destinationRevision", Long.toString(revision)));
+    }
+
     public static AuditState loanProduct(long version, boolean active) {
         return new AuditState(Map.of("version", Long.toString(version), "status", active ? "ACTIVE" : "INACTIVE"));
     }

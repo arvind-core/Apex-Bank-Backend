@@ -71,6 +71,11 @@ public class LoanApplication {
         return statusAt(now) == Status.PENDING_REVIEW;
     }
 
+    public boolean destinationChangeAllowedAt(Instant now) {
+        var current = statusAt(now);
+        return current == Status.PENDING_REVIEW || current == Status.OFFER_PENDING;
+    }
+
     public void cancel(Instant now) {
         status = Status.CANCELLED;
         updatedAt = now;

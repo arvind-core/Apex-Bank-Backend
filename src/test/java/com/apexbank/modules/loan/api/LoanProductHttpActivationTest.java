@@ -1,6 +1,7 @@
 package com.apexbank.modules.loan.api;
 
 import com.apexbank.modules.loan.application.LoanProducts;
+import com.apexbank.modules.loan.application.LoanApplications;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -28,6 +29,24 @@ class LoanProductHttpActivationTest {
         local.withPropertyValues("apexbank.account.http-enabled=true")
                 .run(result -> assertThat(result).hasSingleBean(LoanProductsController.Customer.class)
                         .doesNotHaveBean(LoanProductsController.Admin.class));
+    }
+
+    @Test
+    void applicationsWithoutDestinationRemainAvailableWhenOtpIsDisabled() {
+        var applications = new WebApplicationContextRunner()
+                .withBean(LoanApplications.class, () -> mock(LoanApplications.class))
+                .withBean(JsonMapper.class, () -> JsonMapper.builder().build())
+                .withUserConfiguration(LoanApplicationsController.class, LoanApplicationsController.Proof.class)
+                .withPropertyValues("server.forward-headers-strategy=none", "apexbank.auth.jwt.enabled=true",
+                        "apexbank.account.http-enabled=true");
+        applications.withPropertyValues("spring.profiles.active=test")
+                .run(result -> assertThat(result).hasSingleBean(LoanApplicationsController.class)
+                        .doesNotHaveBean(LoanApplicationsController.Proof.class));
+        applications.withPropertyValues("spring.profiles.active=local", "apexbank.auth.otp.enabled=true")
+                .run(result -> assertThat(result).hasSingleBean(LoanApplicationsController.Proof.class));
+        applications.withPropertyValues("spring.profiles.active=local,prod", "apexbank.auth.otp.enabled=true")
+                .run(result -> assertThat(result).doesNotHaveBean(LoanApplicationsController.class)
+                        .doesNotHaveBean(LoanApplicationsController.Proof.class));
     }
 
     @ParameterizedTest

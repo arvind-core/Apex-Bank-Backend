@@ -3,6 +3,7 @@ package com.apexbank.modules.loan.api;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp;
 import com.apexbank.modules.loan.application.LoanApplications;
 import com.apexbank.modules.loan.application.LoanApplications.Submission;
+import com.apexbank.modules.loan.application.LoanApplications.DestinationChange;
 import com.apexbank.modules.loan.domain.LoanApplication.Status;
 import com.apexbank.modules.loan.domain.LoanApplicationDetails;
 import com.apexbank.modules.loan.application.LoanApplications.Filters;
@@ -34,6 +35,7 @@ import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -49,6 +51,8 @@ import static com.apexbank.modules.loan.api.LoanHttpRequest.*;
 @RequiredArgsConstructor
 class LoanApplicationsController {
     private static final String APPLICATION_PATH = "/api/v1/loan-applications/";
+    private static final String DESTINATION = "/{applicationId}/disbursement-account";
+    private static final String DESTINATION_CHALLENGES = DESTINATION + "/challenges";
     private static final String SUBMISSION_CHALLENGES = "/disbursement-account-challenges";
     private static final Set<String> SUBMIT = Set.of("loanProductId", "branchId", "disbursementAccountId", "requestedAmount",
             "requestedTenureMonths", "previewedProductVersion", "automaticEmiConsent", "verificationChallengeId");
@@ -142,6 +146,40 @@ class LoanApplicationsController {
             return response(applications.verifySubmissionProof(actor, submission(body), key(request), uuid(challengeId),
                     text(body, "code"), AuthHttpActivation.requireDirectClientIp(environment, request)));
         }
+
+        @PutMapping(path = DESTINATION, consumes = MediaType.APPLICATION_JSON_VALUE)
+        ResponseEntity<LoanApplicationDetails> changeDestination(@AuthenticationPrincipal AuthenticatedIdentity actor,
+                                                                  @PathVariable String applicationId,
+                                                                  HttpServletRequest request, InputStream input) {
+            var body = read(json, request, input, Set.of("accountId", "automaticEmiConsent", "verificationChallengeId"));
+            return response(applications.changeDestination(actor, destination(applicationId, body), key(request),
+                    optionalUuid(body, "verificationChallengeId")));
+        }
+
+        @PostMapping(path = DESTINATION_CHALLENGES, consumes = MediaType.APPLICATION_JSON_VALUE)
+        ResponseEntity<CustomerAccountOtp.Challenge> startDestination(@AuthenticationPrincipal AuthenticatedIdentity actor,
+                                                                       @PathVariable String applicationId,
+                                                                       HttpServletRequest request, InputStream input) {
+            var body = read(json, request, input, Set.of("accountId", "automaticEmiConsent"));
+            var proof = applications.startDestinationProof(actor, destination(applicationId, body), key(request),
+                    AuthHttpActivation.requireDirectClientIp(environment, request));
+            return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(proof);
+        }
+
+        @PostMapping(path = DESTINATION_CHALLENGES + "/{challengeId}/verify", consumes = MediaType.APPLICATION_JSON_VALUE)
+        ResponseEntity<CustomerAccountOtp.Challenge> verifyDestination(@AuthenticationPrincipal AuthenticatedIdentity actor,
+                                                                        @PathVariable String applicationId,
+                                                                        @PathVariable String challengeId,
+                                                                        HttpServletRequest request, InputStream input) {
+            var body = read(json, request, input, Set.of("accountId", "automaticEmiConsent", "code"));
+            return response(applications.verifyDestinationProof(actor, destination(applicationId, body), key(request),
+                    uuid(challengeId), text(body, "code"), AuthHttpActivation.requireDirectClientIp(environment, request)));
+        }
+    }
+
+    private static DestinationChange destination(String applicationId, JsonNode body) {
+        return new DestinationChange(uuid(applicationId), uuid(text(body, "accountId")),
+                Boolean.TRUE.equals(optionalFlag(body, "automaticEmiConsent")));
     }
 
     private static Submission submission(JsonNode body) {

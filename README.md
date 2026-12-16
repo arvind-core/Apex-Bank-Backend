@@ -1028,6 +1028,8 @@ Patch the product with its `expectedVersion`, a fresh idempotency key and `{"act
 
 To verify applications, sign in as a customer with an active account in an active managed branch and an eligible Trust Score. Submit the selected product, branch, amount and term to `POST /api/v1/loan-applications` with an idempotency key. To verify a destination on submission, enable local OTP, Redis and Mailpit and follow the challenge and verification requests in [the application API](docs/api.md#991-create-loan-application). The same key is used for the challenge and final submission. The pending request can be read by its owner and cancelled before its deadline.
 
+To set a destination later, run the destination challenge, verify the Mailpit code and submit the account change with the original key. Open a fresh proof for a different account or changed terms. The direct `local` profile runs loan application expiry every 30 seconds when customer account HTTP and JWT are enabled. Tests and later scheduling can call `LoanApplicationExpiry.removeExpiredBatch()` directly. The production cleanup trigger and application notification delivery are deferred. The database retains the audit outcomes.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

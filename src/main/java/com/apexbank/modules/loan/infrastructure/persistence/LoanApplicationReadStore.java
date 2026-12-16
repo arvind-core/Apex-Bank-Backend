@@ -32,6 +32,13 @@ public class LoanApplicationReadStore {
             """;
     private final JdbcClient jdbc;
 
+    public Optional<UUID> branchForUser(UUID userAccountId, UUID applicationId) {
+        return jdbc.sql("""
+                SELECT a.branch_id FROM loan_application a JOIN customer c ON c.id = a.customer_id
+                WHERE a.id = :id AND c.user_account_id = :userId
+                """).param("id", applicationId).param("userId", userAccountId).query(UUID.class).optional();
+    }
+
     public Optional<LoanApplicationDetails> find(UUID owner, UUID id, Instant now) {
         return query(" AND a.id = :id", owner, now).param("id", id)
                 .query(LoanApplicationReadStore::details).optional();

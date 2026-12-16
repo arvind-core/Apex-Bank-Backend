@@ -2,6 +2,7 @@ package com.apexbank.modules.loan.application;
 
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.audit.application.AuditRecorder;
+import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp;
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
 import com.apexbank.modules.configuration.application.DebitCardConfiguration.EffectiveLoanValidityPolicy;
@@ -43,7 +44,8 @@ import tools.jackson.databind.json.JsonMapper;
 @RequiredArgsConstructor
 public class LoanApplications {
     static final String SUBMIT = "SUBMIT_LOAN_APPLICATION";
-    private static final Duration SUBMISSION_RETENTION = Duration.ofDays(91);
+    private static final Duration REQUEST_REPLAY_RETENTION = Duration.ofDays(91);
+    private static final String CHANGE_DESTINATION = "CHANGE_LOAN_DISBURSEMENT_ACCOUNT";
     private static final String CANCEL = "CANCEL_LOAN_APPLICATION";
 
     private final ManagerBranchAccess branches;
@@ -66,7 +68,7 @@ public class LoanApplications {
         UUID owner = accounts.lockCustomer(actor);
         var fingerprint = request.fingerprint();
         var retained = idempotency.executeWithSnapshot(Scope.authenticated(actor.userId(), SUBMIT), key,
-                fingerprint, SUBMISSION_RETENTION, () -> {
+                fingerprint, REQUEST_REPLAY_RETENTION, () -> {
                     if (!activeBranch) {
                         throw ineligible();
                     }
@@ -146,6 +148,98 @@ public class LoanApplications {
         return json.readValue(retained.payload(), LoanApplicationDetails.class);
     }
 
+    @Transactional
+    public LoanApplicationDetails changeDestination(AuthenticatedIdentity actor, DestinationChange request,
+                                                     String key, UUID challenge) {
+        UUID branch = reads.branchForUser(actor.userId(), request.applicationId()).orElse(null);
+        boolean activeBranch = branch != null && branches.lockReviewBranch(branch);
+        UUID owner = accounts.lockCustomer(actor);
+        var fingerprint = request.fingerprint();
+        var retained = idempotency.executeWithSnapshot(Scope.authenticated(actor.userId(), CHANGE_DESTINATION), key,
+                fingerprint, REQUEST_REPLAY_RETENTION, () -> {
+                    var destination = prepareDestination(owner, branch, activeBranch, request);
+                    var application = destination.application();
+                    String binding = destinationBinding(application, fingerprint, key);
+                    otp().consumeLoanMandate(actor, application.getId(), fingerprint, key, binding, challenge);
+                    Instant now = now();
+                    requireChangeable(application, now);
+                    if (!request.accountId().equals(application.getDisbursementAccountId())) {
+                        var previous = mandateAuditState(application);
+                        application.changeDestination(request.accountId(), now);
+                        audit.recordActorEvent(actor.userId(), "CUSTOMER", branch, "LOAN_DISBURSEMENT_ACCOUNT_CHANGED",
+                                "LOAN_APPLICATION", application.getId().toString(), previous,
+                                mandateAuditState(application), null);
+                    }
+                    return snapshot(application, destination.terms(), now);
+                });
+        return json.readValue(retained.payload(), LoanApplicationDetails.class);
+    }
+
+    public CustomerAccountOtp.Challenge startDestinationProof(AuthenticatedIdentity actor, DestinationChange request,
+                                                               String key, String ip) {
+        UUID branch = reads.branchForUser(actor.userId(), request.applicationId()).orElse(null);
+        return otp().startLoanMandate(actor, request.applicationId(), request.fingerprint(), key, ip,
+                () -> lockDestinationBranch(branch), () -> lockDestinationBinding(actor, branch, request, key));
+    }
+
+    public CustomerAccountOtp.Challenge verifyDestinationProof(AuthenticatedIdentity actor, DestinationChange request,
+                                                                String key, UUID challenge, String code, String ip) {
+        UUID branch = reads.branchForUser(actor.userId(), request.applicationId()).orElse(null);
+        return otp().verifyLoanMandate(actor, request.applicationId(), challenge, code, ip,
+                () -> lockDestinationBranch(branch), () -> lockDestinationBinding(actor, branch, request, key));
+    }
+
+    private String lockDestinationBinding(AuthenticatedIdentity actor, UUID branch, DestinationChange request, String key) {
+        UUID owner = accounts.lockCustomer(actor);
+        var prepared = prepareDestination(owner, branch, true, request);
+        return destinationBinding(prepared.application(), request.fingerprint(), key);
+    }
+
+    private PreparedDestination prepareDestination(UUID owner, UUID branch, boolean activeBranch, DestinationChange request) {
+        var visible = reads.find(owner, request.applicationId(), now()).orElseThrow(LoanApplications::notFound);
+        if (!visible.branchId().equals(branch)) {
+            throw new ApexBankException("CONCURRENT_LOAN_OPERATION", HttpStatus.CONFLICT,
+                    "The loan review branch changed. Try again with the current branch.");
+        }
+        if (!activeBranch) {
+            throw ineligible();
+        }
+        requireDestination(owner, branch, request.accountId());
+        eligibility(owner, visible.terms());
+        var application = applications.lockOwned(request.applicationId(), owner).orElseThrow(LoanApplications::notFound);
+        if (!branch.equals(application.getBranchId())) {
+            throw new ApexBankException("CONCURRENT_LOAN_OPERATION", HttpStatus.CONFLICT,
+                    "The loan review branch changed. Try again with the current branch.");
+        }
+        requireChangeable(application, now());
+        return new PreparedDestination(application, visible.terms());
+    }
+
+    private static String destinationBinding(LoanApplication application, RequestFingerprint request, String key) {
+        return RequestFingerprint.builder("LoanDestinationMandate").uuid("customerId", application.getCustomerId())
+                .uuid("branchId", application.getBranchId()).uuid("productId", application.getLoanProductId())
+                .longValue("productVersion", application.getProductVersion())
+                .decimal("amount", application.getRequestedAmount()).longValue("months", application.getRequestedTenureMonths())
+                .longValue("destinationRevision", application.getDestinationRevision())
+                .text("applicationStatus", application.getStatus().name()).text("validTill", application.getValidTill().toString())
+                .text("applicationUpdatedAt", application.getUpdatedAt().toString())
+                .text("request", request.digest()).text("key", IdempotencyService.digestKey(key)).build().digest();
+    }
+
+    private static void requireChangeable(LoanApplication application, Instant now) {
+        if (!application.destinationChangeAllowedAt(now)) {
+            throw new ApexBankException("LOAN_APPLICATION_ALREADY_RESOLVED", HttpStatus.CONFLICT,
+                    "The application can no longer change its disbursement account.");
+        }
+    }
+
+    private void lockDestinationBranch(UUID branch) {
+        if (branch == null) {
+            throw notFound();
+        }
+        lockBranch(branch);
+    }
+
     private Prepared prepare(UUID owner, Submission request) {
         var product = products.lockForSubmission(request.productId()).filter(LoanProduct::isActive)
                 .orElseThrow(() -> new ApexBankException("LOAN_PRODUCT_NOT_AVAILABLE", HttpStatus.NOT_FOUND,
@@ -216,6 +310,11 @@ public class LoanApplications {
                 application.getId().toString());
     }
 
+    private static AuditState mandateAuditState(LoanApplication application) {
+        UUID destination = application.getDisbursementAccountId();
+        return destination == null ? null : AuditState.loanMandate(destination, application.getDestinationRevision());
+    }
+
     private Snapshot snapshot(LoanApplication application, LoanTerms terms, Instant now) {
         return new Snapshot(application.getId(), json.writeValueAsString(LoanApplicationDetails.from(application, terms, now)));
     }
@@ -281,6 +380,21 @@ public class LoanApplications {
             return result.build();
         }
     }
+
+    public record DestinationChange(UUID applicationId, UUID accountId, boolean automaticEmiConsent) {
+        public DestinationChange {
+            if (accountId == null || !automaticEmiConsent) {
+                throw invalid();
+            }
+        }
+
+        private RequestFingerprint fingerprint() {
+            return RequestFingerprint.builder(CHANGE_DESTINATION).uuid("applicationId", applicationId)
+                    .uuid("accountId", accountId).bool("automaticEmiConsent", automaticEmiConsent).build();
+        }
+    }
+
+    private record PreparedDestination(LoanApplication application, LoanTerms terms) {}
 
     public record Filters(UUID productId, LoanApplication.Status status, Instant createdFrom, Instant createdTo,
                           int page, int pageSize, Sort sort) {}
