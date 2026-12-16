@@ -3,6 +3,7 @@ package com.apexbank.modules.account.infrastructure.scheduling;
 import com.amazonaws.services.lambda.runtime.Context;
 import com.amazonaws.services.lambda.runtime.RequestStreamHandler;
 import com.apexbank.ApexBankBackendApplication;
+import com.apexbank.modules.account.application.scheduled.CreditCardMaintenanceRequested;
 import com.apexbank.modules.account.application.scheduled.ExecuteScheduledPayment;
 import com.apexbank.modules.account.application.scheduled.ScheduledPaymentRecovery;
 import org.springframework.boot.WebApplicationType;
@@ -33,6 +34,7 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
     private static final TypeReference<Map<String, Object>> EVENT = new TypeReference<>() {};
 
     private final Consumer<IntSupplier> recovery;
+    private final Consumer<IntSupplier> creditCards;
 
     private final BiConsumer<UUID, Context> execution;
 
@@ -42,6 +44,7 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
     public ScheduledJobsHandler() {
         this.execution = this::executeInSpring;
         this.recovery = this::recoverInSpring;
+        this.creditCards = remaining -> applicationContext().publishEvent(new CreditCardMaintenanceRequested(remaining));
     }
 
     ScheduledJobsHandler(Consumer<UUID> execution) {
@@ -56,7 +59,14 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
             Consumer<UUID> execution,
             Consumer<IntSupplier> recovery
     ) {
+        this(execution, recovery, remaining -> {
+            throw new IllegalStateException("Credit card maintenance is not configured");
+        });
+    }
+
+    ScheduledJobsHandler(Consumer<UUID> execution, Consumer<IntSupplier> recovery, Consumer<IntSupplier> creditCards) {
         Objects.requireNonNull(execution);
+        this.creditCards = Objects.requireNonNull(creditCards);
         this.execution = (id, context) -> execution.accept(id);
         this.recovery = Objects.requireNonNull(recovery);
     }
@@ -81,6 +91,14 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
             Map<String, Object> event,
             Context context
     ) {
+        if (event != null && "CREDIT_CARD_MAINTENANCE".equals(event.get("type"))) {
+            if (event.size() != 1 || context == null) {
+                throw new IllegalArgumentException("Invalid credit card maintenance event");
+            }
+            creditCards.accept(context::getRemainingTimeInMillis);
+            return;
+        }
+
         if (event != null
                 && "SCHEDULED_PAYMENT_RECOVERY"
                 .equals(event.get("type"))) {

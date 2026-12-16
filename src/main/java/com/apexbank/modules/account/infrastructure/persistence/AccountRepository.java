@@ -24,6 +24,14 @@ public interface AccountRepository extends Repository<Account, UUID> {
     Optional<Account> findOwnedForUpdate(@Param("accountId") UUID accountId, @Param("customerId") UUID customerId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select a from Account a
+            where a.customerId = :customerId and a.branchId = :branchId and a.status in (ACTIVE, SUSPENDED)
+            order by a.id
+            """)
+    List<Account> lockPotentialPaymentAccountsAtBranch(UUID customerId, UUID branchId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select a from Account a where a.id = :accountId and a.branchId = :branchId")
     Optional<Account> findAtBranchForUpdate(UUID accountId, UUID branchId);
 

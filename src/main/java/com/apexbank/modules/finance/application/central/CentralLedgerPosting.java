@@ -321,6 +321,83 @@ class CentralLedgerPosting {
         return new DebitCardPurchasePosting.Posted(id, event.reference(), now, remaining);
     }
 
+    CreditCardPurchasePosting.Posted postCreditCardPurchase(CreditCardPurchasePosting.Instruction purchase,
+                                                              CreditCardPurchasePosting.ApplyPurchase apply) {
+        requireWritableTransaction();
+        Money total = purchase.amount().add(purchase.fee());
+        Money newDebt = Money.nonnegative(total.subtract(purchase.creditApplied()).value());
+        var codes = new ArrayList<String>();
+        codes.add(LedgerAccount.MERCHANT_SETTLEMENT_CLEARING);
+        if (!newDebt.equals(Money.ZERO)) {
+            codes.add(LedgerAccount.CREDIT_CARD_RECEIVABLES);
+        }
+        if (!purchase.creditApplied().equals(Money.ZERO)) {
+            codes.add(LedgerAccount.CUSTOMER_CREDIT_CARD_BALANCE_LIABILITY);
+        }
+        if (!purchase.fee().equals(Money.ZERO)) {
+            codes.add(LedgerAccount.FEE_INCOME);
+        }
+        if (!purchase.rewardValue().equals(Money.ZERO)) {
+            codes.add(LedgerAccount.REWARDS_EXPENSE);
+            codes.add(LedgerAccount.REWARDS_LIABILITY);
+        }
+        var locked = accounts.lockAccounts(codes);
+        var lines = new ArrayList<PostingLine>();
+        lines.add(new PostingLine(requireAccount(locked, LedgerAccount.MERCHANT_SETTLEMENT_CLEARING, LedgerAccount.Type.LIABILITY),
+                EntrySide.CREDIT, purchase.amount()));
+        if (!newDebt.equals(Money.ZERO)) {
+            lines.add(new PostingLine(requireAccount(locked, LedgerAccount.CREDIT_CARD_RECEIVABLES, LedgerAccount.Type.ASSET),
+                    EntrySide.DEBIT, newDebt));
+        }
+        if (!purchase.creditApplied().equals(Money.ZERO)) {
+            lines.add(new PostingLine(requireAccount(locked, LedgerAccount.CUSTOMER_CREDIT_CARD_BALANCE_LIABILITY,
+                    LedgerAccount.Type.LIABILITY), EntrySide.DEBIT, purchase.creditApplied()));
+        }
+        if (!purchase.fee().equals(Money.ZERO)) {
+            lines.add(new PostingLine(requireAccount(locked, LedgerAccount.FEE_INCOME, LedgerAccount.Type.INCOME),
+                    EntrySide.CREDIT, purchase.fee()));
+        }
+        Instant now = postingTime(locked, clock.instant());
+        apply.apply(total, now);
+        var event = recordCreditCardPurchase(purchase, now, null);
+        postJournal(event, lines, now);
+        UUID rewardId = null;
+        if (!purchase.rewardValue().equals(Money.ZERO)) {
+            var reward = FinancialTransaction.creditCardActivity(FinancialTransaction.Type.CREDIT_CARD_REWARD_EARN,
+                    purchase.cardId(), purchase.customerId(), purchase.cycleId(), purchase.rewardValue(),
+                    null, null, null, null, now, null, null);
+            records.persist(reward);
+            records.flush();
+            postJournal(reward, List.of(
+                    new PostingLine(requireAccount(locked, LedgerAccount.REWARDS_EXPENSE, LedgerAccount.Type.EXPENSE),
+                            EntrySide.DEBIT, purchase.rewardValue()),
+                    new PostingLine(requireAccount(locked, LedgerAccount.REWARDS_LIABILITY, LedgerAccount.Type.LIABILITY),
+                            EntrySide.CREDIT, purchase.rewardValue())), now);
+            rewardId = reward.id();
+        }
+        records.flush();
+        return new CreditCardPurchasePosting.Posted(event.id(), event.reference(), now, rewardId);
+    }
+
+    CreditCardPurchasePosting.Posted rejectCreditCardPurchase(CreditCardPurchasePosting.Instruction purchase, String failureCode) {
+        requireWritableTransaction();
+        var now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        var event = recordCreditCardPurchase(purchase, now, Objects.requireNonNull(failureCode));
+        return new CreditCardPurchasePosting.Posted(event.id(), event.reference(), now, null);
+    }
+
+    private FinancialTransaction recordCreditCardPurchase(CreditCardPurchasePosting.Instruction purchase, Instant now,
+                                                           String failureCode) {
+        var event = FinancialTransaction.creditCardPurchase(UUID.randomUUID(), purchase.customerId(), purchase.cardId(),
+                purchase.cycleId(), purchase.merchantCategory(), purchase.international(), purchase.online(), purchase.amount(),
+                purchase.fee(), purchase.feeRate(), purchase.creditApplied(), now, failureCode);
+        records.persist(event);
+        records.flush();
+        records.persist(new TransactionParty(event, TransactionParty.Type.CREDIT_CARD, purchase.cardId().toString(), purchase.maskedCard()));
+        records.persist(new TransactionParty(event, TransactionParty.Type.EXTERNAL_MERCHANT, "SIMULATED", purchase.merchantName()));
+        return event;
+    }
+
     private static void requireScheduledCapacity(TransferFunds.Instruction instruction, Money fee, boolean crossBranch,
                                                  BranchFinancialPosition destination, List<LedgerAccount> locked) {
         try {
@@ -358,7 +435,7 @@ class CentralLedgerPosting {
         return event;
     }
 
-    private DepositAccounts depositAccounts(List<LedgerAccount> locked, UUID branchId, String backingCode,
+    DepositAccounts depositAccounts(List<LedgerAccount> locked, UUID branchId, String backingCode,
                                              String liabilityCode, Money deposits, Instant timestamp) {
         if (deposits.equals(Money.ZERO) && locked.stream()
                 .noneMatch(account -> account.code().equals(backingCode) || account.code().equals(liabilityCode))) {
@@ -395,7 +472,7 @@ class CentralLedgerPosting {
         return new RecordedPosting(event, event.reference(), previousBalance, central.balance());
     }
 
-    private void postJournal(FinancialTransaction event, List<PostingLine> lines, Instant timestamp) {
+    void postJournal(FinancialTransaction event, List<PostingLine> lines, Instant timestamp) {
         PostingLine.requireBalanced(lines);
         applyEntries(lines, timestamp);
         recordEntries(event, lines, timestamp);
@@ -418,7 +495,20 @@ class CentralLedgerPosting {
         return event;
     }
 
-    private static Instant postingTime(List<LedgerAccount> locked, Instant earliest) {
+    List<LedgerAccount> lockPositions(List<String> codes) {
+        requireWritableTransaction();
+        return accounts.lockAccounts(codes);
+    }
+
+    void decreaseCreditCardPaymentDeposits(BranchFinancialPosition branch, Money total, Instant now) {
+        branch.debitCustomerDeposits(total, now);
+    }
+
+    void increaseCreditCardSettlementDeposits(BranchFinancialPosition branch, Money total, Instant now) {
+        branch.creditCustomerDeposits(total, now);
+    }
+
+    static Instant postingTime(List<LedgerAccount> locked, Instant earliest) {
         Instant time = earliest.truncatedTo(ChronoUnit.MICROS);
         for (LedgerAccount account : locked) {
             time = latest(time, account.updatedAt());
@@ -426,7 +516,7 @@ class CentralLedgerPosting {
         return time;
     }
 
-    private static void requireWritableTransaction() {
+    static void requireWritableTransaction() {
         if (TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
             throw new IllegalTransactionStateException("Posting requires a writable transaction");
         }
@@ -442,22 +532,22 @@ class CentralLedgerPosting {
         }
     }
 
-    private static LedgerAccount requireAccount(List<LedgerAccount> accounts, String code, LedgerAccount.Type type) {
+    static LedgerAccount requireAccount(List<LedgerAccount> accounts, String code, LedgerAccount.Type type) {
         return accounts.stream().filter(account -> account.code().equals(code) && account.canPost(type))
                 .findFirst().orElseThrow(CentralLedgerPosting::positionUnavailable);
     }
 
-    private static ApexBankException positionUnavailable() {
+    static ApexBankException positionUnavailable() {
         return new ApexBankException("FINANCIAL_OPERATION_FAILED", HttpStatus.CONFLICT,
                 "The required financial position is unavailable.");
     }
 
-    private static ApexBankException positionLimitExceeded() {
+    static ApexBankException positionLimitExceeded() {
         return new ApexBankException("FINANCIAL_OPERATION_FAILED", HttpStatus.CONFLICT,
                 "The financial position would exceed supported limits.");
     }
 
-    private static Instant latest(Instant first, Instant second) {
+    static Instant latest(Instant first, Instant second) {
         return first.isBefore(second) ? second : first;
     }
 
@@ -479,7 +569,7 @@ class CentralLedgerPosting {
     record PostedInjection(UUID transactionId, String reference, Money previousBalance, Money resultingBalance) {
     }
 
-    private record DepositAccounts(LedgerAccount backing, LedgerAccount liability) {}
+    record DepositAccounts(LedgerAccount backing, LedgerAccount liability) {}
 
     private record RecordedPosting(FinancialTransaction transaction, String reference,
                                    Money previousBalance, Money resultingBalance) {

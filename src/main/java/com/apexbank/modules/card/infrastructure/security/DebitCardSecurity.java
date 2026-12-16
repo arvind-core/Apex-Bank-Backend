@@ -48,6 +48,14 @@ public class DebitCardSecurity {
     }
 
     public ProtectedNumber generateNumber(UUID cardId, UUID accountId) {
+        return generateNumber("debit-card", cardId, accountId);
+    }
+
+    public ProtectedNumber generateCreditCardNumber(UUID cardId, UUID customerId) {
+        return generateNumber("credit-card", cardId, customerId);
+    }
+
+    private ProtectedNumber generateNumber(String domain, UUID cardId, UUID ownerId) {
         if (encryptionKey == null) {
             throw unavailable();
         }
@@ -62,11 +70,11 @@ public class DebitCardSecurity {
             random.nextBytes(nonce);
             var cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, encryptionKey, new GCMParameterSpec(128, nonce));
-            cipher.updateAAD(numberContext(cardId, accountId));
+            cipher.updateAAD(numberContext(domain, cardId, ownerId));
             byte[] encrypted = cipher.doFinal(digits);
             byte[] ciphertext = ByteBuffer.allocate(1 + nonce.length + encrypted.length)
                     .put(FORMAT_VERSION).put(nonce).put(encrypted).array();
-            byte[] fingerprint = mac(fingerprintKey, "apexbank:debit-card:number:v1:", digits);
+            byte[] fingerprint = mac(fingerprintKey, "apexbank:" + domain + ":number:v1:", digits);
             return new ProtectedNumber(ciphertext, fingerprint, new String(digits, 12, 4, StandardCharsets.US_ASCII));
         } catch (GeneralSecurityException failure) {
             throw unavailable();
@@ -76,7 +84,11 @@ public class DebitCardSecurity {
     }
 
     static byte[] numberContext(UUID cardId, UUID accountId) {
-        return ("apexbank:debit-card:aes-gcm:v" + FORMAT_VERSION + ":" + cardId + ":" + accountId)
+        return numberContext("debit-card", cardId, accountId);
+    }
+
+    private static byte[] numberContext(String domain, UUID cardId, UUID ownerId) {
+        return ("apexbank:" + domain + ":aes-gcm:v" + FORMAT_VERSION + ":" + cardId + ":" + ownerId)
                 .getBytes(StandardCharsets.US_ASCII);
     }
 
@@ -93,12 +105,28 @@ public class DebitCardSecurity {
     }
 
     private String pinMac(String binding, String pin) {
+        return pinMac("debit-card", binding, pin);
+    }
+
+    public String hashCreditPin(UUID cardId, String pin) {
+        return passwords.encode(pinMac("credit-card", "credential:" + cardId, pin));
+    }
+
+    public boolean matchesCreditPin(UUID cardId, String pin, String hash) {
+        return passwords.matches(pinMac("credit-card", "credential:" + cardId, pin), hash);
+    }
+
+    public String creditPinIntent(UUID cardId, String operation, String pin) {
+        return pinMac("credit-card", "intent:" + cardId + ":" + operation, pin);
+    }
+
+    private String pinMac(String domain, String binding, String pin) {
         if (pinPepper == null) {
             throw unavailable();
         }
         byte[] digits = pin.getBytes(StandardCharsets.US_ASCII);
         try {
-            return HexFormat.of().formatHex(mac(pinPepper, "apexbank:debit-card:pin:v1:" + binding + ":", digits));
+            return HexFormat.of().formatHex(mac(pinPepper, "apexbank:" + domain + ":pin:v1:" + binding + ":", digits));
         } finally {
             Arrays.fill(digits, (byte) 0);
         }

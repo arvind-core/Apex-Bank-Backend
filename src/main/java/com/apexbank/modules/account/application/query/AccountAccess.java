@@ -99,6 +99,18 @@ public class AccountAccess {
         return debitCardAccount(lockAccountAtBranch(branchId, accountId));
     }
 
+    /** The caller holds the customer lock. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean hasActiveAccountInBranch(UUID customerId, UUID branchId) {
+        for (Account account : accounts.lockPotentialPaymentAccountsAtBranch(customerId, branchId)) {
+            expiry.reconcile(account);
+            if (account.getStatus() == Status.ACTIVE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private DebitCardAccount debitCardAccount(Account account) {
         expiry.reconcile(account);
         return new DebitCardAccount(account.getAccountType(), account.getStatus() == Status.ACTIVE,
@@ -117,6 +129,31 @@ public class AccountAccess {
     @Transactional(propagation = Propagation.MANDATORY)
     public void debitCardPurchase(UUID customerId, UUID accountId, Money amount, Instant postedAt) {
         lockOwnedAccount(customerId, accountId).debitCardPurchase(amount, postedAt);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public PaymentSource lockCreditCardPaymentSource(UUID owner, UUID id) {
+        var account = lockOwnedAccount(owner, id);
+        expiry.reconcile(account);
+        return new PaymentSource(account.getId(), owner, account.getBranchId(), account.getAccountNumber(),
+                account.getStatus() == Status.ACTIVE, account.balance());
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void debitCreditCardPayment(PaymentSource source, Money amount, Instant postedAt) {
+        lockOwnedAccount(source.customerId(), source.id()).debitCreditCardPayment(amount, postedAt);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void creditCardBalanceSettlement(PaymentSource destination, Money amount, Instant postedAt) {
+        lockOwnedAccount(destination.customerId(), destination.id()).creditCardBalanceSettlement(amount, postedAt);
+    }
+
+    public record PaymentSource(UUID id, UUID customerId, UUID branchId, String number, boolean active, Money balance) {
+        @Override
+        public String toString() {
+            return "PaymentSource[REDACTED]";
+        }
     }
 
     private UUID readableCustomer(AuthenticatedIdentity identity) {

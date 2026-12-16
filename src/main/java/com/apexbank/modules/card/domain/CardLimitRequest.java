@@ -23,21 +23,25 @@ public class CardLimitRequest {
 
     @Id
     private UUID id;
-    @Column(updatable = false, nullable = false)
+    @Column(updatable = false)
     private UUID debitCardId;
-    @Column(updatable = false, nullable = false)
+    @Column(updatable = false)
+    private UUID creditCardId;
+    @Column(updatable = false)
     private UUID accountId;
     @Column(updatable = false, nullable = false)
     private UUID customerId;
     @Column(updatable = false, nullable = false)
     private UUID submittedBranchId;
-    @Enumerated(EnumType.STRING)
+    @Getter(AccessLevel.NONE)
     @Column(updatable = false, nullable = false)
-    private Limits.Type limitType;
+    private String limitType;
     @Column(updatable = false, nullable = false)
     private BigDecimal previousLimit;
     @Column(updatable = false, nullable = false)
     private BigDecimal requestedLimit;
+    @Column(updatable = false)
+    private String requestReason;
     private BigDecimal approvedLimit;
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
@@ -59,13 +63,33 @@ public class CardLimitRequest {
         request.accountId = card.getAccountId();
         request.customerId = customerId;
         request.submittedBranchId = branchId;
-        request.limitType = type;
+        request.limitType = type.name();
         request.previousLimit = card.limits().get(type).value();
         request.requestedLimit = requested.value();
         request.status = Status.PENDING;
         request.createdAt = now;
         request.validTill = validTill;
         return request;
+    }
+
+    public static CardLimitRequest pending(CreditCard card, Money requested, String reason, Instant now, Instant validTill) {
+        var request = new CardLimitRequest();
+        request.id = UUID.randomUUID();
+        request.creditCardId = card.getId();
+        request.customerId = card.getCustomerId();
+        request.submittedBranchId = card.getIssuanceBranchId();
+        request.limitType = "CREDIT";
+        request.previousLimit = card.getCreditLimit();
+        request.requestReason = reason;
+        request.requestedLimit = requested.value();
+        request.status = Status.PENDING;
+        request.createdAt = now;
+        request.validTill = validTill;
+        return request;
+    }
+
+    public Limits.Type getLimitType() {
+        return Limits.Type.valueOf(limitType);
     }
 
     public Status statusAt(Instant now) {

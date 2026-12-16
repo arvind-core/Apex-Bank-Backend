@@ -35,6 +35,11 @@ public class BranchLifecycleStore {
         return Optional.ofNullable(entities.find(Branch.class, branchId, LockModeType.PESSIMISTIC_WRITE));
     }
 
+    public boolean lockActiveBranchForRead(UUID branchId) {
+        var branch = entities.find(Branch.class, branchId, LockModeType.PESSIMISTIC_READ);
+        return branch != null && branch.getStatus() == Branch.Status.ACTIVE;
+    }
+
     public boolean branchExists(UUID branchId) {
         return entities.find(Branch.class, branchId) != null;
     }

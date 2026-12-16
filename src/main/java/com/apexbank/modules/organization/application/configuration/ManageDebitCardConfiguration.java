@@ -2,7 +2,6 @@ package com.apexbank.modules.organization.application.configuration;
 
 import com.apexbank.modules.auth.application.identity.CurrentIdentityService;
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
-import com.apexbank.modules.configuration.domain.DebitCardPolicy;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import java.time.OffsetDateTime;
@@ -23,29 +22,27 @@ public class ManageDebitCardConfiguration {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<Category> categories(AuthenticatedIdentity identity) {
         identities.requireEligibleAdmin(identity);
-        return List.of(new Category(DebitCardConfiguration.CATEGORY, "Debit Cards"));
+        return List.of(new Category(DebitCardConfiguration.CATEGORY, "Debit Cards"),
+                new Category(DebitCardConfiguration.CREDIT_CATEGORY, "Credit Cards"));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public DebitCardConfiguration.Setting current(AuthenticatedIdentity identity, String key) {
         identities.requireEligibleAdmin(identity);
-        requireKey(DebitCardConfiguration.KEY, key);
-        return configuration.current();
+        return configuration.current(requireKey(key));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<DebitCardConfiguration.Setting> settings(AuthenticatedIdentity identity, String category) {
         identities.requireEligibleAdmin(identity);
-        requireKey(DebitCardConfiguration.CATEGORY, category);
-        return List.of(configuration.current());
+        return List.of(configuration.current(categoryKey(category)));
     }
 
     @Transactional
-    public DebitCardConfiguration.Setting update(AuthenticatedIdentity identity, String key, DebitCardPolicy policy,
+    public DebitCardConfiguration.Setting update(AuthenticatedIdentity identity, String key, Object policy,
                                                  Long expectedVersion, String reason) {
         UUID admin = identities.lockEligibleAdmin(identity);
-        requireKey(DebitCardConfiguration.KEY, key);
-        return configuration.update(admin, policy, expectedVersion, reason);
+        return configuration.update(admin, requireKey(key), policy, expectedVersion, reason);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -53,25 +50,37 @@ public class ManageDebitCardConfiguration {
                                                        UUID actor, OffsetDateTime from, OffsetDateTime to,
                                                        Long version, Long beforeVersion) {
         identities.requireEligibleAdmin(identity);
-        if (key != null) {
-            requireKey(DebitCardConfiguration.KEY, key);
-        }
-        if (category != null) {
-            requireKey(DebitCardConfiguration.CATEGORY, category);
-        }
+        String requestedKey = key == null ? null : requireKey(key);
+        String categorySetting = category == null ? null : categoryKey(category);
         if (from != null && to != null && !from.isBefore(to)
                 || version != null && version < 1 || beforeVersion != null && beforeVersion < 1) {
             throw new ApexBankException("VALIDATION_FAILED", HttpStatus.BAD_REQUEST,
                     "Invalid configuration history filter.");
         }
-        return configuration.history(actor, from, to, version, beforeVersion == null ? Long.MAX_VALUE : beforeVersion);
+        if (requestedKey != null && categorySetting != null && !requestedKey.equals(categorySetting)) {
+            return List.of();
+        }
+        return configuration.history(requestedKey == null ? categorySetting : requestedKey,
+                actor, from, to, version, beforeVersion == null ? Long.MAX_VALUE : beforeVersion);
     }
 
-    private static void requireKey(String expected, String requested) {
-        if (!expected.equals(requested)) {
-            throw new ApexBankException("CONFIGURATION_NOT_FOUND", HttpStatus.NOT_FOUND,
-                    "Configuration was not found.");
-        }
+    private static String requireKey(String key) {
+        return switch (key) {
+            case DebitCardConfiguration.KEY, DebitCardConfiguration.CREDIT_KEY -> key;
+            default -> throw notFound();
+        };
+    }
+
+    private static String categoryKey(String category) {
+        return switch (category) {
+            case DebitCardConfiguration.CATEGORY -> DebitCardConfiguration.KEY;
+            case DebitCardConfiguration.CREDIT_CATEGORY -> DebitCardConfiguration.CREDIT_KEY;
+            default -> throw notFound();
+        };
+    }
+
+    private static ApexBankException notFound() {
+        return new ApexBankException("CONFIGURATION_NOT_FOUND", HttpStatus.NOT_FOUND, "Configuration was not found.");
     }
 
     public record Category(String category, String displayName) {}

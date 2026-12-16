@@ -1061,6 +1061,65 @@ live delivery verification, the recurring recovery cadence and notification
 delivery are pending.
 
 
+### Credit-card purchase boundary
+
+Submission and review lock the branch before the applicant and their
+accounts. A Manager's current branch assignment is checked in the same
+transaction as the review. Approval writes the card, its initial open
+cycle, and the decision together. Issuance creates no financial event.
+
+Purchases serialize on the customer and card rows before locking the open
+cycle and the ledger positions. PIN counters are checked before the
+financial transaction. The card's authorization revision and operation
+fingerprint bind any OTP proof consumed during posting. A purchase cannot
+use a cycle once its India-local statement date has arrived.
+
+The purchase transaction applies the credit balance before increasing
+receivables, updates the billing cycle, and records the ledger, audit and
+idempotency result. Credit-card purchases create no account or branch
+deposit effects.
+
+### Credit-card billing and repayment
+
+The open cycle records new principal and charges net of credits applied
+before billing. Each statement freezes its own collectible amount and
+minimum due. The opening-outstanding snapshot is for display. Cards
+reconcile to the sum of remaining principal and charges across their cycles.
+Payment and reward allocations reduce principal before charges within a
+cycle. Repayment starts with the oldest billed obligation. Rewards can
+also settle the open cycle before creating a card credit balance.
+
+Manual debits lock the customer, source account, card, cycles, branch
+financial position, then ledger accounts in UUID order. Automatic debits
+observe the selected source, lock that account, lock the card, then recheck
+the selection and target cycle. Billing, assessments, and reward settlement
+lock the card before its cycle and lot records. The transaction that checks
+an account suspension or closure owns the source account lock, which also
+serializes payment-account selection.
+
+V54 stores automatic attempts and assessments on the billed cycle. There
+is one automatic attempt on the India-local due date. A job first reaching
+an unpaid statement after that date records a missed window and does not
+initiate a late debit. For a delayed assessment, the backend reconstructs
+principal and payments as of the cutoff from the immutable allocations.
+Interest and late fees post to the open cycle. The assessment outcome is
+available to the later Trust Score and notification modules.
+
+One recurring `CREDIT_CARD_MAINTENANCE` event handles statement rollovers,
+due-date attempts, assessments, and expiry. The Lambda and local worker
+call the same use cases. PostgreSQL deadlines and completion records are
+authoritative. The job processes due-day repayments first and scans
+pending work in pages of 100 ordered by deadline and resource ID. Each
+financial candidate commits separately. Failures leave that candidate
+eligible for a later invocation while the scan continues through unrelated
+work. A pass stops admitting work before the invocation deadline and uses
+PostgreSQL transaction, statement, and lock timeouts. An incomplete pass
+signals a failure to the caller. The three-hour India-local schedule and
+delivery and function retries provide additional opportunities to recover
+within the debit window. Purchase processing can close elapsed cycles
+before posting in the current one.
+
+
 ---
 
 # 13. Notification Architecture

@@ -572,6 +572,20 @@ configuration. V45 leaves the setting unset until authorized setup. The
 configuration version guards the write and the history stores the old and
 new policy.
 
+Credit-card settings use the same configuration version and history.
+Eligibility, issuance, credit-limit and security settings are explicitly
+configured. The approved initial financial values are 0% international
+purchase fee, 5% minimum due, 3% monthly interest, ₹500 late fee, and ₹0.25
+per reward point. Earned reward lots keep the point value established when
+they were created.
+
+Delayed statement and due-date work uses the effective historical policy at
+the original business boundary. Credit balance settlement moves existing
+prefunded Central Ledger backing and uses an independent, purpose-bound
+OTP. Manual repayment OTP remains opt-in. The credit reward rate and point
+value must fit the supported point and money limits at the configured
+credit limit. No additional reward percentage cap is defined in V1.
+
 ### 10.25 — External integrations
 
 Use dedicated adapters/clients for Redis, Cloudflare R2, Telegram, notification services, and other external integrations. Give them explicit configuration, timeouts, and appropriate failure handling; avoid coupling domain logic directly to provider-specific APIs.
@@ -646,6 +660,13 @@ and live AWS verification remain open. Each recurring recovery scan queries
 PostgreSQL even with no pending work, which can prevent Neon from scaling to
 zero. Artifact delivery and recovery scheduling require review against the
 ₹0 out-of-pocket target.
+
+Milestone 25 adds the `CREDIT_CARD_MAINTENANCE` event to the same non-web
+handler and archive. Use one daily India-local schedule for statement
+rollover, due-date repayment, assessment and expiry. Automatic repayment
+is eligible during the stored due date. Delayed invocations reconcile
+remaining work from PostgreSQL. The README records the manual AWS setup
+and staging checks.
 
 ## 16A. Authentication abuse protection (Decision 10.36)
 

@@ -6460,6 +6460,17 @@ POST /api/v1/credit-cards/{cardId}/activate
 
 The customer must complete the configured activation/authentication flow before the card becomes usable.
 
+When the credit-card activation policy requires email OTP, the endpoint
+returns `202 Accepted` with `challengeId`. Credit-card PIN management,
+blocking, unblocking, control changes and limit changes use the same
+challenge response. Purchase verification is controlled by the active
+credit-card purchase policy. Submit the code to
+`POST /api/v1/credit-cards/{cardId}/challenges/{action}/{challengeId}/verify`
+using `{"code":"..."}`. Actions are `ACTIVATE`, `SET_PIN`, `CHANGE_PIN`,
+`BLOCK`, `UNBLOCK`, `CONTROLS`, `LIMIT` and `PURCHASE`. Repeat the exact
+operation with `verificationChallengeId` after verification. Retain the
+original `Idempotency-Key` on operations that require it.
+
 ## 87.4 Set or change credit-card PIN
 
 ```http
@@ -6467,6 +6478,7 @@ PUT /api/v1/credit-cards/{cardId}/pin
 ```
 
 The PIN is never returned by the API and is never persisted in plain text.
+Supply `newPin` for setup and `currentPin` plus `newPin` for a change.
 
 ## 87.5 Block credit card
 
@@ -6583,6 +6595,11 @@ The backend verifies:
 
 The active request stores `validTill` using the current Admin-configured request expiry policy.
 
+Use `Idempotency-Key`. The same resource accepts in-policy decreases that
+cover outstanding debt. It applies eligible changes immediately and returns
+`200 OK` when the active policy does not require Manager approval. Increases
+requiring review go to the issuing branch and return `201 Created`.
+
 Success:
 
 ```text
@@ -6668,13 +6685,25 @@ The resulting financial transaction is permanent and immutable after finalizatio
 
 The API uses an `Idempotency-Key` because duplicate submission must not create a second payment.
 
+If `creditCardPolicy.security.requirePaymentOtp` is enabled, the API first
+returns `202 Accepted` with the `REPAYMENT` challenge. Verify it at
+`POST /api/v1/credit-cards/{cardId}/challenges/REPAYMENT/{challengeId}/verify` and repeat the payment with
+the original key and payload plus `verificationChallengeId`. The card's
+purchase PIN is unnecessary for a repayment.
+The policy defaults to disabled. Enabling it in a deployed environment
+protects against an unattended or stolen session making an early debit to
+the customer's own existing billed debt.
+
 ## 89.2 Get credit-card payment history
 
 ```http
 GET /api/v1/credit-cards/{cardId}/payments
 ```
 
-Supports the common pagination and date/filter conventions.
+Supports `page`, `pageSize`, `from`, and `to`, using inclusive India-local
+dates. Optional filters are `status` (`SUCCESS` or `FAILED`), `method`
+(`CREDIT_CARD_MANUAL_PAYMENT` or `CREDIT_CARD_AUTOMATIC_PAYMENT`), and
+`sourceAccountId`. All filters apply within the authenticated owner's card history.
 
 Payment history should be derived from the underlying permanent financial/payment records rather than from a separate duplicate financial source of truth.
 
@@ -6684,7 +6713,9 @@ Payment history should be derived from the underlying permanent financial/paymen
 
 ## 90.1 Get current automatic-payment account
 
-The credit card resource can include the current source account reference.
+The credit card resource includes the current source account reference.
+`GET /api/v1/credit-cards/{cardId}/automatic-payment-account` returns
+`accountId`, which is null when no automatic source is linked.
 
 ## 90.2 Set or replace automatic-payment account
 
@@ -6709,6 +6740,10 @@ The backend verifies that the selected account is an eligible active account bel
 The relationship is to the payment source account, not to ownership of the credit card.
 
 Changing this relationship is an authenticated state change and must be atomic.
+
+An explicit `null` value for `accountId` removes the instruction. Setting,
+changing, or removing it requires an `AUTOPAY` email OTP challenge bound
+to the exact source account selection.
 
 If the currently selected account becomes invalid later, the automatic-payment relationship must be resolved according to the credit-card/account lifecycle rules rather than silently switching to another account.
 
@@ -6787,7 +6822,9 @@ Authentication:
 
 - CUSTOMER
 
-Request body can contain the points/amount to redeem according to the final reward rules.
+The request specifies a positive whole number of points. The backend
+computes the INR value from the original rates on the eligible lots,
+consuming the earliest-expiring lots first.
 
 A redemption is a state-changing financial/reward operation and uses idempotency protection.
 
@@ -6816,6 +6853,28 @@ The backend checks outstanding obligations before allowing closure.
 If the card is eligible for closure, the card transitions to its terminal closed state according to the card lifecycle rules.
 
 The API must not delete billing cycles, payment history, reward history or other permanent financial records.
+
+## 93.1 Settle a positive card credit balance
+
+```http
+POST /api/v1/credit-cards/{cardId}/credit-balance-settlements
+Idempotency-Key: <unique-key>
+```
+
+The customer supplies `destinationAccountId` and `amount`. The amount must
+equal the full positive card credit balance. The destination must be an
+eligible, active account owned by the customer. Blocked and expired cards
+remain eligible once their remaining debt and overdue obligations are settled.
+
+The endpoint issues `202 Accepted` with a `CREDIT_SETTLEMENT` challenge.
+Verify at `POST /api/v1/credit-cards/{cardId}/challenges/CREDIT_SETTLEMENT/{challengeId}/verify`,
+then resubmit the same amount, destination and key with `verificationChallengeId`.
+On success it returns `200 OK` with `transactionReference`,
+`destinationAccountId`, `amount`, and `settledAt`. A matching replay returns
+the original receipt. Insufficient central backing returns `409 Conflict`
+with `CREDIT_CARD_SETTLEMENT_BACKING_UNAVAILABLE` and preserves the card
+credit. Valid reward points remain redeemable before closure. The closure
+workflow processes eligible expired lots under the normal expiry rules.
 
 ---
 
@@ -6891,6 +6950,8 @@ Common card-specific error codes include:
 | `ACTIVE_LIMIT_REQUEST_EXISTS` | Another card-limit request is already pending |
 | `CREDIT_CARD_APPLICATION_EXPIRED` | The application is no longer valid |
 | `CREDIT_CARD_OBLIGATION_OUTSTANDING` | Card cannot be closed while obligations remain |
+| `CREDIT_CARD_PIN_UNAVAILABLE` | PIN checks cannot establish the required Redis-backed attempt state |
+| `CREDIT_CARD_SETTLEMENT_BACKING_UNAVAILABLE` | Settlement backing is insufficient and the customer's stored credit remains available |
 | `INVALID_PAYMENT_ACCOUNT` | Selected source account cannot be used for the card payment |
 | `INSUFFICIENT_FUNDS` | Source account cannot fund the requested payment |
 | `REWARD_REDEMPTION_NOT_ALLOWED` | Reward redemption is not valid under current rules |
@@ -6969,21 +7030,26 @@ The frontend must never rely on button disabling or local state alone to prevent
 | Get credit-card application | `GET` | `/api/v1/credit-card-applications/{id}` | CUSTOMER | `200 OK` |
 | List credit cards | `GET` | `/api/v1/credit-cards` | CUSTOMER | `200 OK` |
 | Get credit card | `GET` | `/api/v1/credit-cards/{id}` | CUSTOMER | `200 OK` |
-| Activate credit card | `POST` | `/api/v1/credit-cards/{id}/activate` | CUSTOMER | `200 OK` |
-| Change credit PIN | `PUT` | `/api/v1/credit-cards/{id}/pin` | CUSTOMER | `200 OK` |
-| Block credit card | `POST` | `/api/v1/credit-cards/{id}/block` | CUSTOMER | `200 OK` |
-| Unblock credit card | `POST` | `/api/v1/credit-cards/{id}/unblock` | CUSTOMER | `200 OK` |
-| Request credit limit increase | `POST` | `/api/v1/credit-cards/{id}/limit-requests` | CUSTOMER | `201 Created` |
+| Activate credit card | `POST` | `/api/v1/credit-cards/{id}/activate` | CUSTOMER | `202 Accepted` if OTP required, `200 OK` on completion |
+| Change credit PIN | `PUT` | `/api/v1/credit-cards/{id}/pin` | CUSTOMER | `202 Accepted`, then `200 OK` |
+| Block credit card | `POST` | `/api/v1/credit-cards/{id}/block` | CUSTOMER | `202 Accepted`, then `200 OK` |
+| Unblock credit card | `POST` | `/api/v1/credit-cards/{id}/unblock` | CUSTOMER | `202 Accepted`, then `200 OK` |
+| Change credit-card controls | `PATCH` | `/api/v1/credit-cards/{id}/controls` | CUSTOMER | `202 Accepted`, then `200 OK` |
+| Make credit-card purchase | `POST` | `/api/v1/credit-cards/{id}/purchases` | CUSTOMER | `202 Accepted` if OTP required, `200 OK` on completion |
+| Credit-card purchase history | `GET` | `/api/v1/credit-cards/{id}/transactions` | CUSTOMER | `200 OK` |
+| Verify credit-card challenge | `POST` | `/api/v1/credit-cards/{id}/challenges/{action}/{challengeId}/verify` | CUSTOMER | `200 OK` |
+| Request credit limit change | `POST` | `/api/v1/credit-cards/{id}/limit-requests` | CUSTOMER | `202 Accepted` for challenge, `200 OK` for an immediate change or `201 Created` for a review request |
 | List credit limit requests | `GET` | `/api/v1/credit-cards/{id}/limit-requests` | CUSTOMER | `200 OK` |
 | Get limit request | `GET` | `/api/v1/credit-cards/{id}/limit-requests/{requestId}` | CUSTOMER | `200 OK` |
-| Pay credit-card bill | `POST` | `/api/v1/credit-cards/{id}/payments` | CUSTOMER | `200 OK` |
+| Pay credit-card bill | `POST` | `/api/v1/credit-cards/{id}/payments` | CUSTOMER | `202 Accepted` if OTP required, `200 OK` on completion |
 | Credit-card payment history | `GET` | `/api/v1/credit-cards/{id}/payments` | CUSTOMER | `200 OK` |
-| Set automatic-payment account | `PUT` | `/api/v1/credit-cards/{id}/automatic-payment-account` | CUSTOMER | `200 OK` |
+| Set or remove automatic-payment account | `PUT` | `/api/v1/credit-cards/{id}/automatic-payment-account` | CUSTOMER | `202 Accepted`, then `200 OK` |
 | List billing cycles | `GET` | `/api/v1/credit-cards/{id}/billing-cycles` | CUSTOMER | `200 OK` |
 | Get billing cycle | `GET` | `/api/v1/credit-cards/{id}/billing-cycles/{cycleId}` | CUSTOMER | `200 OK` |
 | Get reward balance | `GET` | `/api/v1/credit-cards/{id}/rewards` | CUSTOMER | `200 OK` |
 | Get reward history | `GET` | `/api/v1/credit-cards/{id}/rewards/history` | CUSTOMER | `200 OK` |
 | Redeem rewards | `POST` | `/api/v1/credit-cards/{id}/rewards/redemptions` | CUSTOMER | `200 OK` |
+| Settle card credit balance | `POST` | `/api/v1/credit-cards/{id}/credit-balance-settlements` | CUSTOMER | `202 Accepted`, then `200 OK` |
 | Close credit card | `POST` | `/api/v1/credit-cards/{id}/closure` | CUSTOMER | `200 OK` |
 
 ---
@@ -9556,7 +9622,7 @@ activation as fund injection. Returns `200 OK` with `Cache-Control: no-store`.
 | --- | --- |
 | `page` | Zero-based integer, default `0` |
 | `pageSize` | Integer `1`–`100`, default `20` |
-| `type` | Optional `CENTRAL_FUND_INJECTION`, `BRANCH_INITIAL_FUNDING`, or `ACCOUNT_INITIAL_FUNDING` |
+| `type` | Optional `CENTRAL_FUND_INJECTION`, `BRANCH_INITIAL_FUNDING`, `ACCOUNT_INITIAL_FUNDING`, or `CREDIT_CARD_CREDIT_SETTLEMENT` |
 | `from`, `to` | Optional inclusive dates (`YYYY-MM-DD`) in the configured business time zone, `Asia/Kolkata` by default |
 | `sort` | `transactionAt,desc` (default) or `transactionAt,asc` |
 
@@ -9875,6 +9941,28 @@ places. Its initial value is zero. Manager approval for limit increases
 and purchase OTP default to enabled when reading earlier policies.
 The history endpoint returns up to 100 changes per request in descending
 version order. Pass the last seen version as `beforeVersion` to continue.
+
+Credit-card billing policy exposes a minimum-due percentage (initially 5%),
+a monthly interest percentage (initially 3%), and a fixed late fee (initially
+₹500). The reward policy exposes the INR value per newly earned point
+(initially ₹0.25). Previously earned points keep their original value.
+
+Use the `credit-cards` category and the `creditCardPolicy` setting key.
+A versioned update supplies `minimumAge`, `maximumAge`,
+`minimumTrustScore`, `maximumCards`, `applicationValidityHours`,
+`expiryDays`, `limitRequestValidityHours`,
+`requireManagerApprovalForLimitIncrease`, along with the following nested objects.
+
+| Object | Fields |
+|---|---|
+| `creditLimit` | `minimum`, `initial`, `maximum` |
+| `security` | `activationVerification` (`SESSION` or `EMAIL_OTP`), `pinLength`, `maxPinAttempts`, `pinBlockSeconds`, `requirePurchaseOtp`, optional `requirePaymentOtp` |
+| `billing` | `statementDay`, `dueDateOffsetDays`, `minimumDuePercentage`, `monthlyInterestRate`, `lateFee` |
+| `rewards` | `expiryDays`, `inrPerPoint`, `pointsPerRupee` keyed by merchant category |
+
+`internationalPurchaseFeeRate` is a top-level percentage and initially
+defaults to zero. Required policy values must be supplied through authorized
+setup before applications are accepted.
 
 ## 136.1 List configuration categories
 

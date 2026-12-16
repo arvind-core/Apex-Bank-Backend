@@ -920,6 +920,15 @@ credits settlement clearing by the base amount and credits bank
 sum. The branch Customer Deposit Backing credit and bank Card Purchase
 Backing debit reclassify the same sum and preserve branch reconciliation.
 
+For manual and automatic credit-card repayments, debit the paying branch's
+Customer Deposit Liability and the bank's `CREDIT_CARD_REPAYMENT_BACKING`
+asset. Credit Credit-Card Receivables and the paying branch's Customer
+Deposit Backing. All four entries use the payment amount. The paying
+account, branch customer deposit position and card outstanding amount
+decrease by that amount. Branch Funds and Central Ledger funding have
+no repayment effect. `CARD_PURCHASE_BACKING` remains specific to debit-card
+purchases.
+
 Key fields:
 
 - `id`
@@ -1098,6 +1107,11 @@ Manager reads and decisions use the linked account's current branch. Future
 credit-card support may add its own target FK and active-request uniqueness
 while preserving the invariant that exactly one target is present.
 
+V52 adds the credit-card target, including a foreign key to the owning
+customer and issuing branch. The credit-card partial unique index enforces
+one pending limit request per card. The debit-card target and type-specific
+pending limits continue to use their earlier constraints.
+
 ---
 
 ## 9.5 `credit_card_billing_cycle`
@@ -1128,6 +1142,32 @@ Only one `OPEN` billing cycle is allowed per credit card, enforced with a partia
 
 Billing cycles remain historical financial records.
 
+Store unpaid principal separately from interest and fees. Each charge has
+one collectible cycle. Opening outstanding is a historical snapshot of
+carried debt. It does not establish a new collectible obligation.
+
+Keep the billed minimum-due policy, the due-date assessment inputs, the
+applied interest rate and late fee, and the results of assessment. A cycle
+can be assessed at most once. Newly assessed interest and fees are booked
+into the open cycle and are excluded from subsequent interest bases.
+
+V55 links each new charged assessment on the source billed cycle via
+`assessment_transaction_id`. The journal event identifies the receiving
+open cycle. PostgreSQL checks both links and reconstructs the cutoff values
+from durable allocations. Pre-V55 assessed cycles retain their historical
+values and may lack the source link. V55 can recover pre-existing open
+cycle minimum-due terms only from dated policy history consistent with
+their persisted dates. Missing or inconsistent terms abort the migration.
+Already-billed statements are immutable and discrepancies require
+authorized reconciliation before proceeding.
+
+V56 adds `credit_card_settlement_account_id` to the permanent financial
+event, with an ownership foreign key. Settlement verifies the complete
+journal and the funding, branch deposit, destination balance, and card
+credit effects in the same transaction. The journal debits Customer
+Credit-Card Balance Liability and Branch Customer Deposit Backing and
+credits Branch Customer Deposits and prefunded Central Ledger funding.
+
 ---
 
 ## 9.6 `credit_card_cycle_payment_allocation`
@@ -1149,6 +1189,11 @@ Constraint:
 - The backend rejects a payment greater than the total remaining billed amount; it does not create a card credit from bill overpayment in V1.
 - Auto-pay targets the full remaining balance of the statement whose due date is being processed and either posts the full amount or creates no payment movement.
 
+V54 stores the principal and charge portions of each allocation separately.
+The event timestamp is retained for cutoff reconciliation. The same
+allocation table records reward redemptions applied to card debt. The sum
+of allocations agrees with the payment amount or the debt portion of a redemption.
+
 ---
 
 ## 9.7 `credit_card_reward`
@@ -1164,6 +1209,11 @@ Key fields:
 - related transaction reference where applicable
 - expiry/redemption data
 - timestamp
+
+An earning lot stores whole points and the earned INR value per point.
+Redemption and expiry consume the lot's remaining points without updating
+historical event amounts. Expiry debits Rewards Liability and credits
+Rewards Expense at the original value of the expired points.
 
 ---
 

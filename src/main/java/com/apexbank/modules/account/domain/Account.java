@@ -167,6 +167,20 @@ public class Account {
         applyBalanceDelta(Money.ZERO.subtract(Money.positive(amount.value())), now);
     }
 
+    public void debitCreditCardPayment(Money amount, Instant now) {
+        if (status != Status.ACTIVE) {
+            throw new IllegalStateException("A credit card payment requires an active account");
+        }
+        applyBalanceDelta(Money.ZERO.subtract(Money.positive(amount.value())), now);
+    }
+
+    public void creditCardBalanceSettlement(Money amount, Instant now) {
+        if (status != Status.ACTIVE) {
+            throw new IllegalStateException("A card credit settlement requires an active account");
+        }
+        applyBalanceDelta(Money.positive(amount.value()), now);
+    }
+
     private void applyBalanceDelta(Money delta, Instant now) {
         balance = Money.nonnegative(balance().add(delta).value()).value();
         advanceLifecycleTime(now);

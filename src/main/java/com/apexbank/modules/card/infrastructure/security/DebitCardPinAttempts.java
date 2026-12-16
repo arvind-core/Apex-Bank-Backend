@@ -1,5 +1,6 @@
 package com.apexbank.modules.card.infrastructure.security;
 
+import com.apexbank.modules.configuration.domain.CreditCardPolicy;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy;
 import com.apexbank.shared.exception.ApexBankException;
 import java.util.List;
@@ -16,35 +17,51 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class DebitCardPinAttempts {
     private static final String PREFIX = "apexbank:debit-card:pin-attempts:v1:";
+    private static final String CREDIT_PREFIX = "apexbank:credit-card:pin-attempts:v1:";
     private static final DefaultRedisScript<Long> COUNTER = script();
 
     private final StringRedisTemplate redis;
 
     public void requireUnblocked(UUID cardId, DebitCardPolicy policy) {
-        if (execute(cardId, policy, "CHECK") != 1) {
+        if (execute(PREFIX, cardId, policy.maxPinAttempts(), policy.pinBlockSeconds(), "CHECK") != 1) {
             throw blocked();
         }
     }
 
     public void rejectIncorrect(UUID cardId, DebitCardPolicy policy) {
-        if (execute(cardId, policy, "FAILURE") != 1) {
+        if (execute(PREFIX, cardId, policy.maxPinAttempts(), policy.pinBlockSeconds(), "FAILURE") != 1) {
             throw blocked();
         }
         throw new ApexBankException("INVALID_DEBIT_CARD_PIN", HttpStatus.FORBIDDEN, "The debit card PIN is incorrect.");
     }
 
-    private long execute(UUID cardId, DebitCardPolicy policy, String mode) {
+    public void checkCreditPin(UUID cardId, CreditCardPolicy.Security policy) {
+        if (execute(CREDIT_PREFIX, cardId, policy.maxPinAttempts(), policy.pinBlockSeconds(), "CHECK") != 1) {
+            throw blocked();
+        }
+    }
+
+    public void rejectIncorrectCreditPin(UUID cardId, CreditCardPolicy.Security policy) {
+        if (execute(CREDIT_PREFIX, cardId, policy.maxPinAttempts(), policy.pinBlockSeconds(), "FAILURE") != 1) {
+            throw blocked();
+        }
+        throw new ApexBankException("INVALID_CREDIT_CARD_PIN", HttpStatus.FORBIDDEN, "The credit card PIN is incorrect.");
+    }
+
+    private long execute(String prefix, UUID cardId, Integer attempts, Integer blockSeconds, String mode) {
         try {
-            Long result = redis.execute(COUNTER, List.of(PREFIX + cardId), mode,
-                    policy.maxPinAttempts().toString(), policy.pinBlockSeconds().toString());
+            Long result = redis.execute(COUNTER, List.of(prefix + cardId), mode,
+                    attempts.toString(), blockSeconds.toString());
             if (result != null && result >= 0 && result <= 2) {
                 return result;
             }
         } catch (DataAccessException | IllegalStateException unavailable) {
             // An unavailable counter cannot authorize a PIN operation.
         }
-        throw new ApexBankException("DEBIT_CARD_PIN_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
-                "Debit card PIN verification is temporarily unavailable.");
+        boolean credit = CREDIT_PREFIX.equals(prefix);
+        String code = credit ? "CREDIT_CARD_PIN_UNAVAILABLE" : "DEBIT_CARD_PIN_UNAVAILABLE";
+        String cardType = credit ? "Credit" : "Debit";
+        throw new ApexBankException(code, HttpStatus.SERVICE_UNAVAILABLE, cardType + " card PIN verification is temporarily unavailable.");
     }
 
     private static ApexBankException blocked() {

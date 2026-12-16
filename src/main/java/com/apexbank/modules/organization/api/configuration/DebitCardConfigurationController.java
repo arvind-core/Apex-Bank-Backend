@@ -1,6 +1,7 @@
 package com.apexbank.modules.organization.api.configuration;
 
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
+import com.apexbank.modules.configuration.domain.CreditCardPolicy;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy;
 import com.apexbank.modules.organization.application.configuration.ManageDebitCardConfiguration;
 import com.apexbank.shared.exception.ApexBankException;
@@ -78,14 +79,18 @@ class DebitCardConfigurationController {
                     "Request body is missing or malformed.");
         }
         Update update;
+        Object policy;
         try {
             update = json.readerFor(Update.class)
                     .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(payload);
+            var policyType = DebitCardConfiguration.CREDIT_KEY.equals(settingKey) ? CreditCardPolicy.class : DebitCardPolicy.class;
+            policy = update.value() == null || update.value().isNull() ? null : json.readerFor(policyType)
+                    .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(update.value());
         } catch (JacksonException | IllegalArgumentException invalid) {
             throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
-                    "Provide a complete debit card policy with valid values.");
+                    "Provide a complete card policy with valid values.");
         }
-        return configuration.update(actor, settingKey, update.value(), update.expectedVersion(), update.reason());
+        return configuration.update(actor, settingKey, policy, update.expectedVersion(), update.reason());
     }
 
     @GetMapping("/history")
@@ -100,7 +105,7 @@ class DebitCardConfigurationController {
         return configuration.history(actor, settingKey, category, actorId, from, to, version, beforeVersion);
     }
 
-    record Update(DebitCardPolicy value, Long expectedVersion, String reason) {}
+    record Update(JsonNode value, Long expectedVersion, String reason) {}
 
     static class HttpEnabled implements Condition {
         @Override

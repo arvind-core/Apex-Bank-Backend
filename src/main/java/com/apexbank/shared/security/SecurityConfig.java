@@ -122,6 +122,48 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(moneyRequests, moneyRequests + "/**").denyAll();
 
+                    String creditApplications = "/api/v1/credit-card-applications";
+                    String creditReview = "/api/v1/manager/branches/{branchId}/credit-card-applications";
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, creditApplications, creditApplications + "/{applicationId}").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.POST, creditApplications).hasRole("CUSTOMER");
+                    }
+                    if (customerAccountsHttpEnabled && organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, creditReview, creditReview + "/{applicationId}").hasRole("MANAGER");
+                        auth.requestMatchers(HttpMethod.POST, creditReview + "/{applicationId}/decision").hasRole("MANAGER");
+                    }
+                    auth.requestMatchers(creditApplications, creditApplications + "/**",
+                            creditReview, creditReview + "/**").denyAll();
+
+                    String creditCards = "/api/v1/credit-cards";
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, creditCards, creditCards + "/{cardId}",
+                                creditCards + "/{cardId}/transactions", creditCards + "/{cardId}/limit-requests",
+                                creditCards + "/{cardId}/limit-requests/{requestId}", creditCards + "/{cardId}/payments",
+                                creditCards + "/{cardId}/automatic-payment-account", creditCards + "/{cardId}/billing-cycles",
+                                creditCards + "/{cardId}/billing-cycles/{cycleId}", creditCards + "/{cardId}/rewards",
+                                creditCards + "/{cardId}/rewards/history").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.POST, creditCards + "/{cardId}/activate",
+                                creditCards + "/{cardId}/purchases", creditCards + "/{cardId}/payments",
+                                creditCards + "/{cardId}/rewards/redemptions", creditCards + "/{cardId}/closure").hasRole("CUSTOMER");
+                    }
+                    if (AuthHttpActivation.customerAccountVerification(environment)) {
+                        auth.requestMatchers(HttpMethod.POST, creditCards + "/{cardId}/block", creditCards + "/{cardId}/unblock",
+                                creditCards + "/{cardId}/challenges/{action}/{challengeId}/verify",
+                                creditCards + "/{cardId}/limit-requests", creditCards + "/{cardId}/credit-balance-settlements").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.PUT, creditCards + "/{cardId}/pin",
+                                creditCards + "/{cardId}/automatic-payment-account").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.PATCH, creditCards + "/{cardId}/controls").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(creditCards, creditCards + "/**").denyAll();
+
+                    String managerCreditLimits = "/api/v1/manager/branches/{branchId}/card-limit-requests";
+                    if (customerAccountsHttpEnabled && organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, managerCreditLimits, managerCreditLimits + "/{requestId}").hasRole("MANAGER");
+                        auth.requestMatchers(HttpMethod.POST, managerCreditLimits + "/{requestId}/decision").hasRole("MANAGER");
+                    }
+                    auth.requestMatchers(managerCreditLimits, managerCreditLimits + "/**").denyAll();
+
                     String debitCards = "/api/v1/debit-cards";
                     if (customerAccountsHttpEnabled) {
                         auth.requestMatchers(HttpMethod.GET, debitCards, debitCards + "/{cardId}",

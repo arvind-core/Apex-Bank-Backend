@@ -31,6 +31,13 @@ public class ManagerBranchAccess {
         return new AssignedBranches(reads.assignedBranches(managerId));
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void requireActiveBranchForApplication(UUID branchId) {
+        if (!branches.lockActiveBranchForRead(branchId)) {
+            throw new ApexBankException("BRANCH_NOT_FOUND", HttpStatus.NOT_FOUND, "An active branch is required.");
+        }
+    }
+
     /** Authorizes a branch read in the same snapshot as the caller's protected read. */
     @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
     public void requireAuthorizedBranch(AuthenticatedIdentity identity, UUID branchId) {
