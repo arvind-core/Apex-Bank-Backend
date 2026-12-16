@@ -1019,6 +1019,13 @@ The scheduled archive and local integration tests exercise the same
 application entry points. Live AWS delivery and production HTTP activation
 require the project's separate deployment verification.
 
+## Verify loan products and EMI previews locally
+
+With local organization and account HTTP enabled, use an Admin bearer token and `Idempotency-Key` to create an active simulated product at `POST /api/v1/admin/loan-products`. The create request in [the API contract](docs/api.md#1343-create-loan-product) supplies the lending bounds. Use a CUSTOMER bearer token to list available products and post `{"amount":1200.00,"tenureMonths":12}` to `/api/v1/loan-products/{productId}/emi-preview`. With a 0% annual rate and 0% processing fee the regular and final installments are both INR 100.00.
+
+Patch the product with its `expectedVersion`, a fresh idempotency key and `{"active":false}` among the requested fields to deactivate it. The Admin can still read it, and customer reads and previews return `404 LOAN_PRODUCT_NOT_FOUND`. The Admin Loans configuration category exposes the versioned validity periods. Future disbursement is capped by available Branch Funds and any applicable configured lending restrictions. Customer deposits are excluded from origination funding.
+
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

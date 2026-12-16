@@ -62,6 +62,14 @@ public final class AuditStatePolicy {
             return Map.copyOf(state);
         }
 
+        if (state.keySet().equals(Set.of("version", "status"))) {
+            if (!matches(state.get("version"), "[1-9][0-9]{0,18}")
+                    || !Set.of("ACTIVE", "INACTIVE").contains(state.get("status"))) {
+                throw new IllegalArgumentException("Invalid loan product audit state");
+            }
+            return Map.copyOf(state);
+        }
+
         if (state.keySet().equals(Set.of("accountId"))) {
             if (!matches(state.get("accountId"), UUID_TEXT)) {
                 throw new IllegalArgumentException("Invalid default UPI destination audit state");

@@ -7093,70 +7093,19 @@ This section defines the customer-facing loan resources and the financial/EMI op
 
 ## 98.1 List Loan Products
 
-```http
-GET /api/v1/loan-products
-```
-
-Purpose:
-
-Return the currently available loan products that a customer can consider for a new application.
-
-Authentication:
-
-- CUSTOMER
-
-The response is backend-driven. The frontend must not hard-code the available loan types.
-
-A product can expose information such as:
-
-- Product ID/code
-- Name
-- Description
-- Minimum amount
-- Maximum amount
-- Interest rate
-- Minimum tenure
-- Maximum tenure
-- Processing fee
-- Early-closure/prepayment charge rule
-- Eligibility summary where safe to display
-
-Only active products available for new applications should be returned by the normal customer endpoint.
-
-Success:
-
-```http
-200 OK
-```
-
----
+`GET /api/v1/loan-products` requires a CUSTOMER bearer token. Only active products are returned, ordered by code. Use `page` (zero-based, default 0, maximum 10000) and `pageSize` (default 20, maximum 100). The response includes `content`, `page`, `pageSize` and `hasNext`.
 
 ## 98.2 Get Loan Product
 
-```http
-GET /api/v1/loan-products/{productId}
-```
+`GET /api/v1/loan-products/{productId}` requires a CUSTOMER bearer token. Each response contains `productId`, `code`, `name`, `description`, `active`, `version`, `terms`, `createdAt` and `updatedAt`. The `terms` object uses the same lending-field names as the Admin request in §134. An inactive or missing product returns `404 LOAN_PRODUCT_NOT_FOUND`.
 
-Purpose:
+## 98.3 Preview EMI
 
-Return the current details of one active loan product.
+`POST /api/v1/loan-products/{productId}/emi-preview` requires a CUSTOMER bearer token and a JSON body such as `{"amount":1200.00,"tenureMonths":12}`. The read-only request needs no idempotency key. The response includes `productId`, `productVersion`, `assumedDisbursementDate`, `firstDueDate`, `tenureMonths`, `annualInterestRate`, `grossAmount`, `processingFee`, `netProceeds`, `regularEmi`, `finalEmi`, `totalInterest` and `totalInstallmentsPayable`.
 
-Authentication:
+The assumed disbursement date is the current date in Asia/Kolkata. The first installment falls one calendar month later. Each month uses the original day, clamped to that month’s end. The monthly reducing-balance rate is the annual nominal percentage divided by 1200. Regular EMI and each period's interest round half up to paise. The last installment clears the exact remaining principal and rounded interest. The processing fee is computed on the gross amount, rounded to paise and withheld once from the proceeds. The installment total consists of gross principal and scheduled interest.
 
-- CUSTOMER
-
-A customer cannot use this endpoint to access inactive/internal product configuration that is not intended for customer display.
-
-Success:
-
-```http
-200 OK
-```
-
-Possible errors:
-
-- `LOAN_PRODUCT_NOT_FOUND`
-- `LOAN_PRODUCT_NOT_AVAILABLE`
+An inactive or missing product returns `404 LOAN_PRODUCT_NOT_FOUND`. A bound violation returns `422 LOAN_AMOUNT_OUT_OF_RANGE` or `422 LOAN_TENURE_OUT_OF_RANGE`. Terms that cannot amortize at paise precision return `422 LOAN_INSTALLMENTS_INFEASIBLE`. Repeating a preview with the same product version, recorded date and inputs yields the same terms. The preview makes no financial or application record.
 
 ---
 
@@ -9822,49 +9771,46 @@ Because approval may create financial movement, the request must support idempot
 
 Loan products are persisted domain resources and need explicit Admin management APIs. They are not represented only as arbitrary configuration keys.
 
+All product management requires an ADMIN bearer token. Product codes are trimmed and uppercased and use 1–48 ASCII letters, digits, underscores or hyphens, beginning with a letter or digit. A product code is permanent. Deactivation preserves its full version history.
+
 ## 134.1 List loan products
 
-```http
-GET /api/v1/admin/loan-products
-```
-
-Returns loan products visible to Admin, with filtering by active/inactive status where useful.
+`GET /api/v1/admin/loan-products` returns all products in code order. Use `active=true` or `active=false` to filter and `page` and `pageSize` as in §98.1.
 
 ## 134.2 Get loan product
 
-```http
-GET /api/v1/admin/loan-products/{productId}
-```
-
-Returns the product's configured lending terms and operational status.
+`GET /api/v1/admin/loan-products/{productId}` returns the product in the shape described in §98.2, including inactive products.
 
 ## 134.3 Create loan product
 
-```http
-POST /api/v1/admin/loan-products
+`POST /api/v1/admin/loan-products` requires `Idempotency-Key` and JSON. An example for a local simulated offer follows.
+
+```json
+{
+  "code": "LOCAL-SIMULATION",
+  "name": "Simulated personal loan",
+  "description": "Example for local testing",
+  "active": true,
+  "minimumAmount": 100.00,
+  "maximumAmount": 10000.00,
+  "annualInterestRate": 12.5000,
+  "minimumTenureMonths": 1,
+  "maximumTenureMonths": 36,
+  "minimumAge": 18,
+  "maximumAge": 70,
+  "minimumTrustScore": 45
+}
 ```
 
-Request includes the product values defined by the requirements, such as amount limits, interest rate, tenure range, processing fee, early-closure/prepayment charge rule, age eligibility and Trust Score requirement.
+The amount, interest rate, tenure and eligibility fields are required. The optional `processingFeeRate`, `earlyClosureFeeRate` and `overdueFee` default to zero. `active` defaults to false and `description` to an empty string. Limits are inclusive and ordered. Simulated principal ranges from INR 1 to INR 10,000,000, tenure from 1 to 360 months, age from 18 to 100, and the minimum Trust Score from 1 to 100. The annual nominal rate ranges from 0% to 60%, percentage fees from 0% to 10%, and the flat overdue fee from INR 0 to INR 10,000. Money accepts two decimal places and percentages accept four. Supply JSON numbers.
 
-The operation uses `Idempotency-Key`.
-
-Success:
-
-```text
-201 Created
-```
+Success returns `201 Created` with the resource, version 1 and a `Location` header. A duplicate normalized code returns `409 LOAN_PRODUCT_CODE_EXISTS`.
 
 ## 134.4 Update loan product
 
-```http
-PATCH /api/v1/admin/loan-products/{productId}
-```
+`PATCH /api/v1/admin/loan-products/{productId}` requires `Idempotency-Key`, `expectedVersion` and at least one editable field from §134.3. For example, send `{"expectedVersion":1,"active":false}`. Success returns `200 OK` with the new version. A stale expected version returns `409 CONFIGURATION_VERSION_CONFLICT`. Changes affect future quotes and applications. Invalid values, unknown fields and duplicate JSON fields return `400 VALIDATION_FAILED`.
 
-Updates fields allowed by current product policy, including activation/deactivation where applicable.
-
-Changes affect future applications and do not rewrite the contractual terms of existing loans.
-
-Stale Admin updates should be rejected through the same optimistic-concurrency/version approach used for other configuration updates.
+For both mutations, reuse the same key and request after a timeout. The committed response is retained for one day. Reusing the key with different request data returns `409 IDEMPOTENCY_CONFLICT`.
 
 # 135. Admin Financial Dashboard APIs
 
@@ -10011,6 +9957,8 @@ or invalid weights return `422`. History is available with
 `GET /api/v1/admin/configuration/history?category=trust-score`. The
 first history entry identifies migration activation and has no Admin
 actor. These routes expose bank-wide weights and their revisions.
+
+The `loans` category exposes `loanValidityPolicy`. Update it through `PATCH /api/v1/admin/configuration/settings/loanValidityPolicy` with `Idempotency-Key`, `expectedVersion`, `reason` and a `value` object containing integer `applicationValidityDays` and `revisedOfferValidityDays`, each from 1 to 90. The simulation defaults are 14 and 7 days. The API uses the existing global configuration version and records changes in configuration history. Stored deadlines remain fixed.
 
 ## 136.1 List configuration categories
 

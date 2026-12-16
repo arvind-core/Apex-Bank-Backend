@@ -1228,21 +1228,9 @@ Rewards Expense at the original value of the expired points.
 
 ## 10.1 `loan_product`
 
-Purpose: current Admin-configured loan product.
+The current product stores an immutable canonical code, current version, activation state, descriptive fields, ordered principal and tenure bounds, annual nominal interest and fee percentages, flat overdue fee, age bounds and minimum Trust Score. Money uses `NUMERIC(19,2)` and percentages use scale four. Each successful insert or update appends its complete row to `loan_product_version`, keyed by product ID and version. The audit event identifies the actor and the version transition. Products are deactivated in place and version records are immutable.
 
-Key fields:
-
-- `id`
-- product code/name
-- amount limits
-- interest policy
-- tenure limits
-- fees
-- eligibility configuration
-- status
-- timestamps
-
-Deactivating a product does not change existing loans.
+The versioned `loanValidityPolicy` is stored in `bank_configuration` and `configuration_history`. It controls future request deadlines and starts at 14 days for applications and 7 days for revised offers in the simulation. No products are seeded.
 
 ---
 

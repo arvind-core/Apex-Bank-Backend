@@ -3,6 +3,7 @@ package com.apexbank.modules.organization.api.configuration;
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy;
+import com.apexbank.modules.configuration.domain.LoanValidityPolicy;
 import com.apexbank.modules.configuration.domain.TrustScorePolicy;
 import com.apexbank.modules.organization.application.configuration.ManageDebitCardConfiguration;
 import com.apexbank.shared.exception.ApexBankException;
@@ -89,12 +90,13 @@ class DebitCardConfigurationController {
             var policyType = switch (settingKey) {
                 case DebitCardConfiguration.CREDIT_KEY -> CreditCardPolicy.class;
                 case DebitCardConfiguration.TRUST_SCORE_KEY -> TrustScorePolicy.class;
+                case DebitCardConfiguration.LOAN_VALIDITY_KEY -> LoanValidityPolicy.class;
                 default -> DebitCardPolicy.class;
             };
-            if (policyType == TrustScorePolicy.class && (!payload.path("expectedVersion").isIntegralNumber()
+            if ((policyType == TrustScorePolicy.class || policyType == LoanValidityPolicy.class) && (!payload.path("expectedVersion").isIntegralNumber()
                     || update.value() == null || !update.value().isObject()
                     || update.value().valueStream().anyMatch(weight -> !weight.isIntegralNumber()))) {
-                throw new IllegalArgumentException("Trust Score weights and version must be integers");
+                throw new IllegalArgumentException("Policy values and version must be integers");
             }
             policy = update.value() == null || update.value().isNull() ? null : json.readerFor(policyType)
                     .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(update.value());

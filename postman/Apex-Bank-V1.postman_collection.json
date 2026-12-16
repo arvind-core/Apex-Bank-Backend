@@ -9818,22 +9818,14 @@
       "description": "**Domain Group:** Loan Products, Loan Applications, Active Loans, EMI Schedules & Early Closure (`docs/api.md` Sections 98–107)\n**Planning Group Total:** 18 endpoints.\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (18)\n1. `GET /api/v1/loan-products` (98.1)\n2. `GET /api/v1/loan-products/{productId}` (98.2)\n3. `POST /api/v1/loan-applications` (99.1 — `Idempotency-Key` required)\n4. `GET /api/v1/loan-applications` (99.2 — Paginated)\n5. `GET /api/v1/loan-applications/{applicationId}` (99.3)\n6. `POST /api/v1/loan-applications/{applicationId}/cancellation` (99.4 — `Idempotency-Key` required)\n7. `POST /api/v1/loan-applications/{applicationId}/offer-acceptance` (99.5 — `Idempotency-Key` required)\n8. `PUT /api/v1/loan-applications/{applicationId}/disbursement-account` (99.6)\n9. `GET /api/v1/loans` (100.1 — Paginated)\n10. `GET /api/v1/loans/{loanId}` (100.2)\n11. `GET /api/v1/loans/{loanId}/summary` (100.3)\n12. `PUT /api/v1/loans/{loanId}/emi-payment-account` (100.4)\n13. `GET /api/v1/loans/{loanId}/emis` (101.1 — Paginated)\n14. `GET /api/v1/loans/{loanId}/emis/{emiId}` (101.2)\n15. `POST /api/v1/loans/{loanId}/emi-payments` (101.3 — `Idempotency-Key` required)\n16. `GET /api/v1/loans/{loanId}/payments` (101.4 — Paginated)\n17. `GET /api/v1/loans/{loanId}/early-closure-quote` (102.1)\n18. `POST /api/v1/loans/{loanId}/early-closure` (102.2 — `Idempotency-Key` required)",
       "item": [
         {
-          "name": "List Available Loan Products [CONTRACT - UNIMPLEMENTED]",
+          "name": "List Available Loan Products",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    pm.test(\"Contract 200 OK: returns active loan products\", function () {",
-                  "        pm.response.to.have.status(200);",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Loans module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
                 ]
               }
             }
@@ -9856,7 +9848,100 @@
                 "loan-products"
               ]
             },
-            "description": "`docs/api.md` Section 98.1 — Returns active Admin-configured loan products available for customer applications."
+            "description": "Returns active products in code order with bounded page and pageSize filters."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Available Loan Product",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code < 300) {",
+                  "    const body = pm.response.json();",
+                  "    pm.environment.set(\"loanProductId\", body.productId);",
+                  "    pm.environment.set(\"loanProductVersion\", body.version);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/loan-products/{{loanProductId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-products",
+                "{{loanProductId}}"
+              ]
+            },
+            "description": "Returns the current active product. An unavailable product returns 404."
+          },
+          "response": []
+        },
+        {
+          "name": "Preview Loan EMI",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) pm.environment.set(\"loanProductVersion\", pm.response.json().productVersion);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 1200.00,\n  \"tenureMonths\": 12\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/loan-products/{{loanProductId}}/emi-preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-products",
+                "{{loanProductId}}",
+                "emi-preview"
+              ]
+            },
+            "description": "Uses current product terms and the current date in Asia/Kolkata. The preview makes no application."
           },
           "response": []
         },
@@ -10782,6 +10867,270 @@
         ]
       },
       "item": [
+        {
+          "name": "Loan Products",
+          "item": [
+            {
+              "name": "List Loan Products as Admin",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/loan-products",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "loan-products"
+                  ]
+                },
+                "description": "Lists active and inactive products. Supports active, page and pageSize filters."
+              },
+              "response": []
+            },
+            {
+              "name": "Get Loan Product as Admin",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "if (pm.response.code < 300) {",
+                      "    const body = pm.response.json();",
+                      "    pm.environment.set(\"loanProductId\", body.productId);",
+                      "    pm.environment.set(\"loanProductVersion\", body.version);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/loan-products/{{loanProductId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "loan-products",
+                    "{{loanProductId}}"
+                  ]
+                },
+                "description": "Returns configured terms including inactive products."
+              },
+              "response": []
+            },
+            {
+              "name": "Create Simulated Loan Product",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
+                      "pm.environment.set(\"idempotencyKey\", pinnedKey ? pinnedKey.trim() : pm.variables.replaceIn(\"{{$guid}}\"));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                      "if (pm.response.code < 300) {",
+                      "    const body = pm.response.json();",
+                      "    pm.environment.set(\"loanProductId\", body.productId);",
+                      "    pm.environment.set(\"loanProductVersion\", body.version);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{idempotencyKey}}",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"code\": \"LOCAL-SIMULATION\",\n  \"name\": \"Local simulation loan\",\n  \"description\": \"Simulated INR only\",\n  \"active\": true,\n  \"minimumAmount\": 1.00,\n  \"maximumAmount\": 100000.00,\n  \"annualInterestRate\": 0.0000,\n  \"minimumTenureMonths\": 1,\n  \"maximumTenureMonths\": 36,\n  \"minimumAge\": 18,\n  \"maximumAge\": 100,\n  \"minimumTrustScore\": 1\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/loan-products",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "loan-products"
+                  ]
+                },
+                "description": "Use a unique canonical code. For a retry, pin the original key and send the same body."
+              },
+              "response": []
+            },
+            {
+              "name": "Deactivate Loan Product",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
+                      "pm.environment.set(\"idempotencyKey\", pinnedKey ? pinnedKey.trim() : pm.variables.replaceIn(\"{{$guid}}\"));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "if (pm.response.code < 300) {",
+                      "    const body = pm.response.json();",
+                      "    pm.environment.set(\"loanProductId\", body.productId);",
+                      "    pm.environment.set(\"loanProductVersion\", body.version);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{idempotencyKey}}",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"expectedVersion\": {{loanProductVersion}},\n  \"active\": false\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/loan-products/{{loanProductId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "loan-products",
+                    "{{loanProductId}}"
+                  ]
+                },
+                "description": "Uses the last saved product version. Pin the original key and version for an exact retry."
+              },
+              "response": []
+            }
+          ]
+        },
         {
           "name": "Admin Provisioning Step-Up",
           "description": "Sign in as an Admin using Employee Authentication. Use the Admin password and Mailpit OTP to authorize the exact target. Submit the matching creation or reissue request with the same key. The employee can then use Accept Employee Invitation with the credential from their own Mailpit message.",
