@@ -1,6 +1,7 @@
 package com.apexbank.modules.account.application.closure;
 
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
+import com.apexbank.modules.account.application.lifecycle.AccountPaymentSourceCheck;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.application.scheduled.ScheduledPaymentLifecycle;
@@ -42,6 +43,7 @@ public class AccountClosures {
     private final IdempotencyService idempotency;
     private final AuditRecorder audit;
     private final ScheduledPaymentLifecycle schedules;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
     @Transactional
     public Details create(AuthenticatedIdentity actor, UUID accountId, String reason, String key) {
@@ -54,6 +56,7 @@ public class AccountClosures {
                     Instant now = expiry.now();
                     expiry.reconcile(account, now);
                     requireEligible(account);
+                    events.publishEvent(new AccountPaymentSourceCheck(accountId, AccountPaymentSourceCheck.Operation.CLOSURE));
                     requests.removeExpiredForAccount(accountId, now);
                     if (requests.existsByAccountIdAndStatus(accountId, Status.PENDING)) {
                         throw conflict("ACTIVE_CLOSURE_REQUEST_EXISTS", "An active closure request already exists.");
@@ -107,6 +110,7 @@ public class AccountClosures {
                     if (approve) {
                         expiry.reconcile(account, now);
                         requireEligible(account);
+                        events.publishEvent(new AccountPaymentSourceCheck(accountId, AccountPaymentSourceCheck.Operation.CLOSURE));
                         var deadline = now.plus(configuration.getAccountClosureCoolingPeriod());
                         schedules.removeForClosureApproval(actor, account);
                         account.beginClosureCooling(now, deadline);

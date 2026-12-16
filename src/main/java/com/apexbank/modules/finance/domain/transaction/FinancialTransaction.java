@@ -20,7 +20,9 @@ import org.hibernate.annotations.Immutable;
 @DynamicInsert
 @Table(name = "financial_transaction")
 public class FinancialTransaction {
-    public enum Type { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE, CREDIT_CARD_PURCHASE }
+    public enum Type { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE, CREDIT_CARD_PURCHASE,
+        CREDIT_CARD_PAYMENT, CREDIT_CARD_ASSESSMENT, CREDIT_CARD_REWARD_EARN, CREDIT_CARD_REWARD_REDEEM,
+        CREDIT_CARD_REWARD_EXPIRY }
 
     public enum Status { SUCCESS, FAILED }
 
@@ -54,6 +56,14 @@ public class FinancialTransaction {
     private UUID creditCardCustomerId;
 
     private UUID creditCardBillingCycleId;
+
+    private UUID creditCardPaymentSourceId;
+
+    @Column(columnDefinition = "credit_card_money")
+    private BigDecimal creditCardDebtReduction;
+
+    @Column(columnDefinition = "credit_card_money")
+    private BigDecimal creditCardLateFee;
 
     @Column(columnDefinition = "credit_card_money")
     private BigDecimal creditBalanceAppliedAmount;
@@ -139,6 +149,23 @@ public class FinancialTransaction {
         event.appliedFeeRate = Objects.requireNonNull(feeRate);
         event.feeAmount = (status == Status.SUCCESS ? fee : Money.ZERO).value();
         event.creditBalanceAppliedAmount = (status == Status.SUCCESS ? creditApplied : Money.ZERO).value();
+        return event;
+    }
+
+    public static FinancialTransaction creditCardActivity(Type type, UUID cardId, UUID customerId, UUID cycleId,
+                                                          Money amount, Money debtReduction, Money lateFee,
+                                                          UUID payingAccount, String method, Instant time,
+                                                          String remark, String failureReason) {
+        UUID id = UUID.randomUUID();
+        var event = new FinancialTransaction(id, "FT-" + id, type,
+                failureReason == null ? Status.SUCCESS : Status.FAILED, amount, time, time, remark, failureReason);
+        event.creditCardId = Objects.requireNonNull(cardId);
+        event.creditCardCustomerId = Objects.requireNonNull(customerId);
+        event.creditCardBillingCycleId = cycleId;
+        event.creditCardPaymentSourceId = payingAccount;
+        event.paymentMethod = method;
+        event.creditCardDebtReduction = debtReduction == null ? null : Money.nonnegative(debtReduction.value()).value();
+        event.creditCardLateFee = lateFee == null ? null : Money.nonnegative(lateFee.value()).value();
         return event;
     }
 

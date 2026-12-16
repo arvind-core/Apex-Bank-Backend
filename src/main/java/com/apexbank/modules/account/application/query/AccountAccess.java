@@ -131,6 +131,26 @@ public class AccountAccess {
         lockOwnedAccount(customerId, accountId).debitCardPurchase(amount, postedAt);
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public PaymentSource lockCreditCardPaymentSource(UUID owner, UUID id) {
+        var account = lockOwnedAccount(owner, id);
+        expiry.reconcile(account);
+        return new PaymentSource(account.getId(), owner, account.getBranchId(), account.getAccountNumber(),
+                account.getStatus() == Status.ACTIVE, account.balance());
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void debitCreditCardPayment(PaymentSource source, Money amount, Instant postedAt) {
+        lockOwnedAccount(source.customerId(), source.id()).debitCreditCardPayment(amount, postedAt);
+    }
+
+    public record PaymentSource(UUID id, UUID customerId, UUID branchId, String number, boolean active, Money balance) {
+        @Override
+        public String toString() {
+            return "PaymentSource[REDACTED]";
+        }
+    }
+
     private UUID readableCustomer(AuthenticatedIdentity identity) {
         Integer isolation = TransactionSynchronizationManager.getCurrentTransactionIsolationLevel();
         if (!TransactionSynchronizationManager.isCurrentTransactionReadOnly() || isolation == null

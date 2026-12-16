@@ -901,6 +901,65 @@ Operations check deadlines independently of the cleanup schedule.
 
 See the [credit-card API and configuration contracts](docs/api.md#86-credit-card-api).
 
+### Credit-card billing and scheduled jobs
+
+Repay an issued card from any eligible active account you own. Manual
+repayments apply to the oldest billed balance first. Use the automatic
+payment setting to select or remove a source after email OTP verification.
+Resolve that link before suspending or closing the selected account.
+Cards with debt, unassessed overdue statements, unused credit, or unconsumed
+reward liability remain open.
+
+The local card worker runs every 60 seconds with Account HTTP enabled.
+For the production scheduled job, use the following manual setup.
+
+1. Apply Flyway through V54 through the project's approved migration
+   owner. Set the bank's credit-card policy, including statement dates,
+   the due offset, earning rates and expiry for categories that earn
+   rewards. Keep migration credentials separate from runtime credentials
+   when the environment provisions those roles separately.
+2. Run `./mvnw -B clean verify` on Java 25. Use
+   `target/apex-bank-backend-0.0.1-SNAPSHOT-scheduled-jobs.zip` for the
+   scheduled Lambda. The ZIP exceeds the direct upload limit, so upload it
+   through an approved existing artifact bucket in the Lambda's Region.
+3. Use a non-web Lambda with runtime `java25` and handler
+   `com.apexbank.modules.account.infrastructure.scheduling.ScheduledJobsHandler`.
+   Configure `SPRING_PROFILES_ACTIVE=prod`, `DB_URL`, `DB_USERNAME`,
+   `DB_PASSWORD`, `REDIS_HOST`, `REDIS_PORT` (default `6379`),
+   `REDIS_USERNAME` (default `default`), `REDIS_PASSWORD`, and the existing
+   `SMTP_FROM` prerequisite for shared Spring startup. Use credentials and
+   endpoints for the actual environment. If its shared SMTP configuration
+   is enabled, use the existing `SMTP_HOST`, `SMTP_PORT`,
+   `SMTP_USERNAME`, and `SMTP_PASSWORD` settings.
+4. Create one recurring EventBridge Scheduler rule, such as
+   `apexbank-credit-card-maintenance`, with `cron(0 0 * * ? *)` in
+   `Asia/Kolkata` and its flexible time window off. Target the scheduled
+   function or its environment alias with the payload
+   `{"type":"CREDIT_CARD_MAINTENANCE"}`. Use a Scheduler execution role
+   trusted by `scheduler.amazonaws.com` that grants `lambda:InvokeFunction`
+   on that target. The Lambda execution role needs CloudWatch Logs
+   permissions and the network access required by the configured data
+   services. The credit-card job does not create per-card AWS schedules.
+5. Configure bounded delivery retries and Lambda asynchronous retries
+   separately. A starting example is two retries for each with a six-hour
+   event age, and a Lambda timeout of 120 seconds. Tune those values in
+   staging. For late deliveries, the database retains the attempt outcome
+   and assessment deadline. A missed due-date window records a failed
+   automatic attempt without a late debit. The next maintenance scan
+   resumes eligible work. Each daily scan can wake a scaled-to-zero Neon
+   instance, so retain the low-frequency cadence and monitor backlog.
+6. In staging, invoke the exact payload twice. Verify function completion
+   in CloudWatch and confirm that one statement rollover, one due-date
+   attempt and one assessment were recorded for each eligible item.
+   Test a funded and an unfunded source, then verify the branch and card
+   reconciliation and the absence of Central Ledger or Branch Funds
+   changes. Check errors, throttles, invocation age and remaining due
+   work before enabling the production schedule.
+
+The scheduled archive and local integration tests exercise the same
+application entry points. Live AWS delivery and production HTTP activation
+require the project's separate deployment verification.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

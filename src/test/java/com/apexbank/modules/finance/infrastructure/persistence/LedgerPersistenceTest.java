@@ -37,9 +37,10 @@ class LedgerPersistenceTest {
     void seedsExactlyTheZeroBalanceSystemPositionsWithoutEntries() {
         assertThat(jdbc.sql("SELECT account_code FROM ledger_account WHERE balance = 0 ORDER BY account_code")
                 .query(String.class).list()).containsExactly("ACCOUNT_OPENING_EXPENSE", "CARD_PURCHASE_BACKING", "CENTRAL_FUNDING",
-                        "CREDIT_CARD_RECEIVABLES", "CUSTOMER_CREDIT_CARD_BALANCE_LIABILITY", "FEE_INCOME",
-                        "MERCHANT_SETTLEMENT_CLEARING", "SYSTEM_CAPITAL", "TRANSFER_FEE_BACKING");
-        assertThat(jdbc.sql("SELECT count(*) FROM ledger_account").query(Long.class).single()).isEqualTo(9);
+                        "CREDIT_CARD_RECEIVABLES", "CREDIT_CARD_REPAYMENT_BACKING", "CUSTOMER_CREDIT_CARD_BALANCE_LIABILITY",
+                        "FEE_INCOME", "INTEREST_INCOME", "MERCHANT_SETTLEMENT_CLEARING", "REWARDS_EXPENSE", "REWARDS_LIABILITY",
+                        "SYSTEM_CAPITAL", "TRANSFER_FEE_BACKING");
+        assertThat(jdbc.sql("SELECT count(*) FROM ledger_account").query(Long.class).single()).isEqualTo(13);
         assertThat(jdbc.sql("SELECT count(*) FROM ledger_entry").query(Long.class).single()).isZero();
     }
 

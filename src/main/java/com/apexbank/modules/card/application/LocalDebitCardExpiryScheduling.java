@@ -1,5 +1,6 @@
 package com.apexbank.modules.card.application;
 
+import com.apexbank.modules.account.application.scheduled.CreditCardMaintenanceRequested;
 import com.apexbank.shared.security.AuthHttpActivation;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -16,14 +17,20 @@ import org.springframework.scheduling.annotation.Scheduled;
 @RequiredArgsConstructor
 class LocalDebitCardExpiryScheduling {
     private final DebitCardLifecycle lifecycle;
-    private final CreditCardExpiry creditCards;
+    private final CreditCardMaintenance creditCards;
     private final Environment environment;
 
     @Scheduled(fixedDelay = 30_000)
     void process() {
         if (AuthHttpActivation.customerAccounts(environment)) {
             lifecycle.expireBatch();
-            creditCards.expireBatch();
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${apexbank.card.credit.local-maintenance-delay-ms:60000}")
+    void maintainCreditCards() {
+        if (AuthHttpActivation.customerAccounts(environment)) {
+            creditCards.run(new CreditCardMaintenanceRequested(() -> Integer.MAX_VALUE));
         }
     }
 }

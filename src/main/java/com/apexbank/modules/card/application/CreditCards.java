@@ -167,6 +167,12 @@ public class CreditCards {
 
     static void requireActionState(CreditCard card, Action action, Instant now) {
         var status = card.statusAt(now);
+        if (action == Action.AUTOPAY || action == Action.REPAYMENT) {
+            if (status == CreditCard.Status.CLOSED) {
+                throw conflict("CARD_PERMANENTLY_UNUSABLE", "The credit card is closed.");
+            }
+            return;
+        }
         if (status == CreditCard.Status.EXPIRED) {
             throw conflict("CARD_EXPIRED", "The credit card has expired.");
         }
@@ -250,7 +256,9 @@ public class CreditCards {
         UNBLOCK(CardAction.CREDIT_UNBLOCK),
         CONTROLS(CardAction.CREDIT_CONTROLS),
         PURCHASE(CardAction.CREDIT_PURCHASE),
-        LIMIT(CardAction.CREDIT_LIMIT);
+        LIMIT(CardAction.CREDIT_LIMIT),
+        AUTOPAY(CardAction.CREDIT_AUTOPAY),
+        REPAYMENT(CardAction.CREDIT_REPAYMENT);
 
         final CardAction proofAction;
 

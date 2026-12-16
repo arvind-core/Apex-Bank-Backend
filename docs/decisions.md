@@ -654,6 +654,13 @@ PostgreSQL even with no pending work, which can prevent Neon from scaling to
 zero. Artifact delivery and recovery scheduling require review against the
 ₹0 out-of-pocket target.
 
+Milestone 25 adds the `CREDIT_CARD_MAINTENANCE` event to the same non-web
+handler and archive. Use one daily India-local schedule for statement
+rollover, due-date repayment, assessment and expiry. Automatic repayment
+is eligible during the stored due date. Delayed invocations reconcile
+remaining work from PostgreSQL. The README records the manual AWS setup
+and staging checks.
+
 ## 16A. Authentication abuse protection (Decision 10.36)
 
 ### 10.36 — OTP rate limiting

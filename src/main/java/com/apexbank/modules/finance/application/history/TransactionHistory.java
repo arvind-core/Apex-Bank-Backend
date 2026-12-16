@@ -33,7 +33,7 @@ public class TransactionHistory {
             LEFT JOIN transaction_party s ON s.financial_transaction_id = f.id AND s.transfer_role = 'SOURCE'
             LEFT JOIN transaction_party d ON d.financial_transaction_id = f.id AND d.transfer_role = 'DESTINATION'
             LEFT JOIN account_opening_funding o ON o.financial_transaction_id = f.id
-            LEFT JOIN account purchase_account ON purchase_account.id = f.purchase_account_id
+            LEFT JOIN account purchase_account ON purchase_account.id = coalesce(f.purchase_account_id, f.credit_card_payment_source_id)
             LEFT JOIN transaction_party purchase_source ON purchase_source.financial_transaction_id = f.id
                 AND purchase_source.party_type = 'ACCOUNT' AND purchase_source.party_reference = purchase_account.id::text
             LEFT JOIN transaction_party created ON created.financial_transaction_id = f.id
@@ -152,7 +152,7 @@ public class TransactionHistory {
     }
 
     public enum Direction { OUTGOING, INCOMING }
-    public enum Kind { ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE }
+    public enum Kind { ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE, CREDIT_CARD_PAYMENT }
     public enum State { SUCCESS, FAILED }
 
     public record Query(UUID accountId, Direction direction, Method method, Kind type, State status,

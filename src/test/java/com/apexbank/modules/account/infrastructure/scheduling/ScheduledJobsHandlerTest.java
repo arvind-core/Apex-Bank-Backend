@@ -103,6 +103,25 @@ class ScheduledJobsHandlerTest {
     }
 
     @Test
+    void delegatesCreditCardMaintenanceWithoutAcceptingResourceIds() throws Exception {
+        var calls = new ArrayList<Integer>();
+        var handler = new ScheduledJobsHandler(executed::add, ignored -> {}, remaining -> calls.add(remaining.getAsInt()));
+        var context = mock(Context.class);
+        when(context.getRemainingTimeInMillis()).thenReturn(120_000);
+        var body = "{\"type\":\"CREDIT_CARD_MAINTENANCE\"}";
+        var output = new ByteArrayOutputStream();
+
+        handler.handleRequest(stream(body), output, context);
+        assertThat(output.toString(StandardCharsets.UTF_8)).isEqualTo("null");
+        assertThat(calls).containsExactly(120_000);
+        assertThatThrownBy(() -> handler.handleRequest(Map.of("type", "CREDIT_CARD_MAINTENANCE", "cardId", UUID.randomUUID()), context))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> handler.handleRequest(Map.of("type", "CREDIT_CARD_MAINTENANCE"), null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(executed).isEmpty();
+    }
+
+    @Test
     void refusesToBeginAnIndividualExecutionNearLambdaTimeout() {
         var context = mock(Context.class);
         when(context.getRemainingTimeInMillis()).thenReturn(45_000);

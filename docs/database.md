@@ -1107,6 +1107,11 @@ Manager reads and decisions use the linked account's current branch. Future
 credit-card support may add its own target FK and active-request uniqueness
 while preserving the invariant that exactly one target is present.
 
+V52 adds the credit-card target, including a foreign key to the owning
+customer and issuing branch. The credit-card partial unique index enforces
+one pending limit request per card. The debit-card target and type-specific
+pending limits continue to use their earlier constraints.
+
 ---
 
 ## 9.5 `credit_card_billing_cycle`
@@ -1166,6 +1171,11 @@ Constraint:
 - A manual payment is allocated to the oldest unpaid billed cycle first and can continue to later cycles only after the earlier cycle's remaining amount is covered.
 - The backend rejects a payment greater than the total remaining billed amount; it does not create a card credit from bill overpayment in V1.
 - Auto-pay targets the full remaining balance of the statement whose due date is being processed and either posts the full amount or creates no payment movement.
+
+V54 stores the principal and charge portions of each allocation separately.
+The event timestamp is retained for cutoff reconciliation. The same
+allocation table records reward redemptions applied to card debt. The sum
+of allocations agrees with the payment amount or the debt portion of a redemption.
 
 ---
 

@@ -28,7 +28,17 @@ public final class AuditStatePolicy {
             "EXPIRED",
             "REPLACED",
             "PERMANENTLY_UNUSABLE",
-            "CLOSED"
+            "CLOSED",
+            "OPEN",
+            "BILLED",
+            "PARTIAL",
+            "PAID",
+            "OVERDUE",
+            "ALREADY_PAID",
+            "NO_PAYMENT_ACCOUNT",
+            "INVALID_PAYMENT_ACCOUNT",
+            "INSUFFICIENT_FUNDS",
+            "MISSED_WINDOW"
     );
 
     private AuditStatePolicy() {

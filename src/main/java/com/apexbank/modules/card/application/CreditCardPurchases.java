@@ -3,7 +3,6 @@ package com.apexbank.modules.card.application;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp.Challenge;
 import com.apexbank.modules.card.domain.CreditCard;
-import com.apexbank.modules.card.domain.CreditCardBillingCycle;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy;
 import com.apexbank.modules.finance.application.central.CreditCardPurchasePosting;
@@ -15,8 +14,6 @@ import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerpri
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.LockModeType;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
@@ -43,10 +40,11 @@ public class CreditCardPurchases {
     private final CreditCards cards;
     private final BankConfigurationService configuration;
     private final CreditCardPurchasePosting posting;
+    private final CreditCardBilling billing;
+    private final CreditCardRewards rewards;
     private final CreditCardPurchaseHistory history;
     private final IdempotencyService idempotency;
     private final AuditRecorder audit;
-    private final EntityManager records;
     private final JsonMapper json;
     private final PlatformTransactionManager transactions;
 
@@ -97,19 +95,14 @@ public class CreditCardPurchases {
             validate(card, purchase, cards.now());
             CreditCards.requireGeneration(card, PURCHASE, generation);
             return idempotency.executeWithSnapshot(scope, key, fingerprint, RETENTION,
-                    () -> settle(actor, card, purchase, rate, proof, binding, generation));
+                    () -> settle(actor, card, purchase, rate, proof, binding, generation, current));
         });
         return completed(result);
     }
 
     private Snapshot settle(AuthenticatedIdentity actor, CreditCard card, Purchase purchase, BigDecimal rate,
-                            UUID proof, RequestFingerprint binding, String generation) {
-        var cycle = records.createQuery("from CreditCardBillingCycle c where c.creditCardId = :card and c.status = OPEN",
-                CreditCardBillingCycle.class).setParameter("card", card.getId()).setLockMode(LockModeType.PESSIMISTIC_WRITE)
-                .getResultList().stream().findFirst().orElseThrow(CreditCardPurchases::billingUnavailable);
-        if (!cycle.acceptsPurchases(cards.now())) {
-            throw billingUnavailable();
-        }
+                            UUID proof, RequestFingerprint binding, String generation, CreditCardPolicy policy) {
+        var cycle = billing.ensureCurrentOpen(card, cards.now());
         Money fee = new Money(purchase.amount().value().multiply(rate).movePointLeft(2).setScale(2, RoundingMode.HALF_UP));
         Money total;
         try {
@@ -119,13 +112,14 @@ public class CreditCardPurchases {
                     "The combined amount and fee exceed the permitted precision.");
         }
         Money creditApplied = card.creditAppliedTo(total);
+        boolean approved = card.availableCredit().compareTo(total.value()) >= 0;
+        var earning = CreditCardRewards.earning(purchase.amount(), purchase.merchantCategory(), approved ? policy.rewards() : null);
         var instruction = new CreditCardPurchasePosting.Instruction(card.getCustomerId(), card.getId(), cycle.getId(),
                 "************" + card.getLastFour(), purchase.amount(), fee, rate, creditApplied, purchase.merchantName(),
-                purchase.merchantCategory(), purchase.international(), purchase.online());
+                purchase.merchantCategory(), purchase.international(), purchase.online(), earning.value());
         if (proof != null) {
             cards.otp().consumeCardAction(actor, card.getId(), PURCHASE.proofAction, binding, generation, proof);
         }
-        boolean approved = card.availableCredit().compareTo(total.value()) >= 0;
         var event = approved ? posting.post(instruction, (charge, postedAt) -> {
             validate(card, purchase, postedAt);
             if (!cycle.acceptsPurchases(postedAt)) {
@@ -134,6 +128,7 @@ public class CreditCardPurchases {
             card.postPurchase(charge, creditApplied, postedAt);
             cycle.postPurchase(purchase.amount(), fee, creditApplied, postedAt);
         }) : posting.reject(instruction, INSUFFICIENT_CREDIT);
+        rewards.recordEarn(card.getId(), event, earning);
         audit.recordActorEvent(actor.userId(), actor.role(), null,
                 approved ? "CREDIT_CARD_PURCHASE_POSTED" : "CREDIT_CARD_PURCHASE_DECLINED",
                 "FINANCIAL_TRANSACTION", event.transactionId().toString());

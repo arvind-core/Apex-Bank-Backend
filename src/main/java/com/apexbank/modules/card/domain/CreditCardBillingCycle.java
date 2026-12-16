@@ -59,18 +59,54 @@ public class CreditCardBillingCycle {
     private BigDecimal remainingPrincipal;
     @Column(columnDefinition = "credit_card_money")
     private BigDecimal remainingCharges;
+    private BigDecimal minimumDuePercentage;
+    private Instant automaticPaymentAttemptedAt;
+    @Enumerated(EnumType.STRING)
+    private AutomaticPaymentOutcome automaticPaymentOutcome;
+    private Instant assessedAt;
+    private Boolean minimumDueMissed;
+    @Column(columnDefinition = "credit_card_money")
+    private BigDecimal paidAtCutoff;
+    @Column(columnDefinition = "credit_card_money")
+    private BigDecimal principalAtCutoff;
+    private BigDecimal appliedInterestRate;
+    @Column(columnDefinition = "credit_card_money")
+    private BigDecimal configuredLateFee;
+    @Column(columnDefinition = "credit_card_money")
+    private BigDecimal assessedInterest;
+    @Column(columnDefinition = "credit_card_money")
+    private BigDecimal assessedLateFee;
     private Instant billedAt;
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 
+    public enum AutomaticPaymentOutcome {
+        PAID, ALREADY_PAID, NO_PAYMENT_ACCOUNT, INVALID_PAYMENT_ACCOUNT, INSUFFICIENT_FUNDS, MISSED_WINDOW
+    }
+
     public static CreditCardBillingCycle open(UUID cardId, LocalDate start, Billing policy, Money opening, Instant now) {
+        var month = YearMonth.from(start);
+        var date = statementDate(month, policy.statementDay());
+        return create(cardId, start, date.isAfter(start) ? date : statementDate(month.plusMonths(1), policy.statementDay()),
+                policy, opening, now);
+    }
+
+    public CreditCardBillingCycle openNext(Billing policy, Money opening, Instant now) {
+        if (billedAt == null) {
+            throw new IllegalStateException("Close the current statement before creating the next cycle");
+        }
+        return create(creditCardId, cycleEndDate, statementDate(YearMonth.from(cycleEndDate).plusMonths(1), policy.statementDay()),
+                policy, opening, now);
+    }
+
+    private static CreditCardBillingCycle create(UUID cardId, LocalDate start, LocalDate statementDate,
+                                                 Billing policy, Money opening, Instant now) {
         var cycle = new CreditCardBillingCycle();
         cycle.id = UUID.randomUUID();
         cycle.creditCardId = cardId;
         cycle.cycleStartDate = start;
-        var month = YearMonth.from(start);
-        LocalDate statementDate = statementDate(month, policy.statementDay());
-        cycle.cycleEndDate = statementDate.isAfter(start) ? statementDate : statementDate(month.plusMonths(1), policy.statementDay());
+        cycle.cycleEndDate = statementDate;
+        cycle.minimumDuePercentage = policy.minimumDuePercentage();
         cycle.dueDate = cycle.cycleEndDate.plusDays(policy.dueDateOffsetDays());
         cycle.status = Status.OPEN;
         cycle.openingOutstanding = Money.nonnegative(opening.value()).value();
@@ -99,23 +135,90 @@ public class CreditCardBillingCycle {
         remainingPrincipal = new Money(remainingPrincipal.add(principal.value())).value();
     }
 
-    public void bill(Billing policy, Instant now) {
+    public void bill(Instant now) {
         if (status != Status.OPEN || now.isBefore(cycleEndDate.atStartOfDay(BUSINESS_ZONE).toInstant())) {
             throw new IllegalStateException("Only an elapsed open cycle can be billed");
         }
         closingOutstanding = new Money(remainingPrincipal.add(remainingCharges)).value();
-        minimumDue = percentageOf(closingOutstanding, policy.minimumDuePercentage()).min(closingOutstanding);
+        minimumDue = percentageOf(closingOutstanding, minimumDuePercentage).min(closingOutstanding);
         status = closingOutstanding.signum() == 0 ? Status.PAID : Status.BILLED;
         billedAt = now;
     }
 
-    public Assessment assessAtCutoff(Billing policy) {
-        if (billedAt == null) {
-            throw new IllegalStateException("Only billed cycles can be assessed");
+    public Money collectible() {
+        return new Money(remainingPrincipal.add(remainingCharges));
+    }
+
+    public Reduction reduce(Money amount) {
+        if (amount.value().compareTo(collectible().value()) > 0 || amount.value().signum() <= 0) {
+            throw new IllegalArgumentException("Invalid billing cycle allocation");
         }
-        boolean missedMinimum = paidAmount.compareTo(minimumDue) < 0;
-        var interest = percentageOf(remainingPrincipal, policy.monthlyInterestRate());
-        return new Assessment(missedMinimum, interest, missedMinimum ? policy.lateFee() : Money.ZERO.value());
+        var principal = remainingPrincipal.min(amount.value());
+        var charges = amount.value().subtract(principal);
+        remainingPrincipal = remainingPrincipal.subtract(principal);
+        remainingCharges = remainingCharges.subtract(charges);
+        if (billedAt != null) {
+            paidAmount = paidAmount.add(amount.value());
+            updateBilledStatus();
+        }
+        return new Reduction(principal, charges);
+    }
+
+    public void postAssessment(Money interest, Money fee) {
+        if (status != Status.OPEN) {
+            throw new IllegalStateException("Assessment charges require the open cycle");
+        }
+        interestAmount = new Money(interestAmount.add(interest.value())).value();
+        feeAmount = new Money(feeAmount.add(fee.value())).value();
+        remainingCharges = new Money(remainingCharges.add(interest.value()).add(fee.value())).value();
+    }
+
+    public Instant cutoff() {
+        return dueDate.plusDays(1).atStartOfDay(BUSINESS_ZONE).toInstant();
+    }
+
+    public Assessment assessAtCutoff(Billing policy, BigDecimal paidAfterCutoff, BigDecimal principalPaidAfterCutoff, Instant now) {
+        if (billedAt == null || assessedAt != null || now.isBefore(cutoff())) {
+            throw new IllegalStateException("Statement is not due for assessment");
+        }
+        paidAtCutoff = Money.nonnegative(paidAmount.subtract(paidAfterCutoff)).value();
+        principalAtCutoff = Money.nonnegative(remainingPrincipal.add(principalPaidAfterCutoff)).value();
+        minimumDueMissed = paidAtCutoff.compareTo(minimumDue) < 0;
+        assessedAt = now;
+        appliedInterestRate = policy.monthlyInterestRate();
+        configuredLateFee = policy.lateFee();
+        assessedInterest = percentageOf(principalAtCutoff, appliedInterestRate);
+        assessedLateFee = minimumDueMissed ? configuredLateFee : Money.ZERO.value();
+        updateBilledStatus();
+        return new Assessment(minimumDueMissed, assessedInterest, assessedLateFee);
+    }
+
+    public void recordAutomaticPayment(AutomaticPaymentOutcome outcome, Instant now) {
+        if (automaticPaymentAttemptedAt != null || billedAt == null
+                || now.isBefore(dueDate.atStartOfDay(BUSINESS_ZONE).toInstant())) {
+            throw new IllegalStateException("Statement is not eligible for an automatic payment attempt");
+        }
+        automaticPaymentAttemptedAt = now;
+        automaticPaymentOutcome = outcome;
+    }
+
+    public void close() {
+        if (status != Status.OPEN || !collectible().equals(Money.ZERO)) {
+            throw new IllegalStateException("Only an empty open cycle can be retired");
+        }
+        status = Status.CLOSED;
+    }
+
+    private void updateBilledStatus() {
+        if (collectible().equals(Money.ZERO)) {
+            status = Status.PAID;
+        } else if (Boolean.TRUE.equals(minimumDueMissed)) {
+            status = Status.OVERDUE;
+        } else if (paidAmount.signum() > 0) {
+            status = Status.PARTIAL;
+        } else {
+            status = Status.BILLED;
+        }
     }
 
     private static LocalDate statementDate(YearMonth month, int statementDay) {
@@ -125,6 +228,8 @@ public class CreditCardBillingCycle {
     private static BigDecimal percentageOf(BigDecimal amount, BigDecimal percentage) {
         return amount.multiply(percentage).movePointLeft(2).setScale(2, RoundingMode.HALF_UP);
     }
+
+    public record Reduction(BigDecimal principal, BigDecimal charges) {}
 
     public record Assessment(boolean missedMinimum, BigDecimal interest, BigDecimal lateFee) {}
 }

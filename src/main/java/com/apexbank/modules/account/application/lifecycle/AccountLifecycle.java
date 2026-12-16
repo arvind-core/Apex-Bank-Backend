@@ -35,6 +35,7 @@ public class AccountLifecycle {
     private final ObjectProvider<CustomerAccountOtp> otpProvider;
     private final AuditRecorder audit;
     private final ScheduledPaymentLifecycle schedules;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
     public Challenge start(AuthenticatedIdentity identity, UUID accountId, Operation operation, Integer hours,
                            String key, String ip) {
@@ -46,6 +47,7 @@ public class AccountLifecycle {
             requireAllowed(account, operation, true);
             if (operation == Operation.SUSPEND) {
                 schedules.requireCompatibleSuspension(accountId, now, now.plus(duration));
+                events.publishEvent(new AccountPaymentSourceCheck(accountId, AccountPaymentSourceCheck.Operation.SUSPENSION));
             }
             return generation(account);
         });
@@ -78,6 +80,7 @@ public class AccountLifecycle {
                     requireAllowed(account, operation, true);
                     if (operation == Operation.SUSPEND) {
                         schedules.requireCompatibleSuspension(accountId, now, now.plus(duration));
+                events.publishEvent(new AccountPaymentSourceCheck(accountId, AccountPaymentSourceCheck.Operation.SUSPENSION));
                     }
                     otp().consume(identity, accountId, generation(account), operation, hours, key, challenge);
                     apply(identity, account, operation, duration, null, now);
@@ -110,6 +113,7 @@ public class AccountLifecycle {
                     expiry.reconcile(account, now);
                     requireAllowed(account, operation, false);
                     if (operation == Operation.SUSPEND) {
+                        events.publishEvent(new AccountPaymentSourceCheck(accountId, AccountPaymentSourceCheck.Operation.SUSPENSION));
                         schedules.removeForManagerSuspension(identity, account, now, now.plus(duration));
                     }
                     apply(identity, account, operation, duration, auditReason, now);

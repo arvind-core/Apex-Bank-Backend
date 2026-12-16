@@ -164,6 +164,49 @@ public class CreditCard {
         updatedAt = now;
     }
 
+    public void applyRepayment(Money amount, Instant now) {
+        requireOpenForSettlement();
+        outstandingAmount = Money.nonnegative(outstandingAmount.subtract(Money.positive(amount.value()).value())).value();
+        updatedAt = now;
+    }
+
+    public void applyAssessment(Money amount, Instant now) {
+        requireOpenForSettlement();
+        outstandingAmount = Money.nonnegative(outstandingAmount.add(amount.value())).value();
+        updatedAt = now;
+    }
+
+    public void applyReward(Money amount, Money debtReduction, Instant now) {
+        requireOpenForSettlement();
+        if (debtReduction.value().compareTo(outstandingAmount.min(amount.value())) != 0) {
+            throw new IllegalArgumentException("Reward redemption must reduce debt before creating card credit");
+        }
+        outstandingAmount = Money.nonnegative(outstandingAmount.subtract(debtReduction.value())).value();
+        creditBalance = Money.nonnegative(creditBalance.add(amount.value()).subtract(debtReduction.value())).value();
+        updatedAt = now;
+    }
+
+    public void setAutomaticPaymentAccount(UUID source, Instant now) {
+        requireOpenForSettlement();
+        automaticPaymentAccountId = source;
+        advanceAuthorization(now);
+    }
+
+    public void close(Instant now) {
+        if (outstandingAmount.signum() != 0 || creditBalance.signum() != 0) {
+            throw new IllegalStateException("Credit card balances must be settled before closure");
+        }
+        status = Status.CLOSED;
+        automaticPaymentAccountId = null;
+        advanceAuthorization(now);
+    }
+
+    private void requireOpenForSettlement() {
+        if (status == Status.CLOSED) {
+            throw new IllegalStateException("Closed credit cards cannot change financial state");
+        }
+    }
+
     private void requireStatus(Status required, Instant now) {
         if (statusAt(now) != required) {
             throw new IllegalStateException("Credit card is not in the required state");

@@ -6685,6 +6685,11 @@ The resulting financial transaction is permanent and immutable after finalizatio
 
 The API uses an `Idempotency-Key` because duplicate submission must not create a second payment.
 
+If `creditCardPolicy.security.requirePaymentOtp` is enabled, the API first
+returns the `REPAYMENT` challenge. Verify it and repeat the payment with
+the original key and payload plus `verificationChallengeId`. The card's
+purchase PIN is unnecessary for a repayment.
+
 ## 89.2 Get credit-card payment history
 
 ```http
@@ -6701,7 +6706,9 @@ Payment history should be derived from the underlying permanent financial/paymen
 
 ## 90.1 Get current automatic-payment account
 
-The credit card resource can include the current source account reference.
+The credit card resource includes the current source account reference.
+`GET /api/v1/credit-cards/{cardId}/automatic-payment-account` returns
+`accountId`, which is null when no automatic source is linked.
 
 ## 90.2 Set or replace automatic-payment account
 
@@ -6726,6 +6733,10 @@ The backend verifies that the selected account is an eligible active account bel
 The relationship is to the payment source account, not to ownership of the credit card.
 
 Changing this relationship is an authenticated state change and must be atomic.
+
+An explicit `null` value for `accountId` removes the instruction. Setting,
+changing, or removing it requires an `AUTOPAY` email OTP challenge bound
+to the exact source account selection.
 
 If the currently selected account becomes invalid later, the automatic-payment relationship must be resolved according to the credit-card/account lifecycle rules rather than silently switching to another account.
 
@@ -9909,7 +9920,7 @@ A versioned update supplies `minimumAge`, `maximumAge`,
 | Object | Fields |
 |---|---|
 | `creditLimit` | `minimum`, `initial`, `maximum` |
-| `security` | `activationVerification` (`SESSION` or `EMAIL_OTP`), `pinLength`, `maxPinAttempts`, `pinBlockSeconds`, `requirePurchaseOtp` |
+| `security` | `activationVerification` (`SESSION` or `EMAIL_OTP`), `pinLength`, `maxPinAttempts`, `pinBlockSeconds`, `requirePurchaseOtp`, optional `requirePaymentOtp` |
 | `billing` | `statementDay`, `dueDateOffsetDays`, `minimumDuePercentage`, `monthlyInterestRate`, `lateFee` |
 | `rewards` | `expiryDays`, `inrPerPoint`, `pointsPerRupee` keyed by merchant category |
 

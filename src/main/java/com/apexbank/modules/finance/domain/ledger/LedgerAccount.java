@@ -21,6 +21,10 @@ public class LedgerAccount {
     public static final String ACCOUNT_OPENING_EXPENSE = "ACCOUNT_OPENING_EXPENSE";
     public static final String TRANSFER_FEE_BACKING = "TRANSFER_FEE_BACKING";
     public static final String FEE_INCOME = "FEE_INCOME";
+    public static final String CREDIT_CARD_REPAYMENT_BACKING = "CREDIT_CARD_REPAYMENT_BACKING";
+    public static final String INTEREST_INCOME = "INTEREST_INCOME";
+    public static final String REWARDS_EXPENSE = "REWARDS_EXPENSE";
+    public static final String REWARDS_LIABILITY = "REWARDS_LIABILITY";
     public static final String CREDIT_CARD_RECEIVABLES = "CREDIT_CARD_RECEIVABLES";
     public static final String CUSTOMER_CREDIT_CARD_BALANCE_LIABILITY = "CUSTOMER_CREDIT_CARD_BALANCE_LIABILITY";
     public static final String CARD_PURCHASE_BACKING = "CARD_PURCHASE_BACKING";
@@ -148,6 +152,9 @@ public class LedgerAccount {
 
     private boolean requiresNonnegativeBalance() {
         return branchId != null || CENTRAL_FUNDING.equals(accountCode) || ACCOUNT_OPENING_EXPENSE.equals(accountCode)
-                || TRANSFER_FEE_BACKING.equals(accountCode) || FEE_INCOME.equals(accountCode);
+                || TRANSFER_FEE_BACKING.equals(accountCode) || FEE_INCOME.equals(accountCode)
+                || CREDIT_CARD_RECEIVABLES.equals(accountCode) || CUSTOMER_CREDIT_CARD_BALANCE_LIABILITY.equals(accountCode)
+                || CREDIT_CARD_REPAYMENT_BACKING.equals(accountCode) || INTEREST_INCOME.equals(accountCode)
+                || REWARDS_EXPENSE.equals(accountCode) || REWARDS_LIABILITY.equals(accountCode);
     }
 }

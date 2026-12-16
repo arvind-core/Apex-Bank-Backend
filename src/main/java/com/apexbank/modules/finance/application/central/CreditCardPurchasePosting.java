@@ -26,12 +26,12 @@ public class CreditCardPurchasePosting {
 
     public record Instruction(UUID customerId, UUID cardId, UUID cycleId, String maskedCard, Money amount, Money fee,
                               BigDecimal feeRate, Money creditApplied, String merchantName, String merchantCategory,
-                              boolean international, boolean online) {}
+                              boolean international, boolean online, Money rewardValue) {}
 
     @FunctionalInterface
     public interface ApplyPurchase {
         void apply(Money total, Instant postedAt);
     }
 
-    public record Posted(UUID transactionId, String reference, Instant postedAt) {}
+    public record Posted(UUID transactionId, String reference, Instant postedAt, UUID rewardTransactionId) {}
 }

@@ -35,13 +35,19 @@ public record CreditCardPolicy(
     public enum ActivationVerification { SESSION, EMAIL_OTP }
 
     public record Security(ActivationVerification activationVerification, Integer pinLength, Integer maxPinAttempts,
-                           Integer pinBlockSeconds, Boolean requirePurchaseOtp) {
+                           Integer pinBlockSeconds, Boolean requirePurchaseOtp, Boolean requirePaymentOtp) {
+        public Security(ActivationVerification activationVerification, Integer pinLength, Integer maxPinAttempts,
+                        Integer pinBlockSeconds, Boolean requirePurchaseOtp) {
+            this(activationVerification, pinLength, maxPinAttempts, pinBlockSeconds, requirePurchaseOtp, false);
+        }
+
         public Security {
             if (activationVerification == null || pinLength == null || pinLength < 4 || pinLength > 12
                     || !positive(maxPinAttempts) || maxPinAttempts > 10 || !positive(pinBlockSeconds)
                     || requirePurchaseOtp == null) {
                 throw new IllegalArgumentException("Incomplete or invalid credit card security policy");
             }
+            requirePaymentOtp = Boolean.TRUE.equals(requirePaymentOtp);
         }
     }
 

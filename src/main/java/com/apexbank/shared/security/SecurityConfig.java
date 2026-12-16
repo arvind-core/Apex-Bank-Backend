@@ -139,15 +139,20 @@ public class SecurityConfig {
                     if (customerAccountsHttpEnabled) {
                         auth.requestMatchers(HttpMethod.GET, creditCards, creditCards + "/{cardId}",
                                 creditCards + "/{cardId}/transactions", creditCards + "/{cardId}/limit-requests",
-                                creditCards + "/{cardId}/limit-requests/{requestId}").hasRole("CUSTOMER");
+                                creditCards + "/{cardId}/limit-requests/{requestId}", creditCards + "/{cardId}/payments",
+                                creditCards + "/{cardId}/automatic-payment-account", creditCards + "/{cardId}/billing-cycles",
+                                creditCards + "/{cardId}/billing-cycles/{cycleId}", creditCards + "/{cardId}/rewards",
+                                creditCards + "/{cardId}/rewards/history").hasRole("CUSTOMER");
                         auth.requestMatchers(HttpMethod.POST, creditCards + "/{cardId}/activate",
-                                creditCards + "/{cardId}/purchases").hasRole("CUSTOMER");
+                                creditCards + "/{cardId}/purchases", creditCards + "/{cardId}/payments",
+                                creditCards + "/{cardId}/rewards/redemptions", creditCards + "/{cardId}/closure").hasRole("CUSTOMER");
                     }
                     if (AuthHttpActivation.customerAccountVerification(environment)) {
                         auth.requestMatchers(HttpMethod.POST, creditCards + "/{cardId}/block", creditCards + "/{cardId}/unblock",
                                 creditCards + "/{cardId}/challenges/{action}/{challengeId}/verify",
                                 creditCards + "/{cardId}/limit-requests").hasRole("CUSTOMER");
-                        auth.requestMatchers(HttpMethod.PUT, creditCards + "/{cardId}/pin").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.PUT, creditCards + "/{cardId}/pin",
+                                creditCards + "/{cardId}/automatic-payment-account").hasRole("CUSTOMER");
                         auth.requestMatchers(HttpMethod.PATCH, creditCards + "/{cardId}/controls").hasRole("CUSTOMER");
                     }
                     auth.requestMatchers(creditCards, creditCards + "/**").denyAll();
