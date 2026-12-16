@@ -3057,7 +3057,7 @@ class RegistrationHttpLifecycleIntegrationTest {
         if (purpose == OtpPurpose.CUSTOMER_UPI_PIN_MANAGEMENT) {
             return Map.of("customerId", UUID.randomUUID().toString(), "generation", "UNCONFIGURED", "authRevision", "1");
         }
-        if (purpose.isDebitCardAction()) {
+        if (purpose.isCardAction()) {
             return Map.of("cardId", UUID.randomUUID().toString(), "generation", "ISSUED", "authRevision", "1");
         }
         if (purpose.isCustomerBoundAction()) {

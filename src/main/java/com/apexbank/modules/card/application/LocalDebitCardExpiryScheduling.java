@@ -16,12 +16,14 @@ import org.springframework.scheduling.annotation.Scheduled;
 @RequiredArgsConstructor
 class LocalDebitCardExpiryScheduling {
     private final DebitCardLifecycle lifecycle;
+    private final CreditCardExpiry creditCards;
     private final Environment environment;
 
     @Scheduled(fixedDelay = 30_000)
     void process() {
         if (AuthHttpActivation.customerAccounts(environment)) {
             lifecycle.expireBatch();
+            creditCards.expireBatch();
         }
     }
 }

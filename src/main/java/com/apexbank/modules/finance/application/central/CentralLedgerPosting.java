@@ -321,6 +321,65 @@ class CentralLedgerPosting {
         return new DebitCardPurchasePosting.Posted(id, event.reference(), now, remaining);
     }
 
+    CreditCardPurchasePosting.Posted postCreditCardPurchase(CreditCardPurchasePosting.Instruction purchase,
+                                                              CreditCardPurchasePosting.ApplyPurchase apply) {
+        requireWritableTransaction();
+        Money total = purchase.amount().add(purchase.fee());
+        Money newDebt = Money.nonnegative(total.subtract(purchase.creditApplied()).value());
+        var codes = new ArrayList<String>();
+        codes.add(LedgerAccount.MERCHANT_SETTLEMENT_CLEARING);
+        if (!newDebt.equals(Money.ZERO)) {
+            codes.add(LedgerAccount.CREDIT_CARD_RECEIVABLES);
+        }
+        if (!purchase.creditApplied().equals(Money.ZERO)) {
+            codes.add(LedgerAccount.CUSTOMER_CREDIT_CARD_BALANCE_LIABILITY);
+        }
+        if (!purchase.fee().equals(Money.ZERO)) {
+            codes.add(LedgerAccount.FEE_INCOME);
+        }
+        var locked = accounts.lockAccounts(codes);
+        var lines = new ArrayList<PostingLine>();
+        lines.add(new PostingLine(requireAccount(locked, LedgerAccount.MERCHANT_SETTLEMENT_CLEARING, LedgerAccount.Type.LIABILITY),
+                EntrySide.CREDIT, purchase.amount()));
+        if (!newDebt.equals(Money.ZERO)) {
+            lines.add(new PostingLine(requireAccount(locked, LedgerAccount.CREDIT_CARD_RECEIVABLES, LedgerAccount.Type.ASSET),
+                    EntrySide.DEBIT, newDebt));
+        }
+        if (!purchase.creditApplied().equals(Money.ZERO)) {
+            lines.add(new PostingLine(requireAccount(locked, LedgerAccount.CUSTOMER_CREDIT_CARD_BALANCE_LIABILITY,
+                    LedgerAccount.Type.LIABILITY), EntrySide.DEBIT, purchase.creditApplied()));
+        }
+        if (!purchase.fee().equals(Money.ZERO)) {
+            lines.add(new PostingLine(requireAccount(locked, LedgerAccount.FEE_INCOME, LedgerAccount.Type.INCOME),
+                    EntrySide.CREDIT, purchase.fee()));
+        }
+        Instant now = postingTime(locked, clock.instant());
+        apply.apply(total, now);
+        var event = recordCreditCardPurchase(purchase, now, null);
+        postJournal(event, lines, now);
+        records.flush();
+        return new CreditCardPurchasePosting.Posted(event.id(), event.reference(), now);
+    }
+
+    CreditCardPurchasePosting.Posted rejectCreditCardPurchase(CreditCardPurchasePosting.Instruction purchase, String failureCode) {
+        requireWritableTransaction();
+        var now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        var event = recordCreditCardPurchase(purchase, now, Objects.requireNonNull(failureCode));
+        return new CreditCardPurchasePosting.Posted(event.id(), event.reference(), now);
+    }
+
+    private FinancialTransaction recordCreditCardPurchase(CreditCardPurchasePosting.Instruction purchase, Instant now,
+                                                           String failureCode) {
+        var event = FinancialTransaction.creditCardPurchase(UUID.randomUUID(), purchase.customerId(), purchase.cardId(),
+                purchase.cycleId(), purchase.merchantCategory(), purchase.international(), purchase.online(), purchase.amount(),
+                purchase.fee(), purchase.feeRate(), purchase.creditApplied(), now, failureCode);
+        records.persist(event);
+        records.flush();
+        records.persist(new TransactionParty(event, TransactionParty.Type.CREDIT_CARD, purchase.cardId().toString(), purchase.maskedCard()));
+        records.persist(new TransactionParty(event, TransactionParty.Type.EXTERNAL_MERCHANT, "SIMULATED", purchase.merchantName()));
+        return event;
+    }
+
     private static void requireScheduledCapacity(TransferFunds.Instruction instruction, Money fee, boolean crossBranch,
                                                  BranchFinancialPosition destination, List<LedgerAccount> locked) {
         try {

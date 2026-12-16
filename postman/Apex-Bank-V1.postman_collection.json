@@ -8025,21 +8025,130 @@
     },
     {
       "name": "10 - Credit Cards",
-      "description": "**Domain Group:** Credit Card Applications, Credit Cards, Purchases, Limit Requests, Bill Payments, Billing Cycles & Rewards (`docs/api.md` Sections 86–97)\n**Part of Planning Group:** Cards (36 total endpoints in `api.md` Section 164.15; 24 concrete Credit Card endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (24)\n1. `POST /api/v1/credit-card-applications` (86.1 — `Idempotency-Key` required)\n2. `GET /api/v1/credit-card-applications` (86.2)\n3. `GET /api/v1/credit-card-applications/{applicationId}` (86.3)\n4. `GET /api/v1/credit-cards` (87.1)\n5. `GET /api/v1/credit-cards/{cardId}` (87.2)\n6. `POST /api/v1/credit-cards/{cardId}/activate` (87.3)\n7. `PUT /api/v1/credit-cards/{cardId}/pin` (87.4)\n8. `POST /api/v1/credit-cards/{cardId}/block` (87.5)\n9. `POST /api/v1/credit-cards/{cardId}/unblock` (87.6)\n10. `PATCH /api/v1/credit-cards/{cardId}/controls` (87.7)\n11. `POST /api/v1/credit-cards/{cardId}/purchases` (87.8 — `Idempotency-Key` required)\n12. `GET /api/v1/credit-cards/{cardId}/transactions` (87.9 — Paginated)\n13. `POST /api/v1/credit-cards/{cardId}/limit-requests` (88.1)\n14. `GET /api/v1/credit-cards/{cardId}/limit-requests` (88.2)\n15. `GET /api/v1/credit-cards/{cardId}/limit-requests/{requestId}` (88.3)\n16. `POST /api/v1/credit-cards/{cardId}/payments` (89.1 — `Idempotency-Key` required)\n17. `GET /api/v1/credit-cards/{cardId}/payments` (89.2 — Paginated)\n18. `PUT /api/v1/credit-cards/{cardId}/automatic-payment-account` (90.2)\n19. `GET /api/v1/credit-cards/{cardId}/billing-cycles` (91.1 — Paginated)\n20. `GET /api/v1/credit-cards/{cardId}/billing-cycles/{cycleId}` (91.2)\n21. `GET /api/v1/credit-cards/{cardId}/rewards` (92.1)\n22. `GET /api/v1/credit-cards/{cardId}/rewards/history` (92.2 — Paginated)\n23. `POST /api/v1/credit-cards/{cardId}/rewards/redemptions` (92.3 — `Idempotency-Key` required)\n24. `POST /api/v1/credit-cards/{cardId}/closure` (93)",
+      "description": "Apply, have the current branch Manager review, then activate the issued card and set its PIN. Read the creditCardPolicy setting before setup. Clear a saved idempotency key when starting a different operation. Preserve it when verifying or replaying the same operation.",
       "item": [
         {
-          "name": "Apply for Credit Card [CONTRACT - UNIMPLEMENTED]",
+          "name": "Read Credit Card Policy",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if (pm.response.code === 200 || pm.response.code === 201) {",
+                  "    const result = pm.response.json();",
+                  "    if (result.version !== undefined) pm.environment.set(\"creditCardPolicyVersion\", result.version);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/configuration/settings/creditCardPolicy",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "configuration",
+                "settings",
+                "creditCardPolicy"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update Credit Card Policy",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if (pm.response.code === 200 || pm.response.code === 201) {",
+                  "    const result = pm.response.json();",
+                  "    if (result.version !== undefined) pm.environment.set(\"creditCardPolicyVersion\", result.version);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/configuration/settings/creditCardPolicy",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "configuration",
+                "settings",
+                "creditCardPolicy"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"value\": {{creditCardPolicyJson}}, \"expectedVersion\": {{creditCardPolicyVersion}}, \"reason\": \"Local credit-card testing\"}"
+            },
+            "description": "Populate creditCardPolicyJson with a complete policy object from docs/api.md \u00a7136."
+          },
+          "response": []
+        },
+        {
+          "name": "Apply for Credit Card",
           "event": [
             {
               "listen": "prerequest",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
-                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
-                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
-                  "} else {",
-                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "if (!pm.environment.get(\"creditCardApplicationKey\")) {",
+                  "    pm.environment.set(\"creditCardApplicationKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
                   "}"
                 ]
               }
@@ -8049,18 +8158,10 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 201) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 201 Created: returns credit card application with validTill\", function () {",
-                  "        pm.expect(body).to.have.property(\"applicationId\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"status\", \"APPLICATION\");",
-                  "        pm.expect(body).to.have.property(\"validTill\").that.is.a(\"string\");",
-                  "    });",
-                  "    pm.environment.set(\"creditCardApplicationId\", body.applicationId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Credit Cards module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([201]));",
+                  "if (pm.response.code === 200 || pm.response.code === 201) {",
+                  "    const result = pm.response.json();",
+                  "    if (result.applicationId) pm.environment.set(\"creditCardApplicationId\", result.applicationId);",
                   "}"
                 ]
               }
@@ -8081,14 +8182,10 @@
               },
               {
                 "key": "Idempotency-Key",
-                "value": "{{idempotencyKey}}",
+                "value": "{{creditCardApplicationKey}}",
                 "type": "text"
               }
             ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"branchId\": \"{{branchId}}\"\n}"
-            },
             "url": {
               "raw": "{{baseUrl}}/credit-card-applications",
               "host": [
@@ -8098,7 +8195,1067 @@
                 "credit-card-applications"
               ]
             },
-            "description": "`docs/api.md` Section 86.1 — Submits a credit-card application scoped to a branch where the customer holds an active account. Requires `Idempotency-Key`."
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"branchId\": \"{{branchId}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List Credit Card Applications",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-card-applications",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-card-applications"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Read Credit Card Application",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-card-applications/{{creditCardApplicationId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-card-applications",
+                "{{creditCardApplicationId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Manager List Credit Card Applications",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/credit-card-applications",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "credit-card-applications"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{managerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Manager Read Credit Card Application",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/credit-card-applications/{{creditCardApplicationId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "credit-card-applications",
+                "{{creditCardApplicationId}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{managerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Manager Approve Credit Card Application",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if (pm.response.code === 200 || pm.response.code === 201) {",
+                  "    const result = pm.response.json();",
+                  "    if (result.cardId) pm.environment.set(\"creditCardId\", result.cardId);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/credit-card-applications/{{creditCardApplicationId}}/decision",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "credit-card-applications",
+                "{{creditCardApplicationId}}",
+                "decision"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{managerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"APPROVE\",\n  \"reason\": \"Reviewed for local testing\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List Credit Cards",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Read Credit Card",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards",
+                "{{creditCardId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Activate Credit Card",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"creditCardChallengeId\", pm.response.json().challengeId);",
+                  "    pm.environment.set(\"creditCardOtpAction\", \"ACTIVATE\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/activate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards",
+                "{{creditCardId}}",
+                "activate"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "description": "On 202, verify the challenge with Mailpit, then repeat the exact request with verificationChallengeId in the body."
+          },
+          "response": []
+        },
+        {
+          "name": "Set Credit Card PIN",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"creditCardChallengeId\", pm.response.json().challengeId);",
+                  "    pm.environment.set(\"creditCardOtpAction\", \"SET_PIN\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/pin",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards",
+                "{{creditCardId}}",
+                "pin"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"newPin\": \"{{creditCardPin}}\"\n}"
+            },
+            "description": "On 202, verify the challenge with Mailpit, then repeat the exact request with verificationChallengeId in the body."
+          },
+          "response": []
+        },
+        {
+          "name": "Change Credit Card PIN",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"creditCardChallengeId\", pm.response.json().challengeId);",
+                  "    pm.environment.set(\"creditCardOtpAction\", \"CHANGE_PIN\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/pin",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards",
+                "{{creditCardId}}",
+                "pin"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currentPin\": \"{{creditCardPin}}\",\n  \"newPin\": \"{{creditCardNewPin}}\"\n}"
+            },
+            "description": "On 202, verify the challenge with Mailpit, then repeat the exact request with verificationChallengeId in the body."
+          },
+          "response": []
+        },
+        {
+          "name": "Block Credit Card",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"creditCardChallengeId\", pm.response.json().challengeId);",
+                  "    pm.environment.set(\"creditCardOtpAction\", \"BLOCK\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/block",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards",
+                "{{creditCardId}}",
+                "block"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "description": "On 202, verify the challenge with Mailpit, then repeat the exact request with verificationChallengeId in the body."
+          },
+          "response": []
+        },
+        {
+          "name": "Unblock Credit Card",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"creditCardChallengeId\", pm.response.json().challengeId);",
+                  "    pm.environment.set(\"creditCardOtpAction\", \"UNBLOCK\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/unblock",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards",
+                "{{creditCardId}}",
+                "unblock"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "description": "On 202, verify the challenge with Mailpit, then repeat the exact request with verificationChallengeId in the body."
+          },
+          "response": []
+        },
+        {
+          "name": "Update Credit Card Controls",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"creditCardChallengeId\", pm.response.json().challengeId);",
+                  "    pm.environment.set(\"creditCardOtpAction\", \"CONTROLS\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/controls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards",
+                "{{creditCardId}}",
+                "controls"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"onlineEnabled\": true,\n  \"internationalEnabled\": true\n}"
+            },
+            "description": "On 202, verify the challenge with Mailpit, then repeat the exact request with verificationChallengeId in the body."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Credit Card Challenge",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/challenges/{{creditCardOtpAction}}/{{creditCardChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards",
+                "{{creditCardId}}",
+                "challenges",
+                "{{creditCardOtpAction}}",
+                "{{creditCardChallengeId}}",
+                "verify"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{creditCardOtpCode}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Simulate Credit Card Purchase",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get(\"creditCardPurchaseKey\")) {",
+                  "    pm.environment.set(\"creditCardPurchaseKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"creditCardChallengeId\", pm.response.json().challengeId);",
+                  "    pm.environment.set(\"creditCardOtpAction\", \"PURCHASE\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{creditCardPurchaseKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/purchases",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards",
+                "{{creditCardId}}",
+                "purchases"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 10.25,\n  \"merchantName\": \"Local Example Merchant\",\n  \"merchantCategory\": \"GENERAL\",\n  \"isInternational\": false,\n  \"onlinePurchase\": false,\n  \"pin\": \"{{creditCardPin}}\"\n}"
+            },
+            "description": "On 202, verify the challenge with Mailpit, then repeat the exact request with verificationChallengeId in the body."
+          },
+          "response": []
+        },
+        {
+          "name": "List Credit Card Purchases",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/transactions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards",
+                "{{creditCardId}}",
+                "transactions"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Request Credit Limit Change",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get(\"creditCardLimitKey\")) {",
+                  "    pm.environment.set(\"creditCardLimitKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 201, 202]));",
+                  "if (pm.response.code === 200 || pm.response.code === 201) {",
+                  "    const result = pm.response.json();",
+                  "    if (result.request?.requestId) pm.environment.set(\"creditCardLimitRequestId\", result.request?.requestId);",
+                  "}",
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"creditCardChallengeId\", pm.response.json().challengeId);",
+                  "    pm.environment.set(\"creditCardOtpAction\", \"LIMIT\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{creditCardLimitKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/limit-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards",
+                "{{creditCardId}}",
+                "limit-requests"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"requestedLimit\": {{creditCardRequestedLimit}}, \"reason\": \"Local lifecycle testing\"}"
+            },
+            "description": "On 202, verify the challenge with Mailpit, then repeat the exact request with verificationChallengeId in the body."
+          },
+          "response": []
+        },
+        {
+          "name": "List Credit Limit Requests",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/limit-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards",
+                "{{creditCardId}}",
+                "limit-requests"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Read Credit Limit Request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/limit-requests/{{creditCardLimitRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards",
+                "{{creditCardId}}",
+                "limit-requests",
+                "{{creditCardLimitRequestId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Manager List Credit Limit Requests",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/card-limit-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "card-limit-requests"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{managerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Manager Read Credit Limit Request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/card-limit-requests/{{creditCardLimitRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "card-limit-requests",
+                "{{creditCardLimitRequestId}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{managerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Manager Approve Credit Limit Request",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get(\"creditCardLimitDecisionKey\")) {",
+                  "    pm.environment.set(\"creditCardLimitDecisionKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{creditCardLimitDecisionKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/card-limit-requests/{{creditCardLimitRequestId}}/decision",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "card-limit-requests",
+                "{{creditCardLimitRequestId}}",
+                "decision"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{managerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"decision\":\"APPROVE\",\"approvedLimit\":{{creditCardRequestedLimit}},\"reason\":\"Approved for local testing\"}"
+            }
           },
           "response": []
         },
@@ -8171,7 +9328,7 @@
                 "payments"
               ]
             },
-            "description": "`docs/api.md` Section 89.1 — Pays a credit-card bill from an eligible active customer account, allocating to the oldest unpaid billed cycle first. Rejects overpayment with `422 PAYMENT_EXCEEDS_OUTSTANDING`. Requires `Idempotency-Key`."
+            "description": "`docs/api.md` Section 89.1 \u2014 Pays a credit-card bill from an eligible active customer account, allocating to the oldest unpaid billed cycle first. Rejects overpayment with `422 PAYMENT_EXCEEDS_OUTSTANDING`. Requires `Idempotency-Key`."
           },
           "response": []
         }

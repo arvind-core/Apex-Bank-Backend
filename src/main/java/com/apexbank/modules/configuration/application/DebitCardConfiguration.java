@@ -2,6 +2,7 @@ package com.apexbank.modules.configuration.application;
 
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.configuration.domain.BankConfiguration;
+import com.apexbank.modules.configuration.domain.CreditCardPolicy;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy;
 import com.apexbank.modules.configuration.infrastructure.persistence.BankConfigurationRepository;
 import com.apexbank.shared.exception.ApexBankException;
@@ -26,6 +27,9 @@ public class DebitCardConfiguration {
     public static final String CATEGORY = "debit-cards";
     public static final String KEY = "debitCardPolicy";
 
+    public static final String CREDIT_CATEGORY = "credit-cards";
+    public static final String CREDIT_KEY = "creditCardPolicy";
+
     private final BankConfigurationRepository repository;
     private final AuditRecorder audit;
     private final JdbcClient jdbc;
@@ -33,12 +37,13 @@ public class DebitCardConfiguration {
     private final Clock clock;
 
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
-    public Setting current() {
-        return setting(repository.findById(BankConfiguration.SINGLETON_ID).orElseThrow(DebitCardConfiguration::unavailable));
+    public Setting current(String key) {
+        return setting(key, repository.findById(BankConfiguration.SINGLETON_ID)
+                .orElseThrow(DebitCardConfiguration::unavailable));
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public Setting update(UUID adminId, DebitCardPolicy policy, Long expectedVersion, String reason) {
+    public Setting update(UUID adminId, String key, Object policy, Long expectedVersion, String reason) {
         if (policy == null || expectedVersion == null || expectedVersion < 0 || reason == null
                 || reason.isBlank() || reason.length() > 500 || reason.codePoints().anyMatch(Character::isISOControl)) {
             throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
@@ -50,49 +55,69 @@ public class DebitCardConfiguration {
             throw new ApexBankException("CONFIGURATION_VERSION_CONFLICT", HttpStatus.CONFLICT,
                     "The configuration changed since it was read.");
         }
-        var previous = configuration.getDebitCardPolicy();
+        var previous = setting(key, configuration).value();
         var now = clock.instant();
-        configuration.updateDebitCardPolicy(policy, now);
+        switch (policy) {
+            case DebitCardPolicy debit when KEY.equals(key) -> configuration.updateDebitCardPolicy(debit, now);
+            case CreditCardPolicy credit when CREDIT_KEY.equals(key) -> configuration.updateCreditCardPolicy(credit, now);
+            default -> throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
+                    "The policy does not match the requested setting.");
+        }
         long version = configuration.getConfigurationVersion();
 
         jdbc.sql("""
                 INSERT INTO configuration_history
                     (version, setting_key, actor_id, previous_value, value, reason, changed_at)
                 VALUES (:version, :key, :actor, CAST(:previous AS jsonb), CAST(:value AS jsonb), :reason, :changedAt)
-                """).param("version", version).param("key", KEY).param("actor", adminId)
+                """).param("version", version).param("key", key).param("actor", adminId)
                 .param("previous", previous == null ? null : json.writeValueAsString(previous))
                 .param("value", json.writeValueAsString(policy)).param("reason", reason.strip())
                 .param("changedAt", now.atOffset(ZoneOffset.UTC)).update();
         audit.recordActorEvent(adminId, "ADMIN", null, "BANK_CONFIGURATION_UPDATED",
                 "BANK_CONFIGURATION", Long.toString(version));
-        return setting(configuration);
+        return setting(key, configuration);
     }
 
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
-    public List<History> history(UUID actorId, OffsetDateTime from, OffsetDateTime to, Long version, long beforeVersion) {
+    public List<History> history(String key, UUID actorId, OffsetDateTime from, OffsetDateTime to, Long version, long beforeVersion) {
         return jdbc.sql("""
-                SELECT version, actor_id, previous_value, value, reason, changed_at
+                SELECT version, setting_key, actor_id, previous_value, value, reason, changed_at
                   FROM configuration_history
-                 WHERE setting_key = :key AND version < :beforeVersion
+                 WHERE (CAST(:key AS varchar) IS NULL OR setting_key = :key) AND setting_key IN ('debitCardPolicy', 'creditCardPolicy') AND version < :beforeVersion
                    AND (CAST(:version AS bigint) IS NULL OR version = :version)
                    AND (CAST(:actor AS uuid) IS NULL OR actor_id = :actor)
                    AND (CAST(:fromTime AS timestamptz) IS NULL OR changed_at >= :fromTime)
                    AND (CAST(:toTime AS timestamptz) IS NULL OR changed_at < :toTime)
                  ORDER BY version DESC
                  LIMIT 100
-                """).param("key", KEY).param("beforeVersion", beforeVersion).param("version", version)
+                """).param("key", key).param("beforeVersion", beforeVersion).param("version", version)
                 .param("actor", actorId).param("fromTime", from).param("toTime", to)
-                .query((row, index) -> new History(KEY, row.getLong("version"), row.getObject("actor_id", UUID.class),
-                        readPolicy(row.getString("previous_value")), readPolicy(row.getString("value")),
-                        row.getString("reason"), row.getObject("changed_at", OffsetDateTime.class).toInstant()))
+                .query((row, index) -> {
+                    String settingKey = row.getString("setting_key");
+                    return new History(settingKey, row.getLong("version"), row.getObject("actor_id", UUID.class),
+                            readPolicy(settingKey, row.getString("previous_value")), readPolicy(settingKey, row.getString("value")),
+                            row.getString("reason"), row.getObject("changed_at", OffsetDateTime.class).toInstant());
+                })
                 .list();
     }
 
-    private DebitCardPolicy readPolicy(String value) {
-        return value == null ? null : json.readValue(value, DebitCardPolicy.class);
+    private Object readPolicy(String key, String value) {
+        if (value == null) {
+            return null;
+        }
+        return switch (key) {
+            case KEY -> json.readValue(value, DebitCardPolicy.class);
+            case CREDIT_KEY -> json.readValue(value, CreditCardPolicy.class);
+            default -> throw new IllegalStateException("Unknown card policy setting");
+        };
     }
 
-    private static Setting setting(BankConfiguration configuration) {
+    private static Setting setting(String key, BankConfiguration configuration) {
+        if (CREDIT_KEY.equals(key)) {
+            return new Setting(CREDIT_KEY, "Credit card policy",
+                    "Eligibility, issuance, credit limits, security, billing, purchase fees and rewards.",
+                    "OBJECT", true, true, configuration.getConfigurationVersion(), configuration.getCreditCardPolicy());
+        }
         return new Setting(KEY, "Debit card policy",
                 "Eligibility, issuance defaults, limit approval, PIN policy, purchase verification and fees.",
                 "OBJECT", true, true, configuration.getConfigurationVersion(), configuration.getDebitCardPolicy());
@@ -104,7 +129,7 @@ public class DebitCardConfiguration {
     }
 
     public record Setting(String settingKey, String displayName, String description, String inputType,
-                          boolean configurable, boolean affectsFutureOperationsOnly, long version, DebitCardPolicy value) {}
-    public record History(String settingKey, long version, UUID actorId, DebitCardPolicy previousValue,
-                          DebitCardPolicy value, String reason, Instant changedAt) {}
+                          boolean configurable, boolean affectsFutureOperationsOnly, long version, Object value) {}
+    public record History(String settingKey, long version, UUID actorId, Object previousValue,
+                          Object value, String reason, Instant changedAt) {}
 }

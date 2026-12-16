@@ -108,6 +108,13 @@ apexbank:
     # With direct local Account HTTP activation, the existing lifecycle worker runs expiry cleanup every 30 seconds.
     http-enabled: ${CUSTOMER_ACCOUNT_HTTP_ENABLED:false}
     opening-retention: ${CUSTOMER_ACCOUNT_OPENING_RETENTION:}
+  card:
+    # Debit and credit cards share the configured secrets with distinct credential bindings.
+    # Set three separate Base64-encoded 32-byte values outside version control.
+    debit:
+      encryption-key: ${DEBIT_CARD_ENCRYPTION_KEY:}
+      fingerprint-key: ${DEBIT_CARD_FINGERPRINT_KEY:}
+      pin-pepper: ${DEBIT_CARD_PIN_PEPPER:}
   organization:
     # Opt in with ORGANIZATION_HTTP_ENABLED=true and JWT_ENABLED=true.
     # Set ORGANIZATION_BRANCH_CREATION_RETENTION explicitly.

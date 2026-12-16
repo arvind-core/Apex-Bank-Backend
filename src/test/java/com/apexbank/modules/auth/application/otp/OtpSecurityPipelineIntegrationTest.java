@@ -1183,7 +1183,7 @@ class OtpSecurityPipelineIntegrationTest {
 
             challenges.saveAndFlush(challenge);
 
-            assertGenericChallengeRejected(reference);
+            assertGenericChallengeRejected(reference, "198.51.100." + (purpose.ordinal() + 1));
             if (bound) {
                 assertThat(verifier.verifyOwned(owner.getId(), reference, purpose, "004729",
                         new OtpRequestContext("192.0.2.89"))).isEqualTo(OtpVerificationOutcome.INVALID_CHALLENGE);
@@ -1214,7 +1214,7 @@ class OtpSecurityPipelineIntegrationTest {
 
             challenges.saveAndFlush(synthetic);
 
-            assertGenericChallengeRejected(reference);
+            assertGenericChallengeRejected(reference, "203.0.113." + (purpose.ordinal() + 1));
 
             assertChallengeRemainsUnchanged(synthetic);
 
@@ -1475,13 +1475,18 @@ class OtpSecurityPipelineIntegrationTest {
 
     private void assertGenericChallengeRejected(UUID reference)
             throws Exception {
+        assertGenericChallengeRejected(reference, "192.0.2.121");
+    }
+
+    private void assertGenericChallengeRejected(UUID reference, String transportIp)
+            throws Exception {
 
         contractMvc.perform(post(
                         "/api/v1/auth/challenges/{challengeId}/verify",
                         reference
                 )
                         .with(request -> {
-                            request.setRemoteAddr("192.0.2.121");
+                            request.setRemoteAddr(transportIp);
                             return request;
                         })
                         .contentType(MediaType.APPLICATION_JSON)
@@ -1497,7 +1502,7 @@ class OtpSecurityPipelineIntegrationTest {
                         reference
                 )
                         .with(request -> {
-                            request.setRemoteAddr("192.0.2.121");
+                            request.setRemoteAddr(transportIp);
                             return request;
                         }))
                 .andExpect(status().isBadRequest())

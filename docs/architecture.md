@@ -1022,6 +1022,24 @@ retries. Its payload has only `type: SCHEDULED_PAYMENT` and
 `scheduledPaymentId`. The recovery payload has only
 `type: SCHEDULED_PAYMENT_RECOVERY`.
 
+### Credit-card purchase boundary
+
+Submission and review lock the branch before the applicant and their
+accounts. A Manager's current branch assignment is checked in the same
+transaction as the review. Approval writes the card, its initial open
+cycle, and the decision together. Issuance creates no financial event.
+
+Purchases serialize on the customer and card rows before locking the open
+cycle and the ledger positions. PIN counters are checked before the
+financial transaction. The card's authorization revision and operation
+fingerprint bind any OTP proof consumed during posting. A purchase cannot
+use a cycle once its India-local statement date has arrived.
+
+The purchase transaction applies the credit balance before increasing
+receivables, updates the billing cycle, and records the ledger, audit and
+idempotency result. Credit-card purchases create no account or branch
+deposit effects.
+
 Cancellation fences the old revision and preserves the outstanding lease.
 A worker that observes a stale registration result makes absence pending
 again. A timed-out create can still complete after the client has returned,

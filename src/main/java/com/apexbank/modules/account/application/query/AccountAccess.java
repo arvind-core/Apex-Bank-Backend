@@ -99,6 +99,18 @@ public class AccountAccess {
         return debitCardAccount(lockAccountAtBranch(branchId, accountId));
     }
 
+    /** The caller holds the customer lock. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean hasActiveAccountInBranch(UUID customerId, UUID branchId) {
+        for (Account account : accounts.lockPotentialPaymentAccountsAtBranch(customerId, branchId)) {
+            expiry.reconcile(account);
+            if (account.getStatus() == Status.ACTIVE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private DebitCardAccount debitCardAccount(Account account) {
         expiry.reconcile(account);
         return new DebitCardAccount(account.getAccountType(), account.getStatus() == Status.ACTIVE,

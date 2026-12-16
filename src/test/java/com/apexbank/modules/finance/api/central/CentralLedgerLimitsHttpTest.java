@@ -42,7 +42,8 @@ class CentralLedgerLimitsHttpTest extends CentralLedgerHttpFixture {
         assertThat(jdbc.sql("SELECT account_code, balance FROM ledger_account ORDER BY account_code")
                 .query((row, index) -> Map.entry(row.getString("account_code"), row.getBigDecimal("balance"))).list())
                 .containsExactly(Map.entry("ACCOUNT_OPENING_EXPENSE", zero), Map.entry("CARD_PURCHASE_BACKING", zero),
-                        Map.entry("CENTRAL_FUNDING", full), Map.entry("FEE_INCOME", zero),
+                        Map.entry("CENTRAL_FUNDING", full), Map.entry("CREDIT_CARD_RECEIVABLES", zero),
+                        Map.entry("CUSTOMER_CREDIT_CARD_BALANCE_LIABILITY", zero), Map.entry("FEE_INCOME", zero),
                         Map.entry("MERCHANT_SETTLEMENT_CLEARING", zero), Map.entry("SYSTEM_CAPITAL", full),
                         Map.entry("TRANSFER_FEE_BACKING", zero));
         assertThat(jdbc.sql("SELECT count(*) FROM central_ledger_movement").query(Long.class).single()).isEqualTo(1);

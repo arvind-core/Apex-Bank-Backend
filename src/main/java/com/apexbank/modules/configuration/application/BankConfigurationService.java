@@ -1,6 +1,7 @@
 package com.apexbank.modules.configuration.application;
 
 import com.apexbank.modules.configuration.domain.BankConfiguration;
+import com.apexbank.modules.configuration.domain.CreditCardPolicy;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy;
 import com.apexbank.modules.configuration.infrastructure.persistence.BankConfigurationRepository;
 import com.apexbank.shared.money.Money;
@@ -186,6 +187,16 @@ public class BankConfigurationService {
     private static ApexBankException debitCardPolicyUnavailable() {
         return new ApexBankException("DEBIT_CARD_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
                 "The debit card policy is temporarily unavailable.");
+    }
+
+    public CreditCardPolicy getCreditCardPolicy() {
+        var row = readConfiguration(BankConfigurationService::creditCardPolicyUnavailable);
+        return Optional.ofNullable(row.getCreditCardPolicy()).orElseThrow(BankConfigurationService::creditCardPolicyUnavailable);
+    }
+
+    private static ApexBankException creditCardPolicyUnavailable() {
+        return new ApexBankException("CREDIT_CARD_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "The credit card policy is temporarily unavailable.");
     }
 
     public ScheduledPaymentPolicies getScheduledPaymentPolicies() {

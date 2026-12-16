@@ -96,6 +96,10 @@ public class BankConfiguration {
     @Column(columnDefinition = "jsonb")
     private DebitCardPolicy debitCardPolicy;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    private CreditCardPolicy creditCardPolicy;
+
     @Column(nullable = false)
     private long configurationVersion;
 
@@ -107,6 +111,15 @@ public class BankConfiguration {
 
     public void updateDebitCardPolicy(DebitCardPolicy policy, Instant now) {
         debitCardPolicy = Objects.requireNonNull(policy);
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateCreditCardPolicy(CreditCardPolicy policy, Instant now) {
+        creditCardPolicy = Objects.requireNonNull(policy);
+        advanceConfigurationVersion(now);
+    }
+
+    private void advanceConfigurationVersion(Instant now) {
         configurationVersion = Math.incrementExact(configurationVersion);
         updatedAt = now.isBefore(updatedAt) ? updatedAt : now;
     }

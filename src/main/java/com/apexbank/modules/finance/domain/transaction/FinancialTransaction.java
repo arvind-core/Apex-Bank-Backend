@@ -20,7 +20,7 @@ import org.hibernate.annotations.Immutable;
 @DynamicInsert
 @Table(name = "financial_transaction")
 public class FinancialTransaction {
-    public enum Type { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE }
+    public enum Type { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE, CREDIT_CARD_PURCHASE }
 
     public enum Status { SUCCESS, FAILED }
 
@@ -48,6 +48,15 @@ public class FinancialTransaction {
     private BigDecimal feeAmount;
 
     private UUID debitCardId;
+
+    private UUID creditCardId;
+
+    private UUID creditCardCustomerId;
+
+    private UUID creditCardBillingCycleId;
+
+    @Column(columnDefinition = "credit_card_money")
+    private BigDecimal creditBalanceAppliedAmount;
 
     private UUID purchaseAccountId;
 
@@ -111,6 +120,25 @@ public class FinancialTransaction {
         event.international = international;
         event.onlinePurchase = online;
         event.appliedFeeRate = Objects.requireNonNull(feeRate);
+        return event;
+    }
+
+    public static FinancialTransaction creditCardPurchase(UUID id, UUID customer, UUID card, UUID cycle, String category,
+                                                          boolean international, boolean online, Money amount, Money fee,
+                                                          BigDecimal feeRate, Money creditApplied, Instant time, String failureCode) {
+        var status = failureCode == null ? Status.SUCCESS : Status.FAILED;
+        var event = new FinancialTransaction(id, "FT-" + id, Type.CREDIT_CARD_PURCHASE, status, amount,
+                time, time, null, failureCode);
+        event.paymentMethod = "CREDIT_CARD";
+        event.creditCardId = Objects.requireNonNull(card);
+        event.creditCardCustomerId = Objects.requireNonNull(customer);
+        event.creditCardBillingCycleId = Objects.requireNonNull(cycle);
+        event.merchantCategory = Objects.requireNonNull(category);
+        event.international = international;
+        event.onlinePurchase = online;
+        event.appliedFeeRate = Objects.requireNonNull(feeRate);
+        event.feeAmount = (status == Status.SUCCESS ? fee : Money.ZERO).value();
+        event.creditBalanceAppliedAmount = (status == Status.SUCCESS ? creditApplied : Money.ZERO).value();
         return event;
     }
 

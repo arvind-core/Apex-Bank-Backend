@@ -1164,6 +1164,12 @@ A billing cycle stores the financial state that applied to that cycle, including
 
 A cycle whose minimum due remains unpaid after the due-date cutoff transitions to `OVERDUE`; a cycle whose minimum due is satisfied but whose full statement remains unpaid retains its unpaid/partial-payment state and follows the applicable interest policy. Each due-date attempt and overdue fee/interest assessment is idempotent.
 
+In V1, minimum due is the statement amount multiplied by the Admin-configured percentage (initially 5%), capped at the statement amount. Monetary calculations use two decimal places with HALF_UP rounding.
+
+After the India-local due-date cutoff, assess interest once per billed cycle on unpaid statement principal. The monthly rate is Admin-configurable and starts at 3%. Previously assessed interest and late fees are excluded from the interest base. Paying the minimum does not waive interest on remaining principal. A fixed Admin-configured late fee, initially ₹500, applies only when the minimum due was missed. Fully paid statements incur neither charge.
+
+Post interest and late fees into the current open cycle and increase card debt atomically with the assessment record and its applied policy values. Carried-forward debt remains collectible only through its original obligation and cannot incur a second interest assessment in a later statement.
+
 Historical billing cycles are not rewritten because Admin later changes credit-card policy.
 
 ## 17.4 Rewards
@@ -1178,7 +1184,9 @@ Reward earning records the reward event and accrues its monetary value by debiti
 
 Reward corrections are represented through appropriate compensating/reversal records.
 
-Reward expiry is Admin-configurable for future rewards.
+Earn whole points by rounding down. Each earning lot records its original Admin-configured INR value per point, initially ₹0.25. Conversion and expiry policy changes affect future earnings. Redemption consumes eligible lots in earliest-expiry order and values the consumed points at each lot's original rate.
+
+Reward expiry is Admin-configurable for future rewards. Expiry releases the unused liability by debiting Rewards Liability and crediting Rewards Expense. Expiry events are permanent and a point may only be redeemed or expired once.
 
 ---
 
@@ -2825,7 +2833,6 @@ These decisions belong to later implementation/design work and should not be for
 - Exact R2 upload implementation
 - Final Trust Score formula
 - Final penalty/escalation numbers where not already fixed
-- Final reward redemption mechanics
 
 The requirement is that there is one current global configuration with change history; the implementation should avoid many unnecessary tiny configuration tables.
 

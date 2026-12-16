@@ -356,7 +356,7 @@ public class CustomerAccountOtp {
     }
 
     private static String subjectKey(OtpPurpose purpose) {
-        if (purpose.isDebitCardAction()) {
+        if (purpose.isCardAction()) {
             return "cardId";
         }
         return purpose == PIN ? "customerId" : "accountId";
@@ -393,7 +393,15 @@ public class CustomerAccountOtp {
         UPDATE_CONTROLS(OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING),
         CHANGE_LIMIT(OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING),
         REPLACE_CARD(OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING),
-        PURCHASE(OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING);
+        PURCHASE(OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING),
+        CREDIT_ACTIVATE(OtpPurpose.CUSTOMER_CREDIT_CARD_ACTIVATION),
+        CREDIT_SET_PIN(OtpPurpose.CUSTOMER_CREDIT_CARD_PIN),
+        CREDIT_CHANGE_PIN(OtpPurpose.CUSTOMER_CREDIT_CARD_PIN),
+        CREDIT_BLOCK(OtpPurpose.CUSTOMER_CREDIT_CARD_BLOCK),
+        CREDIT_UNBLOCK(OtpPurpose.CUSTOMER_CREDIT_CARD_UNBLOCK),
+        CREDIT_CONTROLS(OtpPurpose.CUSTOMER_CREDIT_CARD_CONTROLS),
+        CREDIT_PURCHASE(OtpPurpose.CUSTOMER_CREDIT_CARD_PURCHASE),
+        CREDIT_LIMIT(OtpPurpose.CUSTOMER_CREDIT_CARD_LIMIT);
 
         private final OtpPurpose purpose;
 

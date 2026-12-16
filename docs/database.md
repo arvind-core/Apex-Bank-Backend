@@ -920,6 +920,15 @@ credits settlement clearing by the base amount and credits bank
 sum. The branch Customer Deposit Backing credit and bank Card Purchase
 Backing debit reclassify the same sum and preserve branch reconciliation.
 
+For manual and automatic credit-card repayments, debit the paying branch's
+Customer Deposit Liability and the bank's `CREDIT_CARD_REPAYMENT_BACKING`
+asset. Credit Credit-Card Receivables and the paying branch's Customer
+Deposit Backing. All four entries use the payment amount. The paying
+account, branch customer deposit position and card outstanding amount
+decrease by that amount. Branch Funds and Central Ledger funding have
+no repayment effect. `CARD_PURCHASE_BACKING` remains specific to debit-card
+purchases.
+
 Key fields:
 
 - `id`
@@ -1128,6 +1137,15 @@ Only one `OPEN` billing cycle is allowed per credit card, enforced with a partia
 
 Billing cycles remain historical financial records.
 
+Store unpaid principal separately from interest and fees. Each charge has
+one collectible cycle. Opening outstanding is a historical snapshot of
+carried debt. It does not establish a new collectible obligation.
+
+Keep the billed minimum-due policy, the due-date assessment inputs, the
+applied interest rate and late fee, and the results of assessment. A cycle
+can be assessed at most once. Newly assessed interest and fees are booked
+into the open cycle and are excluded from subsequent interest bases.
+
 ---
 
 ## 9.6 `credit_card_cycle_payment_allocation`
@@ -1164,6 +1182,11 @@ Key fields:
 - related transaction reference where applicable
 - expiry/redemption data
 - timestamp
+
+An earning lot stores whole points and the earned INR value per point.
+Redemption and expiry consume the lot's remaining points without updating
+historical event amounts. Expiry debits Rewards Liability and credits
+Rewards Expense at the original value of the expired points.
 
 ---
 

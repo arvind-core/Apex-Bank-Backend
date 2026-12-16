@@ -6460,6 +6460,17 @@ POST /api/v1/credit-cards/{cardId}/activate
 
 The customer must complete the configured activation/authentication flow before the card becomes usable.
 
+When the credit-card activation policy requires email OTP, the endpoint
+returns `202 Accepted` with `challengeId`. Credit-card PIN management,
+blocking, unblocking, control changes and limit changes use the same
+challenge response. Purchase verification is controlled by the active
+credit-card purchase policy. Submit the code to
+`POST /api/v1/credit-cards/{cardId}/challenges/{action}/{challengeId}/verify`
+using `{"code":"..."}`. Actions are `ACTIVATE`, `SET_PIN`, `CHANGE_PIN`,
+`BLOCK`, `UNBLOCK`, `CONTROLS`, `LIMIT` and `PURCHASE`. Repeat the exact
+operation with `verificationChallengeId` after verification. Retain the
+original `Idempotency-Key` on operations that require it.
+
 ## 87.4 Set or change credit-card PIN
 
 ```http
@@ -6467,6 +6478,7 @@ PUT /api/v1/credit-cards/{cardId}/pin
 ```
 
 The PIN is never returned by the API and is never persisted in plain text.
+Supply `newPin` for setup and `currentPin` plus `newPin` for a change.
 
 ## 87.5 Block credit card
 
@@ -6582,6 +6594,11 @@ The backend verifies:
 - No conflicting active limit request exists for the card
 
 The active request stores `validTill` using the current Admin-configured request expiry policy.
+
+Use `Idempotency-Key`. The same resource accepts in-policy decreases that
+cover outstanding debt. It applies eligible changes immediately and returns
+`200 OK` when the active policy does not require Manager approval. Increases
+requiring review go to the issuing branch and return `201 Created`.
 
 Success:
 
@@ -6787,7 +6804,9 @@ Authentication:
 
 - CUSTOMER
 
-Request body can contain the points/amount to redeem according to the final reward rules.
+The request specifies a positive whole number of points. The backend
+computes the INR value from the original rates on the eligible lots,
+consuming the earliest-expiring lots first.
 
 A redemption is a state-changing financial/reward operation and uses idempotency protection.
 
@@ -9875,6 +9894,28 @@ places. Its initial value is zero. Manager approval for limit increases
 and purchase OTP default to enabled when reading earlier policies.
 The history endpoint returns up to 100 changes per request in descending
 version order. Pass the last seen version as `beforeVersion` to continue.
+
+Credit-card billing policy exposes a minimum-due percentage (initially 5%),
+a monthly interest percentage (initially 3%), and a fixed late fee (initially
+₹500). The reward policy exposes the INR value per newly earned point
+(initially ₹0.25). Previously earned points keep their original value.
+
+Use the `credit-cards` category and the `creditCardPolicy` setting key.
+A versioned update supplies `minimumAge`, `maximumAge`,
+`minimumTrustScore`, `maximumCards`, `applicationValidityHours`,
+`expiryDays`, `limitRequestValidityHours`,
+`requireManagerApprovalForLimitIncrease`, along with the following nested objects.
+
+| Object | Fields |
+|---|---|
+| `creditLimit` | `minimum`, `initial`, `maximum` |
+| `security` | `activationVerification` (`SESSION` or `EMAIL_OTP`), `pinLength`, `maxPinAttempts`, `pinBlockSeconds`, `requirePurchaseOtp` |
+| `billing` | `statementDay`, `dueDateOffsetDays`, `minimumDuePercentage`, `monthlyInterestRate`, `lateFee` |
+| `rewards` | `expiryDays`, `inrPerPoint`, `pointsPerRupee` keyed by merchant category |
+
+`internationalPurchaseFeeRate` is a top-level percentage and initially
+defaults to zero. Required policy values must be supplied through authorized
+setup before applications are accepted.
 
 ## 136.1 List configuration categories
 

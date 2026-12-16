@@ -19,7 +19,33 @@ public interface CardLimitRequestRepository extends Repository<CardLimitRequest,
     List<CardLimitRequest> findPending(UUID cardId);
 
     @Query("select r from CardLimitRequest r where r.debitCardId = :cardId and r.limitType = :type and r.status = PENDING")
-    Optional<CardLimitRequest> findPending(UUID cardId, Limits.Type type);
+    Optional<CardLimitRequest> findPendingDebit(UUID cardId, String type);
+
+    default Optional<CardLimitRequest> findPending(UUID cardId, Limits.Type type) {
+        return findPendingDebit(cardId, type.name());
+    }
+
+    Optional<CardLimitRequest> findByCreditCardIdAndStatus(UUID creditCardId, CardLimitRequest.Status status);
+
+    Optional<CardLimitRequest> findByIdAndCreditCardId(UUID id, UUID creditCardId);
+
+    @Query("""
+            select r from CardLimitRequest r where r.id = :id and r.submittedBranchId = :branch
+                and r.creditCardId is not null
+            """)
+    Optional<CardLimitRequest> findCreditAtBranch(UUID id, UUID branch);
+
+    @Query("""
+            select r from CardLimitRequest r
+            where r.creditCardId is not null and r.submittedBranchId = coalesce(:branch, r.submittedBranchId)
+              and r.customerId = coalesce(:customer, r.customerId) and r.creditCardId = coalesce(:card, r.creditCardId)
+              and r.createdAt >= :fromTime and r.createdAt < :untilTime
+              and (:state is null or
+                   case when r.status = PENDING and r.validTill <= :now then 'EXPIRED'
+                        else cast(r.status as String) end = :state)
+            """)
+    Page<CardLimitRequest> listCredit(UUID branch, UUID customer, UUID card, Instant fromTime, Instant untilTime,
+                                      String state, Instant now, Pageable page);
 
     @Query("""
             select r from CardLimitRequest r

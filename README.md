@@ -869,6 +869,38 @@ payment replay, decline, cancellation and expiry. The focused
 `MoneyRequestsIntegrationTest` suite covers PostgreSQL locking and bounded
 cleanup.
 
+## Credit cards
+
+Credit-card HTTP routes use the existing direct local and test activation.
+Enable `JWT_ENABLED`, `CUSTOMER_ACCOUNT_HTTP_ENABLED`, and
+`ORGANIZATION_HTTP_ENABLED` for application and Manager review. Enable
+`OTP_CRYPTO_ENABLED` and configure local Redis and email delivery to verify
+credit-card security changes.
+
+Both card types use `DEBIT_CARD_ENCRYPTION_KEY`,
+`DEBIT_CARD_FINGERPRINT_KEY`, and `DEBIT_CARD_PIN_PEPPER` for the shared
+card credential implementation. Configure three distinct Base64-encoded
+32-byte secrets. Credit cards use their own credential bindings, challenge
+purposes, and PIN attempt keys.
+
+Initialize bank configuration and set `creditCardPolicy` in the
+`credit-cards` Admin category. An eligible customer with an active account
+at the selected branch and a persisted Trust Score can apply. The branch's
+current Manager can approve or reject. Approval creates an unactivated
+card and its first open cycle. The customer activates the card and sets
+its PIN before attempting a purchase.
+
+Keep the same `Idempotency-Key` when resubmitting a purchase with a verified
+OTP challenge. Verify the card's purchase history and billing-cycle reference
+after posting. The paying account is independent of card ownership and card
+purchases create no customer-deposit movement.
+
+Local card expiry processing records elapsed card expiry and removes expired
+pending credit-card applications and limit requests in bounded batches.
+Operations check deadlines independently of the cleanup schedule.
+
+See the [credit-card API and configuration contracts](docs/api.md#86-credit-card-api).
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

@@ -22,11 +22,22 @@ public enum OtpPurpose {
     CUSTOMER_UPI_PIN_MANAGEMENT,
     CUSTOMER_DEBIT_CARD_ACTIVATION,
     CUSTOMER_DEBIT_CARD_PIN_MANAGEMENT,
-    CUSTOMER_DEBIT_CARD_SERVICING;
+    CUSTOMER_DEBIT_CARD_SERVICING,
+    CUSTOMER_CREDIT_CARD_ACTIVATION,
+    CUSTOMER_CREDIT_CARD_PIN,
+    CUSTOMER_CREDIT_CARD_CONTROLS,
+    CUSTOMER_CREDIT_CARD_BLOCK,
+    CUSTOMER_CREDIT_CARD_UNBLOCK,
+    CUSTOMER_CREDIT_CARD_PURCHASE,
+    CUSTOMER_CREDIT_CARD_LIMIT;
 
     public boolean isCustomerBoundAction() {
         return isCustomerAccountAction() || this == CUSTOMER_TRANSFER_AUTHORIZATION
-                || this == CUSTOMER_BENEFICIARY_CREATION || this == CUSTOMER_UPI_PIN_MANAGEMENT || isDebitCardAction();
+                || this == CUSTOMER_BENEFICIARY_CREATION || this == CUSTOMER_UPI_PIN_MANAGEMENT || isCardAction();
+    }
+
+    public boolean isCardAction() {
+        return isDebitCardAction() || name().startsWith("CUSTOMER_CREDIT_CARD_");
     }
 
     public boolean isDebitCardAction() {
