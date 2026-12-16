@@ -166,12 +166,12 @@ public class CreditCardLimits {
 
     private Snapshot review(AuthenticatedIdentity actor, UUID branchId, UUID managerId, UUID requestId,
                             CreditCardApplications.Decision decision, Money approved, String reason) {
-        var request = requests.findCreditAtBranch(requestId, branchId).orElseThrow(CreditCardLimits::notFound);
-        records.find(Customer.class, request.getCustomerId(), LockModeType.PESSIMISTIC_WRITE);
+        var target = requests.findCreditReviewTarget(requestId, branchId).orElseThrow(CreditCardLimits::notFound);
+        records.find(Customer.class, target.getCustomerId(), LockModeType.PESSIMISTIC_WRITE);
         boolean eligible = decision == CreditCardApplications.Decision.REJECT
-                || accounts.hasActiveAccountInBranch(request.getCustomerId(), branchId);
-        var card = records.find(CreditCard.class, request.getCreditCardId(), LockModeType.PESSIMISTIC_WRITE);
-        records.refresh(request, LockModeType.PESSIMISTIC_WRITE);
+                || accounts.hasActiveAccountInBranch(target.getCustomerId(), branchId);
+        var card = records.find(CreditCard.class, target.getCreditCardId(), LockModeType.PESSIMISTIC_WRITE);
+        var request = requests.lockCreditAtBranch(requestId, branchId).orElseThrow(CreditCardLimits::notFound);
         var now = cards.now();
         if (request.statusAt(now) == Status.EXPIRED) {
             throw CreditCards.conflict("REQUEST_ALREADY_EXPIRED", "The limit request has expired.");

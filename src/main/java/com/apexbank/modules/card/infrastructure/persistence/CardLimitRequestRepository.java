@@ -2,12 +2,14 @@ package com.apexbank.modules.card.infrastructure.persistence;
 
 import com.apexbank.modules.card.domain.CardLimitRequest;
 import com.apexbank.modules.card.domain.Limits;
+import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 
@@ -34,6 +36,24 @@ public interface CardLimitRequestRepository extends Repository<CardLimitRequest,
                 and r.creditCardId is not null
             """)
     Optional<CardLimitRequest> findCreditAtBranch(UUID id, UUID branch);
+
+    @Query("""
+            select r.customerId as customerId, r.creditCardId as creditCardId from CardLimitRequest r
+            where r.id = :id and r.submittedBranchId = :branch and r.creditCardId is not null
+            """)
+    Optional<CreditReviewTarget> findCreditReviewTarget(UUID id, UUID branch);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select r from CardLimitRequest r where r.id = :id and r.submittedBranchId = :branch
+                and r.creditCardId is not null
+            """)
+    Optional<CardLimitRequest> lockCreditAtBranch(UUID id, UUID branch);
+
+    interface CreditReviewTarget {
+        UUID getCustomerId();
+        UUID getCreditCardId();
+    }
 
     @Query("""
             select r from CardLimitRequest r

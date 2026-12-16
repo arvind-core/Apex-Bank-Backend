@@ -34,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
@@ -61,6 +62,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -256,6 +258,88 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         assertThat(decisions).extracting(result -> result.getResponse().getStatus()).containsExactlyInAnyOrder(200, 409);
         mvc.perform(authorized(customer, get(path + "/" + request))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("APPROVED"));
+    }
+
+    @Test
+    void reviewReturnsNotFoundWhenExpiryDeletesWhileItWaitsForTheCard() throws Exception {
+        var customer = customerInBranch(75);
+        var card = activeCard(customer);
+        UUID request = submitLimitIncrease(customer, card);
+        clock.moveTo(Instant.now().plus(Duration.ofHours(25)));
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var review = new TransactionTemplate(transactions).execute(tx -> {
+                jdbc.sql("SELECT id FROM credit_card WHERE id = :id FOR UPDATE")
+                        .param("id", card).query(UUID.class).single();
+                var result = executor.submit(() -> mvc.perform(authorized(branchManager, approveLimit(request))).andReturn());
+                awaitBlockedReview();
+                expiry.expireBatch();
+                return result;
+            });
+            var response = review.get(10, TimeUnit.SECONDS);
+            assertThat(response.getResponse().getStatus()).isEqualTo(404);
+            assertThat(body(response).get("code").asString()).isEqualTo("CARD_LIMIT_REQUEST_NOT_FOUND");
+            assertThat(jdbc.sql("SELECT credit_limit FROM credit_card WHERE id = :id").param("id", card)
+                    .query(BigDecimal.class).single()).isEqualByComparingTo("100.00");
+        } finally {
+            clock.moveTo(Instant.now());
+        }
+    }
+
+    @Test
+    void expirySkipsTheRequestLockedByAnInFlightReview() throws Exception {
+        var customer = customerInBranch(75);
+        var card = activeCard(customer);
+        UUID request = submitLimitIncrease(customer, card);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                try {
+                    mvc.perform(authorized(branchManager, approveLimit(request))).andExpect(status().isOk());
+                    clock.moveTo(Instant.now().plus(Duration.ofHours(25)));
+                    executor.submit(expiry::expireBatch).get(8, TimeUnit.SECONDS);
+                } catch (Exception failure) {
+                    throw new AssertionError("Approval and expiry must finish without waiting on each other", failure);
+                }
+            });
+            expiry.expireBatch();
+            assertThat(jdbc.sql("SELECT status FROM card_limit_request WHERE id = :id").param("id", request)
+                    .query(String.class).single()).isEqualTo("APPROVED");
+            assertThat(jdbc.sql("SELECT credit_limit FROM credit_card WHERE id = :id").param("id", card)
+                    .query(BigDecimal.class).single()).isEqualByComparingTo("150.00");
+        } finally {
+            clock.moveTo(Instant.now());
+        }
+    }
+
+    private UUID submitLimitIncrease(Actor customer, UUID card) throws Exception {
+        String path = CARDS + "/" + card + "/limit-requests";
+        String key = key();
+        var payload = Map.of("requestedLimit", 200, "reason", "Business travel");
+        var pending = mvc.perform(authorized(customer, withBody(post(path), payload).header("Idempotency-Key", key)))
+                .andExpect(status().isAccepted()).andReturn();
+        var proof = verify(customer, card, "LIMIT", pending);
+        var submitted = mvc.perform(authorized(customer, withBody(post(path), Map.of("requestedLimit", 200,
+                "reason", "Business travel", "verificationChallengeId", proof)).header("Idempotency-Key", key)))
+                .andExpect(status().isCreated()).andReturn();
+        return UUID.fromString(body(submitted).at("/request/requestId").asString());
+    }
+
+    private MockHttpServletRequestBuilder approveLimit(UUID request) {
+        String path = "/api/v1/manager/branches/" + branch + "/card-limit-requests/" + request + "/decision";
+        return withBody(post(path), Map.of("decision", "APPROVE", "approvedLimit", 150)).header("Idempotency-Key", key());
+    }
+
+    private void awaitBlockedReview() {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        do {
+            if (jdbc.sql("""
+                    SELECT EXISTS (SELECT 1 FROM pg_locks
+                        WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
+                    """).query(Boolean.class).single()) {
+                return;
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("Review did not wait for the credit-card lock");
     }
 
     @Test
