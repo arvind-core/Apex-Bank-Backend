@@ -9946,7 +9946,7 @@
           "response": []
         },
         {
-          "name": "Create Loan Application [CONTRACT - UNIMPLEMENTED]",
+          "name": "Create Loan Application Without Destination",
           "event": [
             {
               "listen": "prerequest",
@@ -9967,18 +9967,11 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
                   "if (pm.response.code === 201) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 201 Created: returns PENDING_REVIEW loan application\", function () {",
-                  "        pm.expect(body).to.have.property(\"applicationId\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"status\", \"PENDING_REVIEW\");",
-                  "        pm.expect(body).to.have.property(\"validTill\").that.is.a(\"string\");",
-                  "    });",
-                  "    pm.environment.set(\"loanApplicationId\", body.applicationId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Loans module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
+                  "    const application = pm.response.json();",
+                  "    pm.expect(application.status).to.eql(\"PENDING_REVIEW\");",
+                  "    pm.environment.set(\"loanApplicationId\", application.applicationId);",
                   "}"
                 ]
               }
@@ -9988,12 +9981,12 @@
             "method": "POST",
             "header": [
               {
-                "key": "Content-Type",
+                "key": "Accept",
                 "value": "application/json",
                 "type": "text"
               },
               {
-                "key": "Accept",
+                "key": "Content-Type",
                 "value": "application/json",
                 "type": "text"
               },
@@ -10005,7 +9998,12 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"loanProductId\": \"{{loanProductId}}\",\n  \"branchId\": \"{{branchId}}\",\n  \"disbursementAccountId\": \"{{accountId}}\",\n  \"requestedAmount\": 250000.00,\n  \"requestedTenureMonths\": 36\n}"
+              "raw": "{\n  \"loanProductId\": \"{{loanProductId}}\",\n  \"branchId\": \"{{branchId}}\",\n  \"requestedAmount\": 1200.00,\n  \"requestedTenureMonths\": 12,\n  \"previewedProductVersion\": {{loanProductVersion}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/loan-applications",
@@ -10016,7 +10014,317 @@
                 "loan-applications"
               ]
             },
-            "description": "`docs/api.md` Section 99.1 — Submits a new loan application scoped to `branchId`. Requires `Idempotency-Key`."
+            "description": "Requires an eligible customer and an active owned account in the selected branch. Use a fresh key for reapplication."
+          },
+          "response": []
+        },
+        {
+          "name": "List My Loan Applications",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/loan-applications",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-applications"
+              ]
+            },
+            "description": "Returns only your applications, with status, loanProductId, createdFrom, createdTo, page, pageSize and sort filters."
+          },
+          "response": []
+        },
+        {
+          "name": "Get My Loan Application",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/loan-applications/{{loanApplicationId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-applications",
+                "{{loanApplicationId}}"
+              ]
+            },
+            "description": "Reads your application and its frozen product terms."
+          },
+          "response": []
+        },
+        {
+          "name": "Cancel Loan Application",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
+                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
+                  "} else {",
+                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/loan-applications/{{loanApplicationId}}/cancellation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-applications",
+                "{{loanApplicationId}}",
+                "cancellation"
+              ]
+            },
+            "description": "Cancels an unexpired pending-review application. Uses an empty body and a new key."
+          },
+          "response": []
+        },
+        {
+          "name": "Start Submission Destination Verification",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinned = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "pm.environment.set(\"loanConsentIdempotencyKey\", pinned ? pinned.trim() : pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+                  "if (pm.response.code === 202) pm.environment.set(\"loanMandateChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanConsentIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"loanProductId\": \"{{loanProductId}}\",\n  \"branchId\": \"{{branchId}}\",\n  \"requestedAmount\": 1200.00,\n  \"requestedTenureMonths\": 12,\n  \"previewedProductVersion\": {{loanProductVersion}},\n  \"disbursementAccountId\": \"{{accountId}}\",\n  \"automaticEmiConsent\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/loan-applications/disbursement-account-challenges",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-applications",
+                "disbursement-account-challenges"
+              ]
+            },
+            "description": "Requests a current-email OTP for this product, branch, destination, terms and EMI mandate. Save this key for verification and submission."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Submission Destination",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) pm.environment.unset(\"loanMandateOtp\");"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanConsentIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"loanProductId\": \"{{loanProductId}}\",\n  \"branchId\": \"{{branchId}}\",\n  \"requestedAmount\": 1200.00,\n  \"requestedTenureMonths\": 12,\n  \"previewedProductVersion\": {{loanProductVersion}},\n  \"disbursementAccountId\": \"{{accountId}}\",\n  \"automaticEmiConsent\": true,\n  \"code\": \"{{loanMandateOtp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/loan-applications/disbursement-account-challenges/{{loanMandateChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-applications",
+                "disbursement-account-challenges",
+                "{{loanMandateChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Use the Mailpit code, original terms and the saved key."
+          },
+          "response": []
+        },
+        {
+          "name": "Create Loan Application With Verified Destination",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code === 201) {",
+                  "    const application = pm.response.json();",
+                  "    pm.expect(application.status).to.eql(\"PENDING_REVIEW\");",
+                  "    pm.environment.set(\"loanApplicationId\", application.applicationId);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanConsentIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"loanProductId\": \"{{loanProductId}}\",\n  \"branchId\": \"{{branchId}}\",\n  \"requestedAmount\": 1200.00,\n  \"requestedTenureMonths\": 12,\n  \"previewedProductVersion\": {{loanProductVersion}},\n  \"disbursementAccountId\": \"{{accountId}}\",\n  \"automaticEmiConsent\": true,\n  \"verificationChallengeId\": \"{{loanMandateChallengeId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/loan-applications",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-applications"
+              ]
+            },
+            "description": "Consumes the proof from the previous step. For an exact replay, keep the original terms and key."
           },
           "response": []
         },

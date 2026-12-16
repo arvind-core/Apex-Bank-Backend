@@ -92,6 +92,25 @@ public class DebitCardConfiguration {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
+    public EffectiveLoanValidityPolicy loanValidity() {
+        jdbc.sql("SELECT id FROM bank_configuration WHERE id = 1 FOR SHARE").query(Short.class).optional()
+                .orElseThrow(DebitCardConfiguration::loanValidityUnavailable);
+        return jdbc.sql("""
+                SELECT version, value::text FROM configuration_history WHERE setting_key = 'loanValidityPolicy'
+                ORDER BY version DESC LIMIT 1
+                """).query((row, index) -> new EffectiveLoanValidityPolicy(row.getLong(1),
+                        json.readValue(row.getString(2), LoanValidityPolicy.class)))
+                .optional().orElseThrow(DebitCardConfiguration::loanValidityUnavailable);
+    }
+
+    private static ApexBankException loanValidityUnavailable() {
+        return new ApexBankException("LOAN_VALIDITY_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "Loan validity policy is temporarily unavailable.");
+    }
+
+    public record EffectiveLoanValidityPolicy(long version, LoanValidityPolicy policy) {}
+
+    @Transactional(propagation = Propagation.MANDATORY)
     public Setting update(UUID adminId, String key, Object policy, Long expectedVersion, String reason) {
         if (policy == null || expectedVersion == null || expectedVersion < 0 || reason == null
                 || reason.isBlank() || reason.length() > 500 || reason.codePoints().anyMatch(Character::isISOControl)) {

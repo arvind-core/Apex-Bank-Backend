@@ -7113,174 +7113,41 @@ An inactive or missing product returns `404 LOAN_PRODUCT_NOT_FOUND`. A bound vio
 
 ## 99.1 Create Loan Application
 
-```http
-POST /api/v1/loan-applications
-```
-
-Authentication:
-
-- CUSTOMER
-
-Request:
+`POST /api/v1/loan-applications` requires a CUSTOMER bearer token, JSON and `Idempotency-Key`. A submission without a destination can use the following body.
 
 ```json
 {
-  "loanProductId": "loan-product-123",
-  "branchId": "branch-123",
-  "disbursementAccountId": "acc-123",
-  "requestedAmount": 250000.00,
-  "requestedTenureMonths": 36
+  "loanProductId": "e8709c3e-29f3-4aff-bd57-b8d0b0a42c34",
+  "branchId": "24bf1472-e536-4d6a-89d2-819f86d7e316",
+  "requestedAmount": 1200.00,
+  "requestedTenureMonths": 12,
+  "previewedProductVersion": 1
 }
 ```
 
-Optional fields can be added only where required by the product workflow. The server determines the actual applicable interest rate, fees and eligibility rules from the current product/configuration.
+`previewedProductVersion` is optional. A stale version returns `409 CONFIGURATION_VERSION_CONFLICT`. The server checks the active product, supported amount and tenure, current India-local age and Trust Score, and at least one active customer account in the selected active managed branch. A customer can have one active application per product. An expired application stops blocking resubmission at `validTill`.
 
-Validation includes:
+An application with a destination also supplies `disbursementAccountId`, `automaticEmiConsent: true` and `verificationChallengeId`. This proposes the account as the initial automatic EMI debit account. Omit all three fields to apply without a destination. The backend validates that the chosen account is active, belongs to the customer and is in the selected review branch.
 
-- Product exists and is available for new applications.
-- Requested amount is within current product limits.
-- Requested tenure is within current product limits.
-- Customer satisfies current eligibility rules.
-- Customer has at least one `ACTIVE` account in `branchId`; this branch scopes the Manager review queue.
-- If `disbursementAccountId` is supplied, it belongs to the customer, is active/eligible and belongs to `branchId`.
-- Required customer/account state is valid.
-- Another active application for the same customer and product does not already exist where the business rule blocks duplicates.
+1. Post the proposed application fields, including `disbursementAccountId` and `automaticEmiConsent`, to `/api/v1/loan-applications/disbursement-account-challenges` with the submission's `Idempotency-Key`. A `202 Accepted` response contains `challengeId` and `expiresAt`. The OTP goes to the customer's current email.
+2. Post the same fields plus `code` to `/api/v1/loan-applications/disbursement-account-challenges/{challengeId}/verify` using the same key. A verified challenge returns `200 OK`.
+3. Submit the same application fields plus `verificationChallengeId`, using the same key. The server checks the verified customer, authentication revision, terms, mandate, destination and original request, and consumes the proof in the submission transaction. Changes to the approved inputs require a new proof.
 
-Success:
+Success returns `201 Created` with `Location`, the application ID, `PENDING_REVIEW`, the frozen product version and terms, the review branch, requested amount and tenure, destination and proposed EMI account where provided, timestamps and the exclusive `validTill`. The server calculates the deadline using the current application validity policy. The operation makes no financial record.
 
-```http
-201 Created
-```
-
-Example response:
-
-```json
-{
-  "applicationId": "loan-app-123",
-  "loanProductId": "loan-product-123",
-  "requestedAmount": 250000.00,
-  "requestedTenureMonths": 36,
-  "status": "PENDING_REVIEW",
-  "createdAt": "2026-10-06T18:30:00Z",
-  "validTill": "2026-10-20T18:30:00Z"
-}
-```
-
-The `validTill` value is calculated using the active Admin policy at creation time. Later configuration changes do not modify an existing application's stored expiry.
-
-The application is an operational request, not a financial transaction. No account balance or ledger movement occurs when the application is created.
-
-Idempotency:
-
-Required. Use the common `Idempotency-Key` header.
-
-Possible errors:
-
-- `LOAN_PRODUCT_NOT_AVAILABLE`
-- `LOAN_AMOUNT_OUT_OF_RANGE`
-- `LOAN_TENURE_OUT_OF_RANGE`
-- `LOAN_NOT_ELIGIBLE`
-- `ACTIVE_LOAN_APPLICATION_EXISTS`
-- `VALIDATION_ERROR`
-- `IDEMPOTENCY_CONFLICT`
-
----
+Retry a timeout with the original key and application fields. An exact replay returns the retained submission for 91 days, including after expiry or removal. Use a fresh key to reapply. A different payload under that key returns `409 IDEMPOTENCY_CONFLICT`. Missing or mismatched proof returns `403 STRONG_AUTHENTICATION_REQUIRED`. Other application errors include `LOAN_PRODUCT_NOT_AVAILABLE`, `LOAN_AMOUNT_OUT_OF_RANGE`, `LOAN_TENURE_OUT_OF_RANGE`, `LOAN_NOT_ELIGIBLE`, `INVALID_PAYMENT_ACCOUNT` and `ACTIVE_LOAN_APPLICATION_EXISTS`.
 
 ## 99.2 List My Loan Applications
 
-```http
-GET /api/v1/loan-applications
-```
-
-Authentication:
-
-- CUSTOMER
-
-Supports common pagination and optional filters such as:
-
-- `status`
-- `loanProductId`
-- `createdFrom`
-- `createdTo`
-
-The endpoint returns only applications owned by the authenticated customer.
-
-Success:
-
-```http
-200 OK
-```
-
----
+`GET /api/v1/loan-applications` requires a CUSTOMER bearer token. It returns the caller's applications with `content`, `page`, `pageSize` and `hasNext`. It supports `status`, `loanProductId`, inclusive `createdFrom` and exclusive `createdTo` as ISO 8601 instants, and the loan catalog's page limits. `sort` accepts `createdAt,desc` (default), `createdAt,asc`, `validTill,asc` and `validTill,desc`. Each sort uses application ID to break ties.
 
 ## 99.3 Get Loan Application
 
-```http
-GET /api/v1/loan-applications/{applicationId}
-```
-
-Authentication:
-
-- CUSTOMER
-
-The response should contain enough information for the customer to understand the current application state, including where applicable:
-
-- Requested amount
-- Requested tenure
-- Current status
-- Current Manager-reviewed amount/offer
-- Offer expiry
-- Customer acceptance requirement
-- Rejection reason
-- Created/updated timestamps
-
-A customer cannot access another customer's application.
-
-Success:
-
-```http
-200 OK
-```
-
-Possible errors:
-
-- `LOAN_APPLICATION_NOT_FOUND`
-- `FORBIDDEN`
-
----
+`GET /api/v1/loan-applications/{applicationId}` requires a CUSTOMER bearer token. Missing and other customers' applications return `404 LOAN_APPLICATION_NOT_FOUND`. A stored application is shown as `EXPIRED` at or after its deadline and cannot be acted on. `cancellationAllowed` describes whether cancellation is currently possible.
 
 ## 99.4 Cancel Loan Application
 
-```http
-POST /api/v1/loan-applications/{applicationId}/cancellation
-```
-
-Authentication:
-
-- CUSTOMER
-
-The operation is allowed only while the application is in a state where customer cancellation is permitted.
-
-The API must reject cancellation after Manager approval when the current workflow no longer permits customer cancellation.
-
-This is an operational state change and does not create a financial record.
-
-Idempotency:
-
-Required because this changes persistent workflow state.
-
-Success:
-
-```http
-200 OK
-```
-
-Possible errors:
-
-- `LOAN_APPLICATION_NOT_FOUND`
-- `LOAN_APPLICATION_NOT_CANCELLABLE`
-- `LOAN_APPLICATION_ALREADY_RESOLVED`
-- `IDEMPOTENCY_CONFLICT`
+`POST /api/v1/loan-applications/{applicationId}/cancellation` requires a CUSTOMER bearer token and `Idempotency-Key` with an empty body. An unexpired `PENDING_REVIEW` application becomes `CANCELLED` and returns `200 OK`. An owned application that has passed its deadline or left pending review returns `409 LOAN_APPLICATION_NOT_CANCELLABLE`. Cancellation retains the committed response for one day and rejects a different payload under the same key. It moves no funds.
 
 ---
 

@@ -3,6 +3,8 @@ package com.apexbank.modules.account.application.query;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.domain.AccountType;
+import com.apexbank.modules.account.domain.AccountClosureRequest;
+import com.apexbank.modules.account.infrastructure.persistence.AccountClosureRequestRepository;
 import com.apexbank.modules.account.application.query.AccountViews.Details;
 import com.apexbank.modules.account.domain.Account.Status;
 import com.apexbank.modules.account.infrastructure.persistence.AccountReadStore;
@@ -12,6 +14,7 @@ import com.apexbank.modules.customer.application.profile.CustomerProfileIdentity
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -31,6 +34,8 @@ public class AccountAccess {
     private final AccountRepository accounts;
     private final AccountExpiry expiry;
     private final AccountReadStore reads;
+    private final AccountClosureRequestRepository closures;
+    private final Clock clock;
 
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
     public UUID requireReadableCustomer(AuthenticatedIdentity identity) {
@@ -86,6 +91,18 @@ public class AccountAccess {
     @Transactional(propagation = Propagation.MANDATORY)
     public Account lockAccountAtBranch(UUID branchId, UUID accountId) {
         return accounts.findAtBranchForUpdate(accountId, branchId).orElseThrow(AccountAccess::notFound);
+    }
+
+    /** The caller holds the customer and review branch locks. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean lockLoanDestination(UUID customerId, UUID branchId, UUID accountId) {
+        var account = accounts.findOwnedForUpdate(accountId, customerId).orElse(null);
+        if (account == null || !branchId.equals(account.getBranchId())) {
+            return false;
+        }
+        expiry.reconcile(account);
+        return account.getStatus() == Status.ACTIVE
+                && !closures.existsByAccountIdAndStatusAndValidTillAfter(accountId, AccountClosureRequest.Status.PENDING, clock.instant());
     }
 
     @Transactional(propagation = Propagation.MANDATORY)

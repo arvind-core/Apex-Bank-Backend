@@ -1252,6 +1252,8 @@ Key fields:
 - `valid_till`
 - timestamps
 
+Submission records the immutable product version reference, submitted age and live Trust Score, validity policy version, requested principal and tenure, branch, and deadline. The immutable version row supplies the terms snapshot. The nullable destination is constrained to an owned account. When set, it carries the customer's verified mandate timestamp and destination revision. The active uniqueness index covers `PENDING_REVIEW`, `OFFER_PENDING` and `ACCEPTED_AWAITING_FUNDS`. Customer cancellation is retained as a terminal operational outcome.
+
 One customer cannot have multiple active applications for the same product where the business rule prohibits it.
 
 When a Manager approves a modified loan offer and the customer accepts that offer before `valid_till`, the application automatically triggers loan creation and disbursement without returning to the Manager review queue.

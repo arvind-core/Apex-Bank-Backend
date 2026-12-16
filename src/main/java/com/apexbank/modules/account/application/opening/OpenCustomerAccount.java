@@ -19,6 +19,7 @@ import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
+import java.util.Optional;
 import java.util.UUID;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -92,13 +93,15 @@ public class OpenCustomerAccount {
                                                  UUID branchId, RequestFingerprint fingerprint) {
         try {
             return transaction.execute(status -> {
+                // Branch-scoped review and opening both lock the branch before the customer.
+                var selectedBranch = branches.lockSelectableBranch(branchId);
                 identities.lockEligibleCustomer(identity);
                 UUID actor = identity.userId();
                 AccountCustomer customer = customers.lockAccountCustomer(actor)
                         .orElseThrow(() -> new ApexBankException("AUTHENTICATION_FAILED", HttpStatus.UNAUTHORIZED,
                                 "Authentication failed."));
                 var attempt = idempotency.execute(IdempotencyService.Scope.authenticated(actor, OPERATION), key,
-                        fingerprint, retention(), () -> openAndFund(actor, customer, type, branchId));
+                        fingerprint, retention(), () -> openAndFund(actor, customer, type, selectedBranch));
                 return results.find(attempt.resultReference(), customer.customerId())
                         .orElseThrow(OpenCustomerAccount::unavailable);
             });
@@ -118,12 +121,15 @@ public class OpenCustomerAccount {
         }
     }
 
-    private UUID openAndFund(UUID actor, AccountCustomer customer, AccountType type, UUID branchId) {
+    private UUID openAndFund(UUID actor, AccountCustomer customer, AccountType type,
+                             Optional<AccountOpeningBranches.SelectableBranch> selectedBranch) {
         UUID customerId = customer.customerId();
         if (accounts.findOccupiedTypes(customerId, Account.Status.CLOSED).contains(type)) {
             throw typeAlreadyExists();
         }
-        var branch = branches.lockSelectableBranch(branchId);
+        var branch = selectedBranch.orElseThrow(() -> new ApexBankException("BRANCH_NOT_AVAILABLE", HttpStatus.CONFLICT,
+                "The selected branch is unavailable for account opening."));
+        UUID branchId = branch.branchId();
         var amount = AccountOpeningPolicy.amount(configuration.getAccountOpeningFunding(), type)
                 .orElseThrow(() -> new ApexBankException("ACCOUNT_TYPE_UNAVAILABLE", HttpStatus.CONFLICT,
                         "The selected account type is unavailable."));

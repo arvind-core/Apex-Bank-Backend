@@ -1026,6 +1026,8 @@ With local organization and account HTTP enabled, use an Admin bearer token and 
 Patch the product with its `expectedVersion`, a fresh idempotency key and `{"active":false}` among the requested fields to deactivate it. The Admin can still read it, and customer reads and previews return `404 LOAN_PRODUCT_NOT_FOUND`. The Admin Loans configuration category exposes the versioned validity periods. Future disbursement is capped by available Branch Funds and any applicable configured lending restrictions. Customer deposits are excluded from origination funding.
 
 
+To verify applications, sign in as a customer with an active account in an active managed branch and an eligible Trust Score. Submit the selected product, branch, amount and term to `POST /api/v1/loan-applications` with an idempotency key. To verify a destination on submission, enable local OTP, Redis and Mailpit and follow the challenge and verification requests in [the application API](docs/api.md#991-create-loan-application). The same key is used for the challenge and final submission. The pending request can be read by its owner and cancelled before its deadline.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

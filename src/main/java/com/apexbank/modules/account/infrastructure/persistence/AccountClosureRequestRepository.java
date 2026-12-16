@@ -22,6 +22,8 @@ public interface AccountClosureRequestRepository extends Repository<AccountClosu
 
     boolean existsByAccountIdAndStatus(UUID accountId, Status status);
 
+    boolean existsByAccountIdAndStatusAndValidTillAfter(UUID accountId, Status status, Instant now);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select r from AccountClosureRequest r where r.id = :requestId")
     Optional<AccountClosureRequest> findForUpdate(UUID requestId);

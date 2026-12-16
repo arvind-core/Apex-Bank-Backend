@@ -129,6 +129,19 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(loanProducts, loanProducts + "/**").denyAll();
 
+                    String loanApplications = "/api/v1/loan-applications";
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, loanApplications, loanApplications + "/{applicationId}")
+                                .hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.POST, loanApplications, loanApplications + "/{applicationId}/cancellation")
+                                .hasRole("CUSTOMER");
+                    }
+                    if (AuthHttpActivation.customerAccountVerification(environment)) {
+                        auth.requestMatchers(HttpMethod.POST, loanApplications + "/disbursement-account-challenges",
+                                loanApplications + "/disbursement-account-challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(loanApplications, loanApplications + "/**").denyAll();
+
                     String adminLoanProducts = "/api/v1/admin/loan-products";
                     if (organizationHttpEnabled) {
                         auth.requestMatchers(HttpMethod.GET, adminLoanProducts, adminLoanProducts + "/{productId}").hasRole("ADMIN");

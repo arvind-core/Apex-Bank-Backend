@@ -13,5 +13,9 @@ public interface LoanProductRepository extends Repository<LoanProduct, UUID> {
     @Query("select p from LoanProduct p where p.id = :id")
     Optional<LoanProduct> lockById(UUID id);
 
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    @Query("select p from LoanProduct p where p.id = :id")
+    Optional<LoanProduct> lockForSubmission(UUID id);
+
     LoanProduct saveAndFlush(LoanProduct product);
 }

@@ -37,13 +37,17 @@ public class LoanProductReadStore {
     }
 
     private static LoanProductDetails details(ResultSet row, int index) throws SQLException {
-        var terms = new LoanTerms(row.getBigDecimal("minimum_amount"), row.getBigDecimal("maximum_amount"),
+        var terms = terms(row);
+        return new LoanProductDetails(row.getObject("id", UUID.class), row.getString("code"), row.getString("name"),
+                row.getString("description"), row.getBoolean("active"), row.getLong("version"), terms,
+                row.getTimestamp("created_at").toInstant(), row.getTimestamp("updated_at").toInstant());
+    }
+
+    static LoanTerms terms(ResultSet row) throws SQLException {
+        return new LoanTerms(row.getBigDecimal("minimum_amount"), row.getBigDecimal("maximum_amount"),
                 row.getBigDecimal("annual_interest_rate"), row.getInt("minimum_tenure_months"),
                 row.getInt("maximum_tenure_months"), row.getBigDecimal("processing_fee_rate"),
                 row.getBigDecimal("early_closure_fee_rate"), row.getInt("minimum_age"), row.getInt("maximum_age"),
                 row.getInt("minimum_trust_score"), row.getBigDecimal("overdue_fee"));
-        return new LoanProductDetails(row.getObject("id", UUID.class), row.getString("code"), row.getString("name"),
-                row.getString("description"), row.getBoolean("active"), row.getLong("version"), terms,
-                row.getTimestamp("created_at").toInstant(), row.getTimestamp("updated_at").toInstant());
     }
 }
