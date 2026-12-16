@@ -9710,6 +9710,72 @@
           "response": []
         },
         {
+          "name": "Settle positive credit-card balance",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get(\"creditCardSettlementKey\")) {",
+                  "    pm.environment.set(\"creditCardSettlementKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"creditCardChallengeId\", pm.response.json().challengeId);",
+                  "    pm.environment.set(\"creditCardOtpAction\", \"CREDIT_SETTLEMENT\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{creditCardSettlementKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/credit-balance-settlements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "credit-cards",
+                "{{creditCardId}}",
+                "credit-balance-settlements"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"destinationAccountId\":\"{{accountId}}\",\"amount\":{{creditCardSettlementAmount}}}"
+            },
+            "description": "Set amount to the full positive card credit balance. On 202, verify CREDIT_SETTLEMENT and replay with verificationChallengeId, keeping the key, amount, and destination unchanged."
+          },
+          "response": []
+        },
+        {
           "name": "Close Credit Card",
           "event": [
             {

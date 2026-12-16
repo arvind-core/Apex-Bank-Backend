@@ -1108,9 +1108,16 @@ available to the later Trust Score and notification modules.
 One recurring `CREDIT_CARD_MAINTENANCE` event handles statement rollovers,
 due-date attempts, assessments, and expiry. The Lambda and local worker
 call the same use cases. PostgreSQL deadlines and completion records are
-authoritative. Each pass selects up to 100 targets per category, and it
-leaves work near the Lambda time limit for retry. Purchase processing can
-close elapsed cycles before posting in the current one.
+authoritative. The job processes due-day repayments first and scans
+pending work in pages of 100 ordered by deadline and resource ID. Each
+financial candidate commits separately. Failures leave that candidate
+eligible for a later invocation while the scan continues through unrelated
+work. A pass stops admitting work before the invocation deadline and uses
+PostgreSQL transaction, statement, and lock timeouts. An incomplete pass
+signals a failure to the caller. The three-hour India-local schedule and
+delivery and function retries provide additional opportunities to recover
+within the debit window. Purchase processing can close elapsed cycles
+before posting in the current one.
 
 
 ---

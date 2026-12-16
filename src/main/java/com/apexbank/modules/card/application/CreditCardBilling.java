@@ -5,7 +5,7 @@ import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.card.domain.CreditCard;
 import com.apexbank.modules.card.domain.CreditCardBillingCycle;
 import com.apexbank.modules.card.domain.CreditCardCycleAllocation;
-import com.apexbank.modules.configuration.application.BankConfigurationService;
+import com.apexbank.modules.configuration.application.DebitCardConfiguration;
 import com.apexbank.modules.finance.application.central.CreditCardSettlementPosting;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
@@ -29,7 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class CreditCardBilling {
     private static final int MAX_ELAPSED_CYCLES = 12;
     private final CreditCards cards;
-    private final BankConfigurationService configuration;
+    private final DebitCardConfiguration configuration;
     private final CreditCardSettlementPosting posting;
     private final AuditRecorder audit;
     private final EntityManager records;
@@ -68,11 +68,13 @@ public class CreditCardBilling {
     }
 
     @Transactional
-    public void closeElapsed(UUID cardId) {
+    public boolean closeElapsed(UUID cardId) {
         var card = records.find(CreditCard.class, cardId, LockModeType.PESSIMISTIC_WRITE);
-        if (card != null && card.getStatus() != CreditCard.Status.CLOSED) {
-            rollForward(card, cards.now());
+        if (card == null || card.getStatus() == CreditCard.Status.CLOSED) {
+            return true;
         }
+        var now = cards.now();
+        return rollForward(card, now).acceptsPurchases(now);
     }
 
     CreditCardBillingCycle ensureCurrentOpen(CreditCard card, Instant now) {
@@ -90,7 +92,8 @@ public class CreditCardBilling {
         }
         var today = LocalDate.ofInstant(now, CreditCardBillingCycle.BUSINESS_ZONE);
         for (int closed = 0; closed < MAX_ELAPSED_CYCLES && !today.isBefore(cycle.getCycleEndDate()); closed++) {
-            var policy = configuration.getCreditCardPolicy().billing();
+            var boundary = cycle.getCycleEndDate().atStartOfDay(CreditCardBillingCycle.BUSINESS_ZONE).toInstant();
+            var policy = configuration.creditBillingAt(boundary);
             cycle.bill(now);
             audit.recordSystemEvent("CREDIT_CARD_STATEMENT_BILLED", "CREDIT_CARD_BILLING_CYCLE", cycle.getId().toString(),
                     AuditState.status("OPEN"), AuditState.status(cycle.getStatus().name()), null);
@@ -115,6 +118,15 @@ public class CreditCardBilling {
                 order by c.cycleEndDate, c.id
                 """, CreditCardBillingCycle.class).setParameter("card", card).setParameter("open", includeOpen)
                 .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
+    }
+
+    boolean hasUnsettledObligations(UUID card, Instant now) {
+        LocalDate today = LocalDate.ofInstant(now, CreditCardBillingCycle.BUSINESS_ZONE);
+        return records.createQuery("""
+                select count(c) from CreditCardBillingCycle c where c.creditCardId = :card
+                    and (c.remainingPrincipal > 0 or c.remainingCharges > 0
+                        or (c.billedAt is not null and c.dueDate < :today and c.assessedAt is null and c.closingOutstanding > 0))
+                """, Long.class).setParameter("card", card).setParameter("today", today).getSingleResult() != 0;
     }
 
     List<Allocation> allocate(List<CreditCardBillingCycle> cycles, Money amount, UUID event, Instant now) {
@@ -154,12 +166,15 @@ public class CreditCardBilling {
                 from CreditCardCycleAllocation a where a.creditCardBillingCycleId = :cycle and a.allocatedAt >= :cutoff
                 """, Object[].class).setParameter("cycle", cycleId).setParameter("cutoff", cycle.cutoff()).getSingleResult();
         var previous = cycle.getStatus();
-        var assessment = cycle.assessAtCutoff(configuration.getCreditCardPolicy().billing(),
+        var assessment = cycle.calculateAssessment(configuration.creditBillingAt(cycle.cutoff()),
                 (BigDecimal) afterCutoff[0], (BigDecimal) afterCutoff[1], now);
         var interest = new Money(assessment.interest());
         var fee = new Money(assessment.lateFee());
-        if (!interest.add(fee).equals(Money.ZERO)) {
+        if (interest.add(fee).equals(Money.ZERO)) {
+            cycle.recordAssessment(assessment, null, now);
+        } else {
             posting.assess(financeCard(card), open.getId(), interest, fee, event -> {
+                cycle.recordAssessment(assessment, event.id(), now);
                 card.applyAssessment(interest.add(fee), event.time());
                 open.postAssessment(interest, fee);
             });

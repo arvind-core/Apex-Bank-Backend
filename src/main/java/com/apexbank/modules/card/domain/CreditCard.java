@@ -186,6 +186,15 @@ public class CreditCard {
         updatedAt = now;
     }
 
+    public void settleCreditBalance(Money amount, Instant now) {
+        requireOpenForSettlement();
+        if (outstandingAmount.signum() != 0 || creditBalance.compareTo(Money.positive(amount.value()).value()) != 0) {
+            throw new IllegalStateException("Settlement requires the entire positive credit balance and no debt");
+        }
+        creditBalance = Money.ZERO.value();
+        advanceAuthorization(now);
+    }
+
     public void setAutomaticPaymentAccount(UUID source, Instant now) {
         requireOpenForSettlement();
         automaticPaymentAccountId = source;

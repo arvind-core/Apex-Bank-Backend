@@ -144,6 +144,11 @@ public class AccountAccess {
         lockOwnedAccount(source.customerId(), source.id()).debitCreditCardPayment(amount, postedAt);
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void creditCardBalanceSettlement(PaymentSource destination, Money amount, Instant postedAt) {
+        lockOwnedAccount(destination.customerId(), destination.id()).creditCardBalanceSettlement(amount, postedAt);
+    }
+
     public record PaymentSource(UUID id, UUID customerId, UUID branchId, String number, boolean active, Money balance) {
         @Override
         public String toString() {

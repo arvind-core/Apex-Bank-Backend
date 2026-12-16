@@ -116,6 +116,7 @@ apexbank:
       fingerprint-key: ${DEBIT_CARD_FINGERPRINT_KEY:}
       pin-pepper: ${DEBIT_CARD_PIN_PEPPER:}
     credit:
+      # Local recovery cadence. Production uses the EventBridge schedule documented in README.
       local-maintenance-delay-ms: ${CREDIT_CARD_LOCAL_MAINTENANCE_DELAY_MS:60000}
   organization:
     # Opt in with ORGANIZATION_HTTP_ENABLED=true and JWT_ENABLED=true.

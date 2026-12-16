@@ -167,7 +167,7 @@ public class CreditCards {
 
     static void requireActionState(CreditCard card, Action action, Instant now) {
         var status = card.statusAt(now);
-        if (action == Action.AUTOPAY || action == Action.REPAYMENT) {
+        if (action == Action.AUTOPAY || action == Action.REPAYMENT || action == Action.CREDIT_SETTLEMENT) {
             if (status == CreditCard.Status.CLOSED) {
                 throw conflict("CARD_PERMANENTLY_UNUSABLE", "The credit card is closed.");
             }
@@ -258,7 +258,8 @@ public class CreditCards {
         PURCHASE(CardAction.CREDIT_PURCHASE),
         LIMIT(CardAction.CREDIT_LIMIT),
         AUTOPAY(CardAction.CREDIT_AUTOPAY),
-        REPAYMENT(CardAction.CREDIT_REPAYMENT);
+        REPAYMENT(CardAction.CREDIT_REPAYMENT),
+        CREDIT_SETTLEMENT(CardAction.CREDIT_SETTLEMENT);
 
         final CardAction proofAction;
 

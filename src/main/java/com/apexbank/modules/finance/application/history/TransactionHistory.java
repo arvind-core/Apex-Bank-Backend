@@ -36,10 +36,13 @@ public class TransactionHistory {
             LEFT JOIN account purchase_account ON purchase_account.id = coalesce(f.purchase_account_id, f.credit_card_payment_source_id)
             LEFT JOIN transaction_party purchase_source ON purchase_source.financial_transaction_id = f.id
                 AND purchase_source.party_type = 'ACCOUNT' AND purchase_source.party_reference = purchase_account.id::text
+            LEFT JOIN account settlement_account ON settlement_account.id = f.credit_card_settlement_account_id
+            LEFT JOIN transaction_party settlement_destination ON settlement_destination.financial_transaction_id = f.id
+                AND settlement_destination.party_type = 'ACCOUNT' AND settlement_destination.party_reference = settlement_account.id::text
             LEFT JOIN transaction_party created ON created.financial_transaction_id = f.id
                 AND created.party_type = 'ACCOUNT' AND created.party_reference = o.account_id::text
             WHERE (s.customer_id = :customer OR (d.customer_id = :customer AND f.status = 'SUCCESS')
-                OR o.customer_id = :customer OR purchase_account.customer_id = :customer)
+                OR o.customer_id = :customer OR purchase_account.customer_id = :customer OR settlement_account.customer_id = :customer)
             """;
     private static final String SELECT = """
             SELECT f.id, f.transaction_reference, f.transaction_type, f.status, f.payment_method, f.amount,
@@ -48,9 +51,9 @@ public class TransactionHistory {
                    coalesce(s.customer_id, purchase_account.customer_id) AS source_owner,
                    coalesce(s.display_snapshot, purchase_source.display_snapshot) AS source_number,
                    s.account_ifsc_snapshot AS source_ifsc, s.account_holder_snapshot AS source_name,
-                   coalesce(d.account_id, o.account_id) AS destination_id,
-                   coalesce(d.customer_id, o.customer_id) AS destination_owner,
-                   coalesce(d.display_snapshot, created.display_snapshot) AS destination_number,
+                   coalesce(d.account_id, o.account_id, settlement_account.id) AS destination_id,
+                   coalesce(d.customer_id, o.customer_id, settlement_account.customer_id) AS destination_owner,
+                   coalesce(d.display_snapshot, created.display_snapshot, settlement_destination.display_snapshot) AS destination_number,
                    d.account_ifsc_snapshot AS destination_ifsc, d.account_holder_snapshot AS destination_name
             """;
     private final JdbcClient jdbc;
@@ -65,7 +68,8 @@ public class TransactionHistory {
                 + (query.accountId() == null ? ")" : " AND coalesce(s.account_id, purchase_account.id) = :account)");
         String incoming = "((d.customer_id = :customer AND f.status = 'SUCCESS'"
                 + (query.accountId() == null ? ")" : " AND d.account_id = :account)")
-                + " OR (o.customer_id = :customer" + (query.accountId() == null ? "))" : " AND o.account_id = :account))");
+                + " OR (coalesce(o.customer_id, settlement_account.customer_id) = :customer"
+                + (query.accountId() == null ? "))" : " AND coalesce(o.account_id, settlement_account.id) = :account))");
         if (query.direction() == Direction.OUTGOING) {
             from.append(" AND ").append(outgoing);
         } else if (query.direction() == Direction.INCOMING) {
@@ -152,7 +156,7 @@ public class TransactionHistory {
     }
 
     public enum Direction { OUTGOING, INCOMING }
-    public enum Kind { ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE, CREDIT_CARD_PAYMENT }
+    public enum Kind { ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE, CREDIT_CARD_PAYMENT, CREDIT_CARD_CREDIT_SETTLEMENT }
     public enum State { SUCCESS, FAILED }
 
     public record Query(UUID accountId, Direction direction, Method method, Kind type, State status,

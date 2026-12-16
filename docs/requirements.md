@@ -1170,6 +1170,11 @@ After the India-local due-date cutoff, assess interest once per billed cycle on 
 
 Post interest and late fees into the current open cycle and increase card debt atomically with the assessment record and its applied policy values. Carried-forward debt remains collectible only through its original obligation and cannot incur a second interest assessment in a later statement.
 
+Use the versioned billing policy effective at the original due-date cutoff
+for assessment rates. Establish missed cycles using the policy effective
+at their original statement boundary. Missing historical policy leaves
+work pending for recovery and operator review.
+
 Historical billing cycles are not rewritten because Admin later changes credit-card policy.
 
 ## 17.4 Rewards
@@ -1187,6 +1192,15 @@ Reward corrections are represented through appropriate compensating/reversal rec
 Earn whole points by rounding down. Each earning lot records its original Admin-configured INR value per point, initially ₹0.25. Conversion and expiry policy changes affect future earnings. Redemption consumes eligible lots in earliest-expiry order and values the consumed points at each lot's original rate.
 
 Reward expiry is Admin-configurable for future rewards. Expiry releases the unused liability by debiting Rewards Liability and crediting Rewards Expense. Expiry events are permanent and a point may only be redeemed or expired once.
+
+Customers can settle their entire positive card credit balance into an
+eligible account they own once billed obligations are resolved, including
+after card expiry. Settlement requires email OTP and idempotency and uses
+existing prefunded Central Ledger backing. If the backing is insufficient,
+the bank retains the customer's entitlement and returns a retryable
+business conflict. The customer may close the card after debt, credit,
+and valid reward obligations are resolved. Expired lots release liability
+under the ordinary expiry rules.
 
 ---
 

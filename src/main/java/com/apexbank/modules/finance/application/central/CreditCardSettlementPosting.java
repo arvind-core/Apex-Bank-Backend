@@ -2,6 +2,7 @@ package com.apexbank.modules.finance.application.central;
 
 import com.apexbank.modules.finance.domain.ledger.BranchFinancialMovement;
 import com.apexbank.modules.finance.domain.ledger.BranchFinancialPosition;
+import com.apexbank.modules.finance.domain.ledger.CentralLedgerMovement;
 import com.apexbank.modules.finance.domain.ledger.EntrySide;
 import com.apexbank.modules.finance.domain.ledger.LedgerAccount;
 import com.apexbank.modules.finance.domain.ledger.PostingLine;
@@ -10,6 +11,7 @@ import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Type
 import com.apexbank.modules.finance.domain.transaction.TransactionAccountEffect;
 import com.apexbank.modules.finance.domain.transaction.TransactionParty;
 import com.apexbank.shared.money.Money;
+import com.apexbank.shared.exception.ApexBankException;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.time.Clock;
@@ -19,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -76,6 +79,54 @@ public class CreditCardSettlementPosting {
                 List.of(new Line(LedgerAccount.CREDIT_CARD_RECEIVABLES, LedgerAccount.Type.ASSET, EntrySide.DEBIT, total),
                         new Line(LedgerAccount.INTEREST_INCOME, LedgerAccount.Type.INCOME, EntrySide.CREDIT, interest),
                         new Line(LedgerAccount.FEE_INCOME, LedgerAccount.Type.INCOME, EntrySide.CREDIT, fee)), apply);
+    }
+
+    public Event settleBalance(Card card, Source destination, Money amount, ApplyEffects apply) {
+        requireWritableTransaction();
+        var branch = records.find(BranchFinancialPosition.class, destination.branchId(), LockModeType.PESSIMISTIC_WRITE);
+        if (branch == null) {
+            throw positionUnavailable();
+        }
+        String backing = LedgerAccount.depositBackingCode(destination.branchId());
+        String liability = LedgerAccount.depositLiabilityCode(destination.branchId());
+        var locked = journal.lockPositions(List.of(backing, liability, LedgerAccount.CENTRAL_FUNDING,
+                LedgerAccount.CUSTOMER_CREDIT_CARD_BALANCE_LIABILITY));
+        var central = requireAccount(locked, LedgerAccount.CENTRAL_FUNDING, LedgerAccount.Type.ASSET);
+        var credit = requireAccount(locked, LedgerAccount.CUSTOMER_CREDIT_CARD_BALANCE_LIABILITY, LedgerAccount.Type.LIABILITY);
+        var funding = central.balance();
+        if (funding.value().compareTo(amount.value()) < 0) {
+            throw new ApexBankException("CREDIT_CARD_SETTLEMENT_BACKING_UNAVAILABLE", HttpStatus.CONFLICT,
+                    "Settlement is temporarily unavailable. Your credit balance is intact.");
+        }
+        if (credit.balance().value().compareTo(amount.value()) < 0) {
+            throw positionUnavailable();
+        }
+        var now = postingTime(locked, latest(clock.instant(), branch.depositUpdatedAt()));
+        var previousDeposits = branch.customerDepositPosition();
+        var deposits = journal.depositAccounts(locked, destination.branchId(), backing, liability, previousDeposits, now);
+        Money resultingBalance;
+        try {
+            resultingBalance = destination.balance().add(amount);
+            previousDeposits.add(amount);
+        } catch (IllegalArgumentException overflow) {
+            throw positionLimitExceeded();
+        }
+        var transaction = FinancialTransaction.creditCardSettlement(card.id(), card.customerId(), destination.accountId(), amount, now);
+        recordCardEvent(card, transaction);
+        var event = new Event(transaction, now);
+        records.persist(new TransactionParty(transaction, TransactionParty.Type.ACCOUNT, destination.accountId().toString(), destination.number()));
+        records.persist(new TransactionParty(transaction, TransactionParty.Type.CENTRAL_LEDGER, central.code(), central.name()));
+        apply.apply(event);
+        journal.increaseCreditCardSettlementDeposits(branch, amount, now);
+        records.persist(TransactionAccountEffect.transfer(event.id(), destination.accountId(), destination.balance(), resultingBalance));
+        records.persist(new BranchFinancialMovement(event.id(), destination.branchId(),
+                BranchFinancialMovement.PositionType.CUSTOMER_DEPOSIT_POSITION, previousDeposits, branch.customerDepositPosition()));
+        journal.postJournal(transaction, List.of(new PostingLine(credit, EntrySide.DEBIT, amount),
+                new PostingLine(deposits.liability(), EntrySide.CREDIT, amount),
+                new PostingLine(deposits.backing(), EntrySide.DEBIT, amount),
+                new PostingLine(central, EntrySide.CREDIT, amount)), now);
+        records.persist(new CentralLedgerMovement(event.id(), funding, central.balance()));
+        return event;
     }
 
     public Event redeem(Card card, Money amount, Money debt, ApplyEffects apply) {

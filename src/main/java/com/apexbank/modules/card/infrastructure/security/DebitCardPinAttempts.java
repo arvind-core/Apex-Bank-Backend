@@ -17,6 +17,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class DebitCardPinAttempts {
     private static final String PREFIX = "apexbank:debit-card:pin-attempts:v1:";
+    private static final String CREDIT_PREFIX = "apexbank:credit-card:pin-attempts:v1:";
     private static final DefaultRedisScript<Long> COUNTER = script();
 
     private final StringRedisTemplate redis;
@@ -35,13 +36,13 @@ public class DebitCardPinAttempts {
     }
 
     public void checkCreditPin(UUID cardId, CreditCardPolicy.Security policy) {
-        if (execute("apexbank:credit-card:pin-attempts:v1:", cardId, policy.maxPinAttempts(), policy.pinBlockSeconds(), "CHECK") != 1) {
+        if (execute(CREDIT_PREFIX, cardId, policy.maxPinAttempts(), policy.pinBlockSeconds(), "CHECK") != 1) {
             throw blocked();
         }
     }
 
     public void rejectIncorrectCreditPin(UUID cardId, CreditCardPolicy.Security policy) {
-        if (execute("apexbank:credit-card:pin-attempts:v1:", cardId, policy.maxPinAttempts(), policy.pinBlockSeconds(), "FAILURE") != 1) {
+        if (execute(CREDIT_PREFIX, cardId, policy.maxPinAttempts(), policy.pinBlockSeconds(), "FAILURE") != 1) {
             throw blocked();
         }
         throw new ApexBankException("INVALID_CREDIT_CARD_PIN", HttpStatus.FORBIDDEN, "The credit card PIN is incorrect.");
@@ -57,8 +58,10 @@ public class DebitCardPinAttempts {
         } catch (DataAccessException | IllegalStateException unavailable) {
             // An unavailable counter cannot authorize a PIN operation.
         }
-        throw new ApexBankException("DEBIT_CARD_PIN_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
-                "Debit card PIN verification is temporarily unavailable.");
+        boolean credit = CREDIT_PREFIX.equals(prefix);
+        String code = credit ? "CREDIT_CARD_PIN_UNAVAILABLE" : "DEBIT_CARD_PIN_UNAVAILABLE";
+        String cardType = credit ? "Credit" : "Debit";
+        throw new ApexBankException(code, HttpStatus.SERVICE_UNAVAILABLE, cardType + " card PIN verification is temporarily unavailable.");
     }
 
     private static ApexBankException blocked() {

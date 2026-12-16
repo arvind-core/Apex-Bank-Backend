@@ -20,7 +20,6 @@ import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -54,12 +53,17 @@ public class CreditCardRewards {
             return Earning.NONE;
         }
         var rate = policy.pointsPerRupee().get(category);
-        long points = base.value().multiply(rate).setScale(0, RoundingMode.DOWN).longValueExact();
-        if (points == 0) {
-            return Earning.NONE;
+        try {
+            long points = Rewards.pointsFor(base.value(), rate);
+            if (points == 0) {
+                return Earning.NONE;
+            }
+            return new Earning(points, policy.valueOf(points), policy.inrPerPoint(), rate, policy.expiryDays());
+        } catch (ArithmeticException | IllegalArgumentException overflow) {
+            // Existing cards or stored credit can allow a charge above the current policy's limit.
+            throw new ApexBankException("CREDIT_CARD_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                    "The reward configuration cannot represent earnings for this purchase.");
         }
-        return new Earning(points, new Money(policy.inrPerPoint().multiply(BigDecimal.valueOf(points))),
-                policy.inrPerPoint(), rate, policy.expiryDays());
     }
 
     void recordEarn(UUID card, CreditCardPurchasePosting.Posted purchase, Earning earning) {
@@ -180,10 +184,39 @@ public class CreditCardRewards {
                 || cards.now().isBefore(lot.getExpiresAt())) {
             return;
         }
-        long points = lot.getRemainingPoints();
-        Money value = monetaryValue(lot, points);
+        expirePortions(card, List.of(new Portion(lot, lot.getRemainingPoints())));
+    }
+
+    @Transactional
+    public void expireBeforeClosure(AuthenticatedIdentity actor, UUID cardId) {
+        var card = cards.lock(actor, cardId);
+        if (card.getStatus() == CreditCard.Status.CLOSED) {
+            return;
+        }
+        var lots = records.createQuery("""
+                from CreditCardRewardLot l where l.creditCardId = :card and l.remainingPoints > 0 and l.expiresAt <= :now
+                order by l.expiresAt, l.id
+                """, Lot.class).setParameter("card", cardId).setParameter("now", cards.now()).setMaxResults(100).getResultList();
+        var portions = new ArrayList<Portion>();
+        long capacity = Long.MAX_VALUE;
+        for (var lot : lots) {
+            long expired = Math.min(lot.getRemainingPoints(), capacity);
+            portions.add(new Portion(lot, expired));
+            capacity -= expired;
+            if (capacity == 0) {
+                break;
+            }
+        }
+        if (!portions.isEmpty()) {
+            expirePortions(card, portions);
+        }
+    }
+
+    private void expirePortions(CreditCard card, List<Portion> portions) {
+        long points = portions.stream().mapToLong(Portion::points).sum();
+        Money value = portions.stream().map(portion -> monetaryValue(portion.lot(), portion.points())).reduce(Money.ZERO, Money::add);
         var event = posting.expire(CreditCardBilling.financeCard(card), value, posted ->
-                consume(CreditCardReward.event(cardId, posted.id(), Kind.EXPIRE, points, value, posted.time()), List.of(new Portion(lot, points))));
+                consume(CreditCardReward.event(card.getId(), posted.id(), Kind.EXPIRE, points, value, posted.time()), portions));
         audit.recordSystemEvent("CREDIT_CARD_REWARDS_EXPIRED", "FINANCIAL_TRANSACTION", event.id().toString(),
                 null, null, null);
     }

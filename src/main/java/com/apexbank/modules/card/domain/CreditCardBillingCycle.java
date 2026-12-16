@@ -76,6 +76,7 @@ public class CreditCardBillingCycle {
     private BigDecimal assessedInterest;
     @Column(columnDefinition = "credit_card_money")
     private BigDecimal assessedLateFee;
+    private UUID assessmentTransactionId;
     private Instant billedAt;
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
@@ -177,20 +178,37 @@ public class CreditCardBillingCycle {
         return dueDate.plusDays(1).atStartOfDay(BUSINESS_ZONE).toInstant();
     }
 
-    public Assessment assessAtCutoff(Billing policy, BigDecimal paidAfterCutoff, BigDecimal principalPaidAfterCutoff, Instant now) {
+    public Assessment calculateAssessment(Billing policy, BigDecimal paidAfterCutoff, BigDecimal principalPaidAfterCutoff, Instant now) {
+        requireAssessmentDue(now);
+        var paid = Money.nonnegative(paidAmount.subtract(paidAfterCutoff)).value();
+        var principal = Money.nonnegative(remainingPrincipal.add(principalPaidAfterCutoff)).value();
+        boolean missedMinimum = paid.compareTo(minimumDue) < 0;
+        var interest = percentageOf(principal, policy.monthlyInterestRate());
+        return new Assessment(paid, principal, missedMinimum, policy.monthlyInterestRate(), policy.lateFee(),
+                interest, missedMinimum ? policy.lateFee() : Money.ZERO.value());
+    }
+
+    public void recordAssessment(Assessment assessment, UUID postingId, Instant now) {
+        requireAssessmentDue(now);
+        if ((postingId == null) != (assessment.interest().add(assessment.lateFee()).signum() == 0)) {
+            throw new IllegalArgumentException("An assessment requires a posting exactly when it creates charges");
+        }
+        paidAtCutoff = assessment.paidAtCutoff();
+        principalAtCutoff = assessment.principalAtCutoff();
+        minimumDueMissed = assessment.missedMinimum();
+        assessedAt = now;
+        appliedInterestRate = assessment.interestRate();
+        configuredLateFee = assessment.configuredLateFee();
+        assessedInterest = assessment.interest();
+        assessedLateFee = assessment.lateFee();
+        assessmentTransactionId = postingId;
+        updateBilledStatus();
+    }
+
+    private void requireAssessmentDue(Instant now) {
         if (billedAt == null || assessedAt != null || now.isBefore(cutoff())) {
             throw new IllegalStateException("Statement is not due for assessment");
         }
-        paidAtCutoff = Money.nonnegative(paidAmount.subtract(paidAfterCutoff)).value();
-        principalAtCutoff = Money.nonnegative(remainingPrincipal.add(principalPaidAfterCutoff)).value();
-        minimumDueMissed = paidAtCutoff.compareTo(minimumDue) < 0;
-        assessedAt = now;
-        appliedInterestRate = policy.monthlyInterestRate();
-        configuredLateFee = policy.lateFee();
-        assessedInterest = percentageOf(principalAtCutoff, appliedInterestRate);
-        assessedLateFee = minimumDueMissed ? configuredLateFee : Money.ZERO.value();
-        updateBilledStatus();
-        return new Assessment(minimumDueMissed, assessedInterest, assessedLateFee);
     }
 
     public void recordAutomaticPayment(AutomaticPaymentOutcome outcome, Instant now) {
@@ -231,5 +249,6 @@ public class CreditCardBillingCycle {
 
     public record Reduction(BigDecimal principal, BigDecimal charges) {}
 
-    public record Assessment(boolean missedMinimum, BigDecimal interest, BigDecimal lateFee) {}
+    public record Assessment(BigDecimal paidAtCutoff, BigDecimal principalAtCutoff, boolean missedMinimum,
+                             BigDecimal interestRate, BigDecimal configuredLateFee, BigDecimal interest, BigDecimal lateFee) {}
 }

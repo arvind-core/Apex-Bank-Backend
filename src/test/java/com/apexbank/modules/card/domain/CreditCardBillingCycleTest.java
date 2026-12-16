@@ -44,11 +44,17 @@ class CreditCardBillingCycleTest {
         assertThat(cycle.getClosingOutstanding()).isEqualByComparingTo("10.10");
         assertThat(cycle.getMinimumDue()).isEqualByComparingTo("0.51");
         cycle.reduce(money("0.51"));
-        var assessed = cycle.assessAtCutoff(V1, BigDecimal.ZERO, BigDecimal.ZERO, cycle.cutoff());
+        var assessed = cycle.calculateAssessment(V1, BigDecimal.ZERO, BigDecimal.ZERO, cycle.cutoff());
         assertThat(assessed.missedMinimum()).isFalse();
         assertThat(assessed.interest()).isEqualByComparingTo("0.29");
         assertThat(assessed.lateFee()).isEqualByComparingTo("0");
-        assertThatThrownBy(() -> cycle.assessAtCutoff(V1, BigDecimal.ZERO, BigDecimal.ZERO, cycle.cutoff()))
+        assertThat(cycle.getAssessedAt()).isNull();
+        assertThatThrownBy(() -> cycle.recordAssessment(assessed, null, cycle.cutoff()))
+                .isInstanceOf(IllegalArgumentException.class);
+        var postingId = UUID.randomUUID();
+        cycle.recordAssessment(assessed, postingId, cycle.cutoff());
+        assertThat(cycle.getAssessmentTransactionId()).isEqualTo(postingId);
+        assertThatThrownBy(() -> cycle.calculateAssessment(V1, BigDecimal.ZERO, BigDecimal.ZERO, cycle.cutoff()))
                 .isInstanceOf(IllegalStateException.class);
     }
 
@@ -59,10 +65,11 @@ class CreditCardBillingCycleTest {
         cycle.postAssessment(money("5"), money("2"));
         cycle.bill(at("2028-02-29"));
         cycle.reduce(money("3"));
-        var assessed = cycle.assessAtCutoff(V1, new BigDecimal("3"), new BigDecimal("3"), cycle.cutoff().plusSeconds(30));
+        var assessed = cycle.calculateAssessment(V1, new BigDecimal("3"), new BigDecimal("3"), cycle.cutoff().plusSeconds(30));
         assertThat(assessed.missedMinimum()).isTrue();
         assertThat(assessed.interest()).isEqualByComparingTo("0.30");
         assertThat(assessed.lateFee()).isEqualByComparingTo("500");
+        cycle.recordAssessment(assessed, UUID.randomUUID(), cycle.cutoff().plusSeconds(30));
         assertThat(cycle.getPrincipalAtCutoff()).isEqualByComparingTo("10");
         assertThat(cycle.getStatus()).isEqualTo(CreditCardBillingCycle.Status.OVERDUE);
     }

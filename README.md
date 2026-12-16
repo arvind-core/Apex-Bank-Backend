@@ -910,14 +910,26 @@ Resolve that link before suspending or closing the selected account.
 Cards with debt, unassessed overdue statements, unused credit, or unconsumed
 reward liability remain open.
 
+For unused card credit, submit an all-or-nothing settlement to an active
+account you own. Use the full positive balance, verify the settlement
+email challenge, and retry with the original idempotency key. Expired cards
+remain eligible. If Central Ledger backing is insufficient, the card
+balance is preserved. An authorized operator must restore prefunding
+through the existing funding process before the customer can retry.
+The settlement itself does not inject funds or change Branch Funds.
+
 The local card worker runs every 60 seconds with Account HTTP enabled.
 For the production scheduled job, use the following manual setup.
 
-1. Apply Flyway through V54 through the project's approved migration
+1. Apply Flyway through V56 through the project's approved migration
    owner. Set the bank's credit-card policy, including statement dates,
    the due offset, earning rates and expiry for categories that earn
    rewards. Keep migration credentials separate from runtime credentials
-   when the environment provisions those roles separately.
+   when the environment provisions those roles separately. Before upgrading
+   a populated V53 or V54 database, confirm the original policy history is
+   present and run the upgrade against an isolated copy. V55 aborts on
+   missing or inconsistent historical terms. Escalate the discrepancy for
+   authorized reconciliation before attempting the deployment again.
 2. Run `./mvnw -B clean verify` on Java 25. Use
    `target/apex-bank-backend-0.0.1-SNAPSHOT-scheduled-jobs.zip` for the
    scheduled Lambda. The ZIP exceeds the direct upload limit, so upload it
@@ -932,7 +944,7 @@ For the production scheduled job, use the following manual setup.
    is enabled, use the existing `SMTP_HOST`, `SMTP_PORT`,
    `SMTP_USERNAME`, and `SMTP_PASSWORD` settings.
 4. Create one recurring EventBridge Scheduler rule, such as
-   `apexbank-credit-card-maintenance`, with `cron(0 0 * * ? *)` in
+   `apexbank-credit-card-maintenance`, with `cron(0 0,3,6,9,12,15,18,21 * * ? *)` in
    `Asia/Kolkata` and its flexible time window off. Target the scheduled
    function or its environment alias with the payload
    `{"type":"CREDIT_CARD_MAINTENANCE"}`. Use a Scheduler execution role
@@ -940,21 +952,51 @@ For the production scheduled job, use the following manual setup.
    on that target. The Lambda execution role needs CloudWatch Logs
    permissions and the network access required by the configured data
    services. The credit-card job does not create per-card AWS schedules.
-5. Configure bounded delivery retries and Lambda asynchronous retries
-   separately. A starting example is two retries for each with a six-hour
-   event age, and a Lambda timeout of 120 seconds. Tune those values in
-   staging. For late deliveries, the database retains the attempt outcome
-   and assessment deadline. A missed due-date window records a failed
-   automatic attempt without a late debit. The next maintenance scan
-   resumes eligible work. Each daily scan can wake a scaled-to-zero Neon
-   instance, so retain the low-frequency cadence and monitor backlog.
+5. Start with a 120-second Lambda timeout. Set Scheduler delivery retries
+   and Lambda asynchronous function retries separately to two retries and
+   a one-hour maximum event age each. Configure a Scheduler delivery DLQ or
+   the approved equivalent and a separate Lambda failure destination. An
+   SQS destination requires `sqs:SendMessage` on its queue ARN for the
+   respective role. The Lambda requires PostgreSQL 17 or later for its
+   per-transaction timeout. An incomplete run returns an error so a retry
+   starts another bounded scan of pending work. The last planned invocation
+   is at 21:00 India time. Automatic debits stop at the next midnight in
+   India time, even when a delivery or retry runs late. A missed window is
+   recorded without a debit. Manual repayment remains available. The
+   cadence provides eight opportunities per day and cannot guarantee that
+   a sustained outage or oversized backlog clears before the cutoff. Each
+   scan can wake a scaled-to-zero Neon instance.
 6. In staging, invoke the exact payload twice. Verify function completion
    in CloudWatch and confirm that one statement rollover, one due-date
    attempt and one assessment were recorded for each eligible item.
    Test a funded and an unfunded source, then verify the branch and card
    reconciliation and the absence of Central Ledger or Branch Funds
-   changes. Check errors, throttles, invocation age and remaining due
-   work before enabling the production schedule.
+   changes. Add CloudWatch Logs metric filters for
+   `event=CREDIT_CARD_MAINTENANCE_INCOMPLETE` and
+   `event=CREDIT_CARD_AUTOMATIC_PAYMENT_MISSED_WINDOW`. Alarm on missed
+   windows and failures, and monitor Lambda errors, throttles and async
+   event age, and messages in the failure queues. An incomplete or absent
+   21:00 run requires an operator to inspect due statements with no attempt
+   recorded. After resolving the fault, invoke the same payload before
+   midnight where possible. A later invocation records missed windows and
+   catches up statements, assessments, and expiry. Verify these alerts and
+   recovery in staging before enabling the production schedule.
+
+   To inspect the outstanding due-day backlog, use a read-only connection
+   and query the current business date and pending billed cycles.
+
+   ```sql
+   SELECT count(*) AS pending_due_day_repayments
+   FROM credit_card_billing_cycle cy
+   JOIN credit_card c ON c.id = cy.credit_card_id
+   WHERE cy.due_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date
+     AND cy.billed_at IS NOT NULL AND cy.automatic_payment_attempted_at IS NULL
+     AND cy.remaining_principal + cy.remaining_charges > 0 AND c.status <> 'CLOSED';
+   ```
+
+   [Scheduler timing](https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html) ·
+   [Lambda asynchronous retries](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html) ·
+   [Scheduler delivery DLQ](https://docs.aws.amazon.com/scheduler/latest/UserGuide/configuring-schedule-dlq.html)
 
 The scheduled archive and local integration tests exercise the same
 application entry points. Live AWS delivery and production HTTP activation

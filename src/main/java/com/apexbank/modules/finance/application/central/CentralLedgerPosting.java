@@ -504,6 +504,10 @@ class CentralLedgerPosting {
         branch.debitCustomerDeposits(total, now);
     }
 
+    void increaseCreditCardSettlementDeposits(BranchFinancialPosition branch, Money total, Instant now) {
+        branch.creditCustomerDeposits(total, now);
+    }
+
     static Instant postingTime(List<LedgerAccount> locked, Instant earliest) {
         Instant time = earliest.truncatedTo(ChronoUnit.MICROS);
         for (LedgerAccount account : locked) {
@@ -538,7 +542,7 @@ class CentralLedgerPosting {
                 "The required financial position is unavailable.");
     }
 
-    private static ApexBankException positionLimitExceeded() {
+    static ApexBankException positionLimitExceeded() {
         return new ApexBankException("FINANCIAL_OPERATION_FAILED", HttpStatus.CONFLICT,
                 "The financial position would exceed supported limits.");
     }

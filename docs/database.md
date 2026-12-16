@@ -1151,6 +1151,23 @@ applied interest rate and late fee, and the results of assessment. A cycle
 can be assessed at most once. Newly assessed interest and fees are booked
 into the open cycle and are excluded from subsequent interest bases.
 
+V55 links each new charged assessment on the source billed cycle via
+`assessment_transaction_id`. The journal event identifies the receiving
+open cycle. PostgreSQL checks both links and reconstructs the cutoff values
+from durable allocations. Pre-V55 assessed cycles retain their historical
+values and may lack the source link. V55 can recover pre-existing open
+cycle minimum-due terms only from dated policy history consistent with
+their persisted dates. Missing or inconsistent terms abort the migration.
+Already-billed statements are immutable and discrepancies require
+authorized reconciliation before proceeding.
+
+V56 adds `credit_card_settlement_account_id` to the permanent financial
+event, with an ownership foreign key. Settlement verifies the complete
+journal and the funding, branch deposit, destination balance, and card
+credit effects in the same transaction. The journal debits Customer
+Credit-Card Balance Liability and Branch Customer Deposit Backing and
+credits Branch Customer Deposits and prefunded Central Ledger funding.
+
 ---
 
 ## 9.6 `credit_card_cycle_payment_allocation`

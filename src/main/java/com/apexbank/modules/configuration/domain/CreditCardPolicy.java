@@ -2,6 +2,7 @@ package com.apexbank.modules.configuration.domain;
 
 import com.apexbank.shared.money.Money;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.Map;
 
 public record CreditCardPolicy(
@@ -19,6 +20,9 @@ public record CreditCardPolicy(
             throw new IllegalArgumentException("Incomplete or invalid credit card policy");
         }
         internationalPurchaseFeeRate = percentage(internationalPurchaseFeeRate, BigDecimal.ZERO);
+        if (rewards != null) {
+            rewards.validateAt(creditLimit.maximum());
+        }
     }
 
     public record CreditLimit(BigDecimal minimum, BigDecimal initial, BigDecimal maximum) {
@@ -77,6 +81,24 @@ public record CreditCardPolicy(
                 Money.nonnegative(rate.scaleByPowerOfTen(2));
             });
             pointsPerRupee = Map.copyOf(pointsPerRupee);
+        }
+
+        private void validateAt(BigDecimal purchaseAmount) {
+            for (var rate : pointsPerRupee.values()) {
+                try {
+                    valueOf(pointsFor(purchaseAmount, rate));
+                } catch (ArithmeticException | IllegalArgumentException overflow) {
+                    throw new IllegalArgumentException("Reward rate and conversion exceed supported precision at the configured credit limit", overflow);
+                }
+            }
+        }
+
+        public static long pointsFor(BigDecimal amount, BigDecimal rate) {
+            return amount.multiply(rate).setScale(0, RoundingMode.DOWN).longValueExact();
+        }
+
+        public Money valueOf(long points) {
+            return Money.nonnegative(inrPerPoint.multiply(BigDecimal.valueOf(points)));
         }
     }
 

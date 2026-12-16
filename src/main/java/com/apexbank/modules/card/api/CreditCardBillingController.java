@@ -1,6 +1,7 @@
 package com.apexbank.modules.card.api;
 
 import com.apexbank.modules.card.application.CreditCardBilling;
+import com.apexbank.modules.card.application.CreditCardCreditSettlement;
 import com.apexbank.modules.card.application.CreditCardPaymentAccounts;
 import com.apexbank.modules.card.application.CreditCardPayments;
 import com.apexbank.modules.card.application.CreditCardRewards;
@@ -40,7 +41,9 @@ import static com.apexbank.modules.card.api.DebitCardRequest.*;
 @RequiredArgsConstructor
 class CreditCardBillingController {
     private static final Set<String> FILTERS = Set.of("from", "to", "page", "pageSize");
+    private static final Set<String> PAYMENT_FILTERS = Set.of("from", "to", "page", "pageSize", "status", "method", "sourceAccountId");
     private final CreditCardBilling billing;
+    private final CreditCardCreditSettlement settlement;
     private final CreditCardPayments payments;
     private final CreditCardPaymentAccounts paymentAccounts;
     private final CreditCardRewards rewards;
@@ -63,8 +66,13 @@ class CreditCardBillingController {
     @GetMapping("/payments")
     ResponseEntity<CreditCardPayments.Page> payments(@AuthenticationPrincipal AuthenticatedIdentity actor,
                                                       @PathVariable String cardId, @RequestParam MultiValueMap<String, String> params) {
-        var filter = filter(params);
-        return ok(payments.history(actor, uuid(cardId), filter.from(), filter.to(), filter.page(), filter.size()));
+        var filter = filter(params, PAYMENT_FILTERS);
+        var state = params.getFirst("status");
+        var method = params.getFirst("method");
+        var source = params.getFirst("sourceAccountId");
+        return ok(payments.history(actor, uuid(cardId), new CreditCardPayments.HistoryFilter(filter.from(), filter.to(),
+                filter.page(), filter.size(), state == null ? null : enumValue(CreditCardPayments.PaymentStatus.class, state),
+                method == null ? null : enumValue(CreditCardPayments.PaymentMethod.class, method), source == null ? null : uuid(source))));
     }
 
     @PostMapping(path = "/payments", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -144,8 +152,29 @@ class CreditCardBillingController {
         return ok(paymentAccounts.close(actor, uuid(cardId)));
     }
 
+    @PostMapping(path = "/credit-balance-settlements", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<?> settle(@AuthenticationPrincipal AuthenticatedIdentity actor, @PathVariable String cardId,
+                             HttpServletRequest request, InputStream input) throws IOException {
+        var body = read(json, request, input, Set.of("destinationAccountId", "amount", "verificationChallengeId"), false);
+        Money requested;
+        try {
+            requested = Money.positive(amount(body, "amount"));
+        } catch (IllegalArgumentException malformed) {
+            throw invalid();
+        }
+        return switch (settlement.settle(actor, uuid(cardId), uuid(text(body, "destinationAccountId")), requested, key(request),
+                optionalUuid(body, "verificationChallengeId"), AuthHttpActivation.requireDirectClientIp(environment, request))) {
+            case CreditCardCreditSettlement.Completed completed -> ok(completed.receipt());
+            case CreditCardCreditSettlement.Pending pending -> ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(pending.verification());
+        };
+    }
+
     private static Filter filter(MultiValueMap<String, String> params) {
-        if (!FILTERS.containsAll(params.keySet()) || params.values().stream().anyMatch(values -> values.size() != 1)) {
+        return filter(params, FILTERS);
+    }
+
+    private static Filter filter(MultiValueMap<String, String> params, Set<String> fields) {
+        if (!fields.containsAll(params.keySet()) || params.values().stream().anyMatch(values -> values.size() != 1)) {
             throw invalid();
         }
         try {

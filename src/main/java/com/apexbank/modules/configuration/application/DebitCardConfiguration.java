@@ -43,6 +43,23 @@ public class DebitCardConfiguration {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
+    public CreditCardPolicy.Billing creditBillingAt(Instant effectiveAt) {
+        // Wait for any in-flight policy update to publish its history before reading the cutoff.
+        boolean initialized = jdbc.sql("SELECT id FROM bank_configuration WHERE id = 1 FOR SHARE")
+                .query(Short.class).optional().isPresent();
+        if (!initialized) {
+            throw creditHistoryUnavailable();
+        }
+        return jdbc.sql("""
+                SELECT value::text FROM configuration_history
+                WHERE setting_key = :key AND changed_at <= :effectiveAt
+                ORDER BY changed_at DESC, version DESC LIMIT 1
+                """).param("key", CREDIT_KEY).param("effectiveAt", effectiveAt.atOffset(ZoneOffset.UTC))
+                .query((row, index) -> json.treeToValue(json.readTree(row.getString(1)).required("billing"), CreditCardPolicy.Billing.class))
+                .optional().orElseThrow(DebitCardConfiguration::creditHistoryUnavailable);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
     public Setting update(UUID adminId, String key, Object policy, Long expectedVersion, String reason) {
         if (policy == null || expectedVersion == null || expectedVersion < 0 || reason == null
                 || reason.isBlank() || reason.length() > 500 || reason.codePoints().anyMatch(Character::isISOControl)) {
@@ -126,6 +143,11 @@ public class DebitCardConfiguration {
     private static ApexBankException unavailable() {
         return new ApexBankException("DEBIT_CARD_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
                 "Initialize the bank configuration before managing debit card policy.");
+    }
+
+    private static ApexBankException creditHistoryUnavailable() {
+        return new ApexBankException("CREDIT_CARD_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "Credit-card billing policy history is unavailable for the effective date.");
     }
 
     public record Setting(String settingKey, String displayName, String description, String inputType,

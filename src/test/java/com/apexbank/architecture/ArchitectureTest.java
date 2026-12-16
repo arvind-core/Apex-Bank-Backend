@@ -237,7 +237,15 @@ class ArchitectureTest {
                 "com.apexbank.modules.account.application.query.AccountAccess");
         assertExclusiveCaller("com.apexbank.modules.account.application.query.AccountAccess", "debitCreditCardPayment",
                 "com.apexbank.modules.card.application.CreditCardPayments");
+        assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "creditCardBalanceSettlement",
+                "com.apexbank.modules.account.application.query.AccountAccess");
+        assertExclusiveCaller("com.apexbank.modules.account.application.query.AccountAccess", "creditCardBalanceSettlement",
+                "com.apexbank.modules.card.application.CreditCardCreditSettlement");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.CreditCardSettlementPosting", "settleBalance",
+                "com.apexbank.modules.card.application.CreditCardCreditSettlement");
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "lockPositions",
+                "com.apexbank.modules.finance.application.central.CreditCardSettlementPosting");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "increaseCreditCardSettlementDeposits",
                 "com.apexbank.modules.finance.application.central.CreditCardSettlementPosting");
         assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "debitCardPurchase",
                 "com.apexbank.modules.account.application.query.AccountAccess");

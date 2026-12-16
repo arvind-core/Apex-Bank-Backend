@@ -7,14 +7,12 @@ import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp.Challenge;
 import com.apexbank.modules.card.domain.CardLimitRequest.Status;
 import com.apexbank.modules.card.domain.CreditCard;
-import com.apexbank.modules.card.domain.CreditCardBillingCycle;
 import com.apexbank.modules.card.infrastructure.persistence.CardLimitRequestRepository;
 import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerprint;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
-import java.time.LocalDate;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.event.EventListener;
@@ -33,6 +31,7 @@ public class CreditCardPaymentAccounts {
     private final AccountAccess accounts;
     private final CreditCards cards;
     private final CreditCardBilling billing;
+    private final CreditCardRewards rewards;
     private final CardLimitRequestRepository limits;
     private final AuditRecorder audit;
     private final EntityManager records;
@@ -98,22 +97,21 @@ public class CreditCardPaymentAccounts {
         }
     }
 
-    @Transactional
     public Closed close(AuthenticatedIdentity actor, UUID cardId) {
+        rewards.expireBeforeClosure(actor, cardId);
+        return new TransactionTemplate(transactions).execute(tx -> closeAfterExpiry(actor, cardId));
+    }
+
+    private Closed closeAfterExpiry(AuthenticatedIdentity actor, UUID cardId) {
         var card = cards.lock(actor, cardId);
         if (card.getStatus() == CreditCard.Status.CLOSED) {
             return new Closed(cardId, card.getStatus().name());
         }
-        LocalDate today = LocalDate.ofInstant(cards.now(), CreditCardBillingCycle.BUSINESS_ZONE);
-        var bills = records.createQuery("""
-                select count(c) from CreditCardBillingCycle c where c.creditCardId = :card
-                    and (c.remainingPrincipal > 0 or c.remainingCharges > 0
-                        or (c.billedAt is not null and c.dueDate < :today and c.assessedAt is null and c.closingOutstanding > 0))
-                """, Long.class).setParameter("card", cardId).setParameter("today", today).getSingleResult();
         var lots = records.createQuery("""
                 select count(l) from CreditCardRewardLot l where l.creditCardId = :card and l.remainingPoints > 0
                 """, Long.class).setParameter("card", cardId).getSingleResult();
-        if (bills != 0 || lots != 0 || card.getOutstandingAmount().signum() != 0 || card.getCreditBalance().signum() != 0) {
+        if (lots != 0 || card.getOutstandingAmount().signum() != 0 || card.getCreditBalance().signum() != 0
+                || billing.hasUnsettledObligations(cardId, cards.now())) {
             throw CreditCards.conflict("CREDIT_CARD_OBLIGATION_OUTSTANDING",
                     "Settle credit, billed obligations, and rewards before closing the card.");
         }

@@ -122,43 +122,55 @@ public class CreditCardPayments {
     }
 
     @Transactional
-    public void automatic(UUID cardId, UUID cycleId) {
-        var observed = jdbc.sql("SELECT customer_id, automatic_payment_account_id FROM credit_card WHERE id = :card")
-                .param("card", cardId).query((row, index) ->
+    public AutomaticRun automatic(UUID cardId, UUID cycleId) {
+        var observed = jdbc.sql("""
+                SELECT c.customer_id, c.automatic_payment_account_id, cy.due_date
+                FROM credit_card c JOIN credit_card_billing_cycle cy ON cy.credit_card_id = c.id
+                WHERE c.id = :card AND cy.id = :cycle AND c.status <> 'CLOSED'
+                    AND cy.billed_at IS NOT NULL AND cy.automatic_payment_attempted_at IS NULL
+                """).param("card", cardId).param("cycle", cycleId).query((row, index) ->
                         new SourceLink(row.getObject("customer_id", UUID.class),
-                                row.getObject("automatic_payment_account_id", UUID.class))).optional();
+                                row.getObject("automatic_payment_account_id", UUID.class),
+                                row.getObject("due_date", LocalDate.class))).optional();
         if (observed.isEmpty()) {
-            return;
+            return AutomaticRun.COMPLETED;
         }
         var link = observed.get();
-        PaymentSource source = link.account() == null ? null : accounts.lockCreditCardPaymentSource(link.owner(), link.account());
+        var todayAtRead = LocalDate.ofInstant(cards.now(), CreditCardBillingCycle.BUSINESS_ZONE);
+        if (todayAtRead.isBefore(link.dueDate())) {
+            return AutomaticRun.COMPLETED;
+        }
+        boolean onDueDate = todayAtRead.equals(link.dueDate());
+        PaymentSource source = onDueDate && link.account() != null
+                ? accounts.lockCreditCardPaymentSource(link.owner(), link.account()) : null;
         var card = records.find(CreditCard.class, cardId, LockModeType.PESSIMISTIC_WRITE);
         if (card == null || card.getStatus() == CreditCard.Status.CLOSED) {
-            return;
-        }
-        if (!java.util.Objects.equals(card.getAutomaticPaymentAccountId(), link.account())) {
-            throw CreditCards.conflict("AUTOMATIC_PAYMENT_ACCOUNT_CHANGED", "The automatic payment source changed.");
+            return AutomaticRun.COMPLETED;
         }
         var cycle = records.find(CreditCardBillingCycle.class, cycleId, LockModeType.PESSIMISTIC_WRITE);
         Instant now = cards.now();
         LocalDate today = LocalDate.ofInstant(now, CreditCardBillingCycle.BUSINESS_ZONE);
         if (cycle == null || !cycle.getCreditCardId().equals(cardId) || cycle.getBilledAt() == null
                 || cycle.getAutomaticPaymentAttemptedAt() != null || today.isBefore(cycle.getDueDate())) {
-            return;
+            return AutomaticRun.COMPLETED;
         }
         var amount = cycle.collectible();
         AutomaticPaymentOutcome outcome;
-        if (amount.equals(Money.ZERO)) {
+        if (!now.isBefore(cycle.cutoff())) {
+            boolean unpaidAtCutoff = !amount.equals(Money.ZERO) || allocatedAtOrAfterCutoff(cycle);
+            outcome = unpaidAtCutoff ? AutomaticPaymentOutcome.MISSED_WINDOW : AutomaticPaymentOutcome.ALREADY_PAID;
+        } else if (amount.equals(Money.ZERO)) {
             outcome = AutomaticPaymentOutcome.ALREADY_PAID;
-        } else if (!now.isBefore(cycle.cutoff())) {
-            outcome = AutomaticPaymentOutcome.MISSED_WINDOW;
+        } else if (!onDueDate || !java.util.Objects.equals(card.getAutomaticPaymentAccountId(), link.account())) {
+            return AutomaticRun.DEFERRED;
         } else if (source == null) {
             outcome = AutomaticPaymentOutcome.NO_PAYMENT_ACCOUNT;
         } else if (!source.active()) {
             outcome = AutomaticPaymentOutcome.INVALID_PAYMENT_ACCOUNT;
         } else if (source.balance().value().compareTo(amount.value()) < 0) {
             outcome = AutomaticPaymentOutcome.INSUFFICIENT_FUNDS;
-            repay(card, cycleId, source, amount, true, null, outcome.name(), List.of(), new ArrayList<>());
+            var declined = repay(card, cycleId, source, amount, true, null, outcome.name(), List.of(), new ArrayList<>());
+            requireWithinAutomaticWindow(declined.time(), cycle);
         } else {
             outcome = AutomaticPaymentOutcome.PAID;
             repay(card, cycleId, source, amount, true, null, null, List.of(cycle), new ArrayList<>());
@@ -166,6 +178,15 @@ public class CreditCardPayments {
         cycle.recordAutomaticPayment(outcome, now);
         audit.recordSystemEvent("CREDIT_CARD_AUTOMATIC_PAYMENT_" + outcome.name(), "CREDIT_CARD_BILLING_CYCLE",
                 cycleId.toString(), null, AuditState.status(outcome.name()), null);
+        return outcome == AutomaticPaymentOutcome.MISSED_WINDOW ? AutomaticRun.MISSED_WINDOW : AutomaticRun.COMPLETED;
+    }
+
+    private boolean allocatedAtOrAfterCutoff(CreditCardBillingCycle cycle) {
+        return records.createQuery("""
+                select count(a) from CreditCardCycleAllocation a
+                where a.creditCardBillingCycleId = :cycle and a.allocatedAt >= :cutoff
+                """, Long.class).setParameter("cycle", cycle.getId()).setParameter("cutoff", cycle.cutoff())
+                .getSingleResult() > 0;
     }
 
     private CreditCardSettlementPosting.Event repay(CreditCard card, UUID cycle, PaymentSource source, Money amount,
@@ -174,8 +195,8 @@ public class CreditCardPayments {
                                                       List<CreditCardBilling.Allocation> allocations) {
         var account = new CreditCardSettlementPosting.Source(source.id(), source.branchId(), source.number(), source.balance());
         return posting.repay(CreditCardBilling.financeCard(card), cycle, account, amount, automatic, remark, failure, event -> {
-            if (automatic && !event.time().isBefore(cycles.getFirst().cutoff())) {
-                throw CreditCards.conflict("AUTOMATIC_PAYMENT_WINDOW_ENDED", "The automatic payment window elapsed.");
+            if (automatic) {
+                requireWithinAutomaticWindow(event.time(), cycles.getFirst());
             }
             accounts.debitCreditCardPayment(source, amount, event.time());
             card.applyRepayment(amount, event.time());
@@ -183,24 +204,43 @@ public class CreditCardPayments {
         });
     }
 
+    private static void requireWithinAutomaticWindow(Instant postedAt, CreditCardBillingCycle cycle) {
+        if (!postedAt.isBefore(cycle.cutoff())) {
+            throw CreditCards.conflict("AUTOMATIC_PAYMENT_WINDOW_ENDED", "The automatic payment window elapsed.");
+        }
+    }
+
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Page history(AuthenticatedIdentity actor, UUID card, LocalDate from, LocalDate to, int page, int size) {
+    public Page history(AuthenticatedIdentity actor, UUID card, HistoryFilter filter) {
         cards.read(actor, card);
-        if (page < 0 || size < 1 || size > 100 || from != null && to != null && from.isAfter(to)) {
+        if (filter.page() < 0 || filter.size() < 1 || filter.size() > 100
+                || filter.from() != null && filter.to() != null && filter.from().isAfter(filter.to())) {
             throw new ApexBankException("VALIDATION_FAILED", HttpStatus.BAD_REQUEST, "Invalid payment history filters.");
         }
         var params = new org.springframework.jdbc.core.namedparam.MapSqlParameterSource("card", card);
         var where = new StringBuilder(" FROM financial_transaction WHERE transaction_type = 'CREDIT_CARD_PAYMENT' AND credit_card_id = :card");
-        if (from != null) {
+        if (filter.from() != null) {
             where.append(" AND transaction_at >= :fromDate");
-            params.addValue("fromDate", from.atStartOfDay(CreditCardBillingCycle.BUSINESS_ZONE).toOffsetDateTime());
+            params.addValue("fromDate", filter.from().atStartOfDay(CreditCardBillingCycle.BUSINESS_ZONE).toOffsetDateTime());
         }
-        if (to != null) {
+        if (filter.to() != null) {
             where.append(" AND transaction_at < :toDate");
-            params.addValue("toDate", to.plusDays(1).atStartOfDay(CreditCardBillingCycle.BUSINESS_ZONE).toOffsetDateTime());
+            params.addValue("toDate", filter.to().plusDays(1).atStartOfDay(CreditCardBillingCycle.BUSINESS_ZONE).toOffsetDateTime());
+        }
+        if (filter.status() != null) {
+            where.append(" AND status = :status");
+            params.addValue("status", filter.status().name());
+        }
+        if (filter.method() != null) {
+            where.append(" AND payment_method = :method");
+            params.addValue("method", filter.method().name());
+        }
+        if (filter.sourceAccountId() != null) {
+            where.append(" AND credit_card_payment_source_id = :source");
+            params.addValue("source", filter.sourceAccountId());
         }
         long count = jdbc.sql("SELECT count(*)" + where).paramSource(params).query(Long.class).single();
-        params.addValue("size", size).addValue("offset", (long) page * size);
+        params.addValue("size", filter.size()).addValue("offset", (long) filter.page() * filter.size());
         var history = jdbc.sql("""
                 SELECT transaction_reference, credit_card_payment_source_id, amount, status, payment_method, transaction_at, failure_reason
                 """ + where + " ORDER BY transaction_at DESC, id DESC LIMIT :size OFFSET :offset")
@@ -208,14 +248,22 @@ public class CreditCardPayments {
                         row.getObject("credit_card_payment_source_id", UUID.class), row.getBigDecimal("amount"),
                         row.getString("status"), row.getString("payment_method"),
                         row.getObject("transaction_at", java.time.OffsetDateTime.class).toInstant(), row.getString("failure_reason"))).list();
-        return new Page(history, page, size, count);
+        return new Page(history, filter.page(), filter.size(), count);
     }
 
     public sealed interface PaymentResult permits Pending, Completed {}
     public record Pending(Challenge verification) implements PaymentResult {}
     public record Completed(Receipt receipt) implements PaymentResult {}
 
-    private record SourceLink(UUID owner, UUID account) {}
+    private record SourceLink(UUID owner, UUID account, LocalDate dueDate) {}
+
+    public enum AutomaticRun { COMPLETED, DEFERRED, MISSED_WINDOW }
+
+    public enum PaymentStatus { SUCCESS, FAILED }
+    public enum PaymentMethod { CREDIT_CARD_MANUAL_PAYMENT, CREDIT_CARD_AUTOMATIC_PAYMENT }
+
+    public record HistoryFilter(LocalDate from, LocalDate to, int page, int size, PaymentStatus status,
+                                PaymentMethod method, UUID sourceAccountId) {}
 
     public record Receipt(String transactionReference, UUID sourceAccountId, BigDecimal amount, BigDecimal outstandingAmount,
                           String status, Instant transactionAt, List<CreditCardBilling.Allocation> allocations) {}

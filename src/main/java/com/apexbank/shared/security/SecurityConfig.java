@@ -150,7 +150,7 @@ public class SecurityConfig {
                     if (AuthHttpActivation.customerAccountVerification(environment)) {
                         auth.requestMatchers(HttpMethod.POST, creditCards + "/{cardId}/block", creditCards + "/{cardId}/unblock",
                                 creditCards + "/{cardId}/challenges/{action}/{challengeId}/verify",
-                                creditCards + "/{cardId}/limit-requests").hasRole("CUSTOMER");
+                                creditCards + "/{cardId}/limit-requests", creditCards + "/{cardId}/credit-balance-settlements").hasRole("CUSTOMER");
                         auth.requestMatchers(HttpMethod.PUT, creditCards + "/{cardId}/pin",
                                 creditCards + "/{cardId}/automatic-payment-account").hasRole("CUSTOMER");
                         auth.requestMatchers(HttpMethod.PATCH, creditCards + "/{cardId}/controls").hasRole("CUSTOMER");
