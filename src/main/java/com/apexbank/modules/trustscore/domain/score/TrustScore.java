@@ -82,6 +82,13 @@ public class TrustScore {
         );
     }
 
+    void applyWeight(int weight, Instant recordedAt) {
+        currentScore = Math.clamp(currentScore + weight, MIN_SCORE, MAX_SCORE);
+        if (recordedAt.isAfter(updatedAt)) {
+            updatedAt = recordedAt;
+        }
+    }
+
     static int validateScore(int score) {
         if (score < MIN_SCORE || score > MAX_SCORE) {
             throw new IllegalArgumentException(

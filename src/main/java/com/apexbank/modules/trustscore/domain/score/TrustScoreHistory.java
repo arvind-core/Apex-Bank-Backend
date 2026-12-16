@@ -62,6 +62,27 @@ public class TrustScoreHistory {
     )
     private Instant createdAt;
 
+    public static final String BILLING_CYCLE = "CREDIT_CARD_BILLING_CYCLE";
+    public static final String STATEMENT_REPAYMENT = "STATEMENT_REPAYMENT";
+
+    @Column(length = 32, updatable = false)
+    private String sourceType;
+
+    @Column(updatable = false)
+    private UUID sourceId;
+
+    @Column(length = 32, updatable = false)
+    private String outcomeFamily;
+
+    @Column(updatable = false)
+    private Instant effectiveAt;
+
+    @Column(updatable = false)
+    private Integer weight;
+
+    @Column(updatable = false)
+    private Long policyVersion;
+
     private TrustScoreHistory(TrustScore trustScore) {
 
         Objects.requireNonNull(
@@ -92,5 +113,29 @@ public class TrustScoreHistory {
             TrustScore trustScore
     ) {
         return new TrustScoreHistory(trustScore);
+    }
+
+
+    public static TrustScoreHistory recordStatement(TrustScore score, UUID cycleId, StatementOutcome outcome,
+                                                    Instant cutoff, Instant recordedAt, int weight, long policyVersion) {
+        if (weight < -100 || weight > 100 || (outcome == StatementOutcome.STATEMENT_MINIMUM_MISSED && weight > 0)
+                || (outcome != StatementOutcome.STATEMENT_MINIMUM_MISSED && weight < 0)
+                || policyVersion < 1 || cutoff.isAfter(recordedAt)) {
+            throw new IllegalArgumentException("Invalid Trust Score statement decision");
+        }
+        var entry = new TrustScoreHistory();
+        entry.trustScoreId = Objects.requireNonNull(score.getId());
+        entry.sourceType = BILLING_CYCLE;
+        entry.sourceId = Objects.requireNonNull(cycleId);
+        entry.outcomeFamily = STATEMENT_REPAYMENT;
+        entry.reason = outcome.name();
+        entry.effectiveAt = cutoff;
+        entry.createdAt = recordedAt;
+        entry.weight = weight;
+        entry.policyVersion = policyVersion;
+        entry.previousScore = score.getCurrentScore();
+        score.applyWeight(weight, recordedAt);
+        entry.newScore = score.getCurrentScore();
+        return entry;
     }
 }

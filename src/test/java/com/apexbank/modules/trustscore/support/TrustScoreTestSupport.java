@@ -316,57 +316,8 @@ public final class TrustScoreTestSupport {
                 .isEqualTo(expectedSqlState);
     }
 
-    public static void cleanupCustomerGraph(
-            JdbcClient jdbc,
-            UUID accountId
-    ) {
-
-        jdbc.sql("""
-                DELETE FROM trust_score_history
-                WHERE trust_score_id IN (
-                    SELECT ts.id
-                    FROM trust_score ts
-                    JOIN customer c
-                        ON c.id = ts.customer_id
-                    WHERE c.user_account_id = :accountId
-                )
-                """)
-                .param("accountId", accountId)
-                .update();
-
-        jdbc.sql("""
-                DELETE FROM trust_score
-                WHERE customer_id IN (
-                    SELECT id FROM customer
-                    WHERE user_account_id = :accountId
-                )
-                """)
-                .param("accountId", accountId)
-                .update();
-
-        jdbc.sql("""
-                DELETE FROM customer_preferences
-                WHERE customer_id IN (
-                    SELECT id FROM customer
-                    WHERE user_account_id = :accountId
-                )
-                """)
-                .param("accountId", accountId)
-                .update();
-
-        jdbc.sql("""
-                DELETE FROM customer
-                WHERE user_account_id = :accountId
-                """)
-                .param("accountId", accountId)
-                .update();
-
-        jdbc.sql("""
-                DELETE FROM user_account
-                WHERE id = :accountId
-                """)
-                .param("accountId", accountId)
-                .update();
+    public static String syntheticMobile(UUID accountId) {
+        return Long.toString(7_000_000_000L + Math.floorMod(accountId.getLeastSignificantBits(), 1_000_000_000));
     }
 
     public static void cleanupConfiguration(JdbcClient jdbc) {

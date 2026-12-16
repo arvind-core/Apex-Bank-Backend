@@ -83,13 +83,19 @@ class TrustScorePersistenceIntegrationTest {
 
         assertThat(columns("trust_score_history"))
                 .containsExactlyInAnyOrderEntriesOf(
-                        Map.of(
-                                "id", "uuid:NO",
-                                "trust_score_id", "uuid:NO",
-                                "previous_score", "int4:YES",
-                                "new_score", "int4:NO",
-                                "reason", "varchar:NO",
-                                "created_at", "timestamptz:NO"
+                        Map.ofEntries(
+                                Map.entry("id", "uuid:NO"),
+                                Map.entry("trust_score_id", "uuid:NO"),
+                                Map.entry("previous_score", "int4:YES"),
+                                Map.entry("new_score", "int4:NO"),
+                                Map.entry("reason", "varchar:NO"),
+                                Map.entry("created_at", "timestamptz:NO"),
+                                Map.entry("source_type", "varchar:YES"),
+                                Map.entry("source_id", "uuid:YES"),
+                                Map.entry("outcome_family", "varchar:YES"),
+                                Map.entry("effective_at", "timestamptz:YES"),
+                                Map.entry("weight", "int4:YES"),
+                                Map.entry("policy_version", "int8:YES")
                         )
                 );
     }

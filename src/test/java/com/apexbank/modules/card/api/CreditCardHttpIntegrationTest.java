@@ -482,6 +482,45 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
     }
 
     @Test
+    void trustScorePolicyUsesAdminConfigurationAccessAndRetainsTheOriginalUpdate() throws Exception {
+        String root = "/api/v1/admin/configuration";
+        String path = root + "/settings/trustScorePolicy";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(authorized(branchManager, get(path))).andExpect(status().isForbidden());
+        mvc.perform(authorized(customerInBranch(50), get(path))).andExpect(status().isForbidden());
+        mvc.perform(authorized(admin, get(root + "/categories/trust-score/settings")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].settingKey").value("trustScorePolicy"));
+        var current = body(mvc.perform(authorized(admin, get(path))).andExpect(status().isOk()).andReturn());
+        long version = current.get("version").asLong();
+        var weights = (tools.jackson.databind.node.ObjectNode) current.get("value");
+        assertThat(weights.get("statementPaidInFull").asInt()).isOne();
+        weights.put("statementPaidInFull", 2.5);
+        String receipt = key();
+        String reason = "Adjust simulation weights";
+        var update = Map.of("value", weights, "expectedVersion", version, "reason", reason);
+        mvc.perform(authorized(admin, withBody(patch(path), update).header("Idempotency-Key", receipt)))
+                .andExpect(status().isUnprocessableContent());
+        weights.put("statementPaidInFull", 7);
+        mvc.perform(authorized(branchManager, withBody(patch(path), update).header("Idempotency-Key", receipt)))
+                .andExpect(status().isForbidden());
+        var committed = body(mvc.perform(authorized(admin, withBody(patch(path), update).header("Idempotency-Key", receipt)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(version + 1)).andReturn());
+        assertThat(body(mvc.perform(authorized(admin, withBody(patch(path), update).header("Idempotency-Key", receipt)))
+                .andExpect(status().isOk()).andReturn())).isEqualTo(committed);
+        mvc.perform(authorized(admin, withBody(patch(path), update).header("Idempotency-Key", key())))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CONFIGURATION_VERSION_CONFLICT"));
+        weights.put("statementPaidInFull", 8);
+        mvc.perform(authorized(admin, withBody(patch(path), update).header("Idempotency-Key", receipt)))
+                .andExpect(status().isConflict());
+        mvc.perform(authorized(admin, get(root + "/history").param("category", "trust-score")
+                .param("beforeVersion", String.valueOf(version + 1))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].actorId").doesNotExist())
+                .andExpect(jsonPath("$[0].value.statementPaidInFull").value(1));
+        assertThat(jdbc.sql("SELECT count(*) FROM audit_log WHERE entity_id = :version AND action = 'BANK_CONFIGURATION_UPDATED'")
+                .param("version", Long.toString(version + 1)).query(Long.class).single()).isOne();
+    }
+
+    @Test
     void expiredCardsAreRejectedBeforeCleanupRuns() throws Exception {
         var customer = customerInBranch(75);
         var card = activeCard(customer);
@@ -620,7 +659,13 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         var tx = new TransactionTemplate(transactions);
         tx.executeWithoutResult(status -> {
             migrationSearchPath(schema);
-            jdbc.sql("INSERT INTO bank_configuration SELECT * FROM public.bank_configuration WHERE id = 1").update();
+            jdbc.sql("""
+                    INSERT INTO bank_configuration (id, otp_length, otp_validity_seconds, otp_max_attempts,
+                        otp_consumption_seconds, otp_resend_cooldown_seconds, created_at, updated_at)
+                    SELECT id, otp_length, otp_validity_seconds, otp_max_attempts, otp_consumption_seconds,
+                        otp_resend_cooldown_seconds, created_at, updated_at
+                    FROM public.bank_configuration WHERE id = 1
+                    """).update();
             jdbc.sql("""
                     UPDATE bank_configuration SET credit_card_policy = '{"billing":{"statementDay":31,"dueDateOffsetDays":15,"minimumDuePercentage":17}}'
                     WHERE id = 1

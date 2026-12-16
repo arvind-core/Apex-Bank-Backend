@@ -3,6 +3,7 @@ package com.apexbank.modules.organization.api.configuration;
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy;
+import com.apexbank.modules.configuration.domain.TrustScorePolicy;
 import com.apexbank.modules.organization.application.configuration.ManageDebitCardConfiguration;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthBrowserOrigin;
@@ -26,6 +27,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.core.JacksonException;
@@ -63,6 +65,7 @@ class DebitCardConfigurationController {
     @PatchMapping(path = "/settings/{settingKey}", consumes = MediaType.APPLICATION_JSON_VALUE)
     DebitCardConfiguration.Setting update(@AuthenticationPrincipal AuthenticatedIdentity actor,
                                           @PathVariable String settingKey, HttpServletRequest request,
+                                          @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
                                           InputStream input) {
         AuthBrowserOrigin.requireSameOrigin(request);
         JsonNode payload;
@@ -83,14 +86,23 @@ class DebitCardConfigurationController {
         try {
             update = json.readerFor(Update.class)
                     .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(payload);
-            var policyType = DebitCardConfiguration.CREDIT_KEY.equals(settingKey) ? CreditCardPolicy.class : DebitCardPolicy.class;
+            var policyType = switch (settingKey) {
+                case DebitCardConfiguration.CREDIT_KEY -> CreditCardPolicy.class;
+                case DebitCardConfiguration.TRUST_SCORE_KEY -> TrustScorePolicy.class;
+                default -> DebitCardPolicy.class;
+            };
+            if (policyType == TrustScorePolicy.class && (!payload.path("expectedVersion").isIntegralNumber()
+                    || update.value() == null || !update.value().isObject()
+                    || update.value().valueStream().anyMatch(weight -> !weight.isIntegralNumber()))) {
+                throw new IllegalArgumentException("Trust Score weights and version must be integers");
+            }
             policy = update.value() == null || update.value().isNull() ? null : json.readerFor(policyType)
                     .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(update.value());
         } catch (JacksonException | IllegalArgumentException invalid) {
             throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
-                    "Provide a complete card policy with valid values.");
+                    "Provide a complete policy with valid values.");
         }
-        return configuration.update(actor, settingKey, policy, update.expectedVersion(), update.reason());
+        return configuration.update(actor, settingKey, policy, update.expectedVersion(), update.reason(), idempotencyKey);
     }
 
     @GetMapping("/history")
