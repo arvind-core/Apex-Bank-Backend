@@ -6753,6 +6753,15 @@ If the currently selected account becomes invalid later, the automatic-payment r
 
 Billing cycles are permanent historical financial records.
 
+The cutoff is midnight in `Asia/Kolkata` after the due date. Payment
+and qualifying reward allocations timestamped strictly before the cutoff
+contribute to the Trust Score outcome. A fully covered positive statement
+uses the full-payment weight. An unpaid balance uses the minimum-met or
+missed-minimum weight according to the assessment. A failed automatic
+attempt can still be followed by a timely manual payment. Empty and open
+cycles have no score outcome. Policy updates after the cutoff leave its
+weight unchanged. Individual decisions are retained internally.
+
 ## 91.1 List billing cycles
 
 ```http
@@ -6853,6 +6862,10 @@ The backend checks outstanding obligations before allowing closure.
 If the card is eligible for closure, the card transitions to its terminal closed state according to the card lifecycle rules.
 
 The API must not delete billing cycles, payment history, reward history or other permanent financial records.
+
+A positive billed statement settled in full before an eligible closure
+still receives its Trust Score decision at the original cutoff. The card
+remains closed while local card maintenance processes the due check.
 
 ## 93.1 Settle a positive card credit balance
 

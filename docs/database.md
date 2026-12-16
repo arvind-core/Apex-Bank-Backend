@@ -1168,6 +1168,13 @@ credit effects in the same transaction. The journal debits Customer
 Credit-Card Balance Liability and Branch Customer Deposit Backing and
 credits Branch Customer Deposits and prefunded Central Ledger funding.
 
+`closed_score_pending` marks a positive, fully settled, unassessed
+statement when its card closes before cutoff. A partial index on
+`(due_date, id)` supports the bounded maintenance scan. Completion clears
+the pending flag in the same transaction as the score decision.
+PostgreSQL checks that each new positive statement assessment or due
+check after activation has a decision for the card owner and cutoff.
+
 ---
 
 ## 9.6 `credit_card_cycle_payment_allocation`

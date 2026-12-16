@@ -16,6 +16,7 @@ import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy;
+import com.apexbank.modules.configuration.domain.TrustScorePolicy;
 import com.apexbank.modules.finance.application.central.InjectCentralFunds;
 import com.apexbank.modules.organization.application.configuration.ManageDebitCardConfiguration;
 import com.apexbank.shared.email.EmailSender;
@@ -518,6 +519,7 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
                 .andExpect(jsonPath("$[0].value.statementPaidInFull").value(1));
         assertThat(jdbc.sql("SELECT count(*) FROM audit_log WHERE entity_id = :version AND action = 'BANK_CONFIGURATION_UPDATED'")
                 .param("version", Long.toString(version + 1)).query(Long.class).single()).isOne();
+        setFullStatementWeight(1);
     }
 
     @Test
@@ -580,6 +582,14 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
                 assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(2);
                 upgrade.validate();
                 assertThat(upgradeMinimumDueRate(schema, cycle)).isEqualByComparingTo("5");
+                migrations.target("57").load().migrate();
+                var closedScoring = migrations.target("58").load();
+                assertThat(closedScoring.migrate().migrationsExecuted).isOne();
+                closedScoring.validate();
+                assertThat(jdbc.sql("SELECT closed_score_pending FROM " + schema + ".credit_card_billing_cycle WHERE id = :id")
+                        .param("id", cycle).query(Boolean.class).single()).isFalse();
+                assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".trust_score_history")
+                        .query(Long.class).single()).isZero();
             } else {
                 assertThatThrownBy(upgrade::migrate).isInstanceOf(FlywayException.class)
                         .hasStackTraceContaining("Cannot establish original credit-card billing terms from policy history");
@@ -1002,6 +1012,131 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
     }
 
     @Test
+    @Order(Integer.MAX_VALUE - 2)
+    void scoringUsesTheCutoffPolicyAndIncludesRewardSettlementBeforeClosure() throws Exception {
+        setPolicy(false, true, new CreditCardPolicy.Rewards(90, BigDecimal.ONE, Map.of("GENERAL", BigDecimal.ONE)),
+                false, new CreditCardPolicy.Billing(31, 15, null, BigDecimal.ZERO, BigDecimal.ZERO));
+        var owner = customerInBranch(75);
+        var full = newCutoffCard(owner);
+        var partial = newCutoffCard(owner);
+        var emptyOwner = customerInBranch(75);
+        var empty = issue(emptyOwner);
+        var statement = date(full.cycle(), "cycle_end_date").atStartOfDay(CreditCardBillingCycle.BUSINESS_ZONE).toInstant();
+        var cutoff = date(full.cycle(), "due_date").plusDays(1).atStartOfDay(CreditCardBillingCycle.BUSINESS_ZONE).toInstant();
+
+        clock.freeze(statement);
+        billing.closeElapsed(full.card());
+        billing.closeElapsed(partial.card());
+        billing.closeElapsed(empty);
+        assertThatThrownBy(() -> jdbc.sql("UPDATE credit_card_billing_cycle SET closed_score_pending = true WHERE id = :id")
+                .param("id", full.cycle()).update()).isInstanceOf(DataIntegrityViolationException.class);
+        mvc.perform(authorized(emptyOwner, post(CARDS + "/" + empty + "/closure"))).andExpect(status().isOk());
+
+        clock.freeze(cutoff.minus(Duration.ofHours(1)));
+        assertThat(payments.automatic(full.card(), full.cycle())).isEqualTo(CreditCardPayments.AutomaticRun.COMPLETED);
+        payAt(partial, "0.20", cutoff.minusNanos(2000));
+        payAt(partial, "0.30", cutoff.minusNanos(1000));
+        var fullPath = CARDS + "/" + full.card();
+        mvc.perform(authorized(owner, withBody(post(fullPath + "/rewards/redemptions"), Map.of("points", 10))
+                .header("Idempotency-Key", key()))).andExpect(status().isOk());
+        mvc.perform(authorized(owner, post(fullPath + "/closure"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CLOSED"));
+        assertThat(jdbc.sql("SELECT closed_score_pending FROM credit_card_billing_cycle WHERE id = :id")
+                .param("id", full.cycle()).query(Boolean.class).single()).isTrue();
+        assertThat(scoreDecision(full.cycle())).isEmpty();
+        assertThat(scoreDecision(partial.cycle())).isEmpty();
+        assertThat(trustValue(owner)).isEqualTo(75);
+        int financialRows = financialRows(full.card(), partial.card(), empty);
+
+        clock.freeze(cutoff.plusNanos(1000));
+        var newerPolicy = setFullStatementWeight(9);
+        try {
+            var job = new CreditCardMaintenanceRequested(() -> Integer.MAX_VALUE);
+            assertThatThrownBy(() -> jdbc.sql("UPDATE credit_card_billing_cycle SET closed_score_pending = false WHERE id = :id")
+                    .param("id", full.cycle()).update()).isInstanceOf(DataIntegrityViolationException.class)
+                    .hasStackTraceContaining("must match its card owner and cutoff outcome");
+            try (var connection = dataSource.getConnection();
+                 var lock = connection.prepareStatement("SELECT id FROM credit_card_billing_cycle WHERE id = ? FOR UPDATE")) {
+                connection.setAutoCommit(false);
+                lock.setObject(1, full.cycle());
+                try (var locked = lock.executeQuery()) {
+                    assertThat(locked.next()).isTrue();
+                    assertThatThrownBy(() -> maintenance.run(job)).isInstanceOf(IllegalStateException.class)
+                            .hasMessageContaining("Credit card maintenance incomplete");
+                    assertThat(scoreDecision(full.cycle())).isEmpty();
+                } finally {
+                    connection.rollback();
+                }
+            }
+            var start = new CountDownLatch(1);
+            try (var threads = Executors.newFixedThreadPool(2)) {
+                var first = threads.submit(() -> {
+                    start.await();
+                    maintenance.run(job);
+                    return null;
+                });
+                var second = threads.submit(() -> {
+                    start.await();
+                    maintenance.run(job);
+                    return null;
+                });
+                start.countDown();
+                first.get(15, TimeUnit.SECONDS);
+                second.get(15, TimeUnit.SECONDS);
+            }
+            maintenance.run(job);
+            var fullDecision = scoreDecision(full.cycle()).getFirst();
+            assertThat(fullDecision.outcome()).isEqualTo("STATEMENT_PAID_IN_FULL");
+            assertThat(fullDecision.weight()).isOne();
+            assertThat(fullDecision.cutoff()).isEqualTo(cutoff);
+            assertThat(fullDecision.policyVersion()).isLessThan(newerPolicy.version());
+            assertThat(scoreDecision(partial.cycle())).singleElement().satisfies(decision -> {
+                assertThat(decision.outcome()).isEqualTo("STATEMENT_MINIMUM_MET");
+                assertThat(decision.weight()).isZero();
+                assertThat(decision.policyVersion()).isEqualTo(fullDecision.policyVersion());
+            });
+            assertThat(trustValue(owner)).isEqualTo(76);
+            assertThat(trustValue(emptyOwner)).isEqualTo(75);
+            assertThat(jdbc.sql("""
+                    SELECT closed_score_pending OR assessed_at IS NOT NULL FROM credit_card_billing_cycle WHERE id = :id
+                    """).param("id", full.cycle()).query(Boolean.class).single()).isFalse();
+            assertThat(assessedTerms(partial.cycle())).containsExactly("0.50", "9.50", "0", "0.00", "0.00");
+            assertThat(financialRows(full.card(), partial.card(), empty)).isEqualTo(financialRows);
+        } finally {
+            setFullStatementWeight(1);
+            clock.moveTo(cutoff.plusSeconds(1));
+        }
+    }
+
+    @Test
+    @Order(Integer.MAX_VALUE - 1)
+    void laterEligibilityUsesCurrentScoreAndManagerStillSeesTheSubmittedScore() throws Exception {
+        var owner = customerInBranch(60);
+        var fixture = newCutoffCard(owner);
+        var statement = date(fixture.cycle(), "cycle_end_date").atStartOfDay(CreditCardBillingCycle.BUSINESS_ZONE).toInstant();
+        var cutoff = date(fixture.cycle(), "due_date").plusDays(1).atStartOfDay(CreditCardBillingCycle.BUSINESS_ZONE).toInstant();
+        clock.freeze(statement);
+        billing.closeElapsed(fixture.card());
+        clock.freeze(cutoff.minusSeconds(60));
+        String application = body(mvc.perform(authorized(owner, application(branch, key())))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.submittedTrustScore").doesNotExist())
+                .andReturn()).get("applicationId").asString();
+        clock.freeze(cutoff);
+        billing.assess(fixture.card(), fixture.cycle());
+        assertThat(trustValue(owner)).isEqualTo(55);
+        mvc.perform(authorized(branchManager, get(reviewPath(application)))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.submittedTrustScore").value(60));
+        mvc.perform(authorized(admin, get(reviewPath(application)))).andExpect(status().isForbidden());
+        mvc.perform(authorized(branchManager, approve(application))).andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.code").value("CARD_NOT_ELIGIBLE"));
+        mvc.perform(authorized(owner, application(branch, key()))).andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.code").value("CARD_NOT_ELIGIBLE"));
+        mvc.perform(authorized(owner, get(CARDS + "/" + fixture.card())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACTIVE"));
+        clock.moveTo(cutoff.plusSeconds(1));
+    }
+
+    @Test
     @Order(Integer.MAX_VALUE)
     void billingRepaysOldestObligationsAssessesCutoffAndExpiresRewardLiability() throws Exception {
         setPolicy(false, true, new CreditCardPolicy.Rewards(1, new BigDecimal("0.25"), Map.of("GENERAL", BigDecimal.ONE)));
@@ -1126,9 +1261,9 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
                 .query(BigDecimal.class).single()).isEqualByComparingTo("10");
 
         Instant cutoff = dueDate.plusDays(1).atStartOfDay(CreditCardBillingCycle.BUSINESS_ZONE).toInstant();
-        payAt(early, "10.00", cutoff.minusSeconds(1));
+        payAt(early, "10.00", cutoff.minusNanos(1000));
         payAt(atCutoff, "0.50", cutoff);
-        payAt(afterCutoff, "0.50", cutoff.plusSeconds(1));
+        payAt(afterCutoff, "0.50", cutoff.plusNanos(1000));
         billing.assess(early.card(), early.cycle());
         billing.assess(atCutoff.card(), atCutoff.cycle());
         clock.freeze(cutoff.plusSeconds(2));
@@ -1139,6 +1274,14 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         assertThat(assessedTerms(afterCutoff.cycle())).isEqualTo(onTimeTerms);
         assertThat(onTimeTerms).containsExactly("0.00", "10.00", "3", "0.30", "500.00");
         assertThat(assessedTerms(early.cycle())).containsExactly("10.00", "0.00", "3", "0.00", "0.00");
+        assertThat(scoreDecision(early.cycle())).singleElement().extracting(ScoreDecision::weight).isEqualTo(1);
+        assertThat(scoreDecision(atCutoff.cycle())).singleElement().extracting(ScoreDecision::weight).isEqualTo(-5);
+        assertThat(scoreDecision(afterCutoff.cycle())).singleElement().extracting(ScoreDecision::weight).isEqualTo(-5);
+        mvc.perform(authorized(early.customer(), post(CARDS + "/" + early.card() + "/closure")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CLOSED"));
+        assertThat(jdbc.sql("SELECT closed_score_pending FROM credit_card_billing_cycle WHERE id = :id")
+                .param("id", early.cycle()).query(Boolean.class).single()).isFalse();
+        assertThat(scoreDecision(early.cycle())).hasSize(1);
         setPolicy(false, true, new CreditCardPolicy.Rewards(1, new BigDecimal("0.25"), Map.of("GENERAL", BigDecimal.ONE)));
         clock.moveTo(cutoff.plusSeconds(31));
 
@@ -1186,8 +1329,22 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
             assertThatThrownBy(() -> billing.assess(card, second)).isInstanceOf(DataIntegrityViolationException.class)
                     .hasStackTraceContaining("test journal failure");
             assertThat(assessmentSnapshot(card)).isEqualTo(beforeAssessment);
+            assertThat(scoreDecision(second)).isEmpty();
         } finally {
             removeJournalFailure();
+        }
+
+        jdbc.sql("""
+                ALTER TABLE trust_score_history ADD CONSTRAINT test_reject_statement_score
+                CHECK (source_id <> '%s'::uuid)
+                """.formatted(second)).update();
+        try {
+            assertThatThrownBy(() -> billing.assess(card, second)).isInstanceOf(DataIntegrityViolationException.class)
+                    .hasStackTraceContaining("test_reject_statement_score");
+            assertThat(assessmentSnapshot(card)).isEqualTo(beforeAssessment);
+            assertThat(scoreDecision(second)).isEmpty();
+        } finally {
+            jdbc.sql("ALTER TABLE trust_score_history DROP CONSTRAINT test_reject_statement_score").update();
         }
 
         injectBalancedExtraAssessmentEntries();
@@ -1204,6 +1361,7 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         var afterAssessment = assessmentSnapshot(card);
         billing.assess(card, second);
         assertThat(assessmentSnapshot(card)).isEqualTo(afterAssessment);
+        assertThat(scoreDecision(second)).singleElement().extracting(ScoreDecision::weight).isEqualTo(-5);
         String assessmentReference = jdbc.sql("""
                 SELECT f.transaction_reference FROM credit_card_billing_cycle c
                 JOIN financial_transaction f ON f.id = c.assessment_transaction_id
@@ -1377,7 +1535,10 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
     }
 
     private CutoffCard newCutoffCard() throws Exception {
-        var customer = customerInBranch(75);
+        return newCutoffCard(customerInBranch(75));
+    }
+
+    private CutoffCard newCutoffCard(Actor customer) throws Exception {
         UUID account = jdbc.sql("SELECT id FROM account WHERE customer_id = (SELECT id FROM customer WHERE user_account_id = :user)")
                 .param("user", customer.userId()).query(UUID.class).single();
         var card = activeCard(customer);
@@ -1385,6 +1546,35 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
                 .andExpect(status().isOk()).andReturn();
         return new CutoffCard(customer, account, card, UUID.fromString(body(purchase).get("billingCycleId").asString()));
     }
+
+    private DebitCardConfiguration.Setting setFullStatementWeight(int weight) {
+        var current = adminSettings.current(admin, DebitCardConfiguration.TRUST_SCORE_KEY);
+        var old = (TrustScorePolicy) current.value();
+        var policy = new TrustScorePolicy(weight, old.statementMinimumMet(), old.statementMinimumMissed(),
+                old.installmentPaidOnTime(), old.installmentMissed(), old.loanPaidOffCleanly());
+        return adminSettings.update(admin, DebitCardConfiguration.TRUST_SCORE_KEY, policy, current.version(),
+                "Set full statement weight", key());
+    }
+
+    private List<ScoreDecision> scoreDecision(UUID cycle) {
+        return jdbc.sql("SELECT reason, weight, policy_version, effective_at FROM trust_score_history WHERE source_id = :cycle")
+                .param("cycle", cycle).query((row, index) -> new ScoreDecision(row.getString(1), row.getInt(2),
+                        row.getLong(3), row.getObject(4, java.time.OffsetDateTime.class).toInstant())).list();
+    }
+
+    private int trustValue(Actor customer) {
+        return jdbc.sql("""
+                SELECT t.current_score FROM trust_score t JOIN customer c ON t.customer_id = c.id
+                WHERE c.user_account_id = :user
+                """).param("user", customer.userId()).query(Integer.class).single();
+    }
+
+    private int financialRows(UUID... cards) {
+        return jdbc.sql("SELECT count(*) FROM financial_transaction WHERE credit_card_id IN (:cards)")
+                .param("cards", List.of(cards)).query(Integer.class).single();
+    }
+
+    private record ScoreDecision(String outcome, int weight, long policyVersion, Instant cutoff) {}
 
     private CutoffCard legacyAutomaticSource(boolean closed) throws Exception {
         var customer = actor(UserRole.CUSTOMER);

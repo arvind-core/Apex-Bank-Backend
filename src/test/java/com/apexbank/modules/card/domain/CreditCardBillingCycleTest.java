@@ -74,6 +74,20 @@ class CreditCardBillingCycleTest {
         assertThat(cycle.getStatus()).isEqualTo(CreditCardBillingCycle.Status.OVERDUE);
     }
 
+    @Test
+    void positiveStatementCanMeetARoundedZeroMinimumWithoutBeingPaidInFull() {
+        var policy = new Billing(31, 15, null, BigDecimal.ZERO, BigDecimal.ZERO);
+        var cycle = open("2028-02-02", policy, Money.ZERO);
+        cycle.postPurchase(money("0.01"), Money.ZERO, Money.ZERO, at("2028-02-10"));
+        cycle.bill(at("2028-02-29"));
+        var assessment = cycle.calculateAssessment(policy, BigDecimal.ZERO, BigDecimal.ZERO, cycle.cutoff());
+        assertThat(cycle.getClosingOutstanding()).isEqualByComparingTo("0.01");
+        assertThat(cycle.getMinimumDue()).isEqualByComparingTo("0.00");
+        assertThat(assessment.paidAtCutoff()).isEqualByComparingTo("0.00");
+        assertThat(assessment.missedMinimum()).isFalse();
+        assertThat(assessment.interest().add(assessment.lateFee())).isEqualByComparingTo("0.00");
+    }
+
     private static CreditCardBillingCycle open(String date, Billing policy, Money opening) {
         return CreditCardBillingCycle.open(UUID.randomUUID(), LocalDate.parse(date), policy, opening, at(date));
     }
