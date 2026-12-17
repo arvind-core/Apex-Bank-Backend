@@ -14,7 +14,7 @@ import lombok.Getter;
 @Getter
 public class LoanApplication {
     public enum Status {
-        PENDING_REVIEW, OFFER_PENDING, ACCEPTED_AWAITING_FUNDS, CANCELLED, REJECTED, DECLINED, EXPIRED
+        PENDING_REVIEW, OFFER_PENDING, ACCEPTED_AWAITING_FUNDS, CANCELLED, REJECTED, DECLINED, DISBURSED, EXPIRED
     }
 
     public enum Decision { APPROVE, APPROVE_WITH_DIFFERENT_AMOUNT, REJECT }
@@ -45,6 +45,7 @@ public class LoanApplication {
     private Instant offerValidTill;
     private BigDecimal approvedAmount;
     private Instant offerRespondedAt;
+    private UUID loanId;
 
     protected LoanApplication() {}
 
@@ -121,6 +122,20 @@ public class LoanApplication {
         offerRespondedAt = now;
         updatedAt = now;
         status = accept ? Status.ACCEPTED_AWAITING_FUNDS : Status.DECLINED;
+    }
+
+    public void disburse(UUID loan, UUID manager, String reason, Instant postedAt) {
+        if (!postedAt.isBefore(getValidTill()) || disbursementAccountId == null
+                || (status != Status.PENDING_REVIEW && status != Status.ACCEPTED_AWAITING_FUNDS)) {
+            throw new IllegalStateException("The application is no longer eligible for disbursement");
+        }
+        if (status == Status.PENDING_REVIEW) {
+            review(manager, Decision.APPROVE, reason, postedAt);
+            approvedAmount = requestedAmount;
+        }
+        loanId = java.util.Objects.requireNonNull(loan);
+        status = Status.DISBURSED;
+        updatedAt = postedAt;
     }
 
     private void review(UUID manager, Decision decision, String reason, Instant now) {

@@ -161,6 +161,11 @@ public class AccountAccess {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
+    public void creditLoanProceeds(UUID customer, UUID account, Money amount, Instant postedAt) {
+        lockOwnedAccount(customer, account).creditLoanProceeds(amount, postedAt);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
     public void creditCardBalanceSettlement(PaymentSource destination, Money amount, Instant postedAt) {
         lockOwnedAccount(destination.customerId(), destination.id()).creditCardBalanceSettlement(amount, postedAt);
     }

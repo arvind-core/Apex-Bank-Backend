@@ -1264,6 +1264,20 @@ When a Manager approves a modified loan offer and the customer accepts that offe
 
 The local expiry use case deletes up to 100 expired pending reviews or open offers per call. It locks rows in deadline and ID order with `SKIP LOCKED` and records the expiry audit event in the same transaction. Resolved rows, accepted applications, product versions and any retained idempotency receipts remain available under their own retention rules.
 
+## 10.2A `loan_origination`
+
+One immutable row ties the successful disbursement event to a unique application and loan ID.
+It records the borrower, lending branch and destination account. The event records the gross
+principal and withheld fee. The account effect credits the net proceeds and retains the
+destination balance before and after posting.
+
+Disbursement credits Branch Funds by the gross principal in the journal, reducing the branch's
+available funding, and debits Loan Receivables by the same amount. Net proceeds debit Customer
+Deposit Backing and credit Customer Deposit Liability. A nonzero withheld fee debits Loan
+Processing Fee Backing and credits Fee Income. The branch movement records both the gross
+funding decrease and the net deposit increase. PostgreSQL checks the exact parties, account
+and branch effects, and journal entries in the transaction that records the event.
+
 ## 10.3 `loan`
 
 Purpose: actual customer loan contract.

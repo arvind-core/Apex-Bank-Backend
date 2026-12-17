@@ -4,11 +4,18 @@ import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.organization.application.management.ReplaceBranchManager;
+import com.apexbank.modules.account.application.query.AccountAccess;
+import com.apexbank.modules.finance.application.central.LoanDisbursementPosting;
+import com.apexbank.modules.finance.application.central.LoanDisbursementPosting.Funded;
+import com.apexbank.modules.finance.application.central.LoanDisbursementPosting.InsufficientFunds;
+import com.apexbank.modules.finance.application.history.TransactionHistory;
+import com.apexbank.shared.money.Money;
 import com.apexbank.modules.loan.application.LoanOffers;
 import com.apexbank.modules.loan.application.LoanOffers.OfferResponse;
 import com.apexbank.modules.loan.application.LoanReviews;
 import com.apexbank.modules.loan.application.LoanReviews.ReviewRequest;
 import com.apexbank.modules.loan.domain.LoanApplication.Decision;
+import com.apexbank.modules.loan.infrastructure.persistence.LoanApplicationRepository;
 import com.apexbank.modules.loan.application.LoanApplicationExpiry;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.infrastructure.security.otp.SecureRandomOtpGenerator;
@@ -33,6 +40,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
@@ -120,6 +128,10 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private LoanApplicationExpiry expiry;
     @Autowired private LoanReviews reviews;
     @Autowired private LoanOffers offers;
+    @Autowired private LoanApplicationRepository applications;
+    @Autowired private AccountAccess accountAccess;
+    @Autowired private LoanDisbursementPosting posting;
+    @Autowired private TransactionHistory history;
     @Autowired private ReplaceBranchManager managerReplacement;
     @MockitoSpyBean private StringRedisTemplate redis;
     @MockitoSpyBean private SecureRandomOtpGenerator generator;
@@ -325,7 +337,7 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
     }
 
     @Test
-    void migratesV60ApplicationsWithoutFabricatingReviewEvidence() {
+    void migratesPopulatedApplicationHistoryThroughReviewAndPostingSchemas() {
         String schema = "review_upgrade_" + key().replace("-", "");
         var flyway = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema);
         try {
@@ -390,6 +402,12 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
                     FROM %s.loan_application a
                     """.formatted(schema)).query(String.class).single();
             assertThat(preserved).isEqualTo(original);
+            var postingUpgrade = flyway.target("62").load();
+            assertThat(postingUpgrade.migrate().migrationsExecuted).isOne();
+            postingUpgrade.validate();
+            assertThat(jdbc.sql("""
+                    SELECT count(*) FROM %s.loan_origination
+                    """.formatted(schema)).query(Long.class).single()).isZero();
             assertThat(jdbc.sql("""
                     SELECT manager_decision IS NULL AND offer_id IS NULL AND reviewed_at IS NULL
                     FROM %s.loan_application
@@ -652,6 +670,196 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
         mvc.perform(get("/api/v1/manager/branches/" + UUID.randomUUID() + "/loan-applications").with(as(successor)))
                 .andExpect(status().isForbidden());
     }
+
+    @Test
+    void disbursementWithholdsFeeAndReconcilesEveryPosting() throws Exception {
+        UUID lendingBranch = lendingBranch("1200.00");
+        var request = fundedApplication(lendingBranch, "2.5");
+        var result = (Funded) postLoan(request, false);
+        assertThat(result.net().value()).isEqualByComparingTo("1170.00");
+        assertThat(branchFunds(lendingBranch)).isEqualByComparingTo("0.00");
+        assertThat(jdbc.sql("""
+                SELECT p.customer_deposit_position = 1190
+                    AND (SELECT sum(balance) FROM account WHERE branch_id = p.branch_id) = 1190
+                    AND (SELECT count(*) FROM branch_financial_movement WHERE financial_transaction_id = :event) = 2
+                    AND NOT EXISTS (SELECT FROM central_ledger_movement WHERE financial_transaction_id = :event)
+                FROM branch_financial_position p WHERE p.branch_id = :branch
+                """).param("event", result.eventId()).param("branch", lendingBranch).query(Boolean.class).single()).isTrue();
+        assertThat(jdbc.sql("""
+                SELECT sum(amount) FILTER (WHERE entry_type = 'DEBIT') = 2400
+                    AND sum(amount) FILTER (WHERE entry_type = 'CREDIT') = 2400 AND count(*) = 6
+                FROM ledger_entry WHERE financial_transaction_id = :event
+                """).param("event", result.eventId()).query(Boolean.class).single()).isTrue();
+        assertThat(jdbc.sql("""
+                SELECT (SELECT balance FROM ledger_account WHERE account_code = 'LOAN_RECEIVABLES') = sum(f.amount)
+                    AND (SELECT balance FROM ledger_account WHERE account_code = 'LOAN_FEE_BACKING') = sum(f.fee_amount)
+                FROM financial_transaction f JOIN loan_origination o ON o.financial_transaction_id = f.id
+                """).query(Boolean.class).single()).isTrue();
+        UUID owner = customerId(request.owner());
+        var transaction = new TransactionTemplate(transactions).execute(tx -> history.get(owner, result.reference()));
+        assertThat(transaction.transactionType()).isEqualTo("LOAN_DISBURSEMENT");
+        assertThat(transaction.amount()).isEqualByComparingTo("1200");
+        assertThat(transaction.fees()).isEqualByComparingTo("30");
+        assertThat(transaction.accountEffects()).singleElement().satisfies(effect -> {
+            assertThat(effect.previousBalance()).isEqualByComparingTo("20");
+            assertThat(effect.resultingBalance()).isEqualByComparingTo("1190");
+        });
+        assertThatThrownBy(() -> jdbc.sql("UPDATE loan_origination SET destination_account_id = :id WHERE financial_transaction_id = :event")
+                .param("id", request.account()).param("event", result.eventId()).update())
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.sql("UPDATE ledger_account SET balance = balance + 0.01 WHERE account_code = 'LOAN_RECEIVABLES'")
+                .update()).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void shortageLeavesNoEventAndAuditFailureRollsBackAllEffects() throws Exception {
+        var shortBranch = lendingBranch("1199.99");
+        var tooLarge = fundedApplication(shortBranch, "0");
+        assertThat(postLoan(tooLarge, false)).isInstanceOf(InsufficientFunds.class);
+        assertThat(branchFunds(shortBranch)).isEqualByComparingTo("1199.99");
+        assertThat(originationCount(tooLarge.application())).isZero();
+
+        var exactBranch = lendingBranch("1200.00");
+        var request = fundedApplication(exactBranch, "0");
+        assertThatThrownBy(() -> postLoan(request, true)).hasMessageContaining("Injected disbursement audit failure");
+        assertThat(branchFunds(exactBranch)).isEqualByComparingTo("1200.00");
+        assertThat(originationCount(request.application())).isZero();
+        mvc.perform(get(APPLICATIONS + "/" + request.application()).with(as(request.owner())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PENDING_REVIEW"));
+        var result = (Funded) postLoan(request, false);
+        assertThat(result.net().value()).isEqualByComparingTo("1200");
+        assertThat(jdbc.sql("SELECT count(*) FROM ledger_entry WHERE financial_transaction_id = :event")
+                .param("event", result.eventId()).query(Long.class).single()).isEqualTo(4);
+        assertThat(originationCount(request.application())).isOne();
+    }
+
+    @Test
+    void separateApplicationsCannotSpendTheSameBranchFunds() throws Exception {
+        UUID branch = lendingBranch("1200.00");
+        var first = fundedApplication(branch, "0");
+        var second = fundedApplication(branch, "0");
+        var start = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> {
+                start.await(8, TimeUnit.SECONDS);
+                return postLoan(first, false);
+            });
+            var b = pool.submit(() -> {
+                start.await(8, TimeUnit.SECONDS);
+                return postLoan(second, false);
+            });
+            assertThat(List.of(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS)))
+                    .anyMatch(Funded.class::isInstance).anyMatch(InsufficientFunds.class::isInstance);
+        }
+        assertThat(originationCount(first.application()) + originationCount(second.application())).isOne();
+        assertThat(branchFunds(branch)).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void invalidPartyAndOverflowCannotCommitAnyDisbursement() throws Exception {
+        UUID branch = lendingBranch("1200.00");
+        var request = fundedApplication(branch, "1");
+        assertThatThrownBy(() -> postLoan(request, false, instruction -> new LoanDisbursementPosting.Instruction(
+                instruction.applicationId(), instruction.loanId(), instruction.customerId(), branch, "Wrong branch name",
+                instruction.destination(), instruction.principal(), instruction.fee(), instruction.requestedAt())))
+                .hasStackTraceContaining("Loan disbursement parties do not reconcile");
+        assertThat(originationCount(request.application())).isZero();
+        assertThat(branchFunds(branch)).isEqualByComparingTo("1200");
+
+        assertThatThrownBy(() -> postLoan(request, false, instruction -> new LoanDisbursementPosting.Instruction(
+                instruction.applicationId(), instruction.loanId(), instruction.customerId(), branch, instruction.branchName(),
+                instruction.destination(), Money.positive(new BigDecimal("1100")), new Money(new BigDecimal("11")),
+                instruction.requestedAt())))
+                .hasStackTraceContaining("Loan disbursement effects do not reconcile");
+        assertThat(originationCount(request.application())).isZero();
+        assertThat(branchFunds(branch)).isEqualByComparingTo("1200");
+
+        assertThatThrownBy(() -> postLoan(request, false, instruction -> new LoanDisbursementPosting.Instruction(
+                instruction.applicationId(), instruction.loanId(), instruction.customerId(), branch, instruction.branchName(),
+                new LoanDisbursementPosting.Destination(request.account(), instruction.destination().number(),
+                        new Money(new BigDecimal("99999999999999999.99"))),
+                instruction.principal(), instruction.fee(), instruction.requestedAt())))
+                .hasMessageContaining("financial position would exceed");
+        assertThat(originationCount(request.application())).isZero();
+
+        new TransactionTemplate(transactions).executeWithoutResult(tx ->
+                accountAccess.lockOwnedAccount(request.owner(), request.account()).suspend(Duration.ofDays(1), NOW));
+        assertThatThrownBy(() -> postLoan(request, false)).hasMessageContaining("requires an active account");
+        assertThat(originationCount(request.application())).isZero();
+        assertThat(branchFunds(branch)).isEqualByComparingTo("1200");
+    }
+
+    private UUID lendingBranch(String funding) {
+        jdbc.sql("UPDATE bank_configuration SET initial_branch_funding = :funding WHERE id = 1")
+                .param("funding", new BigDecimal(funding)).update();
+        try {
+            return createBranchFor(branchManager);
+        } finally {
+            jdbc.sql("UPDATE bank_configuration SET initial_branch_funding = 5 WHERE id = 1").update();
+        }
+    }
+
+    private PostingFixture fundedApplication(UUID atBranch, String feeRate) throws Exception {
+        var owner = customer();
+        UUID destination = account(owner, AccountType.SAVINGS, atBranch);
+        UUID product = product(18, 100, 50);
+        mvc.perform(patch(PRODUCTS + "/" + product).with(as(admin)).header("Idempotency-Key", key())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"expectedVersion\":1,\"processingFeeRate\":" + feeRate + "}"))
+                .andExpect(status().isOk());
+        var body = submission(product, atBranch).put("previewedProductVersion", 2)
+                .put("disbursementAccountId", destination.toString()).put("automaticEmiConsent", true);
+        String submissionKey = key();
+        UUID proof = proveSubmission(owner, body, submissionKey);
+        UUID application = UUID.fromString(create(owner, body.put("verificationChallengeId", proof.toString()), submissionKey)
+                .path("applicationId").asString());
+        return new PostingFixture(owner, atBranch, application, destination,
+                new Money(new BigDecimal("1200").multiply(new BigDecimal(feeRate)).movePointLeft(2)
+                        .setScale(2, java.math.RoundingMode.HALF_UP)));
+    }
+
+    private LoanDisbursementPosting.Outcome postLoan(PostingFixture request, boolean failAudit) {
+        return postLoan(request, failAudit, UnaryOperator.identity());
+    }
+
+    private LoanDisbursementPosting.Outcome postLoan(PostingFixture request, boolean failAudit,
+                                                      UnaryOperator<LoanDisbursementPosting.Instruction> prepare) {
+        return new TransactionTemplate(transactions).execute(tx -> {
+            UUID owner = accountAccess.lockCustomer(request.owner());
+            var application = applications.lockOwned(request.application(), owner).orElseThrow();
+            var destination = accountAccess.lockOwnedAccount(owner, request.account());
+            String name = jdbc.sql("SELECT name FROM branch WHERE id = :branch").param("branch", request.branch())
+                    .query(String.class).single();
+            var target = new LoanDisbursementPosting.Destination(destination.getId(), destination.getAccountNumber(), destination.balance());
+            var instruction = prepare.apply(new LoanDisbursementPosting.Instruction(request.application(), UUID.randomUUID(), owner,
+                    request.branch(), name, target, Money.positive(new BigDecimal("1200.00")), request.fee(), NOW));
+            if (failAudit) {
+                var auditTarget = (AuditRecorder) AopTestUtils.getUltimateTargetObject(audit);
+                doThrow(new IllegalStateException("Injected disbursement audit failure")).doCallRealMethod().when(auditTarget)
+                        .recordSystemEvent(eq("LOAN_DISBURSED"), eq("LOAN_APPLICATION"), eq(request.application().toString()));
+            }
+            var result = posting.post(instruction, event -> {
+                application.disburse(instruction.loanId(), branchManager.employeeId(), null, event.time());
+                accountAccess.creditLoanProceeds(owner, destination.getId(), event.net(), event.time());
+            });
+            if (result instanceof Funded) {
+                audit.recordSystemEvent("LOAN_DISBURSED", "LOAN_APPLICATION", request.application().toString());
+            }
+            return result;
+        });
+    }
+
+    private BigDecimal branchFunds(UUID branchId) {
+        return jdbc.sql("SELECT balance FROM ledger_account WHERE account_code = :code")
+                .param("code", "BRANCH_FUNDS:" + branchId).query(BigDecimal.class).single();
+    }
+
+    private long originationCount(UUID application) {
+        return jdbc.sql("SELECT count(*) FROM loan_origination WHERE application_id = :id")
+                .param("id", application).query(Long.class).single();
+    }
+
+    private record PostingFixture(Actor owner, UUID branch, UUID application, UUID account, Money fee) {}
 
     @Test
     void policyEditsDoNotExtendExistingRequests() throws Exception {

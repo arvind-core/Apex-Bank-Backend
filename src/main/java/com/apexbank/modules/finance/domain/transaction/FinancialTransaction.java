@@ -22,7 +22,7 @@ import org.hibernate.annotations.Immutable;
 public class FinancialTransaction {
     public enum Type { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE, CREDIT_CARD_PURCHASE,
         CREDIT_CARD_PAYMENT, CREDIT_CARD_ASSESSMENT, CREDIT_CARD_REWARD_EARN, CREDIT_CARD_REWARD_REDEEM,
-        CREDIT_CARD_REWARD_EXPIRY, CREDIT_CARD_CREDIT_SETTLEMENT }
+        CREDIT_CARD_REWARD_EXPIRY, CREDIT_CARD_CREDIT_SETTLEMENT, LOAN_DISBURSEMENT }
 
     public enum Status { SUCCESS, FAILED }
 
@@ -59,6 +59,7 @@ public class FinancialTransaction {
 
     private UUID creditCardPaymentSourceId;
     private UUID creditCardSettlementAccountId;
+    private UUID originatedLoanId;
 
     @Column(columnDefinition = "credit_card_money")
     private BigDecimal creditCardDebtReduction;
@@ -175,6 +176,15 @@ public class FinancialTransaction {
         var event = creditCardActivity(Type.CREDIT_CARD_CREDIT_SETTLEMENT, cardId, customerId, null,
                 amount, null, null, null, null, time, null, null);
         event.creditCardSettlementAccountId = Objects.requireNonNull(destinationId);
+        return event;
+    }
+
+    public static FinancialTransaction loanDisbursement(UUID loanId, Money principal, Money fee, Instant time) {
+        UUID id = UUID.randomUUID();
+        var event = new FinancialTransaction(id, "FT-" + id, Type.LOAN_DISBURSEMENT, Status.SUCCESS,
+                principal, time, time, null, null);
+        event.originatedLoanId = Objects.requireNonNull(loanId);
+        event.feeAmount = Money.nonnegative(fee.value()).value();
         return event;
     }
 
