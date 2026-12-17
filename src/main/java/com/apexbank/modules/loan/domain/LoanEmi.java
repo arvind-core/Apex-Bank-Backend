@@ -6,8 +6,10 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.UUID;
+import lombok.Getter;
 
 @Entity
+@Getter
 public class LoanEmi {
     @Id private UUID id;
     private UUID loanId;
@@ -32,5 +34,13 @@ public class LoanEmi {
         interest = entry.interest();
         remainingPrincipal = entry.remainingPrincipal();
         status = "PENDING";
+    }
+
+    public void pay(Instant time) {
+        if (!"PENDING".equals(status)) {
+            throw new IllegalStateException("The installment is already satisfied");
+        }
+        status = "PAID";
+        paidAt = time;
     }
 }

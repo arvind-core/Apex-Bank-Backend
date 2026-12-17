@@ -136,6 +136,22 @@ public class CustomerAccountOtp {
         consumeLoanProof(identity, offer, request, key, terms, reference, OtpPurpose.CUSTOMER_LOAN_OFFER_ACCEPTANCE);
     }
 
+    public Challenge startLoanServicing(AuthenticatedIdentity identity, UUID loan, LoanAction action,
+                                       RequestFingerprint request, String key, String ip, Supplier<String> lockTerms) {
+        return startBound(identity, loan, action.purpose, request.digest(), key, ip, lockTerms, null);
+    }
+
+    public Challenge verifyLoanServicing(AuthenticatedIdentity identity, UUID loan, LoanAction action,
+                                        UUID reference, String code, String ip, Supplier<String> lockTerms) {
+        return verifyBound(identity, loan, reference, code, ip, lockTerms, action.purpose::equals);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void consumeLoanServicing(AuthenticatedIdentity identity, UUID loan, LoanAction action,
+                                     RequestFingerprint request, String key, String terms, UUID reference) {
+        consumeLoanProof(identity, loan, request, key, terms, reference, action.purpose);
+    }
+
     private Challenge startBound(AuthenticatedIdentity identity, UUID subjectId, OtpPurpose purpose, String fingerprint,
                                  String key, String ip, Supplier<String> lockSubject, TransferIntent intent) {
         return startBound(identity, subjectId, purpose, fingerprint, key, ip, lockSubject, intent, NO_SCOPE_LOCK);
@@ -172,7 +188,7 @@ public class CustomerAccountOtp {
             var previous = OtpChallengeIssuer.singleActiveChallenge(active.stream()
                     .filter(row -> subjectId.toString().equals(row.getContextPayload().get(subjectKey(purpose)))
                             && (intent != TransferIntent.SCHEDULED_PAYMENT && purpose != OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING
-                                && purpose != LOAN_MANDATE && purpose != OtpPurpose.CUSTOMER_LOAN_OFFER_ACCEPTANCE
+                                && !purpose.isLoanAction()
                                 || digest.equals(row.getIdempotencyKey())))
                     .toList(), now);
             if (previous != null && matches(previous, subjectId, generation, owner, email)
@@ -422,7 +438,7 @@ public class CustomerAccountOtp {
     }
 
     private static String subjectKey(OtpPurpose purpose) {
-        if (purpose == LOAN_MANDATE || purpose == OtpPurpose.CUSTOMER_LOAN_OFFER_ACCEPTANCE) {
+        if (purpose.isLoanAction()) {
             return "loanSubjectId";
         }
         if (purpose.isCardAction()) {
@@ -450,6 +466,16 @@ public class CustomerAccountOtp {
 
         TransferIntent(String generation) {
             this.generation = generation;
+        }
+    }
+
+    public enum LoanAction {
+        PAYMENT_ACCOUNT(OtpPurpose.CUSTOMER_LOAN_PAYMENT_ACCOUNT), EMI_PAYMENT(OtpPurpose.CUSTOMER_LOAN_EMI_PAYMENT);
+
+        private final OtpPurpose purpose;
+
+        LoanAction(OtpPurpose purpose) {
+            this.purpose = purpose;
         }
     }
 

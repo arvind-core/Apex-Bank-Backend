@@ -69,7 +69,11 @@ public class LoanPortfolio {
         LocalDate today = today();
         var schedule = emiQuery(" ORDER BY e.installment_number LIMIT 360", owner, id, today)
                 .query(LoanPortfolio::emi).list();
-        return new Details(loan, summary(loan, schedule, today));
+        var paid = jdbc.sql("""
+                SELECT coalesce(sum(f.amount), 0.00) FROM loan_payment p JOIN financial_transaction f ON f.id = p.financial_transaction_id
+                WHERE p.loan_id = :loan AND f.status = 'SUCCESS'
+                """).param("loan", id).query(BigDecimal.class).single();
+        return new Details(loan, summary(loan, schedule, today, paid));
     }
 
     public Page<Emi> emis(AuthenticatedIdentity actor, UUID id, EmiFilters filters) {
@@ -92,6 +96,31 @@ public class LoanPortfolio {
         return emiQuery(" AND e.id = :id", owner, id, today()).param("id", installment)
                 .query(LoanPortfolio::emi).optional().orElseThrow(() ->
                         new ApexBankException("EMI_NOT_FOUND", HttpStatus.NOT_FOUND, "The EMI was not found."));
+    }
+
+    public Page<Payment> payments(AuthenticatedIdentity actor, UUID id, LocalDate from, LocalDate to, Paging paging) {
+        UUID owner = accounts.requireReadableCustomer(actor);
+        getOwned(id, owner);
+        if (from.isAfter(to)) {
+            throw invalid();
+        }
+        var rows = jdbc.sql("""
+                SELECT f.transaction_reference, f.status, f.transaction_at, f.amount, f.payment_method, f.failure_reason,
+                    p.source_account_id, p.principal, p.interest, p.charges,
+                    ARRAY(SELECT e.id FROM loan_payment_allocation a JOIN loan_emi e ON e.id = a.installment_id
+                        WHERE a.financial_transaction_id = f.id ORDER BY e.installment_number) AS installments
+                FROM loan_payment p JOIN financial_transaction f ON f.id = p.financial_transaction_id
+                WHERE p.loan_id = :loan AND p.customer_id = :owner AND f.transaction_at >= :from AND f.transaction_at < :until
+                ORDER BY f.transaction_at DESC, f.id DESC LIMIT :limit OFFSET :offset
+                """).param("loan", id).param("owner", owner).param("from", from.atStartOfDay(Loan.BUSINESS_ZONE).toOffsetDateTime())
+                .param("until", to.plusDays(1).atStartOfDay(Loan.BUSINESS_ZONE).toOffsetDateTime())
+                .param("limit", paging.size() + 1).param("offset", paging.offset())
+                .query((row, index) -> new Payment(row.getString("transaction_reference"), row.getString("status"),
+                        row.getObject("transaction_at", OffsetDateTime.class).toInstant(), row.getString("payment_method"),
+                        row.getString("failure_reason"), row.getObject("source_account_id", UUID.class), row.getBigDecimal("amount"),
+                        row.getBigDecimal("principal"), row.getBigDecimal("interest"), row.getBigDecimal("charges"),
+                        List.of((UUID[]) row.getArray("installments").getArray()))).list();
+        return page(rows, paging);
     }
 
     private LoanView getOwned(UUID loanId, UUID owner) {
@@ -140,9 +169,8 @@ public class LoanPortfolio {
         return day.atTime(time).atZone(Loan.BUSINESS_ZONE).toInstant();
     }
 
-    static Summary summary(LoanView loan, List<Emi> schedule, LocalDate today) {
+    private static Summary summary(LoanView loan, List<Emi> schedule, LocalDate today, BigDecimal paid) {
         BigDecimal earned = ZERO;
-        BigDecimal paid = ZERO;
         BigDecimal charges = ZERO;
         BigDecimal scheduled = ZERO;
         int settled = 0;
@@ -151,7 +179,6 @@ public class LoanPortfolio {
         boolean accruedOpenPeriod = false;
         for (var emi : schedule) {
             if ("PAID".equals(emi.status())) {
-                paid = paid.add(emi.amount());
                 settled++;
             } else {
                 scheduled = scheduled.add(emi.amount());
@@ -196,7 +223,7 @@ public class LoanPortfolio {
 
     public record LoanFilters(UUID productId, String status, LocalDate from, LocalDate to, Paging page) {
         public LoanFilters {
-            if (from.isAfter(to) || (status != null && !"ACTIVE".equals(status))) {
+            if (from.isAfter(to) || (status != null && !List.of("ACTIVE", "CLOSED").contains(status))) {
                 throw invalid();
             }
         }
@@ -231,4 +258,7 @@ public class LoanPortfolio {
     public record EarlyClosure(LocalDate asOf, BigDecimal principal, BigDecimal earnedUnpaidInterest,
                                BigDecimal overdueCharges, BigDecimal closureFee, BigDecimal amount) {}
     public record Details(LoanView loan, Summary summary) {}
+    public record Payment(String paymentReference, String status, Instant postedAt, String method, String failureReason,
+                          UUID sourceAccountId, BigDecimal amount, BigDecimal principal, BigDecimal interest,
+                          BigDecimal charges, List<UUID> installments) {}
 }

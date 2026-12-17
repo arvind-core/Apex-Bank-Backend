@@ -64,6 +64,14 @@ class LoanPortfolioController {
         return response(portfolio.emi(actor, uuid(loanId), uuid(emiId)));
     }
 
+    @GetMapping("/{loanId}/payments")
+    ResponseEntity<LoanPortfolio.Page<LoanPortfolio.Payment>> payments(@AuthenticationPrincipal AuthenticatedIdentity actor,
+            @PathVariable String loanId, @RequestParam MultiValueMap<String, String> params) {
+        filters(params, Set.of("fromDate", "toDate", "page", "pageSize"));
+        return response(portfolio.payments(actor, uuid(loanId), date(params.getFirst("fromDate"), "0001-01-01"),
+                date(params.getFirst("toDate"), "9999-12-31"), paging(params)));
+    }
+
     private static Paging paging(MultiValueMap<String, String> params) {
         return new Paging(pageValue(params.getFirst("page"), 0), pageValue(params.getFirst("pageSize"), 20));
     }

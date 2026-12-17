@@ -45,7 +45,7 @@ class CentralLedgerLimitsHttpTest extends CentralLedgerHttpFixture {
                         Map.entry("CENTRAL_FUNDING", full), Map.entry("CREDIT_CARD_RECEIVABLES", zero),
                         Map.entry("CREDIT_CARD_REPAYMENT_BACKING", zero), Map.entry("CUSTOMER_CREDIT_CARD_BALANCE_LIABILITY", zero),
                         Map.entry("FEE_INCOME", zero), Map.entry("INTEREST_INCOME", zero),
-                        Map.entry("LOAN_FEE_BACKING", zero), Map.entry("LOAN_RECEIVABLES", zero),
+                        Map.entry("LOAN_FEE_BACKING", zero), Map.entry("LOAN_INTEREST_INCOME", zero), Map.entry("LOAN_RECEIVABLES", zero),
                         Map.entry("MERCHANT_SETTLEMENT_CLEARING", zero), Map.entry("REWARDS_EXPENSE", zero),
                         Map.entry("REWARDS_LIABILITY", zero), Map.entry("SYSTEM_CAPITAL", full),
                         Map.entry("TRANSFER_FEE_BACKING", zero));

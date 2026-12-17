@@ -7285,8 +7285,8 @@ Returns the same owner-scoped contract and summary projection as loan detail. Th
 includes paid and remaining installments, overdue state, and an early-closure estimate. The estimate
 includes all due unpaid interest and the next open installment’s interest prorated by actual elapsed
 days over the actual calendar days in its period, rounded half up to paise. It includes applicable
-overdue charges and the frozen early-closure fee. Actual repayment, closure and mandate replacement
-belong to loan servicing.
+overdue charges and the frozen early-closure fee. The summary total paid includes successful loan payment
+events and collected charges. Loan list filters accept `ACTIVE` and `CLOSED`.
 
 Summary can include:
 
@@ -7327,7 +7327,13 @@ Request:
 Authentication:
 
 - CUSTOMER
-- Strong authentication required
+- Current-email OTP through the local/test customer account verification boundary
+
+Use `POST /api/v1/loans/{loanId}/emi-payment-account/challenges` with `{"accountId":"<uuid>"}`.
+Verify with `POST /api/v1/loans/{loanId}/emi-payment-account/challenges/{challengeId}/verify`
+using the same account and a string `code` from the current email. Send the same `Idempotency-Key`
+on all three requests. Challenge issuance returns `202 Accepted`. Successful verification returns
+`200 OK` with `status: VERIFIED`. Submit the verified challenge ID on the final `PUT`.
 
 Validation:
 
@@ -7338,6 +7344,12 @@ Validation:
 - Required strong-authentication challenge is valid and intended for this operation.
 
 The replacement is atomic. There must never be a persisted intermediate state where the loan has no payment account because the old relationship was cleared before the new one was successfully stored.
+
+An active owned account at another branch is eligible. Replacement preserves the servicing branch
+and historical disbursement destination. An unexpired pending closure request blocks selection.
+If loan state changes while the challenge is outstanding, obtain a new proof. A matching final request
+replays its committed result for 24 hours. A conflicting or previously finalized expired key returns
+`IDEMPOTENCY_CONFLICT`.
 
 The system must not automatically choose a different account when the configured account later has insufficient funds.
 
@@ -7533,9 +7545,14 @@ Authentication:
 
 - CUSTOMER
 
-Supports pagination and date filtering.
+Supports zero-based `page`, `pageSize` from 1 to 100 and inclusive `fromDate` and `toDate` in
+`YYYY-MM-DD`. Dates use Asia/Kolkata. Records are newest first with a stable tie-breaker.
 
-The endpoint returns permanent financial payment records associated with the loan. It does not create a second payment-history source of truth.
+The endpoint returns permanent financial payment records associated with the loan. Each history item
+includes `paymentReference`, `status`, `postedAt`, `method`, `sourceAccountId`, the attempted total and
+its principal, interest and charge components, `failureReason` when applicable, and the ordered
+`installments` settled by the event. A failed payment has no allocations. The response contains
+`content`, `page`, `pageSize` and `hasNext`.
 
 Success:
 

@@ -159,7 +159,14 @@ public class SecurityConfig {
                     String loans = "/api/v1/loans";
                     if (customerAccountsHttpEnabled) {
                         auth.requestMatchers(HttpMethod.GET, loans, loans + "/{loanId}", loans + "/{loanId}/summary",
-                                loans + "/{loanId}/emis", loans + "/{loanId}/emis/{emiId}").hasRole("CUSTOMER");
+                                loans + "/{loanId}/emis", loans + "/{loanId}/emis/{emiId}",
+                                loans + "/{loanId}/payments").hasRole("CUSTOMER");
+                    }
+                    if (AuthHttpActivation.customerAccountVerification(environment)) {
+                        String loanMandate = loans + "/{loanId}/emi-payment-account";
+                        auth.requestMatchers(HttpMethod.PUT, loanMandate).hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.POST, loanMandate + "/challenges",
+                                loanMandate + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
                     }
                     auth.requestMatchers(loans, loans + "/**").denyAll();
 

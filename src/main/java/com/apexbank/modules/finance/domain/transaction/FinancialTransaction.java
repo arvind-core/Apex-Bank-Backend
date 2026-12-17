@@ -22,7 +22,7 @@ import org.hibernate.annotations.Immutable;
 public class FinancialTransaction {
     public enum Type { CENTRAL_FUND_INJECTION, BRANCH_INITIAL_FUNDING, ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE, CREDIT_CARD_PURCHASE,
         CREDIT_CARD_PAYMENT, CREDIT_CARD_ASSESSMENT, CREDIT_CARD_REWARD_EARN, CREDIT_CARD_REWARD_REDEEM,
-        CREDIT_CARD_REWARD_EXPIRY, CREDIT_CARD_CREDIT_SETTLEMENT, LOAN_DISBURSEMENT }
+        CREDIT_CARD_REWARD_EXPIRY, CREDIT_CARD_CREDIT_SETTLEMENT, LOAN_DISBURSEMENT, LOAN_PAYMENT }
 
     public enum Status { SUCCESS, FAILED }
 
@@ -96,6 +96,16 @@ public class FinancialTransaction {
     private String failureReason;
 
     protected FinancialTransaction() {
+    }
+
+    public static FinancialTransaction loanPayment(String method, Money total, Money charges, Instant time,
+                                                    String failure) {
+        UUID id = UUID.randomUUID();
+        Status status = failure == null ? Status.SUCCESS : Status.FAILED;
+        var event = new FinancialTransaction(id, "FT-" + id, Type.LOAN_PAYMENT, status, total, time, time, null, failure);
+        event.paymentMethod = Objects.requireNonNull(method);
+        event.feeAmount = (status == Status.SUCCESS ? charges : Money.ZERO).value();
+        return event;
     }
 
     public FinancialTransaction(UUID id, String reference, Type type, Status status, Money amount,

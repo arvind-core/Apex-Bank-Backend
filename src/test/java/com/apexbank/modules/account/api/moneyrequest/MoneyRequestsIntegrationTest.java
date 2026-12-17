@@ -619,7 +619,7 @@ class MoneyRequestsIntegrationTest {
                     + schema + ".bank_configuration").query(Boolean.class).single()).isTrue();
             assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".money_request").query(Long.class).single()).isZero();
             assertThat(jdbc.sql("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1")
-                    .query(String.class).single()).isEqualTo("63");
+                    .query(String.class).single()).isEqualTo("64");
         } finally {
             jdbc.sql("DROP SCHEMA " + schema + " CASCADE").update();
         }

@@ -44,6 +44,9 @@ public class Loan {
     private BigDecimal regularEmi;
     private BigDecimal finalEmi;
     private BigDecimal totalInterest;
+    private long servicingVersion;
+    private Instant servicedAt;
+    private Instant closedAt;
 
     protected Loan() {}
 
@@ -80,5 +83,31 @@ public class Loan {
         loan.finalEmi = repayment.finalEmi();
         loan.totalInterest = repayment.totalInterest();
         return loan;
+    }
+
+    public boolean active() {
+        return "ACTIVE".equals(status);
+    }
+
+    public void replacePaymentAccount(UUID account, Instant now) {
+        emiPaymentAccountId = account;
+        markServiced(now);
+    }
+
+    public void repay(BigDecimal principalPaid, Instant now) {
+        if (!active() || principalPaid.signum() <= 0 || principalPaid.compareTo(outstandingPrincipal) > 0) {
+            throw new IllegalStateException("Invalid loan principal settlement");
+        }
+        outstandingPrincipal = outstandingPrincipal.subtract(principalPaid);
+        if (outstandingPrincipal.signum() == 0) {
+            status = "CLOSED";
+            closedAt = now;
+        }
+        markServiced(now);
+    }
+
+    private void markServiced(Instant now) {
+        servicingVersion++;
+        servicedAt = now;
     }
 }

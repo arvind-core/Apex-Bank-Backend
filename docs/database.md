@@ -1334,6 +1334,20 @@ day and again one and two days later. The overdue charge applies once from the f
 following the due day. Interest and charges are recognized on collection. Collection and active
 mandate replacement are separate servicing operations.
 
+### 10.5 `loan_payment`, `loan_payment_allocation`, `loan_mandate_change`
+
+`loan_payment` links one permanent `LOAN_PAYMENT` event to the loan, owner, source account and
+branches at posting. Successful events allocate principal, interest and charges by installment.
+One allocation can satisfy an installment. Failed insufficient-funds events retain the requested
+components with no allocation, balance change or journal. Source deposits and servicing Branch Funds
+have independent branch movements. Loan interest uses the `LOAN_INTEREST_INCOME` position.
+
+Repayment changes the outstanding principal and servicing version while preserving the originated
+terms. The last regular allocation leaves zero principal and closes the loan at its posting time.
+`loan_mandate_change` retains both account IDs, the consumed proof reference and the servicing
+version. A mandate replacement carries no financial event. Permanent submission digests prevent
+reusing finalized customer operations after the temporary response expires.
+
 ---
 
 # 11. Trust Score Tables

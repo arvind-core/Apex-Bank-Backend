@@ -157,6 +157,17 @@ public class AccountAccess {
         return lockPaymentSource(owner, id);
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean canReplaceLoanMandate(PaymentSource source, Instant now) {
+        return source.active() && !closures.existsByAccountIdAndStatusAndValidTillAfter(
+                source.id(), AccountClosureRequest.Status.PENDING, now);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void debitLoanPayment(PaymentSource source, Money amount, Instant postedAt) {
+        lockOwnedAccount(source.customerId(), source.id()).debitLoanPayment(amount, postedAt);
+    }
+
     private PaymentSource lockPaymentSource(UUID owner, UUID id) {
         var account = lockOwnedAccount(owner, id);
         expiry.reconcile(account);

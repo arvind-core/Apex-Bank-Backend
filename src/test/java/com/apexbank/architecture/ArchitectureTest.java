@@ -244,7 +244,14 @@ class ArchitectureTest {
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.CreditCardSettlementPosting", "settleBalance",
                 "com.apexbank.modules.card.application.CreditCardCreditSettlement");
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "lockPositions",
-                "com.apexbank.modules.finance.application.central.CreditCardSettlementPosting");
+                "com.apexbank.modules.finance.application.central.CreditCardSettlementPosting",
+                "com.apexbank.modules.finance.application.central.LoanRepaymentPosting");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.LoanRepaymentPosting", "post",
+                "com.apexbank.modules.loan.application.LoanServicing");
+        assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "debitLoanPayment",
+                "com.apexbank.modules.account.application.query.AccountAccess");
+        assertExclusiveCaller("com.apexbank.modules.account.application.query.AccountAccess", "debitLoanPayment",
+                "com.apexbank.modules.loan.application.LoanServicing");
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "increaseCreditCardSettlementDeposits",
                 "com.apexbank.modules.finance.application.central.CreditCardSettlementPosting");
         assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "debitCardPurchase",
@@ -706,6 +713,7 @@ class ArchitectureTest {
 				OTP_APPLICATION + ".CustomerAccountOtp$Challenge",
 				OTP_APPLICATION + ".CustomerAccountOtp$Operation",
 				OTP_APPLICATION + ".CustomerAccountOtp$CardAction",
+				OTP_APPLICATION + ".CustomerAccountOtp$LoanAction",
 				OTP_APPLICATION + ".CustomerAccountOtp$TransferIntent",
 				OTP_APPLICATION + ".CustomerAccountOtp$VerifiedBeneficiary",
 				OTP_APPLICATION + ".UpiPinOperations",

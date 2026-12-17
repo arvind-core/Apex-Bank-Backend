@@ -33,7 +33,9 @@ public class TransactionHistory {
             LEFT JOIN transaction_party s ON s.financial_transaction_id = f.id AND s.transfer_role = 'SOURCE'
             LEFT JOIN transaction_party d ON d.financial_transaction_id = f.id AND d.transfer_role = 'DESTINATION'
             LEFT JOIN account_opening_funding o ON o.financial_transaction_id = f.id
-            LEFT JOIN account purchase_account ON purchase_account.id = coalesce(f.purchase_account_id, f.credit_card_payment_source_id)
+            LEFT JOIN loan_payment repayment ON repayment.financial_transaction_id = f.id
+            LEFT JOIN account purchase_account ON purchase_account.id = coalesce(f.purchase_account_id,
+                f.credit_card_payment_source_id, repayment.source_account_id)
             LEFT JOIN transaction_party purchase_source ON purchase_source.financial_transaction_id = f.id
                 AND purchase_source.party_type = 'ACCOUNT' AND purchase_source.party_reference = purchase_account.id::text
             LEFT JOIN loan_origination loan ON loan.financial_transaction_id = f.id
@@ -47,7 +49,7 @@ public class TransactionHistory {
             """;
     private static final String SELECT = """
             SELECT f.id, f.transaction_reference, f.transaction_type, f.status, f.payment_method, f.amount,
-                   f.fee_amount, f.transaction_at, f.remark, f.failure_reason, loan.loan_id,
+                   f.fee_amount, f.transaction_at, f.remark, f.failure_reason, coalesce(loan.loan_id, repayment.loan_id) AS loan_id,
                    coalesce(s.account_id, purchase_account.id) AS source_id,
                    coalesce(s.customer_id, purchase_account.customer_id) AS source_owner,
                    coalesce(s.display_snapshot, purchase_source.display_snapshot) AS source_number,

@@ -34,12 +34,18 @@ public enum OtpPurpose {
     CUSTOMER_CREDIT_CARD_REPAYMENT,
     CUSTOMER_CREDIT_CARD_CREDIT_SETTLEMENT,
     CUSTOMER_LOAN_MANDATE,
-    CUSTOMER_LOAN_OFFER_ACCEPTANCE;
+    CUSTOMER_LOAN_OFFER_ACCEPTANCE,
+    CUSTOMER_LOAN_PAYMENT_ACCOUNT,
+    CUSTOMER_LOAN_EMI_PAYMENT;
 
     public boolean isCustomerBoundAction() {
         return isCustomerAccountAction() || this == CUSTOMER_TRANSFER_AUTHORIZATION
-                || this == CUSTOMER_LOAN_MANDATE || this == CUSTOMER_LOAN_OFFER_ACCEPTANCE
+                || isLoanAction()
                 || this == CUSTOMER_BENEFICIARY_CREATION || this == CUSTOMER_UPI_PIN_MANAGEMENT || isCardAction();
+    }
+
+    public boolean isLoanAction() {
+        return name().startsWith("CUSTOMER_LOAN_");
     }
 
     public boolean isCardAction() {

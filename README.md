@@ -1045,8 +1045,13 @@ the owner’s bearer token. Review the customer transaction to see gross princip
 
 The local recovery job retries accepted offers awaiting funds. Ordinary shortages remain pending
 for a new Manager review. The scheduled-jobs handler accepts a local `LOAN_ORIGINATION_RECOVERY`
-event. Funding receipt integration, notification delivery, EMI collection, and active mandate
-replacement are separate work. This feature uses local and test activation.
+event. Funding receipt integration and notification delivery remain separate. This feature uses
+local and test activation.
+
+To replace an active loan's automatic payment account, use the loan mandate requests in Postman.
+Choose an active owned account, start the challenge, verify the Mailpit code and submit the account
+with the verified challenge ID. Retain the same idempotency key across the requests. The owner can
+read permanent loan payment records at `GET /api/v1/loans/{loanId}/payments`.
 
 ## Customer Registration
 

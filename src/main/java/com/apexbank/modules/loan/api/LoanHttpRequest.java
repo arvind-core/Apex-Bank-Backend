@@ -94,6 +94,10 @@ final class LoanHttpRequest {
         throw invalid();
     }
 
+    static UUID optionalUuid(JsonNode body, String field) {
+        return body.has(field) ? uuid(text(body, field)) : null;
+    }
+
     static String key(HttpServletRequest request) {
         var keys = Collections.list(request.getHeaders("Idempotency-Key"));
         return keys.size() == 1 ? keys.getFirst() : null;
