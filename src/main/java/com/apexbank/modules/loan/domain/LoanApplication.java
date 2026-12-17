@@ -13,7 +13,11 @@ import lombok.Getter;
 @Entity
 @Getter
 public class LoanApplication {
-    public enum Status { PENDING_REVIEW, OFFER_PENDING, ACCEPTED_AWAITING_FUNDS, CANCELLED, EXPIRED }
+    public enum Status {
+        PENDING_REVIEW, OFFER_PENDING, ACCEPTED_AWAITING_FUNDS, CANCELLED, REJECTED, DECLINED, EXPIRED
+    }
+
+    public enum Decision { APPROVE, APPROVE_WITH_DIFFERENT_AMOUNT, REJECT }
 
     @Id private UUID id;
     private UUID customerId;
@@ -32,6 +36,15 @@ public class LoanApplication {
     private Instant createdAt;
     private Instant updatedAt;
     private Instant validTill;
+    @Enumerated(EnumType.STRING) private Decision managerDecision;
+    private UUID reviewingManagerId;
+    private String reviewReason;
+    private Instant reviewedAt;
+    private UUID offerId;
+    private Long offerValidityPolicyVersion;
+    private Instant offerValidTill;
+    private BigDecimal approvedAmount;
+    private Instant offerRespondedAt;
 
     protected LoanApplication() {}
 
@@ -60,7 +73,11 @@ public class LoanApplication {
     }
 
     public boolean expiredAt(Instant now) {
-        return (status == Status.PENDING_REVIEW || status == Status.OFFER_PENDING) && !now.isBefore(validTill);
+        return (status == Status.PENDING_REVIEW || status == Status.OFFER_PENDING) && !now.isBefore(getValidTill());
+    }
+
+    public Instant getValidTill() {
+        return offerValidTill == null ? validTill : offerValidTill;
     }
 
     public Status statusAt(Instant now) {
@@ -74,6 +91,47 @@ public class LoanApplication {
     public boolean destinationChangeAllowedAt(Instant now) {
         var current = statusAt(now);
         return current == Status.PENDING_REVIEW || current == Status.OFFER_PENDING;
+    }
+
+    public void reject(UUID manager, String reason, Instant now) {
+        if (reason == null || reason.isBlank()) {
+            throw new IllegalArgumentException("A rejection reason is required");
+        }
+        review(manager, Decision.REJECT, reason, now);
+        status = Status.REJECTED;
+    }
+
+    public void offer(UUID manager, String reason, BigDecimal amount, long policyVersion, Duration validity, Instant now) {
+        if (disbursementAccountId == null || amount.signum() <= 0 || amount.compareTo(requestedAmount) == 0
+                || !validity.isPositive()) {
+            throw new IllegalArgumentException("A different amount and verified destination are required");
+        }
+        review(manager, Decision.APPROVE_WITH_DIFFERENT_AMOUNT, reason, now);
+        offerId = UUID.randomUUID();
+        approvedAmount = amount;
+        offerValidityPolicyVersion = policyVersion;
+        offerValidTill = now.plus(validity);
+        status = Status.OFFER_PENDING;
+    }
+
+    public void respondToOffer(UUID expectedOffer, boolean accept, Instant now) {
+        if (statusAt(now) != Status.OFFER_PENDING || offerId == null || !offerId.equals(expectedOffer)) {
+            throw new IllegalStateException("The offer is no longer open");
+        }
+        offerRespondedAt = now;
+        updatedAt = now;
+        status = accept ? Status.ACCEPTED_AWAITING_FUNDS : Status.DECLINED;
+    }
+
+    private void review(UUID manager, Decision decision, String reason, Instant now) {
+        if (!cancellableAt(now) || reviewedAt != null) {
+            throw new IllegalStateException("The application is no longer pending review");
+        }
+        reviewingManagerId = manager;
+        managerDecision = decision;
+        reviewReason = reason;
+        reviewedAt = now;
+        updatedAt = now;
     }
 
     public void cancel(Instant now) {

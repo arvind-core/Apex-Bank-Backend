@@ -3,11 +3,19 @@ package com.apexbank.modules.loan.api;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.account.domain.AccountType;
+import com.apexbank.modules.organization.application.management.ReplaceBranchManager;
+import com.apexbank.modules.loan.application.LoanOffers;
+import com.apexbank.modules.loan.application.LoanOffers.OfferResponse;
+import com.apexbank.modules.loan.application.LoanReviews;
+import com.apexbank.modules.loan.application.LoanReviews.ReviewRequest;
+import com.apexbank.modules.loan.domain.LoanApplication.Decision;
 import com.apexbank.modules.loan.application.LoanApplicationExpiry;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.infrastructure.security.otp.SecureRandomOtpGenerator;
 import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.trustscore.application.initialization.TrustScoreInitializationService;
+import com.apexbank.shared.exception.ApexBankException;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -110,6 +118,9 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private TrustScoreInitializationService scores;
     @Autowired private DataSource dataSource;
     @Autowired private LoanApplicationExpiry expiry;
+    @Autowired private LoanReviews reviews;
+    @Autowired private LoanOffers offers;
+    @Autowired private ReplaceBranchManager managerReplacement;
     @MockitoSpyBean private StringRedisTemplate redis;
     @MockitoSpyBean private SecureRandomOtpGenerator generator;
     @MockitoSpyBean private AuditRecorder audit;
@@ -314,6 +325,81 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
     }
 
     @Test
+    void migratesV60ApplicationsWithoutFabricatingReviewEvidence() {
+        String schema = "review_upgrade_" + key().replace("-", "");
+        var flyway = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema);
+        try {
+            flyway.target("60").load().migrate();
+            new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                jdbc.sql("SET LOCAL search_path TO " + schema).update();
+                UUID applicant = UUID.randomUUID();
+                UUID user = UUID.randomUUID();
+                UUID branchId = UUID.randomUUID();
+                UUID funding = UUID.randomUUID();
+                UUID productId = UUID.randomUUID();
+                jdbc.sql("""
+                        INSERT INTO user_account (id, login_id, password_hash, role, status, created_at, updated_at)
+                        VALUES (:id, 'legacy-loan-customer', 'fixture-hash', 'CUSTOMER', 'ACTIVE', now(), now())
+                        """).param("id", user).update();
+                jdbc.sql("""
+                        INSERT INTO customer (id, user_account_id, full_name, date_of_birth, email, phone_number,
+                            address_line1, city, state, postal_code, country, created_at, updated_at)
+                        VALUES (:id, :owner, 'Historical Applicant', '1990-01-01', 'legacy@example.test', '7100000000',
+                            'Fixture Address', 'Indore', 'Madhya Pradesh', '452001', 'IN', now(), now())
+                        """).param("id", applicant).param("owner", user).update();
+                jdbc.sql("""
+                        INSERT INTO branch (id, branch_code, name, address, status, created_at, updated_at)
+                        VALUES (:id, 'HISTORICAL', 'Historical Branch', 'Fixture Address', 'INACTIVE', now(), now())
+                        """).param("id", branchId).update();
+                jdbc.sql("""
+                        INSERT INTO ledger_account (id, branch_id, account_code, account_name, account_type, status,
+                            balance, created_at, updated_at)
+                        VALUES (:id, :branch, 'BRANCH_FUNDS:' || cast(:branch AS text), 'Branch Funds',
+                            'ASSET', 'ACTIVE', 0, now(), now())
+                        """).param("id", funding).param("branch", branchId).update();
+                jdbc.sql("""
+                        INSERT INTO branch_financial_position (branch_id, funding_account_id, customer_deposit_position,
+                            created_at, updated_at)
+                        VALUES (:branch, :funding, 0, now(), now())
+                        """).param("branch", branchId).param("funding", funding).update();
+                jdbc.sql("""
+                        INSERT INTO loan_product (id, code, name, description, active, minimum_amount, maximum_amount,
+                            annual_interest_rate, minimum_tenure_months, maximum_tenure_months, processing_fee_rate,
+                            early_closure_fee_rate, minimum_age, maximum_age, minimum_trust_score, overdue_fee,
+                            version, created_at, updated_at)
+                        VALUES (:id, 'LEGACY', 'Historical product', '', true, 1, 2000, 5,
+                            1, 24, 1, 0, 18, 100, 50, 0, 1, now(), now())
+                        """).param("id", productId).update();
+                jdbc.sql("""
+                        INSERT INTO loan_application (id, customer_id, loan_product_id, product_version,
+                            validity_policy_version, branch_id, requested_amount, requested_tenure_months, submitted_age,
+                            submitted_trust_score, status, created_at, updated_at, valid_till)
+                        SELECT gen_random_uuid(), :owner, :product, 1, version, :branch, 1200, 12, 38, 50,
+                            'PENDING_REVIEW', now(), now(), now() + interval '336 hours'
+                        FROM configuration_history WHERE setting_key = 'loanValidityPolicy'
+                        """).param("owner", applicant).param("product", productId).param("branch", branchId).update();
+            });
+            String original = jdbc.sql("SELECT to_jsonb(a)::text FROM " + schema + ".loan_application a").query(String.class).single();
+            var upgraded = flyway.target("61").load();
+            assertThat(upgraded.migrate().migrationsExecuted).isOne();
+            upgraded.validate();
+            String preserved = jdbc.sql("""
+                    SELECT (to_jsonb(a) - ARRAY['manager_decision', 'reviewing_manager_id', 'review_reason',
+                        'reviewed_at', 'offer_id', 'offer_validity_policy_version', 'offer_valid_till', 'approved_amount',
+                        'offer_responded_at'])::text
+                    FROM %s.loan_application a
+                    """.formatted(schema)).query(String.class).single();
+            assertThat(preserved).isEqualTo(original);
+            assertThat(jdbc.sql("""
+                    SELECT manager_decision IS NULL AND offer_id IS NULL AND reviewed_at IS NULL
+                    FROM %s.loan_application
+                    """.formatted(schema)).query(Boolean.class).single()).isTrue();
+        } finally {
+            jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
+        }
+    }
+
+    @Test
     void competingDestinationChangesConsumeOnlyTheWinningProof() throws Exception {
         var owner = customer();
         UUID firstAccount = account(owner, AccountType.SAVINGS);
@@ -405,13 +491,29 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
         UUID proof = proveChange(owner, path, destination, changeKey);
         var response = mvc.perform(change(owner, path, destination, changeKey, proof)).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
-        String accepted = create(owner, submission(product(18, 100, 50), branch), key()).path("applicationId").asString();
-        setWorkflowState(accepted, "OFFER_PENDING");
+        var revisedSubmission = submission(product(18, 100, 50), branch)
+                .put("disbursementAccountId", account.toString()).put("automaticEmiConsent", true);
+        String revisedKey = key();
+        var revisedProof = proveSubmission(owner, revisedSubmission, revisedKey);
+        String accepted = create(owner, revisedSubmission.put("verificationChallengeId", revisedProof.toString()), revisedKey)
+                .path("applicationId").asString();
+        var offer = reviews.decide(branchManager, branch, UUID.fromString(accepted),
+                new ReviewRequest(Decision.APPROVE_WITH_DIFFERENT_AMOUNT, new BigDecimal("1000.00"), null), key());
         String acceptedPath = destinationPath(accepted);
         String offerKey = key();
         UUID offerProof = proveChange(owner, acceptedPath, destination, offerKey);
         mvc.perform(change(owner, acceptedPath, destination, offerKey, offerProof)).andExpect(status().isOk());
-        setWorkflowState(accepted, "ACCEPTED_AWAITING_FUNDS");
+        String acceptanceKey = key();
+        var acceptance = new OfferResponse(UUID.fromString(accepted), offer.review().application().review().offerId(),
+                LoanOffers.Response.ACCEPT, account, true);
+        UUID wrongPurpose = proveChange(owner, acceptedPath, destination, acceptanceKey);
+        assertThatThrownBy(() -> offers.respond(owner, acceptance, acceptanceKey, wrongPurpose))
+                .hasMessageContaining("Current verification");
+        assertThat(proofStatus(wrongPurpose)).isEqualTo("VERIFIED");
+        var acceptanceProof = offers.startProof(owner, acceptance, acceptanceKey, "127.0.0.1").challengeId();
+        offers.verifyProof(owner, acceptance, acceptanceKey, acceptanceProof, CODE, "127.0.0.1");
+        assertThat(offers.respond(owner, acceptance, acceptanceKey, acceptanceProof).status().name())
+                .isEqualTo("ACCEPTED_AWAITING_FUNDS");
 
         clock.set(NOW.plus(Duration.ofDays(14)));
         try (var pool = Executors.newFixedThreadPool(2)) {
@@ -441,6 +543,114 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
                 .andReturn().getResponse().getContentAsString()).isEqualTo(response);
         assertThat(jdbc.sql("SELECT count(*) FROM audit_log WHERE action = 'LOAN_APPLICATION_EXPIRED' AND entity_id = :id")
                 .param("id", id).query(Long.class).single()).isOne();
+    }
+
+    @Test
+    void managerReadsAreBranchScopedAndReviewRejectsWithoutDestination() throws Exception {
+        var owner = customer();
+        zeroBalanceAccount(owner);
+        UUID product = product(18, 100, 50);
+        var application = create(owner, submission(product, branch), key());
+        UUID id = UUID.fromString(application.path("applicationId").asString());
+        String queue = "/api/v1/manager/branches/" + branch + "/loan-applications";
+        mvc.perform(get(queue + "/" + id).with(as(owner))).andExpect(status().isForbidden());
+        mvc.perform(get(queue + "/" + id).with(as(admin))).andExpect(status().isForbidden());
+        mvc.perform(get(queue + "/" + id).with(as(actor(UserRole.MANAGER)))).andExpect(status().isForbidden());
+        mvc.perform(get(queue).with(as(branchManager)).param("customerId", customerId(owner).toString())
+                        .param("loanProductId", product.toString()).param("pageSize", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(1));
+        mvc.perform(get(queue + "/" + id).with(as(branchManager))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.review.currentTrustScore").value(50))
+                .andExpect(jsonPath("$.requestedPreview.regularEmi").value(100))
+                .andExpect(jsonPath("$.review.email").doesNotExist());
+        assertThatThrownBy(() -> jdbc.sql("UPDATE loan_application SET status = 'OFFER_PENDING' WHERE id = :id")
+                .param("id", id).update()).isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> reviews.decide(branchManager, branch, id,
+                new ReviewRequest(Decision.APPROVE_WITH_DIFFERENT_AMOUNT, new BigDecimal("1200"), null), key()))
+                .hasMessageContaining("Invalid loan review");
+        assertThatThrownBy(() -> reviews.decide(branchManager, branch, id,
+                new ReviewRequest(Decision.APPROVE_WITH_DIFFERENT_AMOUNT, new BigDecimal("1000"), null), key()))
+                .hasMessageContaining("verify an eligible");
+        var reject = new ReviewRequest(Decision.REJECT, null, "Application does not meet our lending criteria");
+        String reviewKey = key();
+        var rejected = reviews.decide(branchManager, branch, id, reject, reviewKey);
+        assertThat(rejected.review().application().status().name()).isEqualTo("REJECTED");
+        assertThat(reviews.decide(branchManager, branch, id, reject, reviewKey)).isEqualTo(rejected);
+        assertThatThrownBy(() -> reviews.decide(branchManager, branch, id, reject, key()))
+                .hasMessageContaining("no longer open");
+        mvc.perform(post(queue + "/" + id + "/decision").with(as(branchManager))).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void rejectedReviewAndCustomerCancellationResolveAtMostOnce() throws Exception {
+        var owner = customer();
+        zeroBalanceAccount(owner);
+        UUID id = UUID.fromString(create(owner, submission(product(18, 100, 50), branch), key())
+                .path("applicationId").asString());
+        var start = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var manager = pool.submit(() -> {
+                start.await(8, TimeUnit.SECONDS);
+                try {
+                    reviews.decide(branchManager, branch, id, new ReviewRequest(Decision.REJECT, null, "Outside policy"), key());
+                    return 200;
+                } catch (ApexBankException rejected) {
+                    assertThat(rejected.getErrorCode()).isEqualTo("LOAN_APPLICATION_ALREADY_RESOLVED");
+                    return rejected.getStatus().value();
+                }
+            });
+            var customer = pool.submit(() -> {
+                start.await(8, TimeUnit.SECONDS);
+                return mvc.perform(post(APPLICATIONS + "/" + id + "/cancellation").with(as(owner))
+                        .header("Idempotency-Key", key())).andReturn().getResponse().getStatus();
+            });
+            assertThat(List.of(manager.get(10, TimeUnit.SECONDS), customer.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(200, 409);
+        }
+    }
+
+    @Test
+    void rejectionAndItsReceiptRollBackWhenAuditFails() throws Exception {
+        var owner = customer();
+        zeroBalanceAccount(owner);
+        UUID id = UUID.fromString(create(owner, submission(product(18, 100, 50), branch), key())
+                .path("applicationId").asString());
+        String reviewKey = key();
+        var request = new ReviewRequest(Decision.REJECT, null, "Outside policy");
+        var target = (AuditRecorder) AopTestUtils.getUltimateTargetObject(audit);
+        doThrow(new IllegalStateException("Injected review audit failure")).doCallRealMethod().when(target)
+                .recordActorEvent(eq(branchManager.userId()), eq("MANAGER"), eq(branch), eq("LOAN_APPLICATION_REJECTED"),
+                        eq("LOAN_APPLICATION"), eq(id.toString()), any(), any(), eq(request.reason()));
+        assertThatThrownBy(() -> reviews.decide(branchManager, branch, id, request, reviewKey))
+                .hasMessageContaining("Injected review audit failure");
+        assertThat(reviews.get(branchManager, branch, id).review().application().status().name()).isEqualTo("PENDING_REVIEW");
+        assertThat(reviews.decide(branchManager, branch, id, request, reviewKey).review().application().status().name())
+                .isEqualTo("REJECTED");
+    }
+
+    @Test
+    void replacedManagerLosesAccessToReviewsAndStoredDecisionReceipts() throws Exception {
+        var owner = customer();
+        var originalManager = actor(UserRole.MANAGER);
+        var successor = actor(UserRole.MANAGER);
+        UUID selectedBranch = createBranchFor(originalManager);
+        createBranchFor(originalManager);
+        account(owner, AccountType.SAVINGS, selectedBranch);
+        var submitted = create(owner, submission(product(18, 100, 50), selectedBranch), key());
+        UUID id = UUID.fromString(submitted.path("applicationId").asString());
+        String path = "/api/v1/manager/branches/" + selectedBranch + "/loan-applications/" + id;
+        String reviewKey = key();
+        var reject = new ReviewRequest(Decision.REJECT, null, "Current lending criteria were not met");
+        reviews.decide(originalManager, selectedBranch, id, reject, reviewKey);
+        managerReplacement.replace(admin, selectedBranch, successor.employeeId(), "Fixture staffing change");
+
+        mvc.perform(get(path).with(as(originalManager))).andExpect(status().isForbidden());
+        assertThatThrownBy(() -> reviews.decide(originalManager, selectedBranch, id, reject, reviewKey))
+                .hasMessage("Access denied.");
+        mvc.perform(get(path).with(as(successor))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.review.reviewingManagerId").value(originalManager.employeeId().toString()));
+        mvc.perform(get("/api/v1/manager/branches/" + UUID.randomUUID() + "/loan-applications").with(as(successor)))
+                .andExpect(status().isForbidden());
     }
 
     @Test
@@ -476,11 +686,6 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
     private boolean applicationExists(String id) {
         return jdbc.sql("SELECT EXISTS (SELECT FROM loan_application WHERE id = cast(:id as uuid))")
                 .param("id", id).query(Boolean.class).single();
-    }
-
-    private void setWorkflowState(String id, String status) {
-        jdbc.sql("UPDATE loan_application SET status = :status WHERE id = cast(:id as uuid)")
-                .param("id", id).param("status", status).update();
     }
 
     private int raceChange(CyclicBarrier start, Actor owner, String path, ObjectNode body, String key, UUID proof) throws Exception {

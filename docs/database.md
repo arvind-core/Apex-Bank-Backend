@@ -1252,7 +1252,9 @@ Key fields:
 - `valid_till`
 - timestamps
 
-Submission records the immutable product version reference, submitted age and live Trust Score, validity policy version, requested principal and tenure, branch, and deadline. The immutable version row supplies the terms snapshot. The nullable destination is constrained to an owned account. When set, it carries the customer's verified mandate timestamp and destination revision. The active uniqueness index covers `PENDING_REVIEW`, `OFFER_PENDING` and `ACCEPTED_AWAITING_FUNDS`. Customer cancellation is retained as a terminal operational outcome.
+Submission records the immutable product version reference, submitted age and live Trust Score, validity policy version, requested principal and tenure, branch, and deadline. The immutable version row supplies the terms snapshot. The nullable destination is constrained to an owned account. When set, it carries the customer's verified mandate timestamp and destination revision. The active uniqueness index covers `PENDING_REVIEW`, `OFFER_PENDING` and `ACCEPTED_AWAITING_FUNDS`. Customer cancellation and Manager rejection are retained as terminal operational outcomes.
+A revised offer records its own ID, deadline and validity policy version and retains the original
+application deadline. The Manager decision and the customer response use separate timestamps.
 
 One customer cannot have multiple active applications for the same product where the business rule prohibits it.
 

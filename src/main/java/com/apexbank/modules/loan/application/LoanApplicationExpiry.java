@@ -24,8 +24,8 @@ public class LoanApplicationExpiry {
         var expired = jdbc.sql("""
                 WITH due AS (
                     SELECT id FROM loan_application
-                    WHERE status IN ('PENDING_REVIEW', 'OFFER_PENDING') AND valid_till <= :cutoff
-                    ORDER BY valid_till, id LIMIT :batchSize FOR UPDATE SKIP LOCKED
+                    WHERE status IN ('PENDING_REVIEW', 'OFFER_PENDING') AND COALESCE(offer_valid_till, valid_till) <= :cutoff
+                    ORDER BY COALESCE(offer_valid_till, valid_till), id LIMIT :batchSize FOR UPDATE SKIP LOCKED
                 )
                 DELETE FROM loan_application a USING due WHERE a.id = due.id RETURNING a.id
                 """).param("cutoff", cutoff).param("batchSize", BATCH_SIZE).query(UUID.class).list();

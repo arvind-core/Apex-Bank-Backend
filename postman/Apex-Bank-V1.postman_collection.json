@@ -11194,6 +11194,89 @@
           "response": []
         },
         {
+          "name": "List Branch Loan Applications",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns branch loan application data\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().content).to.be.an(\"array\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/loan-applications",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "loan-applications"
+              ]
+            },
+            "description": "Selected active Manager branch. Filter by status, customerId, loanProductId, from and until. Use bounded page, pageSize and sort parameters."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Branch Loan Application",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns branch loan application data\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().review.application.applicationId).to.eql(pm.environment.get(\"loanApplicationId\"));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/loan-applications/{{loanApplicationId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "loan-applications",
+                "{{loanApplicationId}}"
+              ]
+            },
+            "description": "Selected active Manager branch. Returns frozen terms, permitted applicant and destination facts, EMI previews and review history."
+          },
+          "response": []
+        },
+        {
           "name": "Review Loan Application Decision [CONTRACT - UNIMPLEMENTED]",
           "event": [
             {

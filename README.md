@@ -1030,6 +1030,12 @@ To verify applications, sign in as a customer with an active account in an activ
 
 To set a destination later, run the destination challenge, verify the Mailpit code and submit the account change with the original key. Open a fresh proof for a different account or changed terms. The direct `local` profile runs loan application expiry every 30 seconds when customer account HTTP and JWT are enabled. Tests and later scheduling can call `LoanApplicationExpiry.removeExpiredBatch()` directly. The production cleanup trigger and application notification delivery are deferred. The database retains the audit outcomes.
 
+A Manager with a current branch assignment can open the loan review queue using
+`GET /api/v1/manager/branches/{branchId}/loan-applications`. Append the application UUID to view its
+frozen terms, EMI preview and review history. Use a Manager bearer token and the branch selected for
+review. See the [branch review API](docs/api.md#114-manager-loan-application-apis) for filters and response rules.
+
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

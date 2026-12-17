@@ -3060,7 +3060,7 @@ class RegistrationHttpLifecycleIntegrationTest {
         if (purpose.isCardAction()) {
             return Map.of("cardId", UUID.randomUUID().toString(), "generation", "ISSUED", "authRevision", "1");
         }
-        if (purpose == OtpPurpose.CUSTOMER_LOAN_MANDATE) {
+        if (purpose == OtpPurpose.CUSTOMER_LOAN_MANDATE || purpose == OtpPurpose.CUSTOMER_LOAN_OFFER_ACCEPTANCE) {
             return Map.of("loanSubjectId", UUID.randomUUID().toString(), "generation", "d".repeat(64), "authRevision", "1");
         }
         if (purpose.isCustomerBoundAction()) {

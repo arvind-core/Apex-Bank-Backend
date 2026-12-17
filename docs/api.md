@@ -8218,18 +8218,11 @@ Loan applications belonging to a Manager's branch are reviewed through branch-sc
 GET /api/v1/manager/branches/{branchId}/loan-applications
 ```
 
-Supported filters can include:
-
-```text
-status
-customerId
-loanProductId
-from
-until
-page
-pageSize
-sort
-```
+Requires a MANAGER bearer token with a current assignment to the selected active branch. Supports
+`status`, `customerId`, `loanProductId`, inclusive `from` and exclusive `until` creation timestamps,
+zero-based `page`, and `pageSize` from 1 to 100. The defaults are page 0 and 20 rows.
+Use `createdAt,asc`, `createdAt,desc`, `validTill,asc`, or `validTill,desc` for `sort`.
+The response contains `content`, `page`, `pageSize`, and `hasNext`.
 
 ## 114.2 Get loan application
 
@@ -8237,19 +8230,11 @@ sort
 GET /api/v1/manager/branches/{branchId}/loan-applications/{applicationId}
 ```
 
-The response can include:
-
-- Requested amount
-- Requested tenure
-- Loan product details applicable to the application
-- EMI preview/details where permitted
-- Customer information needed for review
-- Trust Score where permitted
-- Relevant account information
-- Application status
-- Existing review history
-
-The API must not expose unnecessary authentication/security secrets.
+The response includes the original application and frozen product terms, requested and revised EMI
+previews, applicant name and ID, submitted age and Trust Score, current Trust Score, destination status
+and last four digits when the destination belongs to the selected branch, and Manager review history.
+An unavailable branch assignment returns `403 ACCESS_DENIED`. A request outside the authorized branch
+returns `404 LOAN_APPLICATION_NOT_FOUND`. Manager reads use local organization and customer-account HTTP activation.
 
 ## 114.3 Review loan application
 

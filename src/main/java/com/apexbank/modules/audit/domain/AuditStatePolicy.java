@@ -38,7 +38,12 @@ public final class AuditStatePolicy {
             "NO_PAYMENT_ACCOUNT",
             "INVALID_PAYMENT_ACCOUNT",
             "INSUFFICIENT_FUNDS",
-            "MISSED_WINDOW"
+            "MISSED_WINDOW",
+            "PENDING_REVIEW",
+            "OFFER_PENDING",
+            "ACCEPTED_AWAITING_FUNDS",
+            "REJECTED",
+            "DECLINED"
     );
 
     private AuditStatePolicy() {

@@ -9,6 +9,9 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 
 public interface LoanApplicationRepository extends Repository<LoanApplication, UUID> {
+    @Query("select a.customerId from LoanApplication a where a.id = :id and a.branchId = :branch")
+    Optional<UUID> findApplicant(UUID id, UUID branch);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select a from LoanApplication a where a.id = :id and a.customerId = :owner")
     Optional<LoanApplication> lockOwned(UUID id, UUID owner);
