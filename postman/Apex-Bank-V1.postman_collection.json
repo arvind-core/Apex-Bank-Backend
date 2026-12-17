@@ -10513,6 +10513,492 @@
           "response": []
         },
         {
+          "name": "Start Loan Offer Acceptance Challenge",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.set(\"loanOfferIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+                  "if (pm.response.code === 202) pm.environment.set(\"loanOfferChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanOfferIdempotencyKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/loan-applications/{{loanApplicationId}}/offer-acceptance/challenges",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-applications",
+                "{{loanApplicationId}}",
+                "offer-acceptance",
+                "challenges"
+              ]
+            },
+            "description": "Use the selected account and consent for the revised offer. Read the OTP in local Mailpit.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"offerId\": \"{{loanOfferId}}\",\n  \"accountId\": \"{{accountId}}\",\n  \"automaticEmiConsent\": true\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Loan Offer Acceptance Challenge",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanOfferIdempotencyKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/loan-applications/{{loanApplicationId}}/offer-acceptance/challenges/{{loanOfferChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-applications",
+                "{{loanApplicationId}}",
+                "offer-acceptance",
+                "challenges",
+                "{{loanOfferChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Use the same offer, destination, mandate and operation key.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"offerId\": \"{{loanOfferId}}\",\n  \"accountId\": \"{{accountId}}\",\n  \"automaticEmiConsent\": true,\n  \"code\": \"{{loanOfferOtp}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Accept Revised Loan Offer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.json().loanId) pm.environment.set(\"loanId\", pm.response.json().loanId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanOfferIdempotencyKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/loan-applications/{{loanApplicationId}}/offer-acceptance",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-applications",
+                "{{loanApplicationId}}",
+                "offer-acceptance"
+              ]
+            },
+            "description": "Returns DISBURSED or ACCEPTED_AWAITING_FUNDS. A retry with the same key returns the original result.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"offerId\": \"{{loanOfferId}}\",\n  \"accountId\": \"{{accountId}}\",\n  \"automaticEmiConsent\": true,\n  \"decision\": \"ACCEPT\",\n  \"verificationChallengeId\": \"{{loanOfferChallengeId}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Decline Revised Loan Offer",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.set(\"loanOfferIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanOfferIdempotencyKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/loan-applications/{{loanApplicationId}}/offer-acceptance",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loan-applications",
+                "{{loanApplicationId}}",
+                "offer-acceptance"
+              ]
+            },
+            "description": "The owner can decline an open offer without an OTP.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"DECLINE\",\n  \"offerId\": \"{{loanOfferId}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List My Loans",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/loans",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loans"
+              ]
+            },
+            "description": "Filter by status, loanProductId, fromDate or toDate. Supports page and pageSize."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Loan Details",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/loans/{{loanId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loans",
+                "{{loanId}}"
+              ]
+            },
+            "description": "Read the owner\u2019s frozen contract and repayment summary."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Loan Summary",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/loans/{{loanId}}/summary",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loans",
+                "{{loanId}}",
+                "summary"
+              ]
+            },
+            "description": "Read the stored repayment progress and early closure estimate."
+          },
+          "response": []
+        },
+        {
+          "name": "List Loan EMIs",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const first = pm.response.json().content?.[0];",
+                  "if (first) pm.environment.set(\"emiId\", first.emiId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/loans/{{loanId}}/emis",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loans",
+                "{{loanId}}",
+                "emis"
+              ]
+            },
+            "description": "Supports status, dueFrom, dueTo, page and pageSize."
+          },
+          "response": []
+        },
+        {
+          "name": "Get EMI Details",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/loans/{{loanId}}/emis/{{emiId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loans",
+                "{{loanId}}",
+                "emis",
+                "{{emiId}}"
+              ]
+            },
+            "description": "Read the installment identified in the owner\u2019s loan."
+          },
+          "response": []
+        },
+        {
           "name": "Pay Loan EMI (Due or Advance) [CONTRACT - UNIMPLEMENTED]",
           "event": [
             {
@@ -11277,7 +11763,7 @@
           "response": []
         },
         {
-          "name": "Review Loan Application Decision [CONTRACT - UNIMPLEMENTED]",
+          "name": "Review Loan Application Decision",
           "event": [
             {
               "listen": "prerequest",
@@ -11298,14 +11784,11 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
                   "if (pm.response.code === 200) {",
-                  "    pm.test(\"Contract 200 OK: loan application decision recorded\", function () {",
-                  "        pm.response.to.have.status(200);",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/403/404 until Manager Loan Review is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
+                  "    const item = pm.response.json().review.application;",
+                  "    if (item.loanId) pm.environment.set(\"loanId\", item.loanId);",
+                  "    if (item.review?.offerId) pm.environment.set(\"loanOfferId\", item.review.offerId);",
                   "}"
                 ]
               }
@@ -11332,7 +11815,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"decision\": \"APPROVE_WITH_DIFFERENT_AMOUNT\",\n  \"approvedAmount\": 200000.00,\n  \"reason\": \"Approved within branch lending policy\"\n}"
+              "raw": "{\n  \"decision\": \"APPROVE\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/manager/branches/{{branchId}}/loan-applications/{{loanApplicationId}}/decision",
@@ -11348,7 +11831,17 @@
                 "decision"
               ]
             },
-            "description": "`docs/api.md` Section 114.3 — Reviews a branch-scoped loan application (`APPROVE`, `APPROVE_WITH_DIFFERENT_AMOUNT`, `REJECT`). Requires `Idempotency-Key`."
+            "description": "Requires a current branch assignment and an idempotency key. APPROVE posts immediately, REJECT requires a customer-safe reason, and a different amount issues an offer. A shortage returns INSUFFICIENT_BRANCH_FUNDS.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{managerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
           },
           "response": []
         },

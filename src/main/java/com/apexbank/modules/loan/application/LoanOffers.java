@@ -4,6 +4,13 @@ import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp;
+import com.apexbank.modules.customer.domain.identity.Customer;
+import com.apexbank.modules.finance.application.central.LoanDisbursementPosting.InsufficientFunds;
+import com.apexbank.modules.loan.domain.Loan;
+import com.apexbank.modules.trustscore.application.query.CurrentTrustScore;
+import jakarta.persistence.EntityManager;
+import java.time.LocalDate;
+import java.time.Period;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService.Scope;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService.Snapshot;
@@ -38,6 +45,9 @@ public class LoanOffers {
     private final AccountAccess accounts;
     private final LoanApplicationReadStore reads;
     private final LoanApplicationRepository applications;
+    private final LoanContracts contracts;
+    private final CurrentTrustScore scores;
+    private final EntityManager records;
     private final ObjectProvider<CustomerAccountOtp> otpProvider;
     private final IdempotencyService idempotency;
     private final AuditRecorder audit;
@@ -67,21 +77,33 @@ public class LoanOffers {
         var fingerprint = request.fingerprint();
         var saved = idempotency.executeWithSnapshot(Scope.authenticated(actor.userId(), RESPOND), key, fingerprint, RETENTION, () -> {
             var application = lockOffer(actor, request, branch);
+            var terms = reads.frozenTerms(application.getLoanProductId(), application.getProductVersion());
             if (request.decision() == Response.ACCEPT) {
                 if (!activeBranch) {
                     throw unavailableBranch();
+                }
+                var applicant = records.find(Customer.class, application.getCustomerId());
+                int score = scores.lock(applicant.getId()).orElse(0);
+                if (!terms.permitsApplicant(age(applicant, now()), score)) {
+                    throw new ApexBankException("LOAN_NOT_ELIGIBLE", HttpStatus.UNPROCESSABLE_CONTENT,
+                            "You no longer meet the offer eligibility requirements.");
                 }
                 otp().consumeLoanOffer(actor, request.offerId(), fingerprint, key, binding(application, request, key), proof);
             }
             var resolvedAt = now();
             requireOpen(application, request.offerId(), resolvedAt);
-            application.respondToOffer(request.offerId(), request.decision() == Response.ACCEPT, resolvedAt);
+            application.respondToOffer(request.offerId(), request.decision() == Response.ACCEPT, proof, resolvedAt);
             applications.flush();
+            if (request.decision() == Response.ACCEPT) {
+                var result = contracts.originate(application, terms, application.getApprovedAmount(), null, null, actor, resolvedAt);
+                if (result instanceof InsufficientFunds) {
+                    application.deferOrigination(resolvedAt, false);
+                }
+            }
             audit.recordActorEvent(actor.userId(), actor.role(), branch,
                     request.decision() == Response.ACCEPT ? "LOAN_OFFER_ACCEPTED" : "LOAN_OFFER_DECLINED",
                     "LOAN_APPLICATION", application.getId().toString(), AuditState.status(Status.OFFER_PENDING.name()),
                     AuditState.status(application.getStatus().name()), null);
-            var terms = reads.frozenTerms(application.getLoanProductId(), application.getProductVersion());
             return new Snapshot(application.getId(), json.writeValueAsString(LoanApplicationDetails.from(application, terms, resolvedAt)));
         });
         return json.readValue(saved.payload(), LoanApplicationDetails.class);
@@ -149,6 +171,10 @@ public class LoanOffers {
                     "Loan offer verification is temporarily unavailable.");
         }
         return otp;
+    }
+
+    static int age(Customer applicant, Instant at) {
+        return Period.between(applicant.getDateOfBirth(), LocalDate.ofInstant(at, Loan.BUSINESS_ZONE)).getYears();
     }
 
     private Instant now() {

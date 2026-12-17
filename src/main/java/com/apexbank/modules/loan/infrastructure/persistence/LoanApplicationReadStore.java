@@ -50,6 +50,18 @@ public class LoanApplicationReadStore {
                 .query(LoanApplicationReadStore::details).optional();
     }
 
+    public List<RecoveryCandidate> recoveryCandidates(Instant now, int limit) {
+        return jdbc.sql("""
+                SELECT id, branch_id, customer_id FROM loan_application
+                WHERE status = 'ACCEPTED_AWAITING_FUNDS' AND next_origination_attempt_at <= :now
+                ORDER BY next_origination_attempt_at, id LIMIT :limit
+                """).param("now", now.atOffset(ZoneOffset.UTC)).param("limit", limit)
+                .query((row, index) -> new RecoveryCandidate(row.getObject("id", UUID.class),
+                        row.getObject("branch_id", UUID.class), row.getObject("customer_id", UUID.class))).list();
+    }
+
+    public record RecoveryCandidate(UUID applicationId, UUID branchId, UUID customerId) {}
+
     public LoanTerms frozenTerms(UUID productId, long version) {
         return jdbc.sql("""
                 SELECT p.* FROM loan_product_version v
@@ -109,20 +121,23 @@ public class LoanApplicationReadStore {
         Status status = Status.valueOf(row.getString("current_status"));
         UUID destination = row.getObject("disbursement_account_id", UUID.class);
         Timestamp verified = row.getTimestamp("mandate_verified_at");
+        int tenure = row.getInt("requested_tenure_months");
+        LoanTerms terms = LoanProductReadStore.terms(row);
         return new LoanApplicationDetails(row.getObject("id", UUID.class), row.getObject("loan_product_id", UUID.class),
                 row.getLong("product_version"), row.getObject("branch_id", UUID.class), destination, destination,
                 verified == null ? null : verified.toInstant(), row.getBigDecimal("requested_amount"),
-                row.getInt("requested_tenure_months"), LoanProductReadStore.terms(row), status, status == Status.PENDING_REVIEW,
+                tenure, terms, status, status == Status.PENDING_REVIEW,
                 row.getTimestamp("created_at").toInstant(), row.getTimestamp("updated_at").toInstant(),
-                row.getTimestamp("current_deadline").toInstant(), review(row));
+                row.getTimestamp("current_deadline").toInstant(), review(row, terms, tenure), row.getObject("loan_id", UUID.class),
+                row.getBoolean("replacement_required"));
     }
 
-    private static LoanApplicationDetails.Review review(ResultSet row) throws SQLException {
+    private static LoanApplicationDetails.Review review(ResultSet row, LoanTerms terms, int tenure) throws SQLException {
         String decision = row.getString("manager_decision");
         Timestamp responded = row.getTimestamp("offer_responded_at");
-        return decision == null ? null : new LoanApplicationDetails.Review(Decision.valueOf(decision),
+        return decision == null ? null : LoanApplicationDetails.Review.from(Decision.valueOf(decision),
                 row.getString("review_reason"), row.getTimestamp("reviewed_at").toInstant(), row.getObject("offer_id", UUID.class),
-                row.getBigDecimal("approved_amount"), responded == null ? null : responded.toInstant());
+                row.getBigDecimal("approved_amount"), responded == null ? null : responded.toInstant(), terms, tenure);
     }
 
     private static ReviewRow reviewRow(ResultSet row, int index) throws SQLException {

@@ -8,6 +8,8 @@ import com.apexbank.modules.auth.domain.identity.UserAccountStatus;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
 import com.apexbank.modules.customer.domain.identity.Customer;
+import com.apexbank.modules.finance.application.central.LoanDisbursementPosting.InsufficientFunds;
+import com.apexbank.modules.loan.domain.LoanRepaymentSchedule;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService.Scope;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService.Snapshot;
@@ -54,6 +56,7 @@ public class LoanReviews {
     private final LoanApplicationRepository applications;
     private final LoanApplicationReadStore reads;
     private final LoanProductRepository products;
+    private final LoanContracts contracts;
     private final IdempotencyService idempotency;
     private final DebitCardConfiguration configuration;
     private final AuditRecorder audit;
@@ -97,28 +100,45 @@ public class LoanReviews {
                     if (request.decision() == Decision.REJECT) {
                         application.reject(manager, request.reason(), checkedAt);
                     } else {
-                        validateApproval(application, applicant, user, request);
-                        if (request.decision() == Decision.APPROVE) {
-                            throw new ApexBankException("LOAN_ORIGINATION_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
-                                    "Loan origination is temporarily unavailable.");
-                        }
-                        var validity = configuration.loanValidity();
-                        var reviewedAt = now();
+                        var quote = validateApproval(application, applicant, user, request);
+                        boolean affordable = contracts.affordable(application, quote.grossAmount());
+                        Instant reviewedAt = now();
                         requirePending(application, reviewedAt);
-                        application.offer(manager, request.reason(), request.approvedAmount().setScale(2), validity.version(),
-                                Duration.ofDays(validity.policy().revisedOfferValidityDays()), reviewedAt);
+                        if (!affordable) {
+                            var current = readDetails(branch, id, now());
+                            var unavailable = new ReviewDetails(current.review(), current.requestedPreview(), current.revisedPreview(), true);
+                            return new Snapshot(id, json.writeValueAsString(unavailable));
+                        }
+                        if (request.decision() == Decision.APPROVE) {
+                            var frozen = reads.frozenTerms(application.getLoanProductId(), application.getProductVersion());
+                            var result = contracts.originate(application, frozen, quote.grossAmount(), manager, request.reason(), actor, reviewedAt);
+                            if (result instanceof InsufficientFunds) {
+                                throw new IllegalStateException("Locked branch funds changed within the same review");
+                            }
+                        } else {
+                            var validity = configuration.loanValidity();
+                            application.offer(manager, request.reason(), quote.grossAmount(), validity.version(),
+                                    Duration.ofDays(validity.policy().revisedOfferValidityDays()), reviewedAt);
+                        }
                     }
                     applications.flush();
+                    var outcome = application.getOfferId() == null ? AuditState.status(application.getStatus().name())
+                            : AuditState.loanOffer(application.getCustomerId(), application.getOfferId(),
+                                    application.getApprovedAmount(), application.getValidTill());
                     audit.recordActorEvent(actor.userId(), actor.role(), branch,
-                            request.decision() == Decision.REJECT ? "LOAN_APPLICATION_REJECTED" : "LOAN_OFFER_ISSUED",
+                            switch (request.decision()) {
+                                case REJECT -> "LOAN_APPLICATION_REJECTED";
+                                case APPROVE -> "LOAN_APPLICATION_APPROVED";
+                                case APPROVE_WITH_DIFFERENT_AMOUNT -> "LOAN_OFFER_ISSUED";
+                            },
                             "LOAN_APPLICATION", id.toString(), AuditState.status(Status.PENDING_REVIEW.name()),
-                            AuditState.status(application.getStatus().name()), request.reason());
+                            outcome, request.reason());
                     return new Snapshot(id, json.writeValueAsString(readDetails(branch, id, now())));
                 });
         return json.readValue(saved.payload(), ReviewDetails.class);
     }
 
-    private void validateApproval(LoanApplication application, Customer applicant, UserAccount user, ReviewRequest request) {
+    private LoanRepaymentSchedule validateApproval(LoanApplication application, Customer applicant, UserAccount user, ReviewRequest request) {
         var requested = application.getRequestedAmount();
         var amount = request.approvedAmount() == null ? requested : request.approvedAmount();
         if ((amount.compareTo(requested) == 0) != (request.decision() == Decision.APPROVE)) {
@@ -149,7 +169,7 @@ public class LoanReviews {
             throw new ApexBankException("LOAN_APPROVAL_POLICY_CONFLICT", HttpStatus.CONFLICT,
                     "The requested approval amount or tenure is outside current lending limits. Review the application under current policy.");
         }
-        LoanProducts.quote(frozen, amount, months, date);
+        return LoanProducts.quote(frozen, amount, months, date);
     }
 
     private static void requirePending(LoanApplication application, Instant now) {
@@ -168,7 +188,7 @@ public class LoanReviews {
         var requested = preview(application.terms(), application.requestedAmount(), application.requestedTenureMonths(), now);
         var revised = application.review() == null || application.review().approvedAmount() == null ? null
                 : preview(application.terms(), application.review().approvedAmount(), application.requestedTenureMonths(), now);
-        return new ReviewDetails(row, requested, revised);
+        return new ReviewDetails(row, requested, revised, false);
     }
 
     private static Preview preview(LoanTerms terms, BigDecimal amount, int months, Instant now) {
@@ -229,7 +249,7 @@ public class LoanReviews {
         }
     }
 
-    public record ReviewDetails(ReviewRow review, Preview requestedPreview, Preview revisedPreview) {}
+    public record ReviewDetails(ReviewRow review, Preview requestedPreview, Preview revisedPreview, boolean insufficientBranchFunds) {}
     public record ReviewPage(List<ReviewDetails> content, int page, int pageSize, boolean hasNext) {}
     public record Preview(BigDecimal processingFee, BigDecimal netProceeds, BigDecimal regularEmi, BigDecimal finalEmi,
                           BigDecimal totalInterest, BigDecimal totalInstallmentsPayable) {}

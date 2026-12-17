@@ -44,6 +44,13 @@ public class ManagerBranchAccess {
         return branches.lockActiveBranchForRead(branchId);
     }
 
+    /** The caller already holds the review branch lock. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public String reviewBranchName(UUID branchId) {
+        return branches.activeBranchName(branchId)
+                .orElseThrow(() -> new ApexBankException("BRANCH_NOT_FOUND", HttpStatus.NOT_FOUND, "An active branch is required."));
+    }
+
     /** Authorizes a branch read in the same snapshot as the caller's protected read. */
     @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
     public void requireAuthorizedBranch(AuthenticatedIdentity identity, UUID branchId) {

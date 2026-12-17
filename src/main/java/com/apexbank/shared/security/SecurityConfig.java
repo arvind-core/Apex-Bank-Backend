@@ -133,14 +133,17 @@ public class SecurityConfig {
                     if (customerAccountsHttpEnabled) {
                         auth.requestMatchers(HttpMethod.GET, loanApplications, loanApplications + "/{applicationId}")
                                 .hasRole("CUSTOMER");
-                        auth.requestMatchers(HttpMethod.POST, loanApplications, loanApplications + "/{applicationId}/cancellation")
+                        auth.requestMatchers(HttpMethod.POST, loanApplications, loanApplications + "/{applicationId}/cancellation",
+                                loanApplications + "/{applicationId}/offer-acceptance")
                                 .hasRole("CUSTOMER");
                     }
                     if (AuthHttpActivation.customerAccountVerification(environment)) {
                         auth.requestMatchers(HttpMethod.POST, loanApplications + "/disbursement-account-challenges",
                                 loanApplications + "/disbursement-account-challenges/{challengeId}/verify",
                                 loanApplications + "/{applicationId}/disbursement-account/challenges",
-                                loanApplications + "/{applicationId}/disbursement-account/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                                loanApplications + "/{applicationId}/disbursement-account/challenges/{challengeId}/verify",
+                                loanApplications + "/{applicationId}/offer-acceptance/challenges",
+                                loanApplications + "/{applicationId}/offer-acceptance/challenges/{challengeId}/verify").hasRole("CUSTOMER");
                         auth.requestMatchers(HttpMethod.PUT, loanApplications + "/{applicationId}/disbursement-account")
                                 .hasRole("CUSTOMER");
                     }
@@ -149,8 +152,16 @@ public class SecurityConfig {
                     String loanReview = "/api/v1/manager/branches/{branchId}/loan-applications";
                     if (customerAccountsHttpEnabled && organizationHttpEnabled) {
                         auth.requestMatchers(HttpMethod.GET, loanReview, loanReview + "/{applicationId}").hasRole("MANAGER");
+                        auth.requestMatchers(HttpMethod.POST, loanReview + "/{applicationId}/decision").hasRole("MANAGER");
                     }
                     auth.requestMatchers(loanReview, loanReview + "/**").denyAll();
+
+                    String loans = "/api/v1/loans";
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, loans, loans + "/{loanId}", loans + "/{loanId}/summary",
+                                loans + "/{loanId}/emis", loans + "/{loanId}/emis/{emiId}").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(loans, loans + "/**").denyAll();
 
                     String adminLoanProducts = "/api/v1/admin/loan-products";
                     if (organizationHttpEnabled) {

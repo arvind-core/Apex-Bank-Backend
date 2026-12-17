@@ -1300,7 +1300,11 @@ Key fields:
 - lifecycle status
 - important contractual timestamps
 
-The loan stores the terms that apply to that specific contract. Later changes to the LoanProduct do not rewrite existing loans.
+The loan stores the frozen rates, fees, payment timing and origination facts. Its current servicing
+branch and active EMI payment account are distinct from the historical origination branch and
+disbursement destination. Later changes to the LoanProduct do not rewrite existing loans.
+The origination event, application result, contract, schedule and audit entry must reconcile
+before PostgreSQL commits the transaction. An active EMI account cannot enter suspension or closure.
 
 ---
 
@@ -1322,7 +1326,13 @@ Key fields:
 - paid timestamp
 - penalty/retry information where applicable
 
-One loan has many EMI records.
+One loan has one stored reducing-balance schedule in installment order. The first and final
+principal components reconcile to the original principal along with the intervening rows.
+Due dates use calendar months anchored on the India-local origination date, clamped to the
+last day in shorter months. The frozen collection schedule sets 09:00 India time on the due
+day and again one and two days later. The overdue charge applies once from the first midnight
+following the due day. Interest and charges are recognized on collection. Collection and active
+mandate replacement are separate servicing operations.
 
 ---
 

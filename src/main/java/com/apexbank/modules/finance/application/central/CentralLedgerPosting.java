@@ -174,7 +174,7 @@ class CentralLedgerPosting {
         if (previousFunds.value().compareTo(principal.value()) < 0) {
             return new LoanDisbursementPosting.InsufficientFunds();
         }
-        Instant now = postingTime(locked, latest(instruction.requestedAt(), position.depositUpdatedAt()));
+        Instant now = postingTime(locked, latest(latest(instruction.requestedAt(), clock.instant()), position.depositUpdatedAt()));
         Money previousDeposits = position.customerDepositPosition();
         Money updatedBalance;
         try {

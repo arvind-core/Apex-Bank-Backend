@@ -4,6 +4,13 @@ import com.apexbank.modules.loan.application.LoanApplications.Filters;
 import com.apexbank.modules.loan.application.LoanApplications.Sort;
 import com.apexbank.modules.loan.application.LoanReviews;
 import com.apexbank.modules.loan.domain.LoanApplication.Status;
+import com.apexbank.modules.loan.domain.LoanApplication.Decision;
+import com.apexbank.shared.exception.ApexBankException;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.InputStream;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.PostMapping;
+import tools.jackson.databind.json.JsonMapper;
 import com.apexbank.shared.security.AuthHttpActivation;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import java.time.DateTimeException;
@@ -36,6 +43,7 @@ import static com.apexbank.modules.loan.api.LoanHttpRequest.*;
 @RequiredArgsConstructor
 class LoanReviewsController {
     private final LoanReviews reviews;
+    private final JsonMapper json;
 
     @GetMapping
     ResponseEntity<LoanReviews.ReviewPage> list(@AuthenticationPrincipal AuthenticatedIdentity actor,
@@ -69,6 +77,27 @@ class LoanReviewsController {
                                                   @PathVariable String branchId, @PathVariable String applicationId) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(reviews.get(actor, uuid(branchId), uuid(applicationId)));
+    }
+
+    @PostMapping(path = "/{applicationId}/decision", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<LoanReviews.ReviewDetails> decide(@AuthenticationPrincipal AuthenticatedIdentity actor,
+                                                       @PathVariable String branchId, @PathVariable String applicationId,
+                                                       HttpServletRequest request, InputStream input) {
+        var body = read(json, request, input, Set.of("decision", "reason", "approvedAmount"));
+        Decision decision;
+        try {
+            decision = Decision.valueOf(text(body, "decision"));
+        } catch (IllegalArgumentException malformed) {
+            throw invalid();
+        }
+        var review = new LoanReviews.ReviewRequest(decision, body.has("approvedAmount") ? decimal(body, "approvedAmount", 2) : null,
+                body.has("reason") ? text(body, "reason") : null);
+        var result = reviews.decide(actor, uuid(branchId), uuid(applicationId), review, key(request));
+        if (result.insufficientBranchFunds()) {
+            throw new ApexBankException("INSUFFICIENT_BRANCH_FUNDS", HttpStatus.CONFLICT,
+                    "Branch Funds are insufficient. Submit a new decision after funding is available.");
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
     }
 
     static class Enabled implements Condition {

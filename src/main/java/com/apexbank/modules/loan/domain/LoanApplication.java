@@ -46,6 +46,9 @@ public class LoanApplication {
     private BigDecimal approvedAmount;
     private Instant offerRespondedAt;
     private UUID loanId;
+    private UUID acceptanceProofRef;
+    private Instant nextOriginationAttemptAt;
+    private boolean replacementRequired;
 
     protected LoanApplication() {}
 
@@ -91,7 +94,8 @@ public class LoanApplication {
 
     public boolean destinationChangeAllowedAt(Instant now) {
         var current = statusAt(now);
-        return current == Status.PENDING_REVIEW || current == Status.OFFER_PENDING;
+        return current == Status.PENDING_REVIEW || current == Status.OFFER_PENDING
+                || (current == Status.ACCEPTED_AWAITING_FUNDS && now.isBefore(getValidTill()));
     }
 
     public void reject(UUID manager, String reason, Instant now) {
@@ -115,13 +119,17 @@ public class LoanApplication {
         status = Status.OFFER_PENDING;
     }
 
-    public void respondToOffer(UUID expectedOffer, boolean accept, Instant now) {
+    public void respondToOffer(UUID expectedOffer, boolean accept, UUID proof, Instant now) {
         if (statusAt(now) != Status.OFFER_PENDING || offerId == null || !offerId.equals(expectedOffer)) {
             throw new IllegalStateException("The offer is no longer open");
         }
         offerRespondedAt = now;
         updatedAt = now;
         status = accept ? Status.ACCEPTED_AWAITING_FUNDS : Status.DECLINED;
+        if (accept) {
+            acceptanceProofRef = java.util.Objects.requireNonNull(proof);
+            nextOriginationAttemptAt = now;
+        }
     }
 
     public void disburse(UUID loan, UUID manager, String reason, Instant postedAt) {
@@ -134,8 +142,25 @@ public class LoanApplication {
             approvedAmount = requestedAmount;
         }
         loanId = java.util.Objects.requireNonNull(loan);
+        nextOriginationAttemptAt = null;
         status = Status.DISBURSED;
         updatedAt = postedAt;
+    }
+
+    public void deferOrigination(Instant now, boolean needsReplacement) {
+        nextOriginationAttemptAt = now.plusSeconds(30);
+        replacementRequired |= needsReplacement;
+        updatedAt = now;
+    }
+
+    public void expireAcceptedOffer(Instant now) {
+        if (status != Status.ACCEPTED_AWAITING_FUNDS || now.isBefore(getValidTill())) {
+            throw new IllegalStateException("The accepted loan offer has not expired");
+        }
+        status = Status.EXPIRED;
+        nextOriginationAttemptAt = null;
+        replacementRequired = false;
+        updatedAt = now;
     }
 
     private void review(UUID manager, Decision decision, String reason, Instant now) {
@@ -158,6 +183,10 @@ public class LoanApplication {
         disbursementAccountId = accountId;
         mandateVerifiedAt = now;
         destinationRevision++;
+        if (status == Status.ACCEPTED_AWAITING_FUNDS) {
+            nextOriginationAttemptAt = now;
+            replacementRequired = false;
+        }
         updatedAt = now;
     }
 }

@@ -40,6 +40,11 @@ public class BranchLifecycleStore {
         return branch != null && branch.getStatus() == Branch.Status.ACTIVE;
     }
 
+    public Optional<String> activeBranchName(UUID branchId) {
+        return Optional.ofNullable(entities.find(Branch.class, branchId))
+                .filter(branch -> branch.getStatus() == Branch.Status.ACTIVE).map(Branch::getName);
+    }
+
     public boolean branchExists(UUID branchId) {
         return entities.find(Branch.class, branchId) != null;
     }

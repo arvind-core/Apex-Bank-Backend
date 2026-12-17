@@ -212,18 +212,27 @@ public class LoanApplications {
                     "The loan review branch changed. Try again with the current branch.");
         }
         requireChangeable(application, now());
+        if (application.isReplacementRequired() && request.accountId().equals(application.getDisbursementAccountId())) {
+            throw invalidDestination();
+        }
         return new PreparedDestination(application, visible.terms());
     }
 
     private static String destinationBinding(LoanApplication application, RequestFingerprint request, String key) {
-        return RequestFingerprint.builder("LoanDestinationMandate").uuid("customerId", application.getCustomerId())
+        var binding = RequestFingerprint.builder("LoanDestinationMandate").uuid("customerId", application.getCustomerId())
                 .uuid("branchId", application.getBranchId()).uuid("productId", application.getLoanProductId())
                 .longValue("productVersion", application.getProductVersion())
                 .decimal("amount", application.getRequestedAmount()).longValue("months", application.getRequestedTenureMonths())
                 .longValue("destinationRevision", application.getDestinationRevision())
                 .text("applicationStatus", application.getStatus().name()).text("validTill", application.getValidTill().toString())
-                .text("applicationUpdatedAt", application.getUpdatedAt().toString())
-                .text("request", request.digest()).text("key", IdempotencyService.digestKey(key)).build().digest();
+                .text("request", request.digest()).text("key", IdempotencyService.digestKey(key));
+        if (application.getStatus() != LoanApplication.Status.ACCEPTED_AWAITING_FUNDS) {
+            binding.text("applicationUpdatedAt", application.getUpdatedAt().toString());
+        }
+        if (application.getOfferId() != null) {
+            binding.uuid("offerId", application.getOfferId()).decimal("approvedAmount", application.getApprovedAmount());
+        }
+        return binding.build().digest();
     }
 
     private static void requireChangeable(LoanApplication application, Instant now) {

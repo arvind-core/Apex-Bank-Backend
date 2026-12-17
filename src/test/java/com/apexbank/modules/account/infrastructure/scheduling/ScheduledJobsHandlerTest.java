@@ -122,6 +122,22 @@ class ScheduledJobsHandlerTest {
     }
 
     @Test
+    void delegatesLoanOriginationRecoveryWithTheLiveBudget() throws Exception {
+        var calls = new ArrayList<Integer>();
+        var handler = new ScheduledJobsHandler(executed::add, ignored -> {}, ignored -> {},
+                remaining -> calls.add(remaining.getAsInt()));
+        var context = mock(Context.class);
+        when(context.getRemainingTimeInMillis()).thenReturn(80_000);
+        var output = new ByteArrayOutputStream();
+        handler.handleRequest(stream("{\"type\":\"LOAN_ORIGINATION_RECOVERY\"}"), output, context);
+        assertThat(output.toString(StandardCharsets.UTF_8)).isEqualTo("null");
+        assertThat(calls).containsExactly(80_000);
+        assertThatThrownBy(() -> handler.handleRequest(Map.of("type", "LOAN_ORIGINATION_RECOVERY", "id", "extra"), context))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(executed).isEmpty();
+    }
+
+    @Test
     void refusesToBeginAnIndividualExecutionNearLambdaTimeout() {
         var context = mock(Context.class);
         when(context.getRemainingTimeInMillis()).thenReturn(45_000);
