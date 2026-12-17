@@ -7391,7 +7391,7 @@ Supports pagination and filters such as:
 
 The response contains `content`, `page`, `pageSize`, and `hasNext`. Loan and EMI pages use zero-based
 `page` and accept `pageSize` from 1 to 100. Loan dates and EMI dates are inclusive. EMI status is
-`PENDING`, `OVERDUE` or `PAID`. The stored schedule values include:
+`PENDING`, `OVERDUE`, `PAID`, `EARLY_SETTLED` or `WAIVED`. The stored schedule values include:
 
 - EMI ID
 - Installment number
@@ -7595,15 +7595,22 @@ Calculate the current amount required for early full closure, including applicab
 
 The quote is informational and is not itself a financial mutation.
 
-The response can include:
+The quote returns `asOf` in Asia/Kolkata, `servicingVersion`, `principal`, `earnedUnpaidInterest`,
+`overdueCharges`, `closureFee` and `amount`. Quote reads leave the schedule and financial state intact.
+The amount includes:
 
 - Outstanding principal
 - Applicable early-closure/prepayment charge
 - Other currently applicable charges
 - Total amount required for closure
-- Quote timestamp
+- Unpaid interest from elapsed periods and the prorated interest through the quote date for the next unpaid period
 
 Because the loan balance can change before the actual payment, the quote is not a guarantee that the final payment amount will remain identical.
+
+Partial-period interest uses elapsed calendar days divided by the days in the stored contractual
+period. The fraction is limited to zero through one and the resulting interest is rounded half up
+to paise. Interest already paid through an advance allocation stays settled. No additional interest
+accrues beyond final maturity.
 
 Success:
 
@@ -7624,6 +7631,8 @@ Request:
 ```json
 {
   "sourceAccountId": "account-456",
+  "asOf": "2028-02-15",
+  "servicingVersion": 0,
   "verificationChallengeId": "challenge-123"
 }
 ```
@@ -7631,7 +7640,13 @@ Request:
 Authentication:
 
 - CUSTOMER
-- Strong authentication required
+- Current-email OTP through the local/test customer account verification boundary
+
+Start at `POST /api/v1/loans/{loanId}/early-closure/challenges` using `sourceAccountId`, `asOf`
+and `servicingVersion` from the quote and selection. Verify at
+`POST /api/v1/loans/{loanId}/early-closure/challenges/{challengeId}/verify` with those same values
+and the string email `code`. Use the same `Idempotency-Key` throughout. A date or version mismatch
+returns `409 STALE_LOAN_QUOTE`. The verified proof binds the computed settlement amount and components.
 
 The backend recalculates the final closure amount inside the financial operation. It must not trust an amount previously displayed by the frontend.
 
@@ -7645,11 +7660,17 @@ Rules:
 - All loan, account and accounting effects are committed atomically.
 - The loan becomes closed only when the required financial settlement succeeds.
 
-The EMI schedule is not rewritten to simulate partial prepayment because partial prepayment is not supported. After full closure, remaining future EMI records follow the final loan-closure handling defined by the data/lifecycle model while historical financial records remain permanent.
+Full closure retains each original schedule row. Due and overdue installments settled by the closure
+are `EARLY_SETTLED`. Future installments are `WAIVED`, with principal and any earned interest linked
+to the settlement event. Ordinary paid installments retain `PAID`. All pending automatic slots are retired.
 
 Idempotency:
 
 Required.
+
+The response contains `paymentReference`, `loanId`, `status`, `totalPaid`, `closedAt` and the
+settlement components. An exact retry within 24 hours replays the committed response. A new request
+against a closed loan returns `LOAN_ALREADY_CLOSED`.
 
 Success:
 
@@ -7768,6 +7789,7 @@ Permanent financial records are not edited to repair a failed later operation. C
 | `INVALID_ADVANCE_PAYMENT` | Requested advance-payment allocation is not valid |
 | `LOAN_NOT_ELIGIBLE_FOR_CLOSURE` | Loan cannot currently be closed early |
 | `LOAN_ALREADY_CLOSED` | Loan is already in its terminal closed state |
+| `STALE_LOAN_QUOTE` | Business date or servicing version changed after quoting |
 | `INVALID_PAYMENT_ACCOUNT` | Selected account cannot be used for this loan operation |
 | `ACCOUNT_NOT_ACTIVE` | Selected source account is not currently active |
 | `INSUFFICIENT_FUNDS` | Source account does not have sufficient funds |

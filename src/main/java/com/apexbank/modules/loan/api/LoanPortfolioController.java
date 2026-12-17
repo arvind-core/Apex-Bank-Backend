@@ -72,6 +72,11 @@ class LoanPortfolioController {
                 date(params.getFirst("toDate"), "9999-12-31"), paging(params)));
     }
 
+    @GetMapping("/{loanId}/early-closure-quote")
+    ResponseEntity<LoanPortfolio.ClosureQuote> quote(@AuthenticationPrincipal AuthenticatedIdentity actor, @PathVariable String loanId) {
+        return response(portfolio.quote(actor, uuid(loanId)));
+    }
+
     private static Paging paging(MultiValueMap<String, String> params) {
         return new Paging(pageValue(params.getFirst("page"), 0), pageValue(params.getFirst("pageSize"), 20));
     }

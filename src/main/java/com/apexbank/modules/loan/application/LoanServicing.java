@@ -14,7 +14,9 @@ import com.apexbank.modules.idempotency.application.execution.IdempotencyService
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService.Snapshot;
 import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerprint;
 import com.apexbank.modules.loan.domain.Loan;
+import com.apexbank.modules.loan.domain.LoanClosurePricing;
 import com.apexbank.modules.loan.domain.LoanEmi;
+import com.apexbank.modules.loan.application.LoanPortfolio.ClosureQuote;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
@@ -28,6 +30,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -139,6 +142,72 @@ public class LoanServicing {
         return receipt;
     }
 
+    public Challenge startClosure(AuthenticatedIdentity actor, UUID loan, Closure request, String key, String ip) {
+        return otp().startLoanServicing(actor, loan, LoanAction.EARLY_CLOSURE, request.fingerprint(loan), key, ip,
+                () -> closureTerms(actor, loan, request, key));
+    }
+
+    public Challenge verifyClosure(AuthenticatedIdentity actor, UUID loan, Closure request, String key, UUID proof,
+                                   String code, String ip) {
+        return otp().verifyLoanServicing(actor, loan, LoanAction.EARLY_CLOSURE, proof, code, ip,
+                () -> closureTerms(actor, loan, request, key));
+    }
+
+    public ClosureReceipt close(AuthenticatedIdentity actor, UUID loanId, Closure request, String key, UUID proof) {
+        var fingerprint = request.fingerprint(loanId);
+        var scope = Scope.authenticated(actor.userId(), "LOAN_EARLY_CLOSURE");
+        var result = new TransactionTemplate(transactions).execute(tx -> {
+            UUID owner = authorize(actor, loanId);
+            var replay = idempotency.replaySnapshot(scope, key, fingerprint);
+            if (replay.isPresent()) {
+                return replay.get();
+            }
+            return idempotency.executeWithSnapshot(scope, key, fingerprint, RETENTION, () -> {
+                var locked = lockClosure(owner, loanId, request.sourceAccountId(), key);
+                var assessments = deadlines.assess(locked.loan(), now());
+                var settlement = closurePlan(locked.loan(), request);
+                otp().consumeLoanServicing(actor, loanId, LoanAction.EARLY_CLOSURE, fingerprint, key,
+                        paymentBinding(locked.loan(), fingerprint, key, settlement.plan()), proof);
+                var posted = post(locked, settlement.plan(), Method.LOAN_EARLY_CLOSURE, actor, proof,
+                        IdempotencyService.digestKey(key), null, assessments);
+                var receipt = new ClosureReceipt(posted.response().paymentReference(), loanId, posted.response().status(),
+                        posted.response().totalPaid(), locked.loan().getClosedAt(), settlement.quote());
+                return new Snapshot(posted.eventId(), json.writeValueAsString(receipt));
+            });
+        });
+        var receipt = json.readValue(result.payload(), ClosureReceipt.class);
+        if ("FAILED".equals(receipt.status())) {
+            throw conflict("INSUFFICIENT_FUNDS", "The account cannot cover the full loan closure.");
+        }
+        return receipt;
+    }
+
+    private String closureTerms(AuthenticatedIdentity actor, UUID id, Closure request, String key) {
+        var locked = lockClosure(authorize(actor, id), id, request.sourceAccountId(), key);
+        return paymentBinding(locked.loan(), request.fingerprint(id), key, closurePlan(locked.loan(), request).plan());
+    }
+
+    private Settlement closurePlan(Loan loan, Closure request) {
+        var asOf = LocalDate.ofInstant(now(), Loan.BUSINESS_ZONE);
+        if (!asOf.equals(request.asOf()) || loan.getServicingVersion() != request.servicingVersion()) {
+            throw conflict("STALE_LOAN_QUOTE", "The loan or business date changed. Obtain a fresh closure quote.");
+        }
+        var schedule = records.createQuery("""
+                from LoanEmi e where e.loanId = :loan order by e.installmentNumber
+                """, LoanEmi.class).setParameter("loan", loan.getId()).setMaxResults(360).getResultList();
+        var installments = schedule.stream().map(emi -> new LoanClosurePricing.Installment(emi.getId(), emi.getDueDate(),
+                emi.getInterest(), allocation(loan, emi, asOf).charges(), emi.getPaidAt() == null)).toList();
+        var price = LoanClosurePricing.calculate(loan.getOriginationDate(), asOf, loan.getOutstandingPrincipal(),
+                loan.getEarlyClosureFeeRate(), installments);
+        var pending = schedule.stream().filter(emi -> emi.getPaidAt() == null).toList();
+        var items = new ArrayList<Allocation>(pending.size());
+        for (int index = 0; index < pending.size(); index++) {
+            var part = price.portions().get(index);
+            items.add(new Allocation(pending.get(index), part.interest(), part.charges(), part.future()));
+        }
+        return new Settlement(Plan.of(asOf, items, price.fee()), ClosureQuote.from(loan.getId(), asOf, loan.getServicingVersion(), price));
+    }
+
     private Posted post(Locked locked, Plan plan, Method method, AuthenticatedIdentity actor, UUID proof, String digest,
                         Slot slot, List<LoanDeadlines.Decision> assessments) {
         var loan = locked.loan();
@@ -151,7 +220,7 @@ public class LoanServicing {
             if (slot != null && !slot.openAt(result.time())) {
                 throw conflict("CONCURRENT_LOAN_OPERATION", "The collection window elapsed during payment.");
             }
-            recordPayment(loan, account, plan.amounts(), result.id(), proof, digest);
+            recordPayment(loan, account, plan, result.id(), proof, digest);
             deadlines.score(loan, assessments);
             if (slot != null) {
                 finishSlot(slot, result.success() ? "PAID" : "INSUFFICIENT_FUNDS", result.time(), result.id());
@@ -159,8 +228,14 @@ public class LoanServicing {
             if (result.success()) {
                 for (var item : plan.items()) {
                     recordAllocation(loan.getId(), result.id(), item);
-                    item.installment().pay(result.time());
-                    deadlines.timely(loan, item.installment(), result.time());
+                    if (method == Method.LOAN_EARLY_CLOSURE) {
+                        item.installment().closeEarly(item.future(), result.time());
+                    } else {
+                        item.installment().pay(result.time());
+                    }
+                    if (method != Method.LOAN_EARLY_CLOSURE || !item.future()) {
+                        deadlines.timely(loan, item.installment(), result.time());
+                    }
                 }
                 accounts.debitLoanPayment(account, plan.amounts().total(), result.time());
                 loan.repay(plan.amounts().principal().value(), result.time());
@@ -187,15 +262,16 @@ public class LoanServicing {
         return new Posted(event.id(), receipt);
     }
 
-    private void recordPayment(Loan loan, PaymentSource source, Components amounts, UUID event, UUID proof, String digest) {
+    private void recordPayment(Loan loan, PaymentSource source, Plan plan, UUID event, UUID proof, String digest) {
+        var amounts = plan.amounts();
         jdbc.sql("""
                 INSERT INTO loan_payment (financial_transaction_id, loan_id, customer_id, source_account_id,
-                    source_branch_id, servicing_branch_id, principal, interest, charges, proof_ref, submission_digest)
-                VALUES (:event, :loan, :owner, :account, :sourceBranch, :branch, :principal, :interest, :charges, :proof, :digest)
+                    source_branch_id, servicing_branch_id, principal, interest, charges, closure_fee, proof_ref, submission_digest)
+                VALUES (:event, :loan, :owner, :account, :sourceBranch, :branch, :principal, :interest, :charges, :fee, :proof, :digest)
                 """).param("event", event).param("loan", loan.getId()).param("owner", loan.getCustomerId())
                 .param("account", source.id()).param("sourceBranch", source.branchId()).param("branch", loan.getServicingBranchId())
                 .param("principal", amounts.principal().value()).param("interest", amounts.interest().value())
-                .param("charges", amounts.charges().value()).param("proof", proof, java.sql.Types.OTHER)
+                .param("charges", amounts.charges().value()).param("fee", plan.closureFee()).param("proof", proof, java.sql.Types.OTHER)
                 .param("digest", digest, java.sql.Types.VARCHAR).update();
     }
 
@@ -204,7 +280,7 @@ public class LoanServicing {
                 INSERT INTO loan_payment_allocation (financial_transaction_id, loan_id, installment_id, principal, interest, charges)
                 VALUES (:event, :loan, :emi, :principal, :interest, :charges)
                 """).param("event", event).param("loan", loan).param("emi", item.installment().getId())
-                .param("principal", item.installment().getPrincipal()).param("interest", item.installment().getInterest())
+                .param("principal", item.installment().getPrincipal()).param("interest", item.interest())
                 .param("charges", item.charges()).update();
     }
 
@@ -244,11 +320,20 @@ public class LoanServicing {
         return lock(owner, loan, request.sourceAccountId());
     }
 
+    private Locked lockClosure(UUID owner, UUID loan, UUID account, String key) {
+        requireUnused(owner, key, LoanAction.EARLY_CLOSURE);
+        return lock(owner, loan, account, "LOAN_ALREADY_CLOSED");
+    }
+
     private Locked lock(UUID owner, UUID id, UUID account) {
+        return lock(owner, id, account, "LOAN_NOT_PAYABLE");
+    }
+
+    private Locked lock(UUID owner, UUID id, UUID account, String closedCode) {
         var source = accounts.lockLoanPaymentSource(owner, account);
         var loan = records.find(Loan.class, id, LockModeType.PESSIMISTIC_WRITE);
         if (!loan.active()) {
-            throw conflict("LOAN_NOT_PAYABLE", "The loan is closed.");
+            throw conflict(closedCode, "The loan is closed.");
         }
         if (!source.active()) {
             throw conflict("ACCOUNT_NOT_ACTIVE", "The source account is unavailable for loan payment.");
@@ -257,7 +342,7 @@ public class LoanServicing {
     }
 
     private void requireUnused(UUID owner, String key, LoanAction action) {
-        String table = action == LoanAction.EMI_PAYMENT ? "loan_payment" : "loan_mandate_change";
+        String table = action == LoanAction.PAYMENT_ACCOUNT ? "loan_mandate_change" : "loan_payment";
         if (jdbc.sql("SELECT EXISTS (SELECT FROM " + table + " WHERE customer_id = :owner AND submission_digest = :digest)")
                 .param("owner", owner).param("digest", IdempotencyService.digestKey(key)).query(Boolean.class).single()) {
             throw conflict("IDEMPOTENCY_CONFLICT", "This key already identifies a finalized loan operation.");
@@ -286,7 +371,7 @@ public class LoanServicing {
 
     private static Allocation allocation(Loan loan, LoanEmi emi, LocalDate today) {
         var fee = today.isBefore(emi.getDueDate().plusDays(loan.getLateChargeDays())) ? Money.ZERO.value() : loan.getOverdueFee();
-        return new Allocation(emi, fee);
+        return new Allocation(emi, emi.getInterest(), fee, emi.getDueDate().isAfter(today));
     }
 
     void assess(UUID loanId) {
@@ -316,7 +401,7 @@ public class LoanServicing {
             return;
         }
         var installment = records.find(LoanEmi.class, emi);
-        if (!loan.active() || "PAID".equals(installment.getStatus())) {
+        if (!loan.active() || installment.getPaidAt() != null) {
             finishSlot(slot, "SATISFIED", time, null);
             return;
         }
@@ -374,11 +459,14 @@ public class LoanServicing {
 
     private static String paymentBinding(Loan loan, RequestFingerprint request, String key, Plan plan) {
         var binding = binding(loan, request, key).text("businessDate", plan.date().toString());
+        if (plan.earlyClosure()) {
+            binding.decimal("closureFee", plan.closureFee());
+        }
         for (var item : plan.items()) {
             var emi = item.installment();
             String prefix = "emi." + emi.getInstallmentNumber();
             binding.uuid(prefix + ".id", emi.getId()).decimal(prefix + ".principal", emi.getPrincipal())
-                    .decimal(prefix + ".interest", emi.getInterest()).decimal(prefix + ".charges", item.charges());
+                    .decimal(prefix + ".interest", item.interest()).decimal(prefix + ".charges", item.charges());
         }
         return binding.build().digest();
     }
@@ -429,9 +517,20 @@ public class LoanServicing {
     public record Receipt(String paymentReference, UUID loanId, List<UUID> paidEmis, BigDecimal totalPaid,
                           BigDecimal loanOutstandingPrincipal, String status) {}
 
+    public record Closure(UUID sourceAccountId, LocalDate asOf, long servicingVersion) {
+        RequestFingerprint fingerprint(UUID loan) {
+            return RequestFingerprint.builder("LoanEarlyClosure").uuid("loan", loan).uuid("source", sourceAccountId)
+                    .text("asOf", asOf.toString()).longValue("version", servicingVersion).build();
+        }
+    }
+
+    public record ClosureReceipt(String paymentReference, UUID loanId, String status, BigDecimal totalPaid,
+                                 Instant closedAt, ClosureQuote settlement) {}
+
     private record Locked(Loan loan, PaymentSource source) {}
     private record Posted(UUID eventId, Receipt response) {}
-    private record Allocation(LoanEmi installment, BigDecimal charges) {}
+    private record Allocation(LoanEmi installment, BigDecimal interest, BigDecimal charges, boolean future) {}
+    private record Settlement(Plan plan, ClosureQuote quote) {}
 
     private record Slot(UUID emi, int ordinal, UUID loan, UUID owner, UUID account, Instant opens, Instant closes) {
         boolean openAt(Instant time) {
@@ -439,18 +538,23 @@ public class LoanServicing {
         }
     }
 
-    private record Plan(LocalDate date, List<Allocation> items, Components amounts) {
+    private record Plan(LocalDate date, List<Allocation> items, Components amounts, BigDecimal closureFee, boolean earlyClosure) {
         static Plan of(LocalDate date, List<Allocation> items) {
+            return of(date, items, null);
+        }
+
+        static Plan of(LocalDate date, List<Allocation> items, BigDecimal closureFee) {
             BigDecimal principal = BigDecimal.ZERO;
             BigDecimal interest = BigDecimal.ZERO;
-            BigDecimal charges = BigDecimal.ZERO;
+            BigDecimal fee = closureFee == null ? Money.ZERO.value() : closureFee;
+            BigDecimal charges = fee;
             for (var item : items) {
                 principal = principal.add(item.installment().getPrincipal());
-                interest = interest.add(item.installment().getInterest());
+                interest = interest.add(item.interest());
                 charges = charges.add(item.charges());
             }
             return new Plan(date, items, new Components(Money.positive(principal), Money.nonnegative(interest),
-                    Money.nonnegative(charges)));
+                    Money.nonnegative(charges)), fee, closureFee != null);
         }
     }
 }

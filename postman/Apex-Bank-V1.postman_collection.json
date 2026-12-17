@@ -11353,6 +11353,207 @@
             "description": "Use the verified proof and original idempotency key. A failed insufficient-funds payment requires a new key and proof for a new attempt."
           },
           "response": []
+        },
+        {
+          "name": "Get Early Loan Closure Quote",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) {",
+                  "    const quote = pm.response.json();",
+                  "    pm.environment.set(\"loanClosureDate\", quote.asOf);",
+                  "    pm.environment.set(\"loanClosureVersion\", quote.servicingVersion);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/loans/{{loanId}}/early-closure-quote",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loans",
+                "{{loanId}}",
+                "early-closure-quote"
+              ]
+            },
+            "description": "Owner-only snapshot of principal, earned interest and charges for this business date."
+          },
+          "response": []
+        },
+        {
+          "name": "Start Early Closure Verification",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.response.to.have.status(202));",
+                  "if (pm.response.code === 202) pm.environment.set(\"loanServicingChallengeId\", pm.response.json().challengeId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanServicingIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sourceAccountId\": \"{{loanServicingAccountId}}\",\n  \"asOf\": \"{{loanClosureDate}}\",\n  \"servicingVersion\": {{loanClosureVersion}}\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/loans/{{loanId}}/early-closure/challenges",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loans",
+                "{{loanId}}",
+                "early-closure",
+                "challenges"
+              ]
+            },
+            "description": "Select an owned active source and set a fresh loanServicingIdempotencyKey after fetching the quote."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Early Closure",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) pm.environment.unset(\"loanServicingOtp\");"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanServicingIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sourceAccountId\": \"{{loanServicingAccountId}}\",\n  \"asOf\": \"{{loanClosureDate}}\",\n  \"servicingVersion\": {{loanClosureVersion}},\n  \"code\": \"{{loanServicingOtp}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/loans/{{loanId}}/early-closure/challenges/{{loanServicingChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loans",
+                "{{loanId}}",
+                "early-closure",
+                "challenges",
+                "{{loanServicingChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Verify the code from the current email using the original date, version, account and key."
+          },
+          "response": []
+        },
+        {
+          "name": "Settle Early Loan Closure",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanServicingIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sourceAccountId\": \"{{loanServicingAccountId}}\",\n  \"asOf\": \"{{loanClosureDate}}\",\n  \"servicingVersion\": {{loanClosureVersion}},\n  \"verificationChallengeId\": \"{{loanServicingChallengeId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/loans/{{loanId}}/early-closure",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loans",
+                "{{loanId}}",
+                "early-closure"
+              ]
+            },
+            "description": "Submit the confirmed quote reference and verified challenge. Retrieve a fresh quote and proof on STALE_LOAN_QUOTE."
+          },
+          "response": []
         }
       ]
     },

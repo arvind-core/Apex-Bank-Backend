@@ -1348,6 +1348,11 @@ terms. The last regular allocation leaves zero principal and closes the loan at 
 version. A mandate replacement carries no financial event. Permanent submission digests prevent
 reusing finalized customer operations after the temporary response expires.
 
+An early closure stores its contractual fee separately from the assessed installment charges.
+Allocation rows retain collected principal, earned interest and assessed charges. The original
+installment terms remain available, with `EARLY_SETTLED` for elapsed obligations satisfied by
+closure and `WAIVED` for future obligations whose unearned interest is extinguished.
+
 ### 10.6 `loan_collection_slot` and `loan_emi_outcome`
 
 Each installment has three distinct collection slots using the contract's frozen dates and debit time.

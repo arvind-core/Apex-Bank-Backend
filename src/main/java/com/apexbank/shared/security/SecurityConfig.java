@@ -160,7 +160,7 @@ public class SecurityConfig {
                     if (customerAccountsHttpEnabled) {
                         auth.requestMatchers(HttpMethod.GET, loans, loans + "/{loanId}", loans + "/{loanId}/summary",
                                 loans + "/{loanId}/emis", loans + "/{loanId}/emis/{emiId}",
-                                loans + "/{loanId}/payments").hasRole("CUSTOMER");
+                                loans + "/{loanId}/payments", loans + "/{loanId}/early-closure-quote").hasRole("CUSTOMER");
                     }
                     if (AuthHttpActivation.customerAccountVerification(environment)) {
                         String loanMandate = loans + "/{loanId}/emi-payment-account";
@@ -170,6 +170,9 @@ public class SecurityConfig {
                         String emiPayment = loans + "/{loanId}/emi-payments";
                         auth.requestMatchers(HttpMethod.POST, emiPayment, emiPayment + "/challenges",
                                 emiPayment + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                        String loanClosure = loans + "/{loanId}/early-closure";
+                        auth.requestMatchers(HttpMethod.POST, loanClosure, loanClosure + "/challenges",
+                                loanClosure + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
                     }
                     auth.requestMatchers(loans, loans + "/**").denyAll();
 

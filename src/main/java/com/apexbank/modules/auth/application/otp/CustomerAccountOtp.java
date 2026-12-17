@@ -470,7 +470,8 @@ public class CustomerAccountOtp {
     }
 
     public enum LoanAction {
-        PAYMENT_ACCOUNT(OtpPurpose.CUSTOMER_LOAN_PAYMENT_ACCOUNT), EMI_PAYMENT(OtpPurpose.CUSTOMER_LOAN_EMI_PAYMENT);
+        PAYMENT_ACCOUNT(OtpPurpose.CUSTOMER_LOAN_PAYMENT_ACCOUNT), EMI_PAYMENT(OtpPurpose.CUSTOMER_LOAN_EMI_PAYMENT),
+        EARLY_CLOSURE(OtpPurpose.CUSTOMER_LOAN_EARLY_CLOSURE);
 
         private final OtpPurpose purpose;
 

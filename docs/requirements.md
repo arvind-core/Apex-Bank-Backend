@@ -1416,8 +1416,11 @@ A positive billed card statement paid in full by its cutoff defaults to
 +1. Meeting the minimum with a remaining balance defaults to 0. Missing
 the minimum defaults to −5. Apply the cutoff's configured weight once,
 then bound the score to 1–100. A cutoff before policy activation has no
-score effect. Loan installment and payoff weights are configurable for
-future loan integration.
+score effect. A loan installment fully satisfied by its deadline earns the configured positive
+weight at payment time, including advance payment. Missing the first midnight after the due date
+applies the configured deduction at that cutoff. Late cure leaves the original outcome intact.
+A full payoff with no missed installment earns a separate configured weight at closure. The
+default loan weights are +1, −5 and +2 respectively.
 
 Trust Score history is retained so that score changes can be understood later.
 

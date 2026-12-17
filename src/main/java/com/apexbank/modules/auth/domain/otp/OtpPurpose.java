@@ -36,7 +36,8 @@ public enum OtpPurpose {
     CUSTOMER_LOAN_MANDATE,
     CUSTOMER_LOAN_OFFER_ACCEPTANCE,
     CUSTOMER_LOAN_PAYMENT_ACCOUNT,
-    CUSTOMER_LOAN_EMI_PAYMENT;
+    CUSTOMER_LOAN_EMI_PAYMENT,
+    CUSTOMER_LOAN_EARLY_CLOSURE;
 
     public boolean isCustomerBoundAction() {
         return isCustomerAccountAction() || this == CUSTOMER_TRANSFER_AUTHORIZATION

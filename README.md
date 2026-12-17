@@ -1063,6 +1063,11 @@ time. The default windows open at 09:00 on the due date and on each of the next 
 Configure the production trigger separately to invoke the handler regularly within those windows.
 Notification facts are durable. Delivery requires a separate integration.
 
+For early closure, request a quote at `GET /api/v1/loans/{loanId}/early-closure-quote`. Use its
+`asOf` and `servicingVersion`, an eligible source account, and a fresh idempotency key with the
+Postman closure challenge, verification and settlement requests. A date or loan state change requires
+a new quote and verification. Verify the permanent payment history after settlement.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

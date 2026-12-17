@@ -37,10 +37,18 @@ public class LoanEmi {
     }
 
     public void pay(Instant time) {
+        settle("PAID", time);
+    }
+
+    public void closeEarly(boolean future, Instant time) {
+        settle(future ? "WAIVED" : "EARLY_SETTLED", time);
+    }
+
+    private void settle(String terminalStatus, Instant time) {
         if (!"PENDING".equals(status) && !"OVERDUE".equals(status)) {
             throw new IllegalStateException("The installment is already satisfied");
         }
-        status = "PAID";
+        status = terminalStatus;
         paidAt = time;
     }
 

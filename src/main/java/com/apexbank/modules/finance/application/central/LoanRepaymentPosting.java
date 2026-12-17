@@ -101,7 +101,7 @@ public class LoanRepaymentPosting {
         }
     }
 
-    public enum Method { LOAN_EMI_DUE, LOAN_EMI_ADVANCE, LOAN_EMI_AUTOMATIC }
+    public enum Method { LOAN_EMI_DUE, LOAN_EMI_ADVANCE, LOAN_EMI_AUTOMATIC, LOAN_EARLY_CLOSURE }
 
     public record Source(UUID accountId, UUID branchId, String number, Money balance) {
         @Override

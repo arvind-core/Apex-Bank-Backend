@@ -443,6 +443,11 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
             assertThat(jdbc.sql("SELECT to_jsonb(a)::text FROM " + schema + ".loan_application a").query(String.class).single())
                     .isEqualTo(beforeServicing);
             assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".loan_collection_slot").query(Long.class).single()).isZero();
+            var closureUpgrade = flyway.target("66").load();
+            assertThat(closureUpgrade.migrate().migrationsExecuted).isOne();
+            closureUpgrade.validate();
+            assertThat(jdbc.sql("SELECT to_jsonb(a)::text FROM " + schema + ".loan_application a").query(String.class).single())
+                    .isEqualTo(beforeServicing);
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }

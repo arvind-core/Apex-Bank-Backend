@@ -16,6 +16,8 @@ import com.apexbank.modules.loan.application.LoanServicing.Mode;
 import com.apexbank.modules.loan.application.LoanServicing.Payment;
 import com.apexbank.modules.loan.domain.Loan;
 import com.apexbank.modules.trustscore.application.initialization.TrustScoreInitializationService;
+import com.apexbank.modules.trustscore.application.scoring.RecordStatementTrustScore;
+import com.apexbank.modules.trustscore.domain.score.TrustScoreHistory.LoanOutcome;
 import com.apexbank.shared.exception.ApexBankException;
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -55,6 +57,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -90,6 +93,7 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private TrustScoreInitializationService scores;
     @MockitoSpyBean private SecureRandomOtpGenerator generator;
     @MockitoSpyBean private AuditRecorder audit;
+    @MockitoSpyBean private RecordStatementTrustScore scoring;
 
     @DynamicPropertySource
     static void localIntegrations(DynamicPropertyRegistry properties) {
@@ -347,17 +351,173 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
                 .param("loan", fixture.loan()).query(LocalDate.class).single();
         moveTo(later, 9, 0);
         runCollection();
-        assertThat(slotOutcomes(fixture.loan())).containsExactly("MISSED_WINDOW", "MISSED_WINDOW", "MISSED_WINDOW");
         assertThat(jdbc.sql("""
                 SELECT s.outcome FROM loan_collection_slot s JOIN loan_emi e ON e.id = s.installment_id
                 WHERE s.loan_id = :loan AND e.installment_number = 2 AND s.slot = 0
                 """).param("loan", fixture.loan()).query(String.class).single()).isEqualTo("BLOCKED_BY_ARREARS");
+        // Earlier fixtures can fill the expired-slot batch. Current slots still take priority.
+        for (int pass = 0; pass < 10 && slotOutcomes(fixture.loan()).contains("PENDING"); pass++) {
+            runCollection();
+        }
+        assertThat(slotOutcomes(fixture.loan())).containsExactly("MISSED_WINDOW", "MISSED_WINDOW", "MISSED_WINDOW");
         assertThat(accountBalance(fixture.account())).isEqualByComparingTo("1220");
         assertThat(score(fixture.owner())).isEqualTo(45);
         assertThat(jdbc.sql("""
                 SELECT effective_at FROM loan_emi_outcome WHERE loan_id = :loan
                 """).param("loan", fixture.loan()).query(OffsetDateTime.class).single().toInstant())
                 .isEqualTo(due.plusDays(1).atStartOfDay(Loan.BUSINESS_ZONE).toInstant());
+    }
+
+    @Test
+    void earlyClosureRejectsStaleDatesAndRollsBackScoringBeforePostingOnce() throws Exception {
+        var fixture = originateWithTerms(10, 12, 2);
+        var owner = fixture.owner();
+        UUID source = currentAccount(owner, "1500.00");
+        LocalDate originated = jdbc.sql("SELECT origination_date FROM loan WHERE id = :loan").param("loan", fixture.loan())
+                .query(LocalDate.class).single();
+        moveTo(originated.plusDays(14), 12, 0);
+        String quotePath = "/api/v1/loans/" + fixture.loan() + "/early-closure-quote";
+        String path = "/api/v1/loans/" + fixture.loan() + "/early-closure";
+        mvc.perform(get(quotePath).with(as(customer()))).andExpect(status().isNotFound());
+        mvc.perform(get(quotePath).with(as(admin))).andExpect(status().isForbidden());
+        var staleQuote = quote(owner, quotePath);
+        assertThat(staleQuote.path("principal").decimalValue()).isEqualByComparingTo("1200");
+        assertThat(staleQuote.path("closureFee").decimalValue()).isEqualByComparingTo("24.00");
+        var staleRequest = closureRequest(source, staleQuote);
+        String staleKey = key();
+        UUID staleProof = prove(owner, path + "/challenges", staleRequest, staleKey);
+        moveTo(originated.plusDays(15), 12, 0);
+        mvc.perform(send(owner, path, staleRequest.put("verificationChallengeId", staleProof.toString()), staleKey))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("STALE_LOAN_QUOTE"));
+        assertThat(proofStatus(staleProof)).isEqualTo("VERIFIED");
+        assertThat(accountBalance(source)).isEqualByComparingTo("1500.00");
+
+        var fresh = quote(owner, quotePath);
+        var request = closureRequest(source, fresh);
+        String key = key();
+        UUID proof = prove(owner, path + "/challenges", request, key);
+        var command = new LoanServicing.Closure(source, LocalDate.parse(fresh.path("asOf").asString()),
+                fresh.path("servicingVersion").asLong());
+        var scoreTarget = (RecordStatementTrustScore) AopTestUtils.getUltimateTargetObject(scoring);
+        doThrow(new IllegalStateException("Injected payoff scoring failure")).doCallRealMethod().when(scoreTarget)
+                .recordLoan(any(UUID.class), eq(fixture.loan()), eq(LoanOutcome.LOAN_PAID_OFF_CLEANLY), any(Instant.class));
+        assertThatThrownBy(() -> servicing.close(owner, fixture.loan(), command, key, proof))
+                .hasMessageContaining("Injected payoff scoring failure");
+        assertThat(proofStatus(proof)).isEqualTo("VERIFIED");
+        assertThat(accountBalance(source)).isEqualByComparingTo("1500.00");
+        assertThat(branchFunds(fixture.branch())).isEqualByComparingTo("0.00");
+        assertThat(score(owner)).isEqualTo(50);
+        assertThat(quote(owner, quotePath)).isEqualTo(fresh);
+
+        BigDecimal total = fresh.path("amount").decimalValue();
+        var posted = json.readTree(mvc.perform(send(owner, path, request.put("verificationChallengeId", proof.toString()), key))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SUCCESS"))
+                .andReturn().getResponse().getContentAsString());
+        assertThat(posted.path("totalPaid").decimalValue()).isEqualByComparingTo(total);
+        assertThat(accountBalance(source)).isEqualByComparingTo(new BigDecimal("1500.00").subtract(total));
+        assertThat(branchFunds(fixture.branch())).isEqualByComparingTo(total);
+        assertThat(score(owner)).isEqualTo(52);
+        assertThat(proofStatus(proof)).isEqualTo("CONSUMED");
+        assertThat(jdbc.sql("SELECT DISTINCT status FROM loan_emi WHERE loan_id = :loan").param("loan", fixture.loan())
+                .query(String.class).list()).containsExactly("WAIVED");
+        assertThat(json.readTree(mvc.perform(send(owner, path, request, key)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString())).isEqualTo(posted);
+        mvc.perform(get(quotePath).with(as(owner))).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("LOAN_ALREADY_CLOSED"));
+        assertThatThrownBy(() -> provePayment(owner, fixture.loan(), new Payment(source, Mode.DUE, null), key()))
+                .isInstanceOf(ApexBankException.class).hasMessageContaining("closed");
+        moveTo(firstDueDate(fixture.loan()), 9, 0);
+        runCollection();
+        assertThat(accountBalance(source)).isEqualByComparingTo(new BigDecimal("1500.00").subtract(total));
+        assertLoanBalances(fixture.loan());
+    }
+
+    @Test
+    void earlyClosureRetainsArrearsAndOnlyWaivesUnearnedFutureInterest() throws Exception {
+        var fixture = originateWithTerms(10, 12, 2);
+        UUID source = currentAccount(fixture.owner(), "1500.00");
+        moveTo(firstDueDate(fixture.loan()).plusDays(1), 0, 0);
+        String loan = "/api/v1/loans/" + fixture.loan();
+        var quote = quote(fixture.owner(), loan + "/early-closure-quote");
+        assertThat(quote.path("overdueCharges").decimalValue()).isEqualByComparingTo("10.00");
+        assertThat(quote.path("earnedUnpaidInterest").decimalValue()).isGreaterThan(new BigDecimal("12.00"));
+        String key = key();
+        var request = closureRequest(source, quote);
+        UUID proof = prove(fixture.owner(), loan + "/early-closure/challenges", request, key);
+        mvc.perform(send(fixture.owner(), loan + "/early-closure", request.put("verificationChallengeId", proof.toString()), key))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.settlement.overdueCharges").value(10));
+        mvc.perform(get(loan + "/emis").with(as(fixture.owner())).param("pageSize", "2"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content[0].status").value("EARLY_SETTLED"))
+                .andExpect(jsonPath("$.content[0].lateCharge").value(10))
+                .andExpect(jsonPath("$.content[1].status").value("WAIVED"));
+        assertThat(score(fixture.owner())).isEqualTo(45);
+        assertLoanBalances(fixture.loan());
+    }
+
+    @Test
+    void earlyClosureAndAnAutomaticDebitCannotBothUseTheSameQuote() throws Exception {
+        var fixture = originate();
+        var owner = fixture.owner();
+        String loanPath = "/api/v1/loans/" + fixture.loan();
+        LocalDate due = firstDueDate(fixture.loan());
+        moveTo(due, 8, 59);
+        var quote = quote(owner, loanPath + "/early-closure-quote");
+        var request = closureRequest(fixture.account(), quote);
+        String key = key();
+        UUID proof = prove(owner, loanPath + "/early-closure/challenges", request, key);
+        var command = new LoanServicing.Closure(fixture.account(), due, quote.path("servicingVersion").asLong());
+        moveTo(due, 9, 0);
+        var start = new CyclicBarrier(2);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var automatic = executor.submit(() -> collectTogether(start));
+            var settlement = executor.submit(() -> {
+                start.await(8, TimeUnit.SECONDS);
+                try {
+                    return servicing.close(owner, fixture.loan(), command, key, proof).status();
+                } catch (ApexBankException failure) {
+                    return failure.getErrorCode();
+                }
+            });
+            String closure = settlement.get(10, TimeUnit.SECONDS);
+            automatic.get(10, TimeUnit.SECONDS);
+            assertThat(closure).isIn("SUCCESS", "STALE_LOAN_QUOTE");
+            assertThat(accountBalance(fixture.account())).isEqualByComparingTo("SUCCESS".equals(closure) ? "20.00" : "1120.00");
+            assertThat(proofStatus(proof)).isEqualTo("SUCCESS".equals(closure) ? "CONSUMED" : "VERIFIED");
+        }
+        assertThat(jdbc.sql("SELECT count(*) FROM loan_payment WHERE loan_id = :loan").param("loan", fixture.loan())
+                .query(Long.class).single()).isOne();
+        assertLoanBalances(fixture.loan());
+    }
+
+    @Test
+    void anEarlierPaymentInvalidatesProofEvenWhenTheFollowingInstallmentIsOverdue() throws Exception {
+        var fixture = originate();
+        var owner = fixture.owner();
+        LocalDate later = jdbc.sql("SELECT due_date FROM loan_emi WHERE loan_id = :loan AND installment_number = 2")
+                .param("loan", fixture.loan()).query(LocalDate.class).single();
+        moveTo(later.plusDays(1), 12, 0);
+        var request = new Payment(fixture.account(), Mode.DUE, null);
+        String firstKey = key();
+        String staleKey = key();
+        UUID firstProof = provePayment(owner, fixture.loan(), request, firstKey);
+        UUID staleProof = provePayment(owner, fixture.loan(), request, staleKey);
+        assertThat(servicing.pay(owner, fixture.loan(), request, firstKey, firstProof).status()).isEqualTo("SUCCESS");
+        assertThatThrownBy(() -> servicing.pay(owner, fixture.loan(), request, staleKey, staleProof))
+                .isInstanceOfSatisfying(ApexBankException.class,
+                        failure -> assertThat(failure.getErrorCode()).isEqualTo("STRONG_AUTHENTICATION_REQUIRED"));
+        assertThat(proofStatus(staleProof)).isEqualTo("VERIFIED");
+        assertThat(accountBalance(fixture.account())).isEqualByComparingTo("1120.00");
+        assertThat(score(owner)).isEqualTo(40);
+    }
+
+    private tools.jackson.databind.JsonNode quote(Actor owner, String path) throws Exception {
+        return json.readTree(mvc.perform(get(path).with(as(owner))).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+    }
+
+    private ObjectNode closureRequest(UUID source, tools.jackson.databind.JsonNode quote) {
+        return json.createObjectNode().put("sourceAccountId", source.toString()).put("asOf", quote.path("asOf").asString())
+                .put("servicingVersion", quote.path("servicingVersion").asLong());
     }
 
     private void runCollection() {
@@ -434,13 +594,17 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
     }
 
     private Fixture originateWithOverdueFee(int fee) throws Exception {
+        return originateWithTerms(fee, 0, 0);
+    }
+
+    private Fixture originateWithTerms(int fee, int annualRate, int closureRate) throws Exception {
         var owner = customer();
         UUID branch = lendingBranch("1200");
         UUID account = account(owner, AccountType.SAVINGS, branch);
         var terms = json.createObjectNode().put("code", "SERVICING-" + key()).put("name", "Servicing test").put("active", true)
-                .put("minimumAmount", 1).put("maximumAmount", 100000).put("annualInterestRate", 0)
+                .put("minimumAmount", 1).put("maximumAmount", 100000).put("annualInterestRate", annualRate)
                 .put("minimumTenureMonths", 1).put("maximumTenureMonths", 36).put("minimumAge", 18)
-                .put("maximumAge", 100).put("minimumTrustScore", 50).put("overdueFee", fee);
+                .put("maximumAge", 100).put("minimumTrustScore", 50).put("overdueFee", fee).put("earlyClosureFeeRate", closureRate);
         var product = json.readTree(mvc.perform(send(admin, "/api/v1/admin/loan-products", terms, key()))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).path("productId").asString();
         var request = json.createObjectNode().put("loanProductId", product).put("branchId", branch.toString())
