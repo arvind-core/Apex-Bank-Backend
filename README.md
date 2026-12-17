@@ -1053,6 +1053,16 @@ Choose an active owned account, start the challenge, verify the Mailpit code and
 with the verified challenge ID. Retain the same idempotency key across the requests. The owner can
 read permanent loan payment records at `GET /api/v1/loans/{loanId}/payments`.
 
+For a manual payment, use the EMI challenge, verification and debit requests with the same
+`Idempotency-Key`. Select `DUE` for the oldest payable installment or `ADVANCE` with a positive
+`numberOfEmis` for future installments. Only the owner's eligible source account is debited.
+
+Local mode checks EMI collection every 30 seconds. The non-web scheduled jobs handler accepts
+`{"type":"LOAN_COLLECTION"}` and derives all eligibility from PostgreSQL and the current India-local
+time. The default windows open at 09:00 on the due date and on each of the next two calendar days.
+Configure the production trigger separately to invoke the handler regularly within those windows.
+Notification facts are durable. Delivery requires a separate integration.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

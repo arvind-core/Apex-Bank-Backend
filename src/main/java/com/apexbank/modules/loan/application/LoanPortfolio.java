@@ -33,13 +33,13 @@ public class LoanPortfolio {
             FROM loan l JOIN account a ON a.id = l.emi_payment_account_id
             LEFT JOIN LATERAL (
                 SELECT id, due_date, amount FROM loan_emi
-                WHERE loan_id = l.id AND status = 'PENDING' ORDER BY installment_number LIMIT 1
+                WHERE loan_id = l.id AND status IN ('PENDING', 'OVERDUE') ORDER BY installment_number LIMIT 1
             ) n ON true
             WHERE l.customer_id = :owner
             """;
     private static final String EMI_STATUS = "CASE WHEN e.status = 'PENDING' AND e.due_date < :today THEN 'OVERDUE' ELSE e.status END";
     private static final String EMI = """
-            SELECT e.*, %s AS current_status, l.overdue_fee, l.automatic_debit_time, l.first_retry_days,
+            SELECT e.*, %s AS current_status, cast(:today AS date) AS business_date, l.overdue_fee, l.automatic_debit_time, l.first_retry_days,
                 l.final_retry_days, l.late_charge_days
             FROM loan_emi e JOIN loan l ON l.id = e.loan_id
             WHERE e.loan_id = :loan AND l.customer_id = :owner
@@ -159,7 +159,9 @@ public class LoanPortfolio {
         String status = row.getString("current_status");
         return new Emi(row.getObject("id", UUID.class), row.getInt("installment_number"), due, row.getBigDecimal("amount"),
                 row.getBigDecimal("principal"), row.getBigDecimal("interest"), row.getBigDecimal("remaining_principal"),
-                status, paidAt == null ? null : paidAt.toInstant(), "OVERDUE".equals(status) ? row.getBigDecimal("overdue_fee") : ZERO,
+                status, paidAt == null ? null : paidAt.toInstant(),
+                "OVERDUE".equals(status) && !row.getObject("business_date", LocalDate.class)
+                        .isBefore(due.plusDays(row.getInt("late_charge_days"))) ? row.getBigDecimal("overdue_fee") : ZERO,
                 when(due, time), when(due.plusDays(row.getInt("first_retry_days")), time),
                 when(due.plusDays(row.getInt("final_retry_days")), time),
                 when(due.plusDays(row.getInt("late_charge_days")), LocalTime.MIDNIGHT));

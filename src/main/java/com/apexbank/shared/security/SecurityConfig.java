@@ -167,6 +167,9 @@ public class SecurityConfig {
                         auth.requestMatchers(HttpMethod.PUT, loanMandate).hasRole("CUSTOMER");
                         auth.requestMatchers(HttpMethod.POST, loanMandate + "/challenges",
                                 loanMandate + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                        String emiPayment = loans + "/{loanId}/emi-payments";
+                        auth.requestMatchers(HttpMethod.POST, emiPayment, emiPayment + "/challenges",
+                                emiPayment + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
                     }
                     auth.requestMatchers(loans, loans + "/**").denyAll();
 

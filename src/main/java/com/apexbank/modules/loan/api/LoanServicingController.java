@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.JsonNode;
 
 import static com.apexbank.modules.loan.api.LoanHttpRequest.*;
 
@@ -32,6 +33,8 @@ import static com.apexbank.modules.loan.api.LoanHttpRequest.*;
 class LoanServicingController {
     private static final String MANDATE = "/emi-payment-account";
     private static final String MANDATE_CHALLENGES = MANDATE + "/challenges";
+    private static final String PAYMENT = "/emi-payments";
+    private static final String PAYMENT_CHALLENGES = PAYMENT + "/challenges";
     private final LoanServicing servicing;
     private final JsonMapper json;
     private final Environment environment;
@@ -61,5 +64,41 @@ class LoanServicingController {
         var proof = servicing.verifyMandate(actor, uuid(loanId), uuid(text(body, "accountId")), key(request), uuid(challengeId),
                 text(body, "code"), AuthHttpActivation.requireDirectClientIp(environment, request));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(proof);
+    }
+
+    @PostMapping(path = PAYMENT, consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<LoanServicing.Receipt> pay(@AuthenticationPrincipal AuthenticatedIdentity actor,
+            @PathVariable String loanId, HttpServletRequest request, InputStream input) {
+        var body = read(json, request, input, Set.of("sourceAccountId", "paymentMode", "numberOfEmis", "verificationChallengeId"));
+        var result = servicing.pay(actor, uuid(loanId), payment(body), key(request), optionalUuid(body, "verificationChallengeId"));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
+    }
+
+    @PostMapping(path = PAYMENT_CHALLENGES, consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<Challenge> startPayment(@AuthenticationPrincipal AuthenticatedIdentity actor,
+            @PathVariable String loanId, HttpServletRequest request, InputStream input) {
+        var body = read(json, request, input, Set.of("sourceAccountId", "paymentMode", "numberOfEmis"));
+        var proof = servicing.startPayment(actor, uuid(loanId), payment(body), key(request),
+                AuthHttpActivation.requireDirectClientIp(environment, request));
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(proof);
+    }
+
+    @PostMapping(path = PAYMENT_CHALLENGES + "/{challengeId}/verify", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<Challenge> verifyPayment(@AuthenticationPrincipal AuthenticatedIdentity actor,
+            @PathVariable String loanId, @PathVariable String challengeId, HttpServletRequest request, InputStream input) {
+        var body = read(json, request, input, Set.of("sourceAccountId", "paymentMode", "numberOfEmis", "code"));
+        var proof = servicing.verifyPayment(actor, uuid(loanId), payment(body), key(request), uuid(challengeId), text(body, "code"),
+                AuthHttpActivation.requireDirectClientIp(environment, request));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(proof);
+    }
+
+    private static LoanServicing.Payment payment(JsonNode body) {
+        var mode = switch (text(body, "paymentMode")) {
+            case "DUE" -> LoanServicing.Mode.DUE;
+            case "ADVANCE" -> LoanServicing.Mode.ADVANCE;
+            default -> throw invalid();
+        };
+        Integer count = body.has("numberOfEmis") ? integer(body, "numberOfEmis") : null;
+        return new LoanServicing.Payment(uuid(text(body, "sourceAccountId")), mode, count);
     }
 }

@@ -37,10 +37,21 @@ public class LoanEmi {
     }
 
     public void pay(Instant time) {
-        if (!"PENDING".equals(status)) {
+        if (!"PENDING".equals(status) && !"OVERDUE".equals(status)) {
             throw new IllegalStateException("The installment is already satisfied");
         }
         status = "PAID";
         paidAt = time;
+    }
+
+    public void assessOverdue() {
+        if (!"PENDING".equals(status)) {
+            throw new IllegalStateException("The installment cannot be assessed again");
+        }
+        status = "OVERDUE";
+    }
+
+    public Instant deadline() {
+        return dueDate.plusDays(1).atStartOfDay(Loan.BUSINESS_ZONE).toInstant();
     }
 }

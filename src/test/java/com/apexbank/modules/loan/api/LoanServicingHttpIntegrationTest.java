@@ -2,13 +2,16 @@ package com.apexbank.modules.loan.api;
 
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.domain.AccountType;
+import com.apexbank.modules.account.application.scheduled.LoanCollectionRequested;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.infrastructure.security.otp.SecureRandomOtpGenerator;
 import com.apexbank.modules.card.support.DebitCardFixtures;
+import com.apexbank.modules.finance.application.central.InjectCentralFunds;
 import com.apexbank.modules.loan.api.LoanApplicationHttpIntegrationTest.LoanTestConfiguration;
 import com.apexbank.modules.loan.api.LoanApplicationHttpIntegrationTest.TestClock;
 import com.apexbank.modules.loan.application.LoanServicing;
+import com.apexbank.modules.loan.application.LoanCollection;
 import com.apexbank.modules.loan.application.LoanServicing.Mode;
 import com.apexbank.modules.loan.application.LoanServicing.Payment;
 import com.apexbank.modules.loan.domain.Loan;
@@ -25,6 +28,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -81,6 +85,8 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private JsonMapper json;
     @Autowired private TestClock clock;
     @Autowired private LoanServicing servicing;
+    @Autowired private LoanCollection collection;
+    @Autowired private InjectCentralFunds centralFunds;
     @Autowired private TrustScoreInitializationService scores;
     @MockitoSpyBean private SecureRandomOtpGenerator generator;
     @MockitoSpyBean private AuditRecorder audit;
@@ -88,6 +94,11 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
     @DynamicPropertySource
     static void localIntegrations(DynamicPropertyRegistry properties) {
         LoanApplicationHttpIntegrationTest.localIntegrations(properties);
+    }
+
+    @BeforeAll
+    void fundServicingFixtures() {
+        centralFunds.inject(admin, key(), new BigDecimal("15000.00"), "Loan servicing integration fixtures");
     }
 
     @BeforeEach
@@ -242,7 +253,7 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         }
         assertThat(List.of(proofStatus(proof1), proofStatus(proof2))).containsExactlyInAnyOrder("CONSUMED", "VERIFIED");
         assertLoanBalances(loan);
-        mvc.perform(send(owner, path + "/emi-payments", json.createObjectNode(), key())).andExpect(status().isForbidden());
+        mvc.perform(send(owner, path + "/emi-payments", json.createObjectNode(), key())).andExpect(status().isBadRequest());
     }
 
     @Test
@@ -266,6 +277,114 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
                 .andExpect(jsonPath("$.summary.installmentsRemaining").value(0));
         assertLoanBalances(loan);
         assertThat(servicing.pay(owner, loan, request, key, proof)).isEqualTo(result);
+        assertThat(score(owner)).isEqualTo(64);
+    }
+
+    @Test
+    void usesTheExactLocalDebitWindowAndScoresEachSuccessfulInstallmentOnce() throws Exception {
+        var fixture = originate();
+        LocalDate due = firstDueDate(fixture.loan());
+        moveTo(due, 8, 59);
+        runCollection();
+        assertThat(slotOutcomes(fixture.loan())).containsExactly("PENDING", "PENDING", "PENDING");
+        moveTo(due, 9, 0);
+        var start = new CyclicBarrier(2);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(() -> collectTogether(start));
+            var second = executor.submit(() -> collectTogether(start));
+            first.get(10, TimeUnit.SECONDS);
+            second.get(10, TimeUnit.SECONDS);
+        }
+        runCollection();
+        assertThat(slotOutcomes(fixture.loan())).containsExactly("PAID", "SATISFIED", "SATISFIED");
+        assertThat(score(fixture.owner())).isEqualTo(51);
+        assertThat(accountBalance(fixture.account())).isEqualByComparingTo("1120");
+        assertLoanBalances(fixture.loan());
+    }
+
+    @Test
+    void retriesOnlyWithinEachSlotAndManualCureCollectsTheFrozenFeeWithoutNewScore() throws Exception {
+        var fixture = originateWithOverdueFee(10);
+        UUID source = currentAccount(fixture.owner(), "99.99");
+        String mandate = "/api/v1/loans/" + fixture.loan() + "/emi-payment-account";
+        var selected = json.createObjectNode().put("accountId", source.toString());
+        String mandateKey = key();
+        UUID proof = proveChange(fixture.owner(), mandate, selected, mandateKey);
+        mvc.perform(change(fixture.owner(), mandate, selected, mandateKey, proof)).andExpect(status().isOk());
+        LocalDate due = firstDueDate(fixture.loan());
+        moveTo(due, 9, 0);
+        runCollection();
+        assertThat(score(fixture.owner())).isEqualTo(50);
+        moveTo(due.plusDays(1), 0, 0);
+        runCollection();
+        assertThat(score(fixture.owner())).isEqualTo(45);
+        assertThat(slotOutcomes(fixture.loan())).containsExactly("INSUFFICIENT_FUNDS", "PENDING", "PENDING");
+        moveTo(due.plusDays(1), 9, 0);
+        runCollection();
+        moveTo(due.plusDays(2), 9, 0);
+        runCollection();
+        runCollection();
+        assertThat(slotOutcomes(fixture.loan())).containsExactly("INSUFFICIENT_FUNDS", "INSUFFICIENT_FUNDS", "INSUFFICIENT_FUNDS");
+        assertThat(accountBalance(source)).isEqualByComparingTo("99.99");
+
+        String key = key();
+        String path = "/api/v1/loans/" + fixture.loan() + "/emi-payments";
+        var request = json.createObjectNode().put("sourceAccountId", fixture.account().toString()).put("paymentMode", "DUE");
+        UUID paymentProof = prove(fixture.owner(), path + "/challenges", request, key);
+        mvc.perform(send(fixture.owner(), path, request.put("verificationChallengeId", paymentProof.toString()), key))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalPaid").value(110));
+        runCollection();
+        assertThat(score(fixture.owner())).isEqualTo(45);
+        assertThat(accountBalance(source)).isEqualByComparingTo("99.99");
+        assertLoanBalances(fixture.loan());
+    }
+
+    @Test
+    void aLateInvocationRecordsMissedWindowsAndCannotPayPastAnOlderUnpaidInstallment() throws Exception {
+        var fixture = originate();
+        LocalDate due = firstDueDate(fixture.loan());
+        LocalDate later = jdbc.sql("SELECT due_date FROM loan_emi WHERE loan_id = :loan AND installment_number = 2")
+                .param("loan", fixture.loan()).query(LocalDate.class).single();
+        moveTo(later, 9, 0);
+        runCollection();
+        assertThat(slotOutcomes(fixture.loan())).containsExactly("MISSED_WINDOW", "MISSED_WINDOW", "MISSED_WINDOW");
+        assertThat(jdbc.sql("""
+                SELECT s.outcome FROM loan_collection_slot s JOIN loan_emi e ON e.id = s.installment_id
+                WHERE s.loan_id = :loan AND e.installment_number = 2 AND s.slot = 0
+                """).param("loan", fixture.loan()).query(String.class).single()).isEqualTo("BLOCKED_BY_ARREARS");
+        assertThat(accountBalance(fixture.account())).isEqualByComparingTo("1220");
+        assertThat(score(fixture.owner())).isEqualTo(45);
+        assertThat(jdbc.sql("""
+                SELECT effective_at FROM loan_emi_outcome WHERE loan_id = :loan
+                """).param("loan", fixture.loan()).query(OffsetDateTime.class).single().toInstant())
+                .isEqualTo(due.plusDays(1).atStartOfDay(Loan.BUSINESS_ZONE).toInstant());
+    }
+
+    private void runCollection() {
+        collection.process(new LoanCollectionRequested(() -> 120_000));
+    }
+
+    private Void collectTogether(CyclicBarrier start) throws Exception {
+        start.await(8, TimeUnit.SECONDS);
+        runCollection();
+        return null;
+    }
+
+    private void moveTo(LocalDate day, int hour, int minute) {
+        clock.set(day.atTime(hour, minute).atZone(Loan.BUSINESS_ZONE).toInstant());
+    }
+
+    private List<String> slotOutcomes(UUID loan) {
+        return jdbc.sql("""
+                SELECT coalesce(s.outcome, 'PENDING') FROM loan_collection_slot s JOIN loan_emi e ON e.id = s.installment_id
+                WHERE s.loan_id = :loan AND e.installment_number = 1 ORDER BY s.slot
+                """).param("loan", loan).query(String.class).list();
+    }
+
+    private int score(Actor owner) {
+        return jdbc.sql("""
+                SELECT s.current_score FROM trust_score s JOIN customer c ON c.id = s.customer_id WHERE c.user_account_id = :user
+                """).param("user", owner.userId()).query(Integer.class).single();
     }
 
     private UUID currentAccount(Actor owner, String amount) {
@@ -311,13 +430,17 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
     }
 
     private Fixture originate() throws Exception {
+        return originateWithOverdueFee(0);
+    }
+
+    private Fixture originateWithOverdueFee(int fee) throws Exception {
         var owner = customer();
         UUID branch = lendingBranch("1200");
         UUID account = account(owner, AccountType.SAVINGS, branch);
         var terms = json.createObjectNode().put("code", "SERVICING-" + key()).put("name", "Servicing test").put("active", true)
                 .put("minimumAmount", 1).put("maximumAmount", 100000).put("annualInterestRate", 0)
                 .put("minimumTenureMonths", 1).put("maximumTenureMonths", 36).put("minimumAge", 18)
-                .put("maximumAge", 100).put("minimumTrustScore", 50);
+                .put("maximumAge", 100).put("minimumTrustScore", 50).put("overdueFee", fee);
         var product = json.readTree(mvc.perform(send(admin, "/api/v1/admin/loan-products", terms, key()))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).path("productId").asString();
         var request = json.createObjectNode().put("loanProductId", product).put("branchId", branch.toString())
@@ -354,8 +477,12 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
     }
 
     private Instant firstDue(UUID loan) {
+        return firstDueDate(loan).atTime(12, 0).atZone(Loan.BUSINESS_ZONE).toInstant();
+    }
+
+    private LocalDate firstDueDate(UUID loan) {
         return jdbc.sql("SELECT due_date FROM loan_emi WHERE loan_id = :id AND installment_number = 1")
-                .param("id", loan).query(LocalDate.class).single().atTime(12, 0).atZone(Loan.BUSINESS_ZONE).toInstant();
+                .param("id", loan).query(LocalDate.class).single();
     }
 
     private BigDecimal branchFunds(UUID branchId) {

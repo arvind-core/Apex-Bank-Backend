@@ -46,6 +46,7 @@ public class LoanServicing {
     private final ObjectProvider<CustomerAccountOtp> otpProvider;
     private final AccountAccess accounts;
     private final LoanRepaymentPosting posting;
+    private final LoanDeadlines deadlines;
     private final IdempotencyService idempotency;
     private final AuditRecorder audit;
     private final PlatformTransactionManager transactions;
@@ -122,11 +123,12 @@ public class LoanServicing {
             }
             return idempotency.executeWithSnapshot(scope, key, fingerprint, RETENTION, () -> {
                 var locked = lockPayment(owner, loan, request, key);
+                var assessments = deadlines.assess(locked.loan(), now());
                 var plan = plan(locked.loan(), request);
                 otp().consumeLoanServicing(actor, loan, LoanAction.EMI_PAYMENT, fingerprint, key,
                         paymentBinding(locked.loan(), fingerprint, key, plan), proof);
                 var method = request.mode() == Mode.DUE ? Method.LOAN_EMI_DUE : Method.LOAN_EMI_ADVANCE;
-                var receipt = post(locked, plan, method, actor, proof, IdempotencyService.digestKey(key));
+                var receipt = post(locked, plan, method, actor, proof, IdempotencyService.digestKey(key), null, assessments);
                 return new Snapshot(receipt.eventId(), json.writeValueAsString(receipt.response()));
             });
         });
@@ -137,7 +139,8 @@ public class LoanServicing {
         return receipt;
     }
 
-    private Posted post(Locked locked, Plan plan, Method method, AuthenticatedIdentity actor, UUID proof, String digest) {
+    private Posted post(Locked locked, Plan plan, Method method, AuthenticatedIdentity actor, UUID proof, String digest,
+                        Slot slot, List<LoanDeadlines.Decision> assessments) {
         var loan = locked.loan();
         var account = locked.source();
         var source = new LoanRepaymentPosting.Source(account.id(), account.branchId(), account.number(), account.balance());
@@ -145,18 +148,37 @@ public class LoanServicing {
             if (!plan.date().equals(LocalDate.ofInstant(result.time(), Loan.BUSINESS_ZONE))) {
                 throw conflict("CONCURRENT_LOAN_OPERATION", "The business date changed during payment.");
             }
+            if (slot != null && !slot.openAt(result.time())) {
+                throw conflict("CONCURRENT_LOAN_OPERATION", "The collection window elapsed during payment.");
+            }
             recordPayment(loan, account, plan.amounts(), result.id(), proof, digest);
+            deadlines.score(loan, assessments);
+            if (slot != null) {
+                finishSlot(slot, result.success() ? "PAID" : "INSUFFICIENT_FUNDS", result.time(), result.id());
+            }
             if (result.success()) {
                 for (var item : plan.items()) {
                     recordAllocation(loan.getId(), result.id(), item);
                     item.installment().pay(result.time());
+                    deadlines.timely(loan, item.installment(), result.time());
                 }
                 accounts.debitLoanPayment(account, plan.amounts().total(), result.time());
                 loan.repay(plan.amounts().principal().value(), result.time());
+                records.flush();
+                retireSlots(plan.items(), result.time());
+                if (!loan.active()) {
+                    deadlines.payoff(loan, result.time());
+                }
+            } else if (slot != null) {
+                audit.recordSystemEvent("LOAN_EMI_COLLECTION_FAILURE_NOTIFICATION_REQUIRED", "LOAN_EMI", slot.emi().toString());
             }
-            audit.recordActorEvent(actor.userId(), actor.role(), loan.getServicingBranchId(),
-                    result.success() ? "LOAN_PAYMENT_POSTED" : "LOAN_PAYMENT_DECLINED",
-                    "FINANCIAL_TRANSACTION", result.id().toString());
+            String action = result.success() ? "LOAN_PAYMENT_POSTED" : "LOAN_PAYMENT_DECLINED";
+            if (actor == null) {
+                audit.recordSystemEvent(action, "FINANCIAL_TRANSACTION", result.id().toString());
+            } else {
+                audit.recordActorEvent(actor.userId(), actor.role(), loan.getServicingBranchId(),
+                        action, "FINANCIAL_TRANSACTION", result.id().toString());
+            }
         });
         var receipt = new Receipt(event.reference(), loan.getId(),
                 event.success() ? plan.items().stream().map(item -> item.installment().getId()).toList() : List.of(),
@@ -173,7 +195,8 @@ public class LoanServicing {
                 """).param("event", event).param("loan", loan.getId()).param("owner", loan.getCustomerId())
                 .param("account", source.id()).param("sourceBranch", source.branchId()).param("branch", loan.getServicingBranchId())
                 .param("principal", amounts.principal().value()).param("interest", amounts.interest().value())
-                .param("charges", amounts.charges().value()).param("proof", proof).param("digest", digest).update();
+                .param("charges", amounts.charges().value()).param("proof", proof, java.sql.Types.OTHER)
+                .param("digest", digest, java.sql.Types.VARCHAR).update();
     }
 
     private void recordAllocation(UUID loan, UUID event, Allocation item) {
@@ -243,9 +266,7 @@ public class LoanServicing {
 
     private Plan plan(Loan loan, Payment request) {
         var today = LocalDate.ofInstant(now(), Loan.BUSINESS_ZONE);
-        var pending = records.createQuery("""
-                from LoanEmi e where e.loanId = :loan and e.status = 'PENDING' order by e.installmentNumber
-                """, LoanEmi.class).setParameter("loan", loan.getId()).setMaxResults(request.count()).getResultList();
+        var pending = unpaid(loan, request.count());
         if (request.mode() == Mode.DUE) {
             if (pending.isEmpty() || pending.getFirst().getDueDate().isAfter(today)) {
                 throw conflict("LOAN_NOT_PAYABLE", "There is no currently due installment.");
@@ -254,8 +275,91 @@ public class LoanServicing {
                 || pending.getLast().getInstallmentNumber() - pending.getFirst().getInstallmentNumber() + 1 != pending.size()) {
             throw conflict("INVALID_ADVANCE_PAYMENT", "Advance payment requires consecutive future installments and no arrears.");
         }
-        return Plan.of(today, pending.stream().map(emi -> new Allocation(emi,
-                today.isBefore(emi.getDueDate().plusDays(loan.getLateChargeDays())) ? Money.ZERO.value() : loan.getOverdueFee())).toList());
+        return Plan.of(today, pending.stream().map(emi -> allocation(loan, emi, today)).toList());
+    }
+
+    private List<LoanEmi> unpaid(Loan loan, int count) {
+        return records.createQuery("""
+                from LoanEmi e where e.loanId = :loan and e.status in ('PENDING', 'OVERDUE') order by e.installmentNumber
+                """, LoanEmi.class).setParameter("loan", loan.getId()).setMaxResults(count).getResultList();
+    }
+
+    private static Allocation allocation(Loan loan, LoanEmi emi, LocalDate today) {
+        var fee = today.isBefore(emi.getDueDate().plusDays(loan.getLateChargeDays())) ? Money.ZERO.value() : loan.getOverdueFee();
+        return new Allocation(emi, fee);
+    }
+
+    void assess(UUID loanId) {
+        var loan = records.find(Loan.class, loanId, LockModeType.PESSIMISTIC_WRITE);
+        if (loan != null && loan.active()) {
+            deadlines.score(loan, deadlines.assess(loan, now()));
+        }
+    }
+
+    void collect(UUID loanId, UUID emi, int ordinal) {
+        var observed = pendingSlot(emi, ordinal);
+        if (observed == null) {
+            return;
+        }
+        var source = observed.openAt(now()) ? accounts.lockLoanPaymentSource(observed.owner(), observed.account()) : null;
+        var loan = records.find(Loan.class, loanId, LockModeType.PESSIMISTIC_WRITE);
+        var slot = pendingSlot(emi, ordinal);
+        if (slot == null || loan == null || !slot.loan().equals(loanId)) {
+            return;
+        }
+        var time = now();
+        if (!time.isBefore(slot.closes())) {
+            finishSlot(slot, "MISSED_WINDOW", time, null);
+            return;
+        }
+        if (!slot.openAt(time) || source == null || !slot.account().equals(source.id())) {
+            return;
+        }
+        var installment = records.find(LoanEmi.class, emi);
+        if (!loan.active() || "PAID".equals(installment.getStatus())) {
+            finishSlot(slot, "SATISFIED", time, null);
+            return;
+        }
+        var assessments = deadlines.assess(loan, time);
+        var first = unpaid(loan, 1).getFirst();
+        if (!first.getId().equals(emi)) {
+            finishSlot(slot, "BLOCKED_BY_ARREARS", time, null);
+            deadlines.score(loan, assessments);
+        } else if (!source.active()) {
+            finishSlot(slot, "SOURCE_UNAVAILABLE", time, null);
+            deadlines.score(loan, assessments);
+            audit.recordSystemEvent("LOAN_EMI_COLLECTION_FAILURE_NOTIFICATION_REQUIRED", "LOAN_EMI", emi.toString());
+        } else {
+            LocalDate date = LocalDate.ofInstant(time, Loan.BUSINESS_ZONE);
+            var plan = Plan.of(date, List.of(allocation(loan, installment, date)));
+            post(new Locked(loan, source), plan, Method.LOAN_EMI_AUTOMATIC, null, null, null, slot, assessments);
+        }
+    }
+
+    private Slot pendingSlot(UUID emi, int ordinal) {
+        return jdbc.sql("""
+                SELECT s.loan_id, l.customer_id, l.emi_payment_account_id, s.opens_at, s.closes_at
+                FROM loan_collection_slot s JOIN loan l ON l.id = s.loan_id
+                WHERE s.installment_id = :emi AND s.slot = :slot AND s.outcome IS NULL
+                """).param("emi", emi).param("slot", ordinal).query((row, index) -> new Slot(emi, ordinal,
+                        row.getObject("loan_id", UUID.class), row.getObject("customer_id", UUID.class),
+                        row.getObject("emi_payment_account_id", UUID.class), row.getObject("opens_at", OffsetDateTime.class).toInstant(),
+                        row.getObject("closes_at", OffsetDateTime.class).toInstant())).optional().orElse(null);
+    }
+
+    private void finishSlot(Slot slot, String outcome, Instant time, UUID event) {
+        jdbc.sql("""
+                UPDATE loan_collection_slot SET outcome = :outcome, finished_at = :time, financial_transaction_id = :event
+                WHERE installment_id = :emi AND slot = :slot AND outcome IS NULL
+                """).param("outcome", outcome).param("time", utc(time)).param("event", event, java.sql.Types.OTHER)
+                .param("emi", slot.emi()).param("slot", slot.ordinal()).update();
+    }
+
+    private void retireSlots(List<Allocation> items, Instant time) {
+        jdbc.sql("""
+                UPDATE loan_collection_slot SET outcome = CASE WHEN closes_at <= :time THEN 'MISSED_WINDOW' ELSE 'SATISFIED' END,
+                    finished_at = :time WHERE installment_id IN (:emis) AND outcome IS NULL
+                """).param("time", utc(time)).param("emis", items.stream().map(item -> item.installment().getId()).toList()).update();
     }
 
     private static RequestFingerprint mandateRequest(UUID loan, UUID account) {
@@ -328,6 +432,12 @@ public class LoanServicing {
     private record Locked(Loan loan, PaymentSource source) {}
     private record Posted(UUID eventId, Receipt response) {}
     private record Allocation(LoanEmi installment, BigDecimal charges) {}
+
+    private record Slot(UUID emi, int ordinal, UUID loan, UUID owner, UUID account, Instant opens, Instant closes) {
+        boolean openAt(Instant time) {
+            return !time.isBefore(opens) && time.isBefore(closes);
+        }
+    }
 
     private record Plan(LocalDate date, List<Allocation> items, Components amounts) {
         static Plan of(LocalDate date, List<Allocation> items) {

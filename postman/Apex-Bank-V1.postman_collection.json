@@ -11195,39 +11195,15 @@
           "response": []
         },
         {
-          "name": "Pay Loan EMI (Due or Advance) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Start EMI Payment Verification",
           "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
-                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
-                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
-                  "} else {",
-                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
-                  "}"
-                ]
-              }
-            },
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: EMI payment completed\", function () {",
-                  "        pm.expect(body).to.have.property(\"paymentReference\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"paidEmis\").that.is.an(\"array\");",
-                  "        pm.expect(body).to.have.property(\"status\", \"SUCCESS\");",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Loans/EMI module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.test(\"Expected status\", () => pm.response.to.have.status(202));",
+                  "if (pm.response.code === 202) pm.environment.set(\"loanServicingChallengeId\", pm.response.json().challengeId);"
                 ]
               }
             }
@@ -11247,13 +11223,121 @@
               },
               {
                 "key": "Idempotency-Key",
-                "value": "{{idempotencyKey}}",
+                "value": "{{loanServicingIdempotencyKey}}",
                 "type": "text"
               }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"sourceAccountId\": \"{{accountId}}\",\n  \"paymentMode\": \"DUE\",\n  \"verificationChallengeId\": \"{{verificationChallengeId}}\"\n}"
+              "raw": "{\n  \"sourceAccountId\": \"{{loanServicingAccountId}}\",\n  \"paymentMode\": \"DUE\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/loans/{{loanId}}/emi-payments/challenges",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loans",
+                "{{loanId}}",
+                "emi-payments",
+                "challenges"
+              ]
+            },
+            "description": "Set an owned active source and a fresh loanServicingIdempotencyKey. For advance, change paymentMode to ADVANCE and add an integer numberOfEmis on all three requests."
+          },
+          "response": []
+        },
+        {
+          "name": "Verify EMI Payment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) pm.environment.unset(\"loanServicingOtp\");"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanServicingIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sourceAccountId\": \"{{loanServicingAccountId}}\",\n  \"paymentMode\": \"DUE\",\n  \"code\": \"{{loanServicingOtp}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/loans/{{loanId}}/emi-payments/challenges/{{loanServicingChallengeId}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "loans",
+                "{{loanId}}",
+                "emi-payments",
+                "challenges",
+                "{{loanServicingChallengeId}}",
+                "verify"
+              ]
+            },
+            "description": "Use the current-email code from Mailpit and the original payment inputs."
+          },
+          "response": []
+        },
+        {
+          "name": "Pay Loan EMI (Due or Advance)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Expected status\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) pm.expect(pm.response.json().paidEmis).to.be.an(\"array\");"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{loanServicingIdempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sourceAccountId\": \"{{loanServicingAccountId}}\",\n  \"paymentMode\": \"DUE\",\n  \"verificationChallengeId\": \"{{loanServicingChallengeId}}\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/loans/{{loanId}}/emi-payments",
@@ -11266,7 +11350,7 @@
                 "emi-payments"
               ]
             },
-            "description": "`docs/api.md` Section 101.3 — Pays current `DUE` EMI or multiple `ADVANCE` EMIs synchronously inside PostgreSQL. Requires `Idempotency-Key`."
+            "description": "Use the verified proof and original idempotency key. A failed insufficient-funds payment requires a new key and proof for a new attempt."
           },
           "response": []
         }

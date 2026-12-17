@@ -7391,7 +7391,7 @@ Supports pagination and filters such as:
 
 The response contains `content`, `page`, `pageSize`, and `hasNext`. Loan and EMI pages use zero-based
 `page` and accept `pageSize` from 1 to 100. Loan dates and EMI dates are inclusive. EMI status is
-`PENDING` or `OVERDUE` until collection is available. The stored schedule values include:
+`PENDING`, `OVERDUE` or `PAID`. The stored schedule values include:
 
 - EMI ID
 - Installment number
@@ -7473,15 +7473,22 @@ Request for advance payment:
 Authentication:
 
 - CUSTOMER
-- Strong authentication according to the active financial-operation policy
+- Current-email OTP through the local/test customer account verification boundary
+
+Start with `POST /api/v1/loans/{loanId}/emi-payments/challenges` and the payment inputs without
+`verificationChallengeId`. Verify at `POST /api/v1/loans/{loanId}/emi-payments/challenges/{challengeId}/verify`
+with the same payment inputs and a string `code`. Use one `Idempotency-Key` for challenge, verification
+and debit. The verified proof binds the business date, source, loan revision and ordered installment
+amounts. A changed selection or date requires fresh verification.
 
 Rules:
 
 - Source account must belong to the customer and be eligible for the payment.
 - Source account must be active at the time of payment.
 - Partial EMI payment is not supported.
-- A DUE payment covers a complete eligible EMI according to the current allocation rules.
-- ADVANCE payment can cover multiple future EMIs according to the loan's allocation rules.
+- A DUE payment covers the oldest due or overdue EMI plus its assessed charge. Omit `numberOfEmis`.
+- ADVANCE requires a positive integer `numberOfEmis` and covers exactly that many consecutive future
+  installments at their contractual amounts. Clear due and overdue installments first.
 - The backend determines the final principal/interest allocation.
 - The frontend must not calculate or submit authoritative principal/interest splits.
 - If an EMI was already paid through an earlier manual payment or automatic deduction, a retry must not deduct it again.
@@ -7492,6 +7499,10 @@ Successful financial payment produces the normal permanent financial transaction
 Idempotency:
 
 Required.
+
+Replay uses the original key and inputs. The response is retained for 24 hours, and a finalized
+key cannot pay a later installment after retention. Insufficient funds records a failed financial
+attempt and returns `409 INSUFFICIENT_FUNDS`. Use a fresh key and proof for a new attempt.
 
 Success:
 
@@ -7689,6 +7700,12 @@ EventBridge Scheduler / scheduled job trigger
 ```
 
 The scheduler is only a trigger. PostgreSQL remains authoritative.
+
+The scheduled job accepts `{"type":"LOAN_COLLECTION"}`. It uses the frozen debit time and retry
+dates. Each slot closes at India-local midnight and records one outcome. Unused elapsed slots are
+recorded as missed windows. A later installment cannot collect while an earlier installment is unpaid.
+On a missed deadline, the worker records the overdue fact, the frozen flat charge and any notification
+requirement. Notification delivery is a separate integration.
 
 The job must be idempotent and safe to retry.
 

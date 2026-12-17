@@ -1348,6 +1348,15 @@ terms. The last regular allocation leaves zero principal and closes the loan at 
 version. A mandate replacement carries no financial event. Permanent submission digests prevent
 reusing finalized customer operations after the temporary response expires.
 
+### 10.6 `loan_collection_slot` and `loan_emi_outcome`
+
+Each installment has three distinct collection slots using the contract's frozen dates and debit time.
+The pending-slot indexes support bounded current and elapsed scans. Each slot retains its terminal
+outcome and, for a financial attempt, the event ID. Manual payment retires unused slots atomically.
+An overdue or timely installment has one immutable deadline outcome. Misses use the first midnight
+after the due date as their effective time and retain the contractual fee. Timely payments use the
+financial event timestamp. Both kinds share the installment's score identity.
+
 ---
 
 # 11. Trust Score Tables

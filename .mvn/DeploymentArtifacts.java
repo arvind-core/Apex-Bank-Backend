@@ -21,6 +21,7 @@ class DeploymentArtifacts {
     private static final String MAIN = "com.apexbank.ApexBankBackendApplication";
     private static final String HANDLER =
             "com/apexbank/modules/account/infrastructure/scheduling/ScheduledJobsHandler.class";
+    private static final String LOAN_COLLECTION = "com/apexbank/modules/loan/application/LoanCollection.class";
     private static final Set<String> REQUIRED_RESOURCES = Set.of("application.yml", "application-prod.yml",
             "logback-spring.xml", "redis/login-rate-limit.lua", "redis/otp-rate-limit.lua",
             "redis/refresh-token-state.lua", "redis/debit-card-pin-attempts.lua");
@@ -40,7 +41,7 @@ class DeploymentArtifacts {
             require("org.springframework.boot.loader.launch.JarLauncher".equals(manifest.getValue("Main-Class"))
                     && MAIN.equals(manifest.getValue("Start-Class")), "Invalid executable HTTP JAR");
             var files = lambdaEntries(boot);
-            require(files.containsKey(HANDLER) && files.keySet().containsAll(REQUIRED_RESOURCES),
+            require(files.containsKey(HANDLER) && files.containsKey(LOAN_COLLECTION) && files.keySet().containsAll(REQUIRED_RESOURCES),
                     "Missing application classes or production resources");
             try (var migrations = Files.list(migrationDirectory)) {
                 require(migrations.filter(path -> path.getFileName().toString().endsWith(".sql"))
