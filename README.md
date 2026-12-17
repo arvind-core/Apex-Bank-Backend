@@ -932,8 +932,9 @@ credit-card requests to bill and settle a positive statement before
 cutoff, then let local credit maintenance process it. Verify the saved
 decision in local `trust_score_history` by the billing cycle UUID. The
 migration initializes weights and history for future cutoffs. Registration
-continues to use `initial_trust_score`. Loan scoring and delivery of score
-notifications remain future integrations.
+continues to use `initial_trust_score`. Loan servicing records Trust Score
+outcomes for timely installments, missed deadlines, and clean payoffs.
+Score notification delivery remains a future integration.
 
 The local card worker runs every 60 seconds with Account HTTP enabled.
 For the production scheduled job, use the following manual setup.
