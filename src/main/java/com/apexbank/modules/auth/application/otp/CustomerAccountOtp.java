@@ -40,6 +40,8 @@ public class CustomerAccountOtp {
 
     private static final OtpPurpose TRANSFER = OtpPurpose.CUSTOMER_TRANSFER_AUTHORIZATION;
     private static final OtpPurpose BENEFICIARY = OtpPurpose.CUSTOMER_BENEFICIARY_CREATION;
+    private static final OtpPurpose LOAN_MANDATE = OtpPurpose.CUSTOMER_LOAN_MANDATE;
+    private static final Runnable NO_SCOPE_LOCK = () -> {};
     private static final OtpPurpose PIN = OtpPurpose.CUSTOMER_UPI_PIN_MANAGEMENT;
 
     private final CurrentIdentityService identities;
@@ -85,8 +87,40 @@ public class CustomerAccountOtp {
         return startBound(identity, cardId, action.purpose, request.digest(), action.name(), ip, lockCard, null);
     }
 
+    public Challenge startLoanMandate(AuthenticatedIdentity identity, UUID subject, RequestFingerprint request,
+                                       String key, String ip, Runnable lockBranch, Supplier<String> lockTerms) {
+        return startBound(identity, subject, LOAN_MANDATE, request.digest(), key, ip, lockTerms, null, lockBranch);
+    }
+
+    public Challenge verifyLoanMandate(AuthenticatedIdentity identity, UUID subject, UUID reference, String code,
+                                        String ip, Runnable lockBranch, Supplier<String> lockTerms) {
+        return verifyBound(identity, subject, reference, code, ip, lockTerms, LOAN_MANDATE::equals, lockBranch);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void consumeLoanMandate(AuthenticatedIdentity identity, UUID subject, RequestFingerprint request,
+                                    String key, String terms, UUID reference) {
+        if (reference == null) {
+            throw required();
+        }
+        var owner = lockOwner(identity);
+        var row = lockBound(owner, subject, terms, reference, LOAN_MANDATE::equals);
+        try {
+            consumer.authorizeCustomerAction(row, owner.getId(), LOAN_MANDATE, request.digest(),
+                    IdempotencyService.digestKey(key), true);
+        } catch (OtpChallengeConsumer.ConsumptionRejectedException rejected) {
+            throw required();
+        }
+    }
+
     private Challenge startBound(AuthenticatedIdentity identity, UUID subjectId, OtpPurpose purpose, String fingerprint,
                                  String key, String ip, Supplier<String> lockSubject, TransferIntent intent) {
+        return startBound(identity, subjectId, purpose, fingerprint, key, ip, lockSubject, intent, NO_SCOPE_LOCK);
+    }
+
+    private Challenge startBound(AuthenticatedIdentity identity, UUID subjectId, OtpPurpose purpose, String fingerprint,
+                                 String key, String ip, Supplier<String> lockSubject, TransferIntent intent,
+                                 Runnable lockScope) {
         OtpChallengeIssuer.requireStandaloneTransaction();
         UUID ownerId = identity.userId();
         String digest = IdempotencyService.digestKey(key);
@@ -100,6 +134,7 @@ public class CustomerAccountOtp {
                 .toList(), policy);
         abuse.issueOwned(ownerId, rotation, context);
         var issued = new TransactionTemplate(transactions).execute(tx -> {
+            lockScope.run();
             UserAccount owner = lockOwner(identity);
             String generation = lockSubject.get();
             String email = emails.resolve(owner).orElseThrow(CustomerAccountOtp::required);
@@ -114,7 +149,7 @@ public class CustomerAccountOtp {
             var previous = OtpChallengeIssuer.singleActiveChallenge(active.stream()
                     .filter(row -> subjectId.toString().equals(row.getContextPayload().get(subjectKey(purpose)))
                             && (intent != TransferIntent.SCHEDULED_PAYMENT && purpose != OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING
-                                || digest.equals(row.getIdempotencyKey())))
+                                && purpose != LOAN_MANDATE || digest.equals(row.getIdempotencyKey())))
                     .toList(), now);
             if (previous != null && matches(previous, subjectId, generation, owner, email)
                     && fingerprint.equals(previous.getRequestFingerprint()) && digest.equals(previous.getIdempotencyKey())) {
@@ -147,6 +182,7 @@ public class CustomerAccountOtp {
             var result = issued.result();
             var sent = delivery.complete(result.issued(), result.snapshot(), () ->
                     new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                        lockScope.run();
                         var row = lockBound(lockOwner(identity), subjectId, lockSubject.get(),
                                 result.issued().challengeReference(), purpose::equals);
                         if (row.getStatus() != OtpChallengeStatus.PENDING || row.isExpiredAt(issuer.currentTime())
@@ -214,6 +250,11 @@ public class CustomerAccountOtp {
 
     private Challenge verifyBound(AuthenticatedIdentity identity, UUID accountId, UUID reference, String code, String ip,
                                   Supplier<String> lockAccount, Predicate<OtpPurpose> purposes) {
+        return verifyBound(identity, accountId, reference, code, ip, lockAccount, purposes, NO_SCOPE_LOCK);
+    }
+
+    private Challenge verifyBound(AuthenticatedIdentity identity, UUID accountId, UUID reference, String code, String ip,
+                                  Supplier<String> lockAccount, Predicate<OtpPurpose> purposes, Runnable lockScope) {
         OtpChallengeIssuer.requireStandaloneTransaction();
         OtpVerificationContract.requireReference(reference);
         OtpVerificationContract.validateCode(code);
@@ -225,6 +266,7 @@ public class CustomerAccountOtp {
                 .filter(purposes).flatMap(purpose -> cache.evaluate(reference, purpose, code));
         long started = System.nanoTime();
         var result = new TransactionTemplate(transactions).execute(tx -> {
+            lockScope.run();
             UserAccount owner = lockOwner(identity);
             String generation = lockAccount.get();
             var row = lockBound(owner, accountId, generation, reference, purposes);
@@ -356,6 +398,9 @@ public class CustomerAccountOtp {
     }
 
     private static String subjectKey(OtpPurpose purpose) {
+        if (purpose == LOAN_MANDATE) {
+            return "loanSubjectId";
+        }
         if (purpose.isCardAction()) {
             return "cardId";
         }

@@ -1228,21 +1228,9 @@ Rewards Expense at the original value of the expired points.
 
 ## 10.1 `loan_product`
 
-Purpose: current Admin-configured loan product.
+The current product stores an immutable canonical code, current version, activation state, descriptive fields, ordered principal and tenure bounds, annual nominal interest and fee percentages, flat overdue fee, age bounds and minimum Trust Score. Money uses `NUMERIC(19,2)` and percentages use scale four. Each successful insert or update appends its complete row to `loan_product_version`, keyed by product ID and version. The audit event identifies the actor and the version transition. Products are deactivated in place and version records are immutable.
 
-Key fields:
-
-- `id`
-- product code/name
-- amount limits
-- interest policy
-- tenure limits
-- fees
-- eligibility configuration
-- status
-- timestamps
-
-Deactivating a product does not change existing loans.
+The versioned `loanValidityPolicy` is stored in `bank_configuration` and `configuration_history`. It controls future request deadlines and starts at 14 days for applications and 7 days for revised offers in the simulation. No products are seeded.
 
 ---
 
@@ -1264,11 +1252,15 @@ Key fields:
 - `valid_till`
 - timestamps
 
+Submission records the immutable product version reference, submitted age and live Trust Score, validity policy version, requested principal and tenure, branch, and deadline. The immutable version row supplies the terms snapshot. The nullable destination is constrained to an owned account. When set, it carries the customer's verified mandate timestamp and destination revision. The active uniqueness index covers `PENDING_REVIEW`, `OFFER_PENDING` and `ACCEPTED_AWAITING_FUNDS`. Customer cancellation is retained as a terminal operational outcome.
+
 One customer cannot have multiple active applications for the same product where the business rule prohibits it.
 
 When a Manager approves a modified loan offer and the customer accepts that offer before `valid_till`, the application automatically triggers loan creation and disbursement without returning to the Manager review queue.
 
 ---
+
+The local expiry use case deletes up to 100 expired pending reviews or open offers per call. It locks rows in deadline and ID order with `SKIP LOCKED` and records the expiry audit event in the same transaction. Resolved rows, accepted applications, product versions and any retained idempotency receipts remain available under their own retention rules.
 
 ## 10.3 `loan`
 

@@ -4,6 +4,7 @@ import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.configuration.domain.BankConfiguration;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy;
+import com.apexbank.modules.configuration.domain.LoanValidityPolicy;
 import com.apexbank.modules.configuration.domain.TrustScorePolicy;
 import com.apexbank.modules.configuration.infrastructure.persistence.BankConfigurationRepository;
 import com.apexbank.shared.exception.ApexBankException;
@@ -34,6 +35,9 @@ public class DebitCardConfiguration {
 
     public static final String TRUST_SCORE_CATEGORY = "trust-score";
     public static final String TRUST_SCORE_KEY = "trustScorePolicy";
+
+    public static final String LOAN_CATEGORY = "loans";
+    public static final String LOAN_VALIDITY_KEY = "loanValidityPolicy";
 
     private final BankConfigurationRepository repository;
     private final AuditRecorder audit;
@@ -88,6 +92,25 @@ public class DebitCardConfiguration {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
+    public EffectiveLoanValidityPolicy loanValidity() {
+        jdbc.sql("SELECT id FROM bank_configuration WHERE id = 1 FOR SHARE").query(Short.class).optional()
+                .orElseThrow(DebitCardConfiguration::loanValidityUnavailable);
+        return jdbc.sql("""
+                SELECT version, value::text FROM configuration_history WHERE setting_key = 'loanValidityPolicy'
+                ORDER BY version DESC LIMIT 1
+                """).query((row, index) -> new EffectiveLoanValidityPolicy(row.getLong(1),
+                        json.readValue(row.getString(2), LoanValidityPolicy.class)))
+                .optional().orElseThrow(DebitCardConfiguration::loanValidityUnavailable);
+    }
+
+    private static ApexBankException loanValidityUnavailable() {
+        return new ApexBankException("LOAN_VALIDITY_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "Loan validity policy is temporarily unavailable.");
+    }
+
+    public record EffectiveLoanValidityPolicy(long version, LoanValidityPolicy policy) {}
+
+    @Transactional(propagation = Propagation.MANDATORY)
     public Setting update(UUID adminId, String key, Object policy, Long expectedVersion, String reason) {
         if (policy == null || expectedVersion == null || expectedVersion < 0 || reason == null
                 || reason.isBlank() || reason.length() > 500 || reason.codePoints().anyMatch(Character::isISOControl)) {
@@ -115,6 +138,7 @@ public class DebitCardConfiguration {
             case DebitCardPolicy debit when KEY.equals(key) -> configuration.updateDebitCardPolicy(debit, now);
             case CreditCardPolicy credit when CREDIT_KEY.equals(key) -> configuration.updateCreditCardPolicy(credit, now);
             case TrustScorePolicy trust when TRUST_SCORE_KEY.equals(key) -> configuration.updateTrustScorePolicy(trust, now);
+            case LoanValidityPolicy validity when LOAN_VALIDITY_KEY.equals(key) -> configuration.updateLoanValidityPolicy(validity, now);
             default -> throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
                     "The policy does not match the requested setting.");
         }
@@ -138,7 +162,7 @@ public class DebitCardConfiguration {
         return jdbc.sql("""
                 SELECT version, setting_key, actor_id, previous_value, value, reason, changed_at
                   FROM configuration_history
-                 WHERE (CAST(:key AS varchar) IS NULL OR setting_key = :key) AND setting_key IN ('debitCardPolicy', 'creditCardPolicy', 'trustScorePolicy') AND version < :beforeVersion
+                 WHERE (CAST(:key AS varchar) IS NULL OR setting_key = :key) AND setting_key IN ('debitCardPolicy', 'creditCardPolicy', 'trustScorePolicy', 'loanValidityPolicy') AND version < :beforeVersion
                    AND (CAST(:version AS bigint) IS NULL OR version = :version)
                    AND (CAST(:actor AS uuid) IS NULL OR actor_id = :actor)
                    AND (CAST(:fromTime AS timestamptz) IS NULL OR changed_at >= :fromTime)
@@ -164,6 +188,7 @@ public class DebitCardConfiguration {
             case KEY -> json.readValue(value, DebitCardPolicy.class);
             case CREDIT_KEY -> json.readValue(value, CreditCardPolicy.class);
             case TRUST_SCORE_KEY -> json.readValue(value, TrustScorePolicy.class);
+            case LOAN_VALIDITY_KEY -> json.readValue(value, LoanValidityPolicy.class);
             default -> throw new IllegalStateException("Unknown policy setting");
         };
     }
@@ -178,6 +203,11 @@ public class DebitCardConfiguration {
             return new Setting(TRUST_SCORE_KEY, "Trust Score weights",
                     "Weights for credit-card statement and future loan outcomes.",
                     "OBJECT", true, true, configuration.getConfigurationVersion(), configuration.getTrustScorePolicy());
+        }
+        if (LOAN_VALIDITY_KEY.equals(key)) {
+            return new Setting(LOAN_VALIDITY_KEY, "Loan validity periods",
+                    "Validity in days for new loan applications and revised offers.", "OBJECT", true, true,
+                    configuration.getConfigurationVersion(), configuration.getLoanValidityPolicy());
         }
         return new Setting(KEY, "Debit card policy",
                 "Eligibility, issuance defaults, limit approval, PIN policy, purchase verification and fees.",

@@ -2,6 +2,7 @@ package com.apexbank.modules.organization.application.configuration;
 
 import com.apexbank.modules.auth.application.identity.CurrentIdentityService;
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
+import com.apexbank.modules.configuration.domain.LoanValidityPolicy;
 import com.apexbank.modules.configuration.domain.TrustScorePolicy;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService.Scope;
@@ -23,6 +24,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Service
 @RequiredArgsConstructor
 public class ManageDebitCardConfiguration {
+    private static final String UPDATE_LOAN_VALIDITY_POLICY = "UPDATE_LOAN_VALIDITY_POLICY";
     private static final String UPDATE_TRUST_SCORE_POLICY = "UPDATE_TRUST_SCORE_POLICY";
     private static final Duration IDEMPOTENCY_RETENTION = Duration.ofDays(1);
 
@@ -36,7 +38,8 @@ public class ManageDebitCardConfiguration {
         identities.requireEligibleAdmin(identity);
         return List.of(new Category(DebitCardConfiguration.CATEGORY, "Debit Cards"),
                 new Category(DebitCardConfiguration.CREDIT_CATEGORY, "Credit Cards"),
-                new Category(DebitCardConfiguration.TRUST_SCORE_CATEGORY, "Trust Score"));
+                new Category(DebitCardConfiguration.TRUST_SCORE_CATEGORY, "Trust Score"),
+                new Category(DebitCardConfiguration.LOAN_CATEGORY, "Loans"));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -61,7 +64,22 @@ public class ManageDebitCardConfiguration {
     public DebitCardConfiguration.Setting update(AuthenticatedIdentity identity, String key, Object policy,
                                                  Long expectedVersion, String reason, String idempotencyKey) {
         UUID admin = identities.lockEligibleAdmin(identity);
-        if (!DebitCardConfiguration.TRUST_SCORE_KEY.equals(requireKey(key))) {
+        requireKey(key);
+        if (DebitCardConfiguration.LOAN_VALIDITY_KEY.equals(key)) {
+            if (!(policy instanceof LoanValidityPolicy validity) || expectedVersion == null || expectedVersion < 1
+                    || reason == null || reason.isBlank() || reason.length() > 500
+                    || reason.codePoints().anyMatch(Character::isISOControl)) {
+                throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
+                        "Provide valid loan validity periods, the expected version and a reason.");
+            }
+            var fingerprint = RequestFingerprint.builder("LoanValidityPolicyUpdate")
+                    .longValue("expectedVersion", expectedVersion).text("reason", reason.strip())
+                    .longValue("applicationValidityDays", validity.applicationValidityDays())
+                    .longValue("revisedOfferValidityDays", validity.revisedOfferValidityDays()).build();
+            return updateRetained(admin, key, validity, expectedVersion, reason, idempotencyKey, fingerprint,
+                    UPDATE_LOAN_VALIDITY_POLICY);
+        }
+        if (!DebitCardConfiguration.TRUST_SCORE_KEY.equals(key)) {
             return configuration.update(admin, key, policy, expectedVersion, reason);
         }
         if (!(policy instanceof TrustScorePolicy weights) || expectedVersion == null || expectedVersion < 0
@@ -79,9 +97,16 @@ public class ManageDebitCardConfiguration {
                 .longValue("installmentPaidOnTime", weights.installmentPaidOnTime())
                 .longValue("installmentMissed", weights.installmentMissed())
                 .longValue("loanPaidOffCleanly", weights.loanPaidOffCleanly()).build();
-        var result = idempotency.executeWithSnapshot(Scope.authenticated(admin, UPDATE_TRUST_SCORE_POLICY),
+        return updateRetained(admin, key, weights, expectedVersion, normalizedReason, idempotencyKey, fingerprint,
+                UPDATE_TRUST_SCORE_POLICY);
+    }
+
+    private DebitCardConfiguration.Setting updateRetained(UUID admin, String key, Object policy, long expectedVersion,
+                                                          String reason, String idempotencyKey, RequestFingerprint fingerprint,
+                                                          String operation) {
+        var result = idempotency.executeWithSnapshot(Scope.authenticated(admin, operation),
                 idempotencyKey, fingerprint, IDEMPOTENCY_RETENTION, () -> {
-                    var updated = configuration.update(admin, key, weights, expectedVersion, normalizedReason);
+                    var updated = configuration.update(admin, key, policy, expectedVersion, reason);
                     return new Snapshot(UUID.randomUUID(), json.writeValueAsString(updated));
                 });
         return json.readValue(result.payload(), DebitCardConfiguration.Setting.class);
@@ -108,7 +133,8 @@ public class ManageDebitCardConfiguration {
 
     private static String requireKey(String key) {
         return switch (key) {
-            case DebitCardConfiguration.KEY, DebitCardConfiguration.CREDIT_KEY, DebitCardConfiguration.TRUST_SCORE_KEY -> key;
+            case DebitCardConfiguration.KEY, DebitCardConfiguration.CREDIT_KEY,
+                    DebitCardConfiguration.TRUST_SCORE_KEY, DebitCardConfiguration.LOAN_VALIDITY_KEY -> key;
             default -> throw notFound();
         };
     }
@@ -118,6 +144,7 @@ public class ManageDebitCardConfiguration {
             case DebitCardConfiguration.CATEGORY -> DebitCardConfiguration.KEY;
             case DebitCardConfiguration.CREDIT_CATEGORY -> DebitCardConfiguration.CREDIT_KEY;
             case DebitCardConfiguration.TRUST_SCORE_CATEGORY -> DebitCardConfiguration.TRUST_SCORE_KEY;
+            case DebitCardConfiguration.LOAN_CATEGORY -> DebitCardConfiguration.LOAN_VALIDITY_KEY;
             default -> throw notFound();
         };
     }

@@ -32,11 +32,12 @@ public enum OtpPurpose {
     CUSTOMER_CREDIT_CARD_LIMIT,
     CUSTOMER_CREDIT_CARD_AUTOPAY,
     CUSTOMER_CREDIT_CARD_REPAYMENT,
-    CUSTOMER_CREDIT_CARD_CREDIT_SETTLEMENT;
+    CUSTOMER_CREDIT_CARD_CREDIT_SETTLEMENT,
+    CUSTOMER_LOAN_MANDATE;
 
     public boolean isCustomerBoundAction() {
         return isCustomerAccountAction() || this == CUSTOMER_TRANSFER_AUTHORIZATION
-                || this == CUSTOMER_BENEFICIARY_CREATION || this == CUSTOMER_UPI_PIN_MANAGEMENT || isCardAction();
+                || this == CUSTOMER_LOAN_MANDATE || this == CUSTOMER_BENEFICIARY_CREATION || this == CUSTOMER_UPI_PIN_MANAGEMENT || isCardAction();
     }
 
     public boolean isCardAction() {

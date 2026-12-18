@@ -1019,6 +1019,17 @@ The scheduled archive and local integration tests exercise the same
 application entry points. Live AWS delivery and production HTTP activation
 require the project's separate deployment verification.
 
+## Verify loan products and EMI previews locally
+
+With local organization and account HTTP enabled, use an Admin bearer token and `Idempotency-Key` to create an active simulated product at `POST /api/v1/admin/loan-products`. The create request in [the API contract](docs/api.md#1343-create-loan-product) supplies the lending bounds. Use a CUSTOMER bearer token to list available products and post `{"amount":1200.00,"tenureMonths":12}` to `/api/v1/loan-products/{productId}/emi-preview`. With a 0% annual rate and 0% processing fee the regular and final installments are both INR 100.00.
+
+Patch the product with its `expectedVersion`, a fresh idempotency key and `{"active":false}` among the requested fields to deactivate it. The Admin can still read it, and customer reads and previews return `404 LOAN_PRODUCT_NOT_FOUND`. The Admin Loans configuration category exposes the versioned validity periods. Future disbursement is capped by available Branch Funds and any applicable configured lending restrictions. Customer deposits are excluded from origination funding.
+
+
+To verify applications, sign in as a customer with an active account in an active managed branch and an eligible Trust Score. Submit the selected product, branch, amount and term to `POST /api/v1/loan-applications` with an idempotency key. To verify a destination on submission, enable local OTP, Redis and Mailpit and follow the challenge and verification requests in [the application API](docs/api.md#991-create-loan-application). The same key is used for the challenge and final submission. The pending request can be read by its owner and cancelled before its deadline.
+
+To set a destination later, run the destination challenge, verify the Mailpit code and submit the account change with the original key. Open a fresh proof for a different account or changed terms. The direct `local` profile runs loan application expiry every 30 seconds when customer account HTTP and JWT are enabled. Tests and later scheduling can call `LoanApplicationExpiry.removeExpiredBatch()` directly. The production cleanup trigger and application notification delivery are deferred. The database retains the audit outcomes.
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

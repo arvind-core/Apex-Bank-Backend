@@ -34,4 +34,10 @@ jobs:
           cache: 'maven'
 
       - name: Build and verify with Maven Wrapper
-        run: ./mvnw -B clean verify
+        run: |
+          # The test images are public. Keep runner registry credentials out of Docker and Testcontainers.
+          docker_config=$(mktemp -d "${RUNNER_TEMP}/apex-docker.XXXXXX")
+          printf '%s\n' '{"auths":{"https://index.docker.io/v1/":{}}}' > "$docker_config/config.json"
+          export DOCKER_CONFIG="$docker_config"
+          unset DOCKER_AUTH_CONFIG
+          ./mvnw -B clean verify

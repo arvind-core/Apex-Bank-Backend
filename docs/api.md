@@ -7093,70 +7093,19 @@ This section defines the customer-facing loan resources and the financial/EMI op
 
 ## 98.1 List Loan Products
 
-```http
-GET /api/v1/loan-products
-```
-
-Purpose:
-
-Return the currently available loan products that a customer can consider for a new application.
-
-Authentication:
-
-- CUSTOMER
-
-The response is backend-driven. The frontend must not hard-code the available loan types.
-
-A product can expose information such as:
-
-- Product ID/code
-- Name
-- Description
-- Minimum amount
-- Maximum amount
-- Interest rate
-- Minimum tenure
-- Maximum tenure
-- Processing fee
-- Early-closure/prepayment charge rule
-- Eligibility summary where safe to display
-
-Only active products available for new applications should be returned by the normal customer endpoint.
-
-Success:
-
-```http
-200 OK
-```
-
----
+`GET /api/v1/loan-products` requires a CUSTOMER bearer token. Only active products are returned, ordered by code. Use `page` (zero-based, default 0, maximum 10000) and `pageSize` (default 20, maximum 100). The response includes `content`, `page`, `pageSize` and `hasNext`.
 
 ## 98.2 Get Loan Product
 
-```http
-GET /api/v1/loan-products/{productId}
-```
+`GET /api/v1/loan-products/{productId}` requires a CUSTOMER bearer token. Each response contains `productId`, `code`, `name`, `description`, `active`, `version`, `terms`, `createdAt` and `updatedAt`. The `terms` object uses the same lending-field names as the Admin request in §134. An inactive or missing product returns `404 LOAN_PRODUCT_NOT_FOUND`.
 
-Purpose:
+## 98.3 Preview EMI
 
-Return the current details of one active loan product.
+`POST /api/v1/loan-products/{productId}/emi-preview` requires a CUSTOMER bearer token and a JSON body such as `{"amount":1200.00,"tenureMonths":12}`. The read-only request needs no idempotency key. The response includes `productId`, `productVersion`, `assumedDisbursementDate`, `firstDueDate`, `tenureMonths`, `annualInterestRate`, `grossAmount`, `processingFee`, `netProceeds`, `regularEmi`, `finalEmi`, `totalInterest` and `totalInstallmentsPayable`.
 
-Authentication:
+The assumed disbursement date is the current date in Asia/Kolkata. The first installment falls one calendar month later. Each month uses the original day, clamped to that month’s end. The monthly reducing-balance rate is the annual nominal percentage divided by 1200. Regular EMI and each period's interest round half up to paise. The last installment clears the exact remaining principal and rounded interest. The processing fee is computed on the gross amount, rounded to paise and withheld once from the proceeds. The installment total consists of gross principal and scheduled interest.
 
-- CUSTOMER
-
-A customer cannot use this endpoint to access inactive/internal product configuration that is not intended for customer display.
-
-Success:
-
-```http
-200 OK
-```
-
-Possible errors:
-
-- `LOAN_PRODUCT_NOT_FOUND`
-- `LOAN_PRODUCT_NOT_AVAILABLE`
+An inactive or missing product returns `404 LOAN_PRODUCT_NOT_FOUND`. A bound violation returns `422 LOAN_AMOUNT_OUT_OF_RANGE` or `422 LOAN_TENURE_OUT_OF_RANGE`. Terms that cannot amortize at paise precision return `422 LOAN_INSTALLMENTS_INFEASIBLE`. Repeating a preview with the same product version, recorded date and inputs yields the same terms. The preview makes no financial or application record.
 
 ---
 
@@ -7164,174 +7113,41 @@ Possible errors:
 
 ## 99.1 Create Loan Application
 
-```http
-POST /api/v1/loan-applications
-```
-
-Authentication:
-
-- CUSTOMER
-
-Request:
+`POST /api/v1/loan-applications` requires a CUSTOMER bearer token, JSON and `Idempotency-Key`. A submission without a destination can use the following body.
 
 ```json
 {
-  "loanProductId": "loan-product-123",
-  "branchId": "branch-123",
-  "disbursementAccountId": "acc-123",
-  "requestedAmount": 250000.00,
-  "requestedTenureMonths": 36
+  "loanProductId": "e8709c3e-29f3-4aff-bd57-b8d0b0a42c34",
+  "branchId": "24bf1472-e536-4d6a-89d2-819f86d7e316",
+  "requestedAmount": 1200.00,
+  "requestedTenureMonths": 12,
+  "previewedProductVersion": 1
 }
 ```
 
-Optional fields can be added only where required by the product workflow. The server determines the actual applicable interest rate, fees and eligibility rules from the current product/configuration.
+`previewedProductVersion` is optional. A stale version returns `409 CONFIGURATION_VERSION_CONFLICT`. The server checks the active product, supported amount and tenure, current India-local age and Trust Score, and at least one active customer account in the selected active managed branch. A customer can have one active application per product. An expired application stops blocking resubmission at `validTill`.
 
-Validation includes:
+An application with a destination also supplies `disbursementAccountId`, `automaticEmiConsent: true` and `verificationChallengeId`. This proposes the account as the initial automatic EMI debit account. Omit all three fields to apply without a destination. The backend validates that the chosen account is active, belongs to the customer and is in the selected review branch.
 
-- Product exists and is available for new applications.
-- Requested amount is within current product limits.
-- Requested tenure is within current product limits.
-- Customer satisfies current eligibility rules.
-- Customer has at least one `ACTIVE` account in `branchId`; this branch scopes the Manager review queue.
-- If `disbursementAccountId` is supplied, it belongs to the customer, is active/eligible and belongs to `branchId`.
-- Required customer/account state is valid.
-- Another active application for the same customer and product does not already exist where the business rule blocks duplicates.
+1. Post the proposed application fields, including `disbursementAccountId` and `automaticEmiConsent`, to `/api/v1/loan-applications/disbursement-account-challenges` with the submission's `Idempotency-Key`. A `202 Accepted` response contains `challengeId` and `expiresAt`. The OTP goes to the customer's current email.
+2. Post the same fields plus `code` to `/api/v1/loan-applications/disbursement-account-challenges/{challengeId}/verify` using the same key. A verified challenge returns `200 OK`.
+3. Submit the same application fields plus `verificationChallengeId`, using the same key. The server checks the verified customer, authentication revision, terms, mandate, destination and original request, and consumes the proof in the submission transaction. Changes to the approved inputs require a new proof.
 
-Success:
+Success returns `201 Created` with `Location`, the application ID, `PENDING_REVIEW`, the frozen product version and terms, the review branch, requested amount and tenure, destination and proposed EMI account where provided, timestamps and the exclusive `validTill`. The server calculates the deadline using the current application validity policy. The operation makes no financial record.
 
-```http
-201 Created
-```
-
-Example response:
-
-```json
-{
-  "applicationId": "loan-app-123",
-  "loanProductId": "loan-product-123",
-  "requestedAmount": 250000.00,
-  "requestedTenureMonths": 36,
-  "status": "PENDING_REVIEW",
-  "createdAt": "2026-10-06T18:30:00Z",
-  "validTill": "2026-10-20T18:30:00Z"
-}
-```
-
-The `validTill` value is calculated using the active Admin policy at creation time. Later configuration changes do not modify an existing application's stored expiry.
-
-The application is an operational request, not a financial transaction. No account balance or ledger movement occurs when the application is created.
-
-Idempotency:
-
-Required. Use the common `Idempotency-Key` header.
-
-Possible errors:
-
-- `LOAN_PRODUCT_NOT_AVAILABLE`
-- `LOAN_AMOUNT_OUT_OF_RANGE`
-- `LOAN_TENURE_OUT_OF_RANGE`
-- `LOAN_NOT_ELIGIBLE`
-- `ACTIVE_LOAN_APPLICATION_EXISTS`
-- `VALIDATION_ERROR`
-- `IDEMPOTENCY_CONFLICT`
-
----
+Retry a timeout with the original key and application fields. An exact replay returns the retained submission for 91 days, including after expiry or removal. Use a fresh key to reapply. A different payload under that key returns `409 IDEMPOTENCY_CONFLICT`. Missing or mismatched proof returns `403 STRONG_AUTHENTICATION_REQUIRED`. Other application errors include `LOAN_PRODUCT_NOT_AVAILABLE`, `LOAN_AMOUNT_OUT_OF_RANGE`, `LOAN_TENURE_OUT_OF_RANGE`, `LOAN_NOT_ELIGIBLE`, `INVALID_PAYMENT_ACCOUNT` and `ACTIVE_LOAN_APPLICATION_EXISTS`.
 
 ## 99.2 List My Loan Applications
 
-```http
-GET /api/v1/loan-applications
-```
-
-Authentication:
-
-- CUSTOMER
-
-Supports common pagination and optional filters such as:
-
-- `status`
-- `loanProductId`
-- `createdFrom`
-- `createdTo`
-
-The endpoint returns only applications owned by the authenticated customer.
-
-Success:
-
-```http
-200 OK
-```
-
----
+`GET /api/v1/loan-applications` requires a CUSTOMER bearer token. It returns the caller's applications with `content`, `page`, `pageSize` and `hasNext`. It supports `status`, `loanProductId`, inclusive `createdFrom` and exclusive `createdTo` as ISO 8601 instants, and the loan catalog's page limits. `sort` accepts `createdAt,desc` (default), `createdAt,asc`, `validTill,asc` and `validTill,desc`. Each sort uses application ID to break ties.
 
 ## 99.3 Get Loan Application
 
-```http
-GET /api/v1/loan-applications/{applicationId}
-```
-
-Authentication:
-
-- CUSTOMER
-
-The response should contain enough information for the customer to understand the current application state, including where applicable:
-
-- Requested amount
-- Requested tenure
-- Current status
-- Current Manager-reviewed amount/offer
-- Offer expiry
-- Customer acceptance requirement
-- Rejection reason
-- Created/updated timestamps
-
-A customer cannot access another customer's application.
-
-Success:
-
-```http
-200 OK
-```
-
-Possible errors:
-
-- `LOAN_APPLICATION_NOT_FOUND`
-- `FORBIDDEN`
-
----
+`GET /api/v1/loan-applications/{applicationId}` requires a CUSTOMER bearer token. Missing and other customers' applications return `404 LOAN_APPLICATION_NOT_FOUND`. A stored application is shown as `EXPIRED` at or after its deadline and cannot be acted on. `cancellationAllowed` describes whether cancellation is currently possible.
 
 ## 99.4 Cancel Loan Application
 
-```http
-POST /api/v1/loan-applications/{applicationId}/cancellation
-```
-
-Authentication:
-
-- CUSTOMER
-
-The operation is allowed only while the application is in a state where customer cancellation is permitted.
-
-The API must reject cancellation after Manager approval when the current workflow no longer permits customer cancellation.
-
-This is an operational state change and does not create a financial record.
-
-Idempotency:
-
-Required because this changes persistent workflow state.
-
-Success:
-
-```http
-200 OK
-```
-
-Possible errors:
-
-- `LOAN_APPLICATION_NOT_FOUND`
-- `LOAN_APPLICATION_NOT_CANCELLABLE`
-- `LOAN_APPLICATION_ALREADY_RESOLVED`
-- `IDEMPOTENCY_CONFLICT`
+`POST /api/v1/loan-applications/{applicationId}/cancellation` requires a CUSTOMER bearer token and `Idempotency-Key` with an empty body. An unexpired `PENDING_REVIEW` application becomes `CANCELLED` and returns `200 OK`. An owned application that has passed its deadline or left pending review returns `409 LOAN_APPLICATION_NOT_CANCELLABLE`. Cancellation retains the committed response for one day and rejects a different payload under the same key. It moves no funds.
 
 ---
 
@@ -7416,44 +7232,15 @@ Possible errors:
 
 ## 99.6 Set or Change Disbursement Account
 
-The customer may choose or replace the account that will receive a loan disbursement before final processing.
+`PUT /api/v1/loan-applications/{applicationId}/disbursement-account` requires a CUSTOMER bearer token and `Idempotency-Key`. The selected account is also the proposed initial automatic EMI debit account. The customer must consent and verify a code sent to their current email.
 
-```http
-PUT /api/v1/loan-applications/{applicationId}/disbursement-account
-```
+1. `POST /api/v1/loan-applications/{applicationId}/disbursement-account/challenges` with the intended `Idempotency-Key` and `{"accountId":"<owned-account-uuid>","automaticEmiConsent":true}`. A `202 Accepted` response contains `challengeId` and `expiresAt`.
+2. `POST /api/v1/loan-applications/{applicationId}/disbursement-account/challenges/{challengeId}/verify` with the same fields and key, plus `code`. Verification returns `200 OK`.
+3. `PUT /api/v1/loan-applications/{applicationId}/disbursement-account` with the same fields and key, plus `verificationChallengeId`. A successful response returns `200 OK` and the updated application.
 
-Authentication:
+The proof binds the authenticated owner and authentication revision to this application, its frozen product version and terms, review branch, proposed account and mandate, current destination revision, and request and key digests. It expires under the existing email OTP policy and is consumed with the update. Changes require fresh proof. A change rechecks the application's open status and exclusive deadline, current branch and eligibility, and account ownership, activation and pending closure. Destination changes are allowed during pending review and an open offer, before final processing.
 
-- CUSTOMER
-
-Request:
-
-```json
-{
-  "accountId": "acc-123",
-  "verificationChallengeId": "challenge-123"
-}
-```
-
-The backend verifies:
-
-- Application belongs to the authenticated customer.
-- Application is still eligible for a destination-account change.
-- Selected account belongs to the customer.
-- Selected account is active and eligible to receive the disbursement.
-- Required strong authentication has succeeded.
-
-The operation is not allowed after final processing/disbursement has started.
-
-The application stores the temporary destination and its `branchId` review scope. After disbursement, the final `loan.disbursement_account` becomes the historical contractual destination. The loan's servicing `branchId` is stored separately from its `emiPaymentAccountId`; changing the EMI payment account to an account in another branch does not automatically change the loan's servicing branch.
-
-Success:
-
-```text
-200 OK
-```
-
-Submitting the same valid account again is idempotent.
+An exact authorized replay returns the committed result for 91 days, including after application expiry cleanup. A conflicting request under the same key returns `409 IDEMPOTENCY_CONFLICT`. Missing or invalid proof returns `403 STRONG_AUTHENTICATION_REQUIRED`. Missing or other customers' applications return `404 LOAN_APPLICATION_NOT_FOUND`. An expired or resolved application rejects new destination changes with `409 LOAN_APPLICATION_ALREADY_RESOLVED`. Local account and OTP HTTP activation apply. Unavailable OTP rate limiting prevents new proofs from being issued or verified.
 
 # 100. Loan APIs
 
@@ -9822,49 +9609,46 @@ Because approval may create financial movement, the request must support idempot
 
 Loan products are persisted domain resources and need explicit Admin management APIs. They are not represented only as arbitrary configuration keys.
 
+All product management requires an ADMIN bearer token. Product codes are trimmed and uppercased and use 1–48 ASCII letters, digits, underscores or hyphens, beginning with a letter or digit. A product code is permanent. Deactivation preserves its full version history.
+
 ## 134.1 List loan products
 
-```http
-GET /api/v1/admin/loan-products
-```
-
-Returns loan products visible to Admin, with filtering by active/inactive status where useful.
+`GET /api/v1/admin/loan-products` returns all products in code order. Use `active=true` or `active=false` to filter and `page` and `pageSize` as in §98.1.
 
 ## 134.2 Get loan product
 
-```http
-GET /api/v1/admin/loan-products/{productId}
-```
-
-Returns the product's configured lending terms and operational status.
+`GET /api/v1/admin/loan-products/{productId}` returns the product in the shape described in §98.2, including inactive products.
 
 ## 134.3 Create loan product
 
-```http
-POST /api/v1/admin/loan-products
+`POST /api/v1/admin/loan-products` requires `Idempotency-Key` and JSON. An example for a local simulated offer follows.
+
+```json
+{
+  "code": "LOCAL-SIMULATION",
+  "name": "Simulated personal loan",
+  "description": "Example for local testing",
+  "active": true,
+  "minimumAmount": 100.00,
+  "maximumAmount": 10000.00,
+  "annualInterestRate": 12.5000,
+  "minimumTenureMonths": 1,
+  "maximumTenureMonths": 36,
+  "minimumAge": 18,
+  "maximumAge": 70,
+  "minimumTrustScore": 45
+}
 ```
 
-Request includes the product values defined by the requirements, such as amount limits, interest rate, tenure range, processing fee, early-closure/prepayment charge rule, age eligibility and Trust Score requirement.
+The amount, interest rate, tenure and eligibility fields are required. The optional `processingFeeRate`, `earlyClosureFeeRate` and `overdueFee` default to zero. `active` defaults to false and `description` to an empty string. Limits are inclusive and ordered. Simulated principal ranges from INR 1 to INR 10,000,000, tenure from 1 to 360 months, age from 18 to 100, and the minimum Trust Score from 1 to 100. The annual nominal rate ranges from 0% to 60%, percentage fees from 0% to 10%, and the flat overdue fee from INR 0 to INR 10,000. Money accepts two decimal places and percentages accept four. Supply JSON numbers.
 
-The operation uses `Idempotency-Key`.
-
-Success:
-
-```text
-201 Created
-```
+Success returns `201 Created` with the resource, version 1 and a `Location` header. A duplicate normalized code returns `409 LOAN_PRODUCT_CODE_EXISTS`.
 
 ## 134.4 Update loan product
 
-```http
-PATCH /api/v1/admin/loan-products/{productId}
-```
+`PATCH /api/v1/admin/loan-products/{productId}` requires `Idempotency-Key`, `expectedVersion` and at least one editable field from §134.3. For example, send `{"expectedVersion":1,"active":false}`. Success returns `200 OK` with the new version. A stale expected version returns `409 CONFIGURATION_VERSION_CONFLICT`. Changes affect future quotes and applications. Invalid values, unknown fields and duplicate JSON fields return `400 VALIDATION_FAILED`.
 
-Updates fields allowed by current product policy, including activation/deactivation where applicable.
-
-Changes affect future applications and do not rewrite the contractual terms of existing loans.
-
-Stale Admin updates should be rejected through the same optimistic-concurrency/version approach used for other configuration updates.
+For both mutations, reuse the same key and request after a timeout. The committed response is retained for one day. Reusing the key with different request data returns `409 IDEMPOTENCY_CONFLICT`.
 
 # 135. Admin Financial Dashboard APIs
 
@@ -10011,6 +9795,8 @@ or invalid weights return `422`. History is available with
 `GET /api/v1/admin/configuration/history?category=trust-score`. The
 first history entry identifies migration activation and has no Admin
 actor. These routes expose bank-wide weights and their revisions.
+
+The `loans` category exposes `loanValidityPolicy`. Update it through `PATCH /api/v1/admin/configuration/settings/loanValidityPolicy` with `Idempotency-Key`, `expectedVersion`, `reason` and a `value` object containing integer `applicationValidityDays` and `revisedOfferValidityDays`, each from 1 to 90. The simulation defaults are 14 and 7 days. The API uses the existing global configuration version and records changes in configuration history. Stored deadlines remain fixed.
 
 ## 136.1 List configuration categories
 
