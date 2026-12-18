@@ -2,6 +2,7 @@ package com.apexbank.modules.organization.application.configuration;
 
 import com.apexbank.modules.auth.application.identity.CurrentIdentityService;
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
+import com.apexbank.modules.configuration.domain.BranchTransferValidityPolicy;
 import com.apexbank.modules.configuration.domain.LoanValidityPolicy;
 import com.apexbank.modules.configuration.domain.TrustScorePolicy;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
@@ -39,7 +40,8 @@ public class ManageDebitCardConfiguration {
         return List.of(new Category(DebitCardConfiguration.CATEGORY, "Debit Cards"),
                 new Category(DebitCardConfiguration.CREDIT_CATEGORY, "Credit Cards"),
                 new Category(DebitCardConfiguration.TRUST_SCORE_CATEGORY, "Trust Score"),
-                new Category(DebitCardConfiguration.LOAN_CATEGORY, "Loans"));
+                new Category(DebitCardConfiguration.LOAN_CATEGORY, "Loans"),
+                new Category(DebitCardConfiguration.BRANCH_TRANSFER_CATEGORY, "Branch Transfers"));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -65,6 +67,19 @@ public class ManageDebitCardConfiguration {
                                                  Long expectedVersion, String reason, String idempotencyKey) {
         UUID admin = identities.lockEligibleAdmin(identity);
         requireKey(key);
+        if (DebitCardConfiguration.BRANCH_TRANSFER_KEY.equals(key)) {
+            if (!(policy instanceof BranchTransferValidityPolicy validity) || expectedVersion == null || expectedVersion < 1
+                    || reason == null || reason.isBlank() || reason.length() > 500
+                    || reason.codePoints().anyMatch(Character::isISOControl)) {
+                throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
+                        "Provide a valid branch transfer period, the expected version and a reason.");
+            }
+            var fingerprint = RequestFingerprint.builder("BranchTransferValidityPolicyUpdate")
+                    .longValue("expectedVersion", expectedVersion).text("reason", reason.strip())
+                    .longValue("validityDays", validity.validityDays()).build();
+            return updateRetained(admin, key, validity, expectedVersion, reason, idempotencyKey, fingerprint,
+                    "UPDATE_BRANCH_TRANSFER_VALIDITY_POLICY");
+        }
         if (DebitCardConfiguration.LOAN_VALIDITY_KEY.equals(key)) {
             if (!(policy instanceof LoanValidityPolicy validity) || expectedVersion == null || expectedVersion < 1
                     || reason == null || reason.isBlank() || reason.length() > 500
@@ -134,7 +149,8 @@ public class ManageDebitCardConfiguration {
     private static String requireKey(String key) {
         return switch (key) {
             case DebitCardConfiguration.KEY, DebitCardConfiguration.CREDIT_KEY,
-                    DebitCardConfiguration.TRUST_SCORE_KEY, DebitCardConfiguration.LOAN_VALIDITY_KEY -> key;
+                    DebitCardConfiguration.TRUST_SCORE_KEY, DebitCardConfiguration.LOAN_VALIDITY_KEY,
+                    DebitCardConfiguration.BRANCH_TRANSFER_KEY -> key;
             default -> throw notFound();
         };
     }
@@ -145,6 +161,7 @@ public class ManageDebitCardConfiguration {
             case DebitCardConfiguration.CREDIT_CATEGORY -> DebitCardConfiguration.CREDIT_KEY;
             case DebitCardConfiguration.TRUST_SCORE_CATEGORY -> DebitCardConfiguration.TRUST_SCORE_KEY;
             case DebitCardConfiguration.LOAN_CATEGORY -> DebitCardConfiguration.LOAN_VALIDITY_KEY;
+            case DebitCardConfiguration.BRANCH_TRANSFER_CATEGORY -> DebitCardConfiguration.BRANCH_TRANSFER_KEY;
             default -> throw notFound();
         };
     }

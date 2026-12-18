@@ -583,22 +583,16 @@ the saved status, deadline and generation before applying a transition.
 
 Purpose: workflow for moving one account between branches.
 
-Key fields:
+The request references the original account and owner, immutable source and
+destination branches, and the configuration-history version used to calculate
+`valid_till`. Each review stores its Manager and historical branch assignment,
+its time, and its optional note. Destination approval requires a different
+Manager. A second approval saves the next window opening in `scheduled_at`.
 
-- `id`
-- `account_id`
-- `source_branch_id`
-- `destination_branch_id`
-- current approval state
-- source Manager decision
-- destination Manager decision
-- `valid_till`
-- timestamps
-
-Constraint:
-
-- Only one active branch-transfer request is allowed per account.
-- A new request requires the previous one to be resolved or deleted.
+A partial unique index covers both approval stages and scheduled or processing
+requests. Account row locks serialize submission with closure. Cleanup deletes
+only expired approval-stage rows and records an audit event. Rejections,
+cancellations, and scheduled requests keep their review history and outcome.
 
 The account number does not change during a branch transfer.
 

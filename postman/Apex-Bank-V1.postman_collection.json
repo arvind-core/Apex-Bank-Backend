@@ -3493,6 +3493,197 @@
             "description": "Cancels a pending request during its validity period."
           },
           "response": []
+        },
+        {
+          "name": "Create Account Branch Transfer Request",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
+                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
+                  "} else {",
+                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 201\", function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "if (pm.response.code === 201) {",
+                  "    pm.environment.set(\"branchTransferRequestId\", pm.response.json().requestId);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/branch-transfer-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "branch-transfer-requests"
+              ]
+            },
+            "description": "Choose an owned active account and a destination with a different current Manager. Pin the original idempotency key for exact retries.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"accountId\": \"{{accountId}}\",\n  \"destinationBranchId\": \"{{branchTransferDestinationBranchId}}\",\n  \"reason\": \"Move to another branch\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List Customer Branch Transfer Requests",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/branch-transfer-requests?page=0&pageSize=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "branch-transfer-requests"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "List requests for the signed-in customer."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Customer Branch Transfer Request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/branch-transfer-requests/{{branchTransferRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "branch-transfer-requests",
+                "{{branchTransferRequestId}}"
+              ]
+            },
+            "description": "Read current approval progress, schedule, or final outcome."
+          },
+          "response": []
+        },
+        {
+          "name": "Cancel Pending Branch Transfer Request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 204\", function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/branch-transfer-requests/{{branchTransferRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "branch-transfer-requests",
+                "{{branchTransferRequestId}}"
+              ]
+            },
+            "description": "Cancel before destination approval and before expiry."
+          },
+          "response": []
         }
       ]
     },
@@ -11892,6 +12083,167 @@
               ]
             },
             "description": "Set managerClosureDecision to APPROVE or REJECT. Approval rechecks zero balance before starting cooling."
+          },
+          "response": []
+        },
+        {
+          "name": "List Branch Transfer Reviews",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/branch-transfer-requests?page=0&pageSize=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "branch-transfer-requests"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "List requests the selected branch is currently responsible for reviewing."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Branch Transfer Review",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/branch-transfer-requests/{{branchTransferRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "branch-transfer-requests",
+                "{{branchTransferRequestId}}"
+              ]
+            },
+            "description": "Use the currently responsible branch and its assigned Manager."
+          },
+          "response": []
+        },
+        {
+          "name": "Decide Branch Transfer Stage",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "if (pinnedKey && pinnedKey.trim() !== \"\") {",
+                  "    pm.environment.set(\"idempotencyKey\", pinnedKey.trim());",
+                  "} else {",
+                  "    pm.environment.set(\"idempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responds with 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/branch-transfer-requests/{{branchTransferRequestId}}/decision",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "branch-transfer-requests",
+                "{{branchTransferRequestId}}",
+                "decision"
+              ]
+            },
+            "description": "Review at the source branch first. Then authenticate as the destination Manager, select the destination branch, and use a new idempotency key. Rejection requires a reason.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"{{branchTransferDecision}}\",\n  \"reason\": \"Local branch transfer review\"\n}"
+            }
           },
           "response": []
         },

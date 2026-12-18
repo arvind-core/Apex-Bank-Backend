@@ -43,6 +43,16 @@ Apex-Bank-Backend/
 └── README.md
 ```
 
+## Account Branch Transfer Requests
+
+With the account and organization HTTP features enabled in the local profile,
+a customer can submit and track one request per active account through
+`/api/v1/branch-transfer-requests`. Use the customer and Manager branch-transfer
+requests in the Postman collection with two distinct assigned Managers. The
+source Manager reviews first. The destination Manager's approval schedules
+the account for the next 02:00 Asia/Kolkata window. The customer can cancel
+while either approval is pending.
+
 ## Email Infrastructure
 
 The backend provides a reusable, provider-independent `EmailSender`

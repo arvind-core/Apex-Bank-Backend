@@ -7,6 +7,7 @@ import com.apexbank.modules.organization.infrastructure.persistence.BranchLifecy
 import com.apexbank.modules.organization.infrastructure.persistence.OrganizationReadStore;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -67,16 +68,30 @@ public class ManagerBranchAccess {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public UUID lockAuthorizedBranch(AuthenticatedIdentity identity, UUID branchId) {
+        return lockAuthorizedAssignment(identity, branchId).managerId();
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public AuthorizedAssignment lockAuthorizedAssignment(AuthenticatedIdentity identity, UUID branchId) {
         UUID managerId = managers.lockEligibleCurrentManager(identity);
         branches.lockBranch(branchId)
                 .filter(branch -> branch.getStatus() == Branch.Status.ACTIVE
                         && managerId.equals(branch.getCurrentManagerId()))
                 .orElseThrow(ManagerBranchAccess::denied);
-        branches.lockCurrentAssignment(branchId)
-                .filter(assignment -> managerId.equals(assignment.getManagerId()))
+        var assignment = branches.lockCurrentAssignment(branchId)
+                .filter(current -> managerId.equals(current.getManagerId()))
                 .orElseThrow(ManagerBranchAccess::denied);
-        return managerId;
+        return new AuthorizedAssignment(managerId, assignment.getId());
     }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<ManagedBranch> lockActiveBranches(UUID source, UUID destination) {
+        return branches.lockActiveBranches(source, destination).stream()
+                .map(branch -> new ManagedBranch(branch.getId(), branch.getCurrentManagerId())).toList();
+    }
+
+    public record AuthorizedAssignment(UUID managerId, UUID assignmentId) {}
+    public record ManagedBranch(UUID branchId, UUID managerId) {}
 
     private static ApexBankException denied() {
         return new ApexBankException("ACCESS_DENIED", HttpStatus.FORBIDDEN, "Access denied.");

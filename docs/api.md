@@ -3417,6 +3417,18 @@ Example:
 }
 ```
 
+Submitting a request leaves the account available for normal use. A pending
+closure and an open transfer are mutually exclusive. If both branches have
+the same Manager, submission returns `409 BRANCH_TRANSFER_SHARED_MANAGER`.
+The same idempotency key and normalized payload replay the original customer
+receipt for 24 hours. A different payload conflicts.
+
+The Admin setting `branchTransferValidityPolicy` uses a `validityDays` value
+from 1 to 90 and defaults to 14. Read or patch it at
+`/api/v1/admin/configuration/settings/branchTransferValidityPolicy`. A patch
+requires `Idempotency-Key`, `expectedVersion`, a reason and a
+`value` object such as `{"validityDays":14}`. Changes apply to new requests.
+
 The account number does not change.
 
 ## 41.2 List Branch-Transfer Requests
@@ -3432,6 +3444,7 @@ accountId={accountId}
 status={status}
 page=0
 pageSize=20
+sort=createdAt,desc
 ```
 
 Success:
@@ -3440,7 +3453,9 @@ Success:
 200 OK
 ```
 
-Only requests belonging to the authenticated customer are visible through this customer endpoint.
+The customer list is owner-scoped. It accepts page numbers 0–10000,
+page sizes 1–100, and `createdAt,asc` or `createdAt,desc`. The response
+contains `items`, `page`, `pageSize`, `totalElements` and `totalPages`.
 
 ## 41.3 Get Branch-Transfer Request
 
@@ -3454,7 +3469,9 @@ Success:
 200 OK
 ```
 
-The response includes the current workflow status, source/destination branches, approval progress, creation time, `validTill`, scheduled execution information when applicable, and the final result when completed.
+The response includes the current workflow status, source/destination branches, approval progress, creation time, `validTill`, scheduled execution information when applicable, and the final result when resolved. The response shows a rejection reason
+when applicable. Approval notes and reviewer identities are kept in the
+review record.
 
 ## 41.4 Delete / Cancel Branch-Transfer Request
 
@@ -3464,7 +3481,9 @@ DELETE /api/v1/branch-transfer-requests/{requestId}
 
 Purpose:
 
-Cancel/delete the customer request while customer cancellation is still allowed.
+Cancel the customer request while it awaits either approval and has not
+expired. The response is safe to retry for an already cancelled request.
+The owner can still see its cancelled result.
 
 Success:
 
@@ -8488,7 +8507,9 @@ The API uses the selected branch context so the same request can be visible to t
 GET /api/v1/manager/branches/{branchId}/branch-transfer-requests
 ```
 
-The result contains requests for which the selected branch is currently responsible for an approval stage.
+The result contains unexpired requests for which the selected branch is
+currently responsible. It accepts the same paging and filters as the
+customer list.
 
 ## 117.2 Get branch-transfer request
 
@@ -8511,15 +8532,27 @@ Request:
 }
 ```
 
+Send an `Idempotency-Key` with each decision. The transaction verifies the
+current assignment for the selected branch. A retry can retrieve the saved
+decision receipt only in the authorized assignment. The request reason is
+optional. `REJECT` requires a plain-text reason of at most 500 characters.
+
 A Manager can approve only the stage belonging to the selected branch.
 
 The source branch Manager cannot approve the destination branch stage, and vice versa.
 
-If either stage rejects the request, the transfer ends without migration.
+If the Manager who approved the source later takes over the destination,
+the destination approval returns `409 BRANCH_TRANSFER_SHARED_MANAGER` until
+another Manager takes responsibility or the request expires. Replacement
+preserves the first approval. If either stage rejects the request, the
+transfer ends without migration.
 
 Once both approvals are complete and the execution is scheduled, normal customer cancellation/editing is no longer allowed.
 
-The actual branch migration is executed separately from the approval API and remains idempotent.
+The second approval saves `SCHEDULED` and a `scheduledAt` timestamp at the
+next 02:00 Asia/Kolkata opening. Approval never moves the account. Delivery
+of customer notifications for the durable outcomes requires separate
+integration.
 
 ---
 
