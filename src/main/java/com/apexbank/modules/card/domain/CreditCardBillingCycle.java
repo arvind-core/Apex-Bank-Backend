@@ -78,6 +78,7 @@ public class CreditCardBillingCycle {
     private BigDecimal assessedLateFee;
     private UUID assessmentTransactionId;
     private Instant billedAt;
+    private boolean closedScorePending;
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -180,12 +181,20 @@ public class CreditCardBillingCycle {
 
     public Assessment calculateAssessment(Billing policy, BigDecimal paidAfterCutoff, BigDecimal principalPaidAfterCutoff, Instant now) {
         requireAssessmentDue(now);
-        var paid = Money.nonnegative(paidAmount.subtract(paidAfterCutoff)).value();
+        var paid = paidBeforeCutoff(paidAfterCutoff);
         var principal = Money.nonnegative(remainingPrincipal.add(principalPaidAfterCutoff)).value();
         boolean missedMinimum = paid.compareTo(minimumDue) < 0;
         var interest = percentageOf(principal, policy.monthlyInterestRate());
         return new Assessment(paid, principal, missedMinimum, policy.monthlyInterestRate(), policy.lateFee(),
                 interest, missedMinimum ? policy.lateFee() : Money.ZERO.value());
+    }
+
+    public BigDecimal paidBeforeCutoff(BigDecimal paidAfterCutoff) {
+        return Money.nonnegative(paidAmount.subtract(paidAfterCutoff)).value();
+    }
+
+    public void completeClosedScoreCheck() {
+        closedScorePending = false;
     }
 
     public void recordAssessment(Assessment assessment, UUID postingId, Instant now) {

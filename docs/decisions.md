@@ -1353,3 +1353,13 @@ There is no additional deployed scheduler in this milestone.
 
 Real payment networks, gateway integrations, foreign exchange, card tiers,
 full-card reveal, CVV and credit-card workflows remain deferred.
+
+
+## Trust Score policy activation
+
+Flyway records the initial Trust Score weights as an effective policy
+revision at migration time. Admin updates use the bank configuration
+version and append audited revisions. An outcome uses the revision effective
+at its business cutoff. The customer score lock serializes decisions as
+they commit, and history retains each original cutoff. Registration
+continues to use its separately configured initial score.

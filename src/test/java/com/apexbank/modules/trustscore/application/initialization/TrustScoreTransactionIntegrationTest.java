@@ -102,7 +102,7 @@ class TrustScoreTransactionIntegrationTest {
                     .isEqualTo(60);
 
         } finally {
-            cleanup(accountId);
+            cleanup();
         }
     }
 
@@ -151,7 +151,7 @@ class TrustScoreTransactionIntegrationTest {
                     .isEqualTo(1L);
 
         } finally {
-            cleanup(accountId);
+            cleanup();
         }
     }
 
@@ -280,7 +280,7 @@ class TrustScoreTransactionIntegrationTest {
                     .isFalse();
 
         } finally {
-            cleanup(accountId);
+            cleanup();
         }
     }
 
@@ -322,7 +322,7 @@ class TrustScoreTransactionIntegrationTest {
                     .isEqualTo(45);
 
         } finally {
-            cleanup(accountId);
+            cleanup();
         }
     }
 
@@ -357,7 +357,7 @@ class TrustScoreTransactionIntegrationTest {
                                     jdbc,
                                     provisioner,
                                     secondAccount,
-                                    "8765432109"
+                                    syntheticMobile(secondAccount)
                             )
                     );
 
@@ -387,14 +387,7 @@ class TrustScoreTransactionIntegrationTest {
 
         } finally {
 
-            transaction().executeWithoutResult(status -> {
-
-                cleanupCustomerGraph(jdbc, firstAccount);
-
-                cleanupCustomerGraph(jdbc, secondAccount);
-
-                cleanupConfiguration(jdbc);
-            });
+            cleanup();
         }
     }
 
@@ -535,7 +528,7 @@ class TrustScoreTransactionIntegrationTest {
                 );
             }
 
-            cleanup(accountId);
+            cleanup();
         }
     }
 
@@ -552,7 +545,7 @@ class TrustScoreTransactionIntegrationTest {
                     jdbc,
                     provisioner,
                     accountId,
-                    "9876543210"
+                    syntheticMobile(accountId)
             );
         });
     }
@@ -707,14 +700,8 @@ class TrustScoreTransactionIntegrationTest {
                 .single();
     }
 
-    private void cleanup(UUID accountId) {
-
-        transaction().executeWithoutResult(status -> {
-
-            cleanupCustomerGraph(jdbc, accountId);
-
-            cleanupConfiguration(jdbc);
-        });
+    private void cleanup() {
+        transaction().executeWithoutResult(status -> cleanupConfiguration(jdbc));
     }
 
     private record ProvisionedIds(

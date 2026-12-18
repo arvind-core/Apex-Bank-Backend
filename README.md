@@ -918,10 +918,27 @@ balance is preserved. An authorized operator must restore prefunding
 through the existing funding process before the customer can retry.
 The settlement itself does not inject funds or change Branch Funds.
 
+A positive billed statement contributes one Trust Score decision after
+the due-date cutoff in India. The default weights are +1 for full
+settlement, 0 for meeting only the minimum, and −5 for a missed minimum.
+Eligible reward allocations and payments count when allocated before the
+cutoff. The worker uses the policy revision effective at the cutoff,
+even when it runs later. A fully settled statement on a card closed before cutoff is
+still eligible. Score-only checks create no financial transaction.
+
+To verify locally, use the Postman Trust Score Policy folder with an
+eligible Admin session to read the weights and history. Use the existing
+credit-card requests to bill and settle a positive statement before
+cutoff, then let local credit maintenance process it. Verify the saved
+decision in local `trust_score_history` by the billing cycle UUID. The
+migration initializes weights and history for future cutoffs. Registration
+continues to use `initial_trust_score`. Loan scoring and delivery of score
+notifications remain future integrations.
+
 The local card worker runs every 60 seconds with Account HTTP enabled.
 For the production scheduled job, use the following manual setup.
 
-1. Apply Flyway through V56 through the project's approved migration
+1. Apply Flyway through V58 through the project's approved migration
    owner. Set the bank's credit-card policy, including statement dates,
    the due offset, earning rates and expiry for categories that earn
    rewards. Keep migration credentials separate from runtime credentials

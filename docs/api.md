@@ -6753,6 +6753,15 @@ If the currently selected account becomes invalid later, the automatic-payment r
 
 Billing cycles are permanent historical financial records.
 
+The cutoff is midnight in `Asia/Kolkata` after the due date. Payment
+and qualifying reward allocations timestamped strictly before the cutoff
+contribute to the Trust Score outcome. A fully covered positive statement
+uses the full-payment weight. An unpaid balance uses the minimum-met or
+missed-minimum weight according to the assessment. A failed automatic
+attempt can still be followed by a timely manual payment. Empty and open
+cycles have no score outcome. Policy updates after the cutoff leave its
+weight unchanged. Individual decisions are retained internally.
+
 ## 91.1 List billing cycles
 
 ```http
@@ -6853,6 +6862,10 @@ The backend checks outstanding obligations before allowing closure.
 If the card is eligible for closure, the card transitions to its terminal closed state according to the card lifecycle rules.
 
 The API must not delete billing cycles, payment history, reward history or other permanent financial records.
+
+A positive billed statement settled in full before an eligible closure
+still receives its Trust Score decision at the original cutoff. The card
+remains closed while local card maintenance processes the due check.
 
 ## 93.1 Settle a positive card credit balance
 
@@ -9963,6 +9976,41 @@ A versioned update supplies `minimumAge`, `maximumAge`,
 `internationalPurchaseFeeRate` is a top-level percentage and initially
 defaults to zero. Required policy values must be supplied through authorized
 setup before applications are accepted.
+
+The `trust-score` category exposes `trustScorePolicy`. Read it with
+`GET /api/v1/admin/configuration/settings/trustScorePolicy`. An eligible
+Admin bearer can update it using the same PATCH path, a required
+`Idempotency-Key`, and a complete weights object. Use the version returned
+by GET as `expectedVersion`.
+
+```json
+{
+  "value": {
+    "statementPaidInFull": 1,
+    "statementMinimumMet": 0,
+    "statementMinimumMissed": -5,
+    "installmentPaidOnTime": 1,
+    "installmentMissed": -5,
+    "loanPaidOffCleanly": 2
+  },
+  "expectedVersion": 12,
+  "reason": "Set simulation scoring weights"
+}
+```
+
+Payment, minimum-met and payoff weights accept integers from 0 through
+100. Missed-payment weights accept integers from −100 through 0. Zero
+disables the adjustment for that outcome. The installment and payoff
+weights are reserved for future loan integration. The initial registration
+score is independent. The existing local/test organization HTTP activation
+applies to these paths.
+
+Resend the same key and body within one day to recover the committed
+response. A conflicting body or stale version returns `409`. Incomplete
+or invalid weights return `422`. History is available with
+`GET /api/v1/admin/configuration/history?category=trust-score`. The
+first history entry identifies migration activation and has no Admin
+actor. These routes expose bank-wide weights and their revisions.
 
 ## 136.1 List configuration categories
 

@@ -7,6 +7,8 @@ import com.apexbank.modules.card.domain.CreditCardBillingCycle;
 import com.apexbank.modules.card.domain.CreditCardCycleAllocation;
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
 import com.apexbank.modules.finance.application.central.CreditCardSettlementPosting;
+import com.apexbank.modules.trustscore.application.scoring.RecordStatementTrustScore;
+import com.apexbank.modules.trustscore.domain.score.StatementOutcome;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
@@ -31,6 +33,7 @@ public class CreditCardBilling {
     private final CreditCards cards;
     private final DebitCardConfiguration configuration;
     private final CreditCardSettlementPosting posting;
+    private final RecordStatementTrustScore scoring;
     private final AuditRecorder audit;
     private final EntityManager records;
 
@@ -161,13 +164,10 @@ public class CreditCardBilling {
             return;
         }
         var open = ensureCurrentOpen(card, now);
-        Object[] afterCutoff = records.createQuery("""
-                select coalesce(sum(a.principalAmount + a.chargeAmount), 0), coalesce(sum(a.principalAmount), 0)
-                from CreditCardCycleAllocation a where a.creditCardBillingCycleId = :cycle and a.allocatedAt >= :cutoff
-                """, Object[].class).setParameter("cycle", cycleId).setParameter("cutoff", cycle.cutoff()).getSingleResult();
+        var afterCutoff = allocationsAtOrAfterCutoff(cycle);
         var previous = cycle.getStatus();
         var assessment = cycle.calculateAssessment(configuration.creditBillingAt(cycle.cutoff()),
-                (BigDecimal) afterCutoff[0], (BigDecimal) afterCutoff[1], now);
+                afterCutoff.total(), afterCutoff.principal(), now);
         var interest = new Money(assessment.interest());
         var fee = new Money(assessment.lateFee());
         if (interest.add(fee).equals(Money.ZERO)) {
@@ -179,10 +179,62 @@ public class CreditCardBilling {
                 open.postAssessment(interest, fee);
             });
         }
+        if (cycle.getClosingOutstanding().signum() > 0) {
+            StatementOutcome outcome;
+            if (assessment.paidAtCutoff().compareTo(cycle.getClosingOutstanding()) >= 0) {
+                outcome = StatementOutcome.STATEMENT_PAID_IN_FULL;
+            } else if (assessment.missedMinimum()) {
+                outcome = StatementOutcome.STATEMENT_MINIMUM_MISSED;
+            } else {
+                outcome = StatementOutcome.STATEMENT_MINIMUM_MET;
+            }
+            scoring.record(card.getCustomerId(), cycleId, outcome, cycle.cutoff());
+        }
         audit.recordSystemEvent(assessment.missedMinimum() ? "CREDIT_CARD_MINIMUM_DUE_MISSED" : "CREDIT_CARD_DUE_ASSESSED",
                 "CREDIT_CARD_BILLING_CYCLE", cycleId.toString(), AuditState.status(previous.name()),
                 AuditState.status(cycle.getStatus().name()), null);
     }
+
+    void retainClosedStatementChecks(CreditCard card, Instant closedAt) {
+        // The card lock serializes this handoff with billing, payments and reward allocations.
+        records.createQuery("""
+                update CreditCardBillingCycle c set c.closedScorePending = true
+                where c.creditCardId = :card and c.status = PAID
+                    and c.billedAt is not null and c.assessedAt is null and c.closingOutstanding > 0
+                    and c.paidAmount = c.closingOutstanding and c.dueDate >= :today
+                """).setParameter("card", card.getId())
+                .setParameter("today", LocalDate.ofInstant(closedAt, CreditCardBillingCycle.BUSINESS_ZONE))
+                .executeUpdate();
+    }
+
+    @Transactional
+    public void scoreClosedStatement(UUID cardId, UUID cycleId) {
+        var card = records.find(CreditCard.class, cardId, LockModeType.PESSIMISTIC_WRITE);
+        if (card == null || card.getStatus() != CreditCard.Status.CLOSED) {
+            return;
+        }
+        var cycle = records.find(CreditCardBillingCycle.class, cycleId, LockModeType.PESSIMISTIC_WRITE);
+        if (cycle == null || !cardId.equals(cycle.getCreditCardId()) || !cycle.isClosedScorePending()
+                || cards.now().isBefore(cycle.cutoff())) {
+            return;
+        }
+        var paid = cycle.paidBeforeCutoff(allocationsAtOrAfterCutoff(cycle).total());
+        if (paid.compareTo(cycle.getClosingOutstanding()) < 0) {
+            throw new IllegalStateException("Closed-card statement was not fully settled by the cutoff");
+        }
+        scoring.record(card.getCustomerId(), cycleId, StatementOutcome.STATEMENT_PAID_IN_FULL, cycle.cutoff());
+        cycle.completeClosedScoreCheck();
+    }
+
+    private CutoffAllocations allocationsAtOrAfterCutoff(CreditCardBillingCycle cycle) {
+        Object[] late = records.createQuery("""
+                select coalesce(sum(a.principalAmount + a.chargeAmount), 0), coalesce(sum(a.principalAmount), 0)
+                from CreditCardCycleAllocation a where a.creditCardBillingCycleId = :cycle and a.allocatedAt >= :cutoff
+                """, Object[].class).setParameter("cycle", cycle.getId()).setParameter("cutoff", cycle.cutoff()).getSingleResult();
+        return new CutoffAllocations((BigDecimal) late[0], (BigDecimal) late[1]);
+    }
+
+    private record CutoffAllocations(BigDecimal total, BigDecimal principal) {}
 
     static CreditCardSettlementPosting.Card financeCard(CreditCard card) {
         return new CreditCardSettlementPosting.Card(card.getId(), card.getCustomerId(), "************" + card.getLastFour());

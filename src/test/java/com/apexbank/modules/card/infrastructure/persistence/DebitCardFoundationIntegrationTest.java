@@ -261,19 +261,22 @@ class DebitCardFoundationIntegrationTest extends DebitCardFixtures {
         var card = persistCard(account());
         var policy = policy(365, "25.00");
         String key = DebitCardConfiguration.KEY;
+        long initialVersion = adminSettings.current(admin, key).version();
         assertThatThrownBy(policyReader::getDebitCardPolicy).isInstanceOf(ApexBankException.class);
-        assertThatThrownBy(() -> adminSettings.update(actor(UserRole.CUSTOMER), key, policy, 0L, "Denied"))
+        assertThatThrownBy(() -> adminSettings.update(actor(UserRole.CUSTOMER), key, policy, initialVersion, "Denied"))
                 .isInstanceOfSatisfying(ApexBankException.class,
                         failure -> assertThat(failure.getErrorCode()).isEqualTo("ACCESS_DENIED"));
         assertThatThrownBy(() -> new LimitRange(BigDecimal.TEN, BigDecimal.ONE, new BigDecimal("30")))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThat(adminSettings.update(admin, key, policy, 0L, "Initial debit policy").version()).isEqualTo(1);
+        var initial = adminSettings.update(admin, key, policy, initialVersion, "Initial debit policy");
+        assertThat(initial.version()).isEqualTo(initialVersion + 1);
         assertThat(policyReader.getDebitCardPolicy()).isEqualTo(policy);
-        assertThatThrownBy(() -> adminSettings.update(admin, key, policy, 0L, "Stale"))
+        assertThatThrownBy(() -> adminSettings.update(admin, key, policy, initialVersion, "Stale"))
                 .isInstanceOfSatisfying(ApexBankException.class,
                         failure -> assertThat(failure.getErrorCode()).isEqualTo("CONFIGURATION_VERSION_CONFLICT"));
         var changed = policy(180, "10.00");
-        assertThat(adminSettings.update(admin, key, changed, 1L, "Lower limits for issuance").version()).isEqualTo(2);
+        assertThat(adminSettings.update(admin, key, changed, initial.version(), "Lower limits for issuance").version())
+                .isEqualTo(initial.version() + 1);
         assertThat(policyReader.getDebitCardPolicy()).isEqualTo(changed);
         var history = adminSettings.history(admin, key, null, admin.userId(), null, null, null, null);
         assertThat(history).hasSize(2);

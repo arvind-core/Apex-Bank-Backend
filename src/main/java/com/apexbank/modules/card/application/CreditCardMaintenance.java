@@ -2,6 +2,7 @@ package com.apexbank.modules.card.application;
 
 import com.apexbank.modules.account.application.scheduled.CreditCardMaintenanceRequested;
 import com.apexbank.modules.card.domain.CreditCardBillingCycle;
+import com.apexbank.shared.exception.ApexBankException;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -74,6 +75,13 @@ public class CreditCardMaintenance {
                     AND cy.due_date < :cutoff
                 """, today, LocalDate.class, work -> {
             billing.assess(work.card(), work.item());
+            return Result.DONE;
+        });
+        scan(pass, "closed statement scoring", """
+                SELECT credit_card_id, id, due_date AS eligible_at FROM credit_card_billing_cycle
+                WHERE closed_score_pending AND due_date < :cutoff
+                """, today, LocalDate.class, work -> {
+            billing.scoreClosedStatement(work.card(), work.item());
             return Result.DONE;
         });
         scan(pass, "reward expiry", """
@@ -204,7 +212,8 @@ public class CreditCardMaintenance {
 
         private void fail(String step, RuntimeException failure) {
             incomplete++;
-            log.warn("Credit card maintenance {} failed ({})", step, failure.getClass().getSimpleName());
+            String code = failure instanceof ApexBankException business ? business.getErrorCode() : failure.getClass().getSimpleName();
+            log.warn("Credit card maintenance {} failed ({})", step, code);
         }
     }
 }

@@ -1168,6 +1168,13 @@ credit effects in the same transaction. The journal debits Customer
 Credit-Card Balance Liability and Branch Customer Deposit Backing and
 credits Branch Customer Deposits and prefunded Central Ledger funding.
 
+`closed_score_pending` marks a positive, fully settled, unassessed
+statement when its card closes before cutoff. A partial index on
+`(due_date, id)` supports the bounded maintenance scan. Completion clears
+the pending flag in the same transaction as the score decision.
+PostgreSQL checks that each new positive statement assessment or due
+check after activation has a decision for the card owner and cutoff.
+
 ---
 
 ## 9.6 `credit_card_cycle_payment_allocation`
@@ -1345,7 +1352,12 @@ Key fields:
 - reason/source
 - timestamp
 
-History is append-only.
+Registration entries retain the original score and creation timestamp.
+Statement decisions store the immutable source type and ID, outcome family,
+reason, cutoff, recording timestamp, applied weight, configuration history
+version, and before/after scores. A unique source and outcome-family key
+also covers decisions whose weight is zero or whose score reaches a bound.
+The score row serializes concurrent decisions for that customer.
 
 ---
 
@@ -1726,6 +1738,12 @@ Key fields:
 - changed values/details
 - reason where required
 - timestamp
+
+The migration creates the first `trustScorePolicy` history entry at its
+actual activation time. It carries a configuration version and a migration
+reason with a null Admin actor. Later revisions identify the authorized
+Admin. The cutoff lookup orders by effective timestamp and configuration
+version. Trust Score policy revisions and recorded decisions are immutable.
 
 Configuration changes generally affect future operations and do not silently rewrite valid existing data.
 

@@ -100,6 +100,10 @@ public class BankConfiguration {
     @Column(columnDefinition = "jsonb")
     private CreditCardPolicy creditCardPolicy;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(nullable = false, columnDefinition = "jsonb")
+    private TrustScorePolicy trustScorePolicy;
+
     @Column(nullable = false)
     private long configurationVersion;
 
@@ -116,6 +120,11 @@ public class BankConfiguration {
 
     public void updateCreditCardPolicy(CreditCardPolicy policy, Instant now) {
         creditCardPolicy = Objects.requireNonNull(policy);
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateTrustScorePolicy(TrustScorePolicy policy, Instant now) {
+        trustScorePolicy = Objects.requireNonNull(policy);
         advanceConfigurationVersion(now);
     }
 

@@ -4,6 +4,7 @@ import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.configuration.domain.BankConfiguration;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy;
+import com.apexbank.modules.configuration.domain.TrustScorePolicy;
 import com.apexbank.modules.configuration.infrastructure.persistence.BankConfigurationRepository;
 import com.apexbank.shared.exception.ApexBankException;
 import java.time.Clock;
@@ -11,6 +12,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -29,6 +31,9 @@ public class DebitCardConfiguration {
 
     public static final String CREDIT_CATEGORY = "credit-cards";
     public static final String CREDIT_KEY = "creditCardPolicy";
+
+    public static final String TRUST_SCORE_CATEGORY = "trust-score";
+    public static final String TRUST_SCORE_KEY = "trustScorePolicy";
 
     private final BankConfigurationRepository repository;
     private final AuditRecorder audit;
@@ -60,6 +65,29 @@ public class DebitCardConfiguration {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<EffectiveTrustScorePolicy> trustScoreAt(Instant cutoff) {
+        Instant activation = jdbc.sql("""
+                SELECT changed_at FROM configuration_history
+                WHERE setting_key = 'trustScorePolicy' AND actor_id IS NULL
+                """).query(OffsetDateTime.class).optional().orElseThrow(DebitCardConfiguration::trustScoreHistoryUnavailable)
+                .toInstant();
+        if (cutoff.isBefore(activation)) {
+            return Optional.empty();
+        }
+        // Use the same lock as credit billing to serialize the cutoff read with an in-flight policy update.
+        jdbc.sql("SELECT id FROM bank_configuration WHERE id = 1 FOR SHARE").query(Short.class).optional()
+                .orElseThrow(DebitCardConfiguration::trustScoreHistoryUnavailable);
+        return Optional.of(jdbc.sql("""
+                SELECT version, value::text FROM configuration_history
+                WHERE setting_key = 'trustScorePolicy' AND changed_at <= :cutoff
+                ORDER BY changed_at DESC, version DESC LIMIT 1
+                """).param("cutoff", cutoff.atOffset(ZoneOffset.UTC))
+                .query((row, index) -> new EffectiveTrustScorePolicy(row.getLong(1),
+                        json.readValue(row.getString(2), TrustScorePolicy.class)))
+                .optional().orElseThrow(DebitCardConfiguration::trustScoreHistoryUnavailable));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
     public Setting update(UUID adminId, String key, Object policy, Long expectedVersion, String reason) {
         if (policy == null || expectedVersion == null || expectedVersion < 0 || reason == null
                 || reason.isBlank() || reason.length() > 500 || reason.codePoints().anyMatch(Character::isISOControl)) {
@@ -74,9 +102,19 @@ public class DebitCardConfiguration {
         }
         var previous = setting(key, configuration).value();
         var now = clock.instant();
+        if (TRUST_SCORE_KEY.equals(key)) {
+            var latest = jdbc.sql("""
+                    SELECT changed_at FROM configuration_history WHERE setting_key = 'trustScorePolicy'
+                    ORDER BY version DESC LIMIT 1
+                    """).query(OffsetDateTime.class).optional().orElseThrow(DebitCardConfiguration::trustScoreHistoryUnavailable);
+            if (now.isBefore(latest.toInstant())) {
+                throw trustScoreHistoryUnavailable();
+            }
+        }
         switch (policy) {
             case DebitCardPolicy debit when KEY.equals(key) -> configuration.updateDebitCardPolicy(debit, now);
             case CreditCardPolicy credit when CREDIT_KEY.equals(key) -> configuration.updateCreditCardPolicy(credit, now);
+            case TrustScorePolicy trust when TRUST_SCORE_KEY.equals(key) -> configuration.updateTrustScorePolicy(trust, now);
             default -> throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
                     "The policy does not match the requested setting.");
         }
@@ -100,7 +138,7 @@ public class DebitCardConfiguration {
         return jdbc.sql("""
                 SELECT version, setting_key, actor_id, previous_value, value, reason, changed_at
                   FROM configuration_history
-                 WHERE (CAST(:key AS varchar) IS NULL OR setting_key = :key) AND setting_key IN ('debitCardPolicy', 'creditCardPolicy') AND version < :beforeVersion
+                 WHERE (CAST(:key AS varchar) IS NULL OR setting_key = :key) AND setting_key IN ('debitCardPolicy', 'creditCardPolicy', 'trustScorePolicy') AND version < :beforeVersion
                    AND (CAST(:version AS bigint) IS NULL OR version = :version)
                    AND (CAST(:actor AS uuid) IS NULL OR actor_id = :actor)
                    AND (CAST(:fromTime AS timestamptz) IS NULL OR changed_at >= :fromTime)
@@ -125,7 +163,8 @@ public class DebitCardConfiguration {
         return switch (key) {
             case KEY -> json.readValue(value, DebitCardPolicy.class);
             case CREDIT_KEY -> json.readValue(value, CreditCardPolicy.class);
-            default -> throw new IllegalStateException("Unknown card policy setting");
+            case TRUST_SCORE_KEY -> json.readValue(value, TrustScorePolicy.class);
+            default -> throw new IllegalStateException("Unknown policy setting");
         };
     }
 
@@ -134,6 +173,11 @@ public class DebitCardConfiguration {
             return new Setting(CREDIT_KEY, "Credit card policy",
                     "Eligibility, issuance, credit limits, security, billing, purchase fees and rewards.",
                     "OBJECT", true, true, configuration.getConfigurationVersion(), configuration.getCreditCardPolicy());
+        }
+        if (TRUST_SCORE_KEY.equals(key)) {
+            return new Setting(TRUST_SCORE_KEY, "Trust Score weights",
+                    "Weights for credit-card statement and future loan outcomes.",
+                    "OBJECT", true, true, configuration.getConfigurationVersion(), configuration.getTrustScorePolicy());
         }
         return new Setting(KEY, "Debit card policy",
                 "Eligibility, issuance defaults, limit approval, PIN policy, purchase verification and fees.",
@@ -149,6 +193,13 @@ public class DebitCardConfiguration {
         return new ApexBankException("CREDIT_CARD_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
                 "Credit-card billing policy history is unavailable for the effective date.");
     }
+
+    private static ApexBankException trustScoreHistoryUnavailable() {
+        return new ApexBankException("TRUST_SCORE_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "Trust Score policy history is unavailable for the effective date.");
+    }
+
+    public record EffectiveTrustScorePolicy(long version, TrustScorePolicy policy) {}
 
     public record Setting(String settingKey, String displayName, String description, String inputType,
                           boolean configurable, boolean affectsFutureOperationsOnly, long version, Object value) {}

@@ -1412,7 +1412,12 @@ Negative factors:
 - Other negative financial behaviour
 - Repeated applications where configured
 
-The final scoring formula is a later implementation decision.
+A positive billed card statement paid in full by its cutoff defaults to
++1. Meeting the minimum with a remaining balance defaults to 0. Missing
+the minimum defaults to −5. Apply the cutoff's configured weight once,
+then bound the score to 1–100. A cutoff before policy activation has no
+score effect. Loan installment and payoff weights are configurable for
+future loan integration.
 
 Trust Score history is retained so that score changes can be understood later.
 

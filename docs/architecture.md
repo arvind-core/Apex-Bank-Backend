@@ -1102,12 +1102,25 @@ is one automatic attempt on the India-local due date. A job first reaching
 an unpaid statement after that date records a missed window and does not
 initiate a late debit. For a delayed assessment, the backend reconstructs
 principal and payments as of the cutoff from the immutable allocations.
-Interest and late fees post to the open cycle. The assessment outcome is
-available to the later Trust Score and notification modules.
+Interest and late fees post to the open cycle. Assessment records the
+statement's Trust Score outcome in the same transaction as charges and
+audit. It uses the frozen statement amount, total paid before the cutoff
+and the minimum-due outcome. Qualifying reward allocations contribute to
+the paid amount.
+
+Assessment locks the card and its cycles before reading cutoff policy
+history, posting any charges and locking the customer score. The score
+operation acquires no card or account locks. Closing an eligible card
+before cutoff leaves an indexed due check for each positive statement
+already settled in full. Maintenance locks the closed card and queued
+cycle in the same order, records the score at cutoff and clears the due
+check atomically. Durable billing and score history retain the facts for
+future notification delivery.
 
 One recurring `CREDIT_CARD_MAINTENANCE` event handles statement rollovers,
-due-date attempts, assessments, and expiry. The Lambda and local worker
-call the same use cases. PostgreSQL deadlines and completion records are
+due-date attempts, assessments, closed statement score checks, and
+expiry. The Lambda and local worker call the same use cases. PostgreSQL
+deadlines and completion records are
 authoritative. The job processes due-day repayments first and scans
 pending work in pages of 100 ordered by deadline and resource ID. Each
 financial candidate commits separately. Failures leave that candidate

@@ -110,8 +110,9 @@ public class CreditCardPaymentAccounts {
         var lots = records.createQuery("""
                 select count(l) from CreditCardRewardLot l where l.creditCardId = :card and l.remainingPoints > 0
                 """, Long.class).setParameter("card", cardId).getSingleResult();
+        var now = cards.now();
         if (lots != 0 || card.getOutstandingAmount().signum() != 0 || card.getCreditBalance().signum() != 0
-                || billing.hasUnsettledObligations(cardId, cards.now())) {
+                || billing.hasUnsettledObligations(cardId, now)) {
             throw CreditCards.conflict("CREDIT_CARD_OBLIGATION_OUTSTANDING",
                     "Settle credit, billed obligations, and rewards before closing the card.");
         }
@@ -119,9 +120,10 @@ public class CreditCardPaymentAccounts {
         if (open != null && open.collectible().equals(Money.ZERO)) {
             open.close();
         }
-        var now = cards.now();
         limits.findByCreditCardIdAndStatus(cardId, Status.PENDING).ifPresent(request -> request.invalidate(now));
         card.close(now);
+        records.flush();
+        billing.retainClosedStatementChecks(card, now);
         audit.recordActorEvent(actor.userId(), actor.role(), null, "CREDIT_CARD_CLOSED", "CREDIT_CARD", cardId.toString());
         return new Closed(cardId, card.getStatus().name());
     }
