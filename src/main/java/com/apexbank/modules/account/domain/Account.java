@@ -174,6 +174,13 @@ public class Account {
         applyBalanceDelta(Money.ZERO.subtract(Money.positive(amount.value())), now);
     }
 
+    public void creditLoanProceeds(Money amount, Instant now) {
+        if (status != Status.ACTIVE) {
+            throw new IllegalStateException("Loan disbursement requires an active account");
+        }
+        applyBalanceDelta(Money.positive(amount.value()), now);
+    }
+
     public void creditCardBalanceSettlement(Money amount, Instant now) {
         if (status != Status.ACTIVE) {
             throw new IllegalStateException("A card credit settlement requires an active account");

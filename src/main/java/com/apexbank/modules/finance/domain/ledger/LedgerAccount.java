@@ -20,6 +20,8 @@ public class LedgerAccount {
     public static final String SYSTEM_CAPITAL = "SYSTEM_CAPITAL";
     public static final String ACCOUNT_OPENING_EXPENSE = "ACCOUNT_OPENING_EXPENSE";
     public static final String TRANSFER_FEE_BACKING = "TRANSFER_FEE_BACKING";
+    public static final String LOAN_RECEIVABLES = "LOAN_RECEIVABLES";
+    public static final String LOAN_FEE_BACKING = "LOAN_FEE_BACKING";
     public static final String FEE_INCOME = "FEE_INCOME";
     public static final String CREDIT_CARD_REPAYMENT_BACKING = "CREDIT_CARD_REPAYMENT_BACKING";
     public static final String INTEREST_INCOME = "INTEREST_INCOME";
@@ -83,7 +85,11 @@ public class LedgerAccount {
     }
 
     public static LedgerAccount openBranchFunds(UUID branchId, Instant now) {
-        return openBranchPosition(branchId, BRANCH_FUNDS_PREFIX + branchId, "Branch Funds", Type.ASSET, now);
+        return openBranchPosition(branchId, branchFundsCode(branchId), "Branch Funds", Type.ASSET, now);
+    }
+
+    public static String branchFundsCode(UUID branchId) {
+        return BRANCH_FUNDS_PREFIX + branchId;
     }
 
     public static String depositBackingCode(UUID branchId) {
@@ -152,6 +158,7 @@ public class LedgerAccount {
 
     private boolean requiresNonnegativeBalance() {
         return branchId != null || CENTRAL_FUNDING.equals(accountCode) || ACCOUNT_OPENING_EXPENSE.equals(accountCode)
+                || LOAN_RECEIVABLES.equals(accountCode) || LOAN_FEE_BACKING.equals(accountCode)
                 || TRANSFER_FEE_BACKING.equals(accountCode) || FEE_INCOME.equals(accountCode)
                 || CREDIT_CARD_RECEIVABLES.equals(accountCode) || CUSTOMER_CREDIT_CARD_BALANCE_LIABILITY.equals(accountCode)
                 || CREDIT_CARD_REPAYMENT_BACKING.equals(accountCode) || INTEREST_INCOME.equals(accountCode)

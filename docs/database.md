@@ -1252,7 +1252,9 @@ Key fields:
 - `valid_till`
 - timestamps
 
-Submission records the immutable product version reference, submitted age and live Trust Score, validity policy version, requested principal and tenure, branch, and deadline. The immutable version row supplies the terms snapshot. The nullable destination is constrained to an owned account. When set, it carries the customer's verified mandate timestamp and destination revision. The active uniqueness index covers `PENDING_REVIEW`, `OFFER_PENDING` and `ACCEPTED_AWAITING_FUNDS`. Customer cancellation is retained as a terminal operational outcome.
+Submission records the immutable product version reference, submitted age and live Trust Score, validity policy version, requested principal and tenure, branch, and deadline. The immutable version row supplies the terms snapshot. The nullable destination is constrained to an owned account. When set, it carries the customer's verified mandate timestamp and destination revision. The active uniqueness index covers `PENDING_REVIEW`, `OFFER_PENDING` and `ACCEPTED_AWAITING_FUNDS`. Customer cancellation and Manager rejection are retained as terminal operational outcomes.
+A revised offer records its own ID, deadline and validity policy version and retains the original
+application deadline. The Manager decision and the customer response use separate timestamps.
 
 One customer cannot have multiple active applications for the same product where the business rule prohibits it.
 
@@ -1261,6 +1263,20 @@ When a Manager approves a modified loan offer and the customer accepts that offe
 ---
 
 The local expiry use case deletes up to 100 expired pending reviews or open offers per call. It locks rows in deadline and ID order with `SKIP LOCKED` and records the expiry audit event in the same transaction. Resolved rows, accepted applications, product versions and any retained idempotency receipts remain available under their own retention rules.
+
+## 10.2A `loan_origination`
+
+One immutable row ties the successful disbursement event to a unique application and loan ID.
+It records the borrower, lending branch and destination account. The event records the gross
+principal and withheld fee. The account effect credits the net proceeds and retains the
+destination balance before and after posting.
+
+Disbursement credits Branch Funds by the gross principal in the journal, reducing the branch's
+available funding, and debits Loan Receivables by the same amount. Net proceeds debit Customer
+Deposit Backing and credit Customer Deposit Liability. A nonzero withheld fee debits Loan
+Processing Fee Backing and credits Fee Income. The branch movement records both the gross
+funding decrease and the net deposit increase. PostgreSQL checks the exact parties, account
+and branch effects, and journal entries in the transaction that records the event.
 
 ## 10.3 `loan`
 
@@ -1284,7 +1300,11 @@ Key fields:
 - lifecycle status
 - important contractual timestamps
 
-The loan stores the terms that apply to that specific contract. Later changes to the LoanProduct do not rewrite existing loans.
+The loan stores the frozen rates, fees, payment timing and origination facts. Its current servicing
+branch and active EMI payment account are distinct from the historical origination branch and
+disbursement destination. Later changes to the LoanProduct do not rewrite existing loans.
+The origination event, application result, contract, schedule and audit entry must reconcile
+before PostgreSQL commits the transaction. An active EMI account cannot enter suspension or closure.
 
 ---
 
@@ -1306,7 +1326,13 @@ Key fields:
 - paid timestamp
 - penalty/retry information where applicable
 
-One loan has many EMI records.
+One loan has one stored reducing-balance schedule in installment order. The first and final
+principal components reconcile to the original principal along with the intervening rows.
+Due dates use calendar months anchored on the India-local origination date, clamped to the
+last day in shorter months. The frozen collection schedule sets 09:00 India time on the due
+day and again one and two days later. The overdue charge applies once from the first midnight
+following the due day. Interest and charges are recognized on collection. Collection and active
+mandate replacement are separate servicing operations.
 
 ---
 

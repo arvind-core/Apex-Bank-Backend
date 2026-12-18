@@ -149,6 +149,15 @@ public class AccountAccess {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public PaymentSource lockCreditCardPaymentSource(UUID owner, UUID id) {
+        return lockPaymentSource(owner, id);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public PaymentSource lockLoanPaymentSource(UUID owner, UUID id) {
+        return lockPaymentSource(owner, id);
+    }
+
+    private PaymentSource lockPaymentSource(UUID owner, UUID id) {
         var account = lockOwnedAccount(owner, id);
         expiry.reconcile(account);
         return new PaymentSource(account.getId(), owner, account.getBranchId(), account.getAccountNumber(),
@@ -158,6 +167,11 @@ public class AccountAccess {
     @Transactional(propagation = Propagation.MANDATORY)
     public void debitCreditCardPayment(PaymentSource source, Money amount, Instant postedAt) {
         lockOwnedAccount(source.customerId(), source.id()).debitCreditCardPayment(amount, postedAt);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void creditLoanProceeds(UUID customer, UUID account, Money amount, Instant postedAt) {
+        lockOwnedAccount(customer, account).creditLoanProceeds(amount, postedAt);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)

@@ -7151,82 +7151,41 @@ Retry a timeout with the original key and application fields. An exact replay re
 
 ---
 
-## 99.5 Accept Manager-Approved Loan Offer
-
-When the Manager approves an amount different from the originally requested amount, the customer must explicitly accept or decline the offer before final processing.
+## 99.5 Respond to a revised loan offer
 
 ```http
 POST /api/v1/loan-applications/{applicationId}/offer-acceptance
+Authorization: Bearer <customer-token>
+Idempotency-Key: <unique-key>
 ```
 
-Request:
+To accept, send `offerId`, the verified `accountId`, and `automaticEmiConsent: true` to
+`POST /api/v1/loan-applications/{applicationId}/offer-acceptance/challenges`. Verify the returned
+challenge with `POST .../challenges/{challengeId}/verify` using the same fields and the email `code`.
+Use the original key for both calls and the final response.
 
 ```json
 {
-  "decision": "ACCEPT"
+  "decision": "ACCEPT",
+  "offerId": "f9b0c3d4-22fa-4244-8f35-934942a01f07",
+  "accountId": "c25a5a92-8a72-49df-8c99-fa197e63d83d",
+  "automaticEmiConsent": true,
+  "verificationChallengeId": "20c643ad-aa72-44c8-916e-1331a296825b"
 }
 ```
 
-Allowed decisions at this endpoint are:
+Send only `decision: "DECLINE"` and `offerId` to decline. Declining requires no verification code.
+Only the application owner may respond before the exclusive offer deadline. A successful response
+returns the updated application with `DISBURSED`, `DECLINED`, or `ACCEPTED_AWAITING_FUNDS`.
+A disbursed application includes `loanId`. If funds became unavailable, acceptance consumes the proof
+and retains the accepted offer with its original deadline. A separate recovery job may process it
+before expiry if eligibility, the account and available funding allow. Check the application for its
+latest status after a retained replay. A replacement destination requires a new verified mandate.
 
-- `ACCEPT`
-- `DECLINE`
-
-Authentication:
-
-- CUSTOMER
-- Required strong authentication where the active policy requires it
-
-Validation:
-
-- Application belongs to the customer.
-- A Manager-approved customer offer exists.
-- Offer has not expired.
-- Application has not already been resolved.
-
-For `ACCEPT`:
-
-```text
-Manager-approved offer
-        ↓
-Customer accepts
-        ↓
-Automatic loan processing and disbursement
-```
-
-Because the Manager has already made a final approved offer, customer acceptance directly processes and disburses the loan without returning the application to the Manager review queue. Loan applications and Manager-approved offers store `validTill`; expired applications/offers cannot be processed and are removed by the scheduled cleanup worker.
-
-For `DECLINE`:
-
-```text
-Manager-approved offer
-        ↓
-Customer declines
-        ↓
-Customer-declined outcome
-```
-
-Success:
-
-```http
-200 OK
-```
-
-The exact final application status names must match the backend enum defined during implementation.
-
-Idempotency:
-
-Required.
-
-Possible errors:
-
-- `LOAN_APPLICATION_NOT_FOUND`
-- `LOAN_OFFER_NOT_AVAILABLE`
-- `LOAN_OFFER_EXPIRED`
-- `LOAN_OFFER_ALREADY_DECIDED`
-- `LOAN_APPLICATION_ALREADY_RESOLVED`
-- `VALIDATION_ERROR`
-- `IDEMPOTENCY_CONFLICT`
+A same-key retry returns the original response. A changed business payload returns
+`409 IDEMPOTENCY_CONFLICT`. Missing or invalid proof returns `403 STRONG_AUTHENTICATION_REQUIRED`.
+A resolved offer or passed deadline rejects a new response with `409`. Local customer-account
+activation applies. Acceptance also requires local email verification.
 
 ---
 
@@ -7238,7 +7197,7 @@ Possible errors:
 2. `POST /api/v1/loan-applications/{applicationId}/disbursement-account/challenges/{challengeId}/verify` with the same fields and key, plus `code`. Verification returns `200 OK`.
 3. `PUT /api/v1/loan-applications/{applicationId}/disbursement-account` with the same fields and key, plus `verificationChallengeId`. A successful response returns `200 OK` and the updated application.
 
-The proof binds the authenticated owner and authentication revision to this application, its frozen product version and terms, review branch, proposed account and mandate, current destination revision, and request and key digests. It expires under the existing email OTP policy and is consumed with the update. Changes require fresh proof. A change rechecks the application's open status and exclusive deadline, current branch and eligibility, and account ownership, activation and pending closure. Destination changes are allowed during pending review and an open offer, before final processing.
+The proof binds the authenticated owner and authentication revision to this application, its frozen product version and terms, review branch, proposed account and mandate, current destination revision, and request and key digests. It expires under the existing email OTP policy and is consumed with the update. Changes require fresh proof. A change rechecks the application's open status and exclusive deadline, current branch and eligibility, and account ownership, activation and pending closure. Destination changes are allowed during pending review, an open offer, and an accepted offer still awaiting funds before its deadline.
 
 An exact authorized replay returns the committed result for 91 days, including after application expiry cleanup. A conflicting request under the same key returns `409 IDEMPOTENCY_CONFLICT`. Missing or invalid proof returns `403 STRONG_AUTHENTICATION_REQUIRED`. Missing or other customers' applications return `404 LOAN_APPLICATION_NOT_FOUND`. An expired or resolved application rejects new destination changes with `409 LOAN_APPLICATION_ALREADY_RESOLVED`. Local account and OTP HTTP activation apply. Unavailable OTP rate limiting prevents new proofs from being issued or verified.
 
@@ -7322,7 +7281,12 @@ Authentication:
 
 - CUSTOMER
 
-Decide whether the endpoint is in scope. If yes, replace that sentence with a direct purpose, such as: “Returns loan summary data for dashboard and loan-detail views.” If no, remove the endpoint section and references to it.
+Returns the same owner-scoped contract and summary projection as loan detail. The summary
+includes paid and remaining installments, overdue state, and an early-closure estimate. The estimate
+includes all due unpaid interest and the next open installment’s interest prorated by actual elapsed
+days over the actual calendar days in its period, rounded half up to paise. It includes applicable
+overdue charges and the frozen early-closure fee. Actual repayment, closure and mandate replacement
+belong to loan servicing.
 
 Summary can include:
 
@@ -7413,7 +7377,9 @@ Supports pagination and filters such as:
 - `dueFrom`
 - `dueTo`
 
-The response contains the stored schedule values for each installment, including:
+The response contains `content`, `page`, `pageSize`, and `hasNext`. Loan and EMI pages use zero-based
+`page` and accept `pageSize` from 1 to 100. Loan dates and EMI dates are inclusive. EMI status is
+`PENDING` or `OVERDUE` until collection is available. The stored schedule values include:
 
 - EMI ID
 - Installment number
@@ -8218,18 +8184,11 @@ Loan applications belonging to a Manager's branch are reviewed through branch-sc
 GET /api/v1/manager/branches/{branchId}/loan-applications
 ```
 
-Supported filters can include:
-
-```text
-status
-customerId
-loanProductId
-from
-until
-page
-pageSize
-sort
-```
+Requires a MANAGER bearer token with a current assignment to the selected active branch. Supports
+`status`, `customerId`, `loanProductId`, inclusive `from` and exclusive `until` creation timestamps,
+zero-based `page`, and `pageSize` from 1 to 100. The defaults are page 0 and 20 rows.
+Use `createdAt,asc`, `createdAt,desc`, `validTill,asc`, or `validTill,desc` for `sort`.
+The response contains `content`, `page`, `pageSize`, and `hasNext`.
 
 ## 114.2 Get loan application
 
@@ -8237,19 +8196,11 @@ sort
 GET /api/v1/manager/branches/{branchId}/loan-applications/{applicationId}
 ```
 
-The response can include:
-
-- Requested amount
-- Requested tenure
-- Loan product details applicable to the application
-- EMI preview/details where permitted
-- Customer information needed for review
-- Trust Score where permitted
-- Relevant account information
-- Application status
-- Existing review history
-
-The API must not expose unnecessary authentication/security secrets.
+The response includes the original application and frozen product terms, requested and revised EMI
+previews, applicant name and ID, submitted age and Trust Score, current Trust Score, destination status
+and last four digits when the destination belongs to the selected branch, and Manager review history.
+An unavailable branch assignment returns `403 ACCESS_DENIED`. A request outside the authorized branch
+returns `404 LOAN_APPLICATION_NOT_FOUND`. Manager reads use local organization and customer-account HTTP activation.
 
 ## 114.3 Review loan application
 
@@ -8281,7 +8232,14 @@ If the Manager's approved amount differs from the requested amount, the applicat
 
 The Manager is not allowed to bypass the customer acceptance stage.
 
-If branch funds are insufficient for disbursement, the Manager may use the branch funding workflow. Funding receipt does not by itself approve or disburse a loan. An already accepted and unexpired final offer remains eligible for automatic processing when the required funds are available and all other business checks pass; it does not return to the Manager review queue.
+Ordinary approval disburses immediately in the decision transaction. The amount must equal the request.
+A revised offer may be issued only if the branch can fund its gross principal at issuance. Issuing it
+does not reserve or transfer funds. Rejection requires a nonblank, customer-safe reason and is
+available before a destination is selected. For an ordinary approval or a revised offer that is
+unaffordable at review, the API returns `409 INSUFFICIENT_BRANCH_FUNDS` and keeps `PENDING_REVIEW`.
+The failed review receipt is replayed for the same key. After funds become available, submit a new
+Manager decision with a new key. If branch funds are insufficient for disbursement, the Manager may
+use the branch funding workflow. Funding receipt does not by itself approve or disburse a loan. An already accepted and unexpired final offer remains eligible for automatic processing when the required funds are available and all other business checks pass; it does not return to the Manager review queue.
 
 Decision operations use `Idempotency-Key` and must be safe against application expiry, customer cancellation where permitted, and duplicate Manager submission.
 

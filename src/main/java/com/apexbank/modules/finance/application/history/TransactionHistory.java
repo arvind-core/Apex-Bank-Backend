@@ -36,7 +36,8 @@ public class TransactionHistory {
             LEFT JOIN account purchase_account ON purchase_account.id = coalesce(f.purchase_account_id, f.credit_card_payment_source_id)
             LEFT JOIN transaction_party purchase_source ON purchase_source.financial_transaction_id = f.id
                 AND purchase_source.party_type = 'ACCOUNT' AND purchase_source.party_reference = purchase_account.id::text
-            LEFT JOIN account settlement_account ON settlement_account.id = f.credit_card_settlement_account_id
+            LEFT JOIN loan_origination loan ON loan.financial_transaction_id = f.id
+            LEFT JOIN account settlement_account ON settlement_account.id = coalesce(f.credit_card_settlement_account_id, loan.destination_account_id)
             LEFT JOIN transaction_party settlement_destination ON settlement_destination.financial_transaction_id = f.id
                 AND settlement_destination.party_type = 'ACCOUNT' AND settlement_destination.party_reference = settlement_account.id::text
             LEFT JOIN transaction_party created ON created.financial_transaction_id = f.id
@@ -46,7 +47,7 @@ public class TransactionHistory {
             """;
     private static final String SELECT = """
             SELECT f.id, f.transaction_reference, f.transaction_type, f.status, f.payment_method, f.amount,
-                   f.fee_amount, f.transaction_at, f.remark, f.failure_reason,
+                   f.fee_amount, f.transaction_at, f.remark, f.failure_reason, loan.loan_id,
                    coalesce(s.account_id, purchase_account.id) AS source_id,
                    coalesce(s.customer_id, purchase_account.customer_id) AS source_owner,
                    coalesce(s.display_snapshot, purchase_source.display_snapshot) AS source_number,
@@ -138,7 +139,7 @@ public class TransactionHistory {
                 row.getString("transaction_type"), row.getString("status"), row.getString("payment_method"),
                 row.getBigDecimal("amount"), row.getBigDecimal("fee_amount"),
                 row.getObject("transaction_at", OffsetDateTime.class).toInstant(),
-                row.getString("remark"), row.getString("failure_reason"),
+                row.getString("remark"), row.getString("failure_reason"), row.getObject("loan_id", UUID.class),
                 participant(row, "source", customer), participant(row, "destination", customer));
     }
 
@@ -156,7 +157,7 @@ public class TransactionHistory {
     }
 
     public enum Direction { OUTGOING, INCOMING }
-    public enum Kind { ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE, CREDIT_CARD_PAYMENT, CREDIT_CARD_CREDIT_SETTLEMENT }
+    public enum Kind { ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE, CREDIT_CARD_PAYMENT, CREDIT_CARD_CREDIT_SETTLEMENT, LOAN_DISBURSEMENT }
     public enum State { SUCCESS, FAILED }
 
     public record Query(UUID accountId, Direction direction, Method method, Kind type, State status,
@@ -175,14 +176,14 @@ public class TransactionHistory {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Details(String transactionReference, String transactionType, String status, String transferMethod,
                           BigDecimal amount, BigDecimal fees, Instant transactionAt, String remark, String failureReason,
-                          Participant sourceAccount, Participant destination, List<Effect> accountEffects) {}
+                          UUID loanId, Participant sourceAccount, Participant destination, List<Effect> accountEffects) {}
     public record Page(List<Details> items, int page, int pageSize, long totalElements, long totalPages) {}
 
     private record StoredEffect(UUID eventId, Effect effect) {}
     private record Stored(UUID id, String reference, String type, String status, String method, BigDecimal amount,
-                          BigDecimal fees, Instant time, String remark, String failure, Participant source, Participant destination) {
+                          BigDecimal fees, Instant time, String remark, String failure, UUID loanId, Participant source, Participant destination) {
         Details details(List<Effect> effects) {
-            return new Details(reference, type, status, method, amount, fees, time, remark, failure, source, destination, effects);
+            return new Details(reference, type, status, method, amount, fees, time, remark, failure, loanId, source, destination, effects);
         }
     }
 }

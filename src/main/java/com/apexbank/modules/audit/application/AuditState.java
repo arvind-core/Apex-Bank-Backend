@@ -29,6 +29,12 @@ public final class AuditState {
         return new AuditState(Map.of("accountId", accountId.toString(), "destinationRevision", Long.toString(revision)));
     }
 
+    public static AuditState loanOffer(UUID customerId, UUID offerId, BigDecimal amount, Instant validTill) {
+        return new AuditState(Map.of("customerId", customerId.toString(), "offerId", offerId.toString(),
+                "approvedAmount", Money.positive(amount).value().toPlainString(), "validTill", validTill.toString(),
+                "status", "OFFER_PENDING"));
+    }
+
     public static AuditState loanProduct(long version, boolean active) {
         return new AuditState(Map.of("version", Long.toString(version), "status", active ? "ACTIVE" : "INACTIVE"));
     }

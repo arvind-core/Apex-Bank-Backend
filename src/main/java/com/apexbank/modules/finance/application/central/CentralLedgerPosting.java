@@ -21,6 +21,7 @@ import com.apexbank.modules.finance.domain.ledger.LedgerEntry;
 import com.apexbank.modules.finance.domain.ledger.PostingLine;
 import com.apexbank.modules.finance.domain.transaction.AccountOpeningFunding;
 import com.apexbank.modules.finance.domain.transaction.FinancialTransaction;
+import com.apexbank.modules.finance.domain.transaction.LoanOrigination;
 import com.apexbank.modules.finance.domain.transaction.TransactionAccountEffect;
 import com.apexbank.modules.finance.domain.transaction.TransactionParty;
 import com.apexbank.modules.finance.infrastructure.persistence.LedgerAccountRepository;
@@ -141,6 +142,84 @@ class CentralLedgerPosting {
                 position.customerDepositPosition()));
         records.flush();
         return new FundAccountOpening.Funded(event.id(), event.reference(), account);
+    }
+
+    boolean canFundLoan(UUID branch, Money principal) {
+        requireWritableTransaction();
+        lockPosition(branch);
+        String code = LedgerAccount.branchFundsCode(branch);
+        var locked = accounts.lockAccounts(List.of(code));
+        return requireAccount(locked, code, LedgerAccount.Type.ASSET).balance().value().compareTo(principal.value()) >= 0;
+    }
+
+    /** The caller holds the review, applicant and destination locks for the lifetime of this transaction. */
+    LoanDisbursementPosting.Outcome postLoan(LoanDisbursementPosting.Instruction instruction, LoanDisbursementPosting.ApplyOrigination apply) {
+        requireWritableTransaction();
+        UUID branch = instruction.branchId();
+        var position = lockPosition(branch);
+        var destination = instruction.destination();
+        var fee = instruction.fee();
+        var principal = instruction.principal();
+        Money net = Money.positive(principal.subtract(fee).value());
+        String fundingCode = LedgerAccount.branchFundsCode(branch);
+        String backingCode = LedgerAccount.depositBackingCode(branch);
+        String liabilityCode = LedgerAccount.depositLiabilityCode(branch);
+        var codes = new ArrayList<>(List.of(fundingCode, backingCode, liabilityCode, LedgerAccount.LOAN_RECEIVABLES));
+        if (!fee.equals(Money.ZERO)) {
+            codes.addAll(List.of(LedgerAccount.LOAN_FEE_BACKING, LedgerAccount.FEE_INCOME));
+        }
+        var locked = accounts.lockAccounts(codes);
+        var funding = requireAccount(locked, fundingCode, LedgerAccount.Type.ASSET);
+        Money previousFunds = funding.balance();
+        if (previousFunds.value().compareTo(principal.value()) < 0) {
+            return new LoanDisbursementPosting.InsufficientFunds();
+        }
+        Instant now = postingTime(locked, latest(latest(instruction.requestedAt(), clock.instant()), position.depositUpdatedAt()));
+        Money previousDeposits = position.customerDepositPosition();
+        Money updatedBalance;
+        try {
+            updatedBalance = destination.balance().add(net);
+            previousDeposits.add(net);
+        } catch (IllegalArgumentException overflow) {
+            throw positionLimitExceeded();
+        }
+        var depositAccounts = depositAccounts(locked, branch, backingCode, liabilityCode, previousDeposits, now);
+        var event = FinancialTransaction.loanDisbursement(instruction.loanId(), principal, fee, now);
+        records.persist(event);
+        records.flush();
+        records.persist(new LoanOrigination(instruction.loanId(), instruction.applicationId(), event.id(),
+                instruction.customerId(), branch, destination.accountId()));
+        records.persist(new TransactionParty(event, TransactionParty.Type.LOAN, instruction.loanId().toString(), instruction.loanId().toString()));
+        records.persist(new TransactionParty(event, TransactionParty.Type.BRANCH, branch.toString(), instruction.branchName()));
+        records.persist(new TransactionParty(event, TransactionParty.Type.ACCOUNT, destination.accountId().toString(), destination.number()));
+        var funded = new LoanDisbursementPosting.Funded(event.id(), event.reference(), now, net);
+        apply.apply(funded);
+        position.creditCustomerDeposits(net, now);
+        records.persist(TransactionAccountEffect.transfer(event.id(), destination.accountId(), destination.balance(), updatedBalance));
+        records.persist(new BranchFinancialMovement(event.id(), branch, BranchFinancialMovement.PositionType.BRANCH_FUNDS,
+                previousFunds, previousFunds.subtract(principal)));
+        records.persist(new BranchFinancialMovement(event.id(), branch, BranchFinancialMovement.PositionType.CUSTOMER_DEPOSIT_POSITION,
+                previousDeposits, position.customerDepositPosition()));
+        var lines = new ArrayList<>(List.of(
+                new PostingLine(requireAccount(locked, LedgerAccount.LOAN_RECEIVABLES, LedgerAccount.Type.ASSET), EntrySide.DEBIT, principal),
+                new PostingLine(funding, EntrySide.CREDIT, principal),
+                new PostingLine(depositAccounts.backing(), EntrySide.DEBIT, net),
+                new PostingLine(depositAccounts.liability(), EntrySide.CREDIT, net)));
+        if (!fee.equals(Money.ZERO)) {
+            lines.add(new PostingLine(requireAccount(locked, LedgerAccount.LOAN_FEE_BACKING, LedgerAccount.Type.ASSET), EntrySide.DEBIT, fee));
+            lines.add(new PostingLine(requireAccount(locked, LedgerAccount.FEE_INCOME, LedgerAccount.Type.INCOME), EntrySide.CREDIT, fee));
+        }
+        postJournal(event, lines, now);
+        records.flush();
+        return funded;
+    }
+
+    private BranchFinancialPosition lockPosition(UUID branch) {
+        var position = records.find(BranchFinancialPosition.class, branch, LockModeType.PESSIMISTIC_WRITE);
+        if (position == null) {
+            throw positionUnavailable();
+        }
+        return position;
     }
 
     @Transactional(propagation = Propagation.MANDATORY)

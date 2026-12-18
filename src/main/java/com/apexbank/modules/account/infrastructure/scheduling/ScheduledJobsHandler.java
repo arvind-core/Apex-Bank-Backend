@@ -5,6 +5,7 @@ import com.amazonaws.services.lambda.runtime.RequestStreamHandler;
 import com.apexbank.ApexBankBackendApplication;
 import com.apexbank.modules.account.application.scheduled.CreditCardMaintenanceRequested;
 import com.apexbank.modules.account.application.scheduled.ExecuteScheduledPayment;
+import com.apexbank.modules.account.application.scheduled.LoanOriginationRecoveryRequested;
 import com.apexbank.modules.account.application.scheduled.ScheduledPaymentRecovery;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -35,6 +36,7 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
 
     private final Consumer<IntSupplier> recovery;
     private final Consumer<IntSupplier> creditCards;
+    private final Consumer<IntSupplier> loanRecovery;
 
     private final BiConsumer<UUID, Context> execution;
 
@@ -45,6 +47,7 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
         this.execution = this::executeInSpring;
         this.recovery = this::recoverInSpring;
         this.creditCards = remaining -> applicationContext().publishEvent(new CreditCardMaintenanceRequested(remaining));
+        this.loanRecovery = remaining -> applicationContext().publishEvent(new LoanOriginationRecoveryRequested(remaining));
     }
 
     ScheduledJobsHandler(Consumer<UUID> execution) {
@@ -65,7 +68,15 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
     }
 
     ScheduledJobsHandler(Consumer<UUID> execution, Consumer<IntSupplier> recovery, Consumer<IntSupplier> creditCards) {
+        this(execution, recovery, creditCards, remaining -> {
+            throw new IllegalStateException("Loan recovery is not configured");
+        });
+    }
+
+    ScheduledJobsHandler(Consumer<UUID> execution, Consumer<IntSupplier> recovery, Consumer<IntSupplier> creditCards,
+                         Consumer<IntSupplier> loanRecovery) {
         Objects.requireNonNull(execution);
+        this.loanRecovery = Objects.requireNonNull(loanRecovery);
         this.creditCards = Objects.requireNonNull(creditCards);
         this.execution = (id, context) -> execution.accept(id);
         this.recovery = Objects.requireNonNull(recovery);
@@ -91,6 +102,14 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
             Map<String, Object> event,
             Context context
     ) {
+        if (event != null && "LOAN_ORIGINATION_RECOVERY".equals(event.get("type"))) {
+            if (event.size() != 1 || context == null) {
+                throw new IllegalArgumentException("Invalid loan origination recovery event");
+            }
+            loanRecovery.accept(context::getRemainingTimeInMillis);
+            return;
+        }
+
         if (event != null && "CREDIT_CARD_MAINTENANCE".equals(event.get("type"))) {
             if (event.size() != 1 || context == null) {
                 throw new IllegalArgumentException("Invalid credit card maintenance event");

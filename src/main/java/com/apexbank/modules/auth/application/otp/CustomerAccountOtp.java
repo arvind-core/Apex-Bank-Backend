@@ -100,17 +100,40 @@ public class CustomerAccountOtp {
     @Transactional(propagation = Propagation.MANDATORY)
     public void consumeLoanMandate(AuthenticatedIdentity identity, UUID subject, RequestFingerprint request,
                                     String key, String terms, UUID reference) {
+        consumeLoanProof(identity, subject, request, key, terms, reference, LOAN_MANDATE);
+    }
+
+    private void consumeLoanProof(AuthenticatedIdentity identity, UUID subject, RequestFingerprint request,
+                                  String key, String terms, UUID reference, OtpPurpose purpose) {
         if (reference == null) {
             throw required();
         }
         var owner = lockOwner(identity);
-        var row = lockBound(owner, subject, terms, reference, LOAN_MANDATE::equals);
+        var row = lockBound(owner, subject, terms, reference, purpose::equals);
         try {
-            consumer.authorizeCustomerAction(row, owner.getId(), LOAN_MANDATE, request.digest(),
+            consumer.authorizeCustomerAction(row, owner.getId(), purpose, request.digest(),
                     IdempotencyService.digestKey(key), true);
         } catch (OtpChallengeConsumer.ConsumptionRejectedException rejected) {
             throw required();
         }
+    }
+
+    public Challenge startLoanOffer(AuthenticatedIdentity identity, UUID offer, RequestFingerprint request,
+                                    String key, String ip, Runnable lockBranch, Supplier<String> lockTerms) {
+        return startBound(identity, offer, OtpPurpose.CUSTOMER_LOAN_OFFER_ACCEPTANCE,
+                request.digest(), key, ip, lockTerms, null, lockBranch);
+    }
+
+    public Challenge verifyLoanOffer(AuthenticatedIdentity identity, UUID offer, UUID reference, String code,
+                                     String ip, Runnable lockBranch, Supplier<String> lockTerms) {
+        return verifyBound(identity, offer, reference, code, ip, lockTerms,
+                OtpPurpose.CUSTOMER_LOAN_OFFER_ACCEPTANCE::equals, lockBranch);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void consumeLoanOffer(AuthenticatedIdentity identity, UUID offer, RequestFingerprint request,
+                                 String key, String terms, UUID reference) {
+        consumeLoanProof(identity, offer, request, key, terms, reference, OtpPurpose.CUSTOMER_LOAN_OFFER_ACCEPTANCE);
     }
 
     private Challenge startBound(AuthenticatedIdentity identity, UUID subjectId, OtpPurpose purpose, String fingerprint,
@@ -149,7 +172,8 @@ public class CustomerAccountOtp {
             var previous = OtpChallengeIssuer.singleActiveChallenge(active.stream()
                     .filter(row -> subjectId.toString().equals(row.getContextPayload().get(subjectKey(purpose)))
                             && (intent != TransferIntent.SCHEDULED_PAYMENT && purpose != OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING
-                                && purpose != LOAN_MANDATE || digest.equals(row.getIdempotencyKey())))
+                                && purpose != LOAN_MANDATE && purpose != OtpPurpose.CUSTOMER_LOAN_OFFER_ACCEPTANCE
+                                || digest.equals(row.getIdempotencyKey())))
                     .toList(), now);
             if (previous != null && matches(previous, subjectId, generation, owner, email)
                     && fingerprint.equals(previous.getRequestFingerprint()) && digest.equals(previous.getIdempotencyKey())) {
@@ -398,7 +422,7 @@ public class CustomerAccountOtp {
     }
 
     private static String subjectKey(OtpPurpose purpose) {
-        if (purpose == LOAN_MANDATE) {
+        if (purpose == LOAN_MANDATE || purpose == OtpPurpose.CUSTOMER_LOAN_OFFER_ACCEPTANCE) {
             return "loanSubjectId";
         }
         if (purpose.isCardAction()) {
