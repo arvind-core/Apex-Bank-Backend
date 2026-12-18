@@ -62,6 +62,14 @@ public class AccountReadStore {
                 """ + ELIGIBLE_RECIPIENT).param("account", accountId).query(String.class).optional();
     }
 
+    public String beneficiaryRoutingGeneration(UUID accountId) {
+        return jdbc.sql("""
+                SELECT b.ifsc || CASE WHEN a.branch_routing_revision = 0 THEN ''
+                    ELSE ':' || a.branch_routing_revision::text END
+                FROM account a JOIN branch b ON b.id = a.branch_id WHERE a.id = :account
+                """).param("account", accountId).query(String.class).single();
+    }
+
     public Recipient transferIdentity(UUID accountId) {
         return jdbc.sql("""
                 SELECT a.account_number, b.ifsc, c.full_name FROM account a

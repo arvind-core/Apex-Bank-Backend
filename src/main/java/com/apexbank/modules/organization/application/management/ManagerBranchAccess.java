@@ -87,11 +87,11 @@ public class ManagerBranchAccess {
     @Transactional(propagation = Propagation.MANDATORY)
     public List<ManagedBranch> lockActiveBranches(UUID source, UUID destination) {
         return branches.lockActiveBranches(source, destination).stream()
-                .map(branch -> new ManagedBranch(branch.getId(), branch.getCurrentManagerId())).toList();
+                .map(branch -> new ManagedBranch(branch.getId(), branch.getCurrentManagerId(), branch.getName())).toList();
     }
 
     public record AuthorizedAssignment(UUID managerId, UUID assignmentId) {}
-    public record ManagedBranch(UUID branchId, UUID managerId) {}
+    public record ManagedBranch(UUID branchId, UUID managerId, String name) {}
 
     private static ApexBankException denied() {
         return new ApexBankException("ACCESS_DENIED", HttpStatus.FORBIDDEN, "Access denied.");

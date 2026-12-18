@@ -15,6 +15,7 @@ import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -83,7 +84,12 @@ public class AccountAccess {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public Account lockOwnedAccount(UUID customerId, UUID accountId) {
-        return accounts.findOwnedForUpdate(accountId, customerId).orElseThrow(AccountAccess::notFound);
+        return lockOwnedAccountIfPresent(customerId, accountId).orElseThrow(AccountAccess::notFound);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<Account> lockOwnedAccountIfPresent(UUID customerId, UUID accountId) {
+        return accounts.findOwnedForUpdate(accountId, customerId);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)

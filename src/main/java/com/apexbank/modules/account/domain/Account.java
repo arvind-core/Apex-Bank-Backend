@@ -81,6 +81,13 @@ public class Account {
         return account;
     }
 
+    public void relocateTo(UUID destination) {
+        if (status != Status.ACTIVE || branchId.equals(Objects.requireNonNull(destination))) {
+            throw new IllegalStateException("An active account and a different destination branch are required");
+        }
+        branchId = destination;
+    }
+
     public void applyOpeningCredit(Money amount) {
         if (status != Status.ACTIVE || balance.signum() != 0 || !createdAt.equals(updatedAt)) {
             throw new IllegalStateException("Opening credit requires a newly opened account");

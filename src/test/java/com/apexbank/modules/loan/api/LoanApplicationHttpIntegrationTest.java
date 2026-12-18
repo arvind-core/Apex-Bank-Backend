@@ -286,8 +286,8 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
         var body = submission(product(18, 100, 50), branch);
         try (var pool = Executors.newSingleThreadExecutor()) {
             var pending = new TransactionTemplate(transactions).execute(tx -> {
-                jdbc.sql("UPDATE account SET branch_id = :branch WHERE id = :id")
-                        .param("branch", otherBranch).param("id", account).update();
+                assertThat(relocate(account, branch, otherBranch))
+                        .isInstanceOf(com.apexbank.modules.account.application.branchtransfer.RelocateAccount.Relocated.class);
                 var result = pool.submit(() -> mvc.perform(send(owner, APPLICATIONS, body, key()))
                         .andExpect(status().isUnprocessableContent()).andReturn());
                 await().pollInSameThread().atMost(Duration.ofSeconds(8)).until(() -> jdbc.sql("""

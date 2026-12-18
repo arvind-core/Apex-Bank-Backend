@@ -768,6 +768,17 @@ backing moves from the source branch’s deposit asset into the dedicated
 bank-owned Transfer Fee Backing asset and the bank credits Fee Income.
 Central Ledger and Branch Funds keep their existing balances.
 
+### Account branch relocation
+
+Relocation holds the two branch rows, the account, both financial positions
+and the deposit ledger accounts in the same transaction. For a positive
+account balance, the shared posting service debits the source deposit
+liability and credits its backing. It debits destination deposit backing
+and credits destination deposit liability. The account branch change,
+posting, branch deposit movements, relocation evidence and audit commit
+together. Central Ledger funds, Branch Funds and the account balance are
+unchanged. A zero balance leaves an audit trail without journal entries.
+
 ### Saved beneficiaries
 
 Account owns saved-recipient verification, lookup and cooling. Auth owns the

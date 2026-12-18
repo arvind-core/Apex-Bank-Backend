@@ -1,6 +1,7 @@
 package com.apexbank.modules.auth.api.login;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.account.application.branchtransfer.RelocateAccount;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi;
 import com.apexbank.modules.account.application.moneyrequest.MoneyRequests;
@@ -172,6 +173,7 @@ class LoginHttpLifecycleIntegrationTest {
     @Autowired ChangeDefaultPhoneUpi defaultUpi;
     @Autowired MoneyRequests moneyRequests;
     @Autowired PlatformTransactionManager transactions;
+    @Autowired RelocateAccount relocation;
 
     @BeforeAll
     static void setPolicy(@Autowired JdbcClient jdbc) {
@@ -1542,6 +1544,41 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(jsonPath("$.accountEffects[0].direction").value("CREDIT"));
         assertThat(reconciliation.state(branch).central()).isEqualByComparingTo(initial.central());
         reconciliation.verify();
+        var savedList = response(mvc.perform(get(route).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andReturn());
+        var retained = savedList.path("items").get(0);
+        UUID retainedId = UUID.fromString(retained.path("beneficiaryId").asString());
+        UUID retainedAccount = jdbc.sql("SELECT recipient_account_id FROM beneficiary WHERE id = :id")
+                .param("id", retainedId).query(UUID.class).single();
+        UUID retainedOwner = jdbc.sql("SELECT customer_id FROM account WHERE id = :id")
+                .param("id", retainedAccount).query(UUID.class).single();
+        UUID retainedBranch = jdbc.sql("SELECT branch_id FROM account WHERE id = :id")
+                .param("id", retainedAccount).query(UUID.class).single();
+        UUID newBranch = retainedBranch.equals(branch) ? otherBranch : branch;
+        var recipient = retained.path("recipient");
+        String retainedNumber = recipient.path("accountNumber").asString();
+        String oldIfsc = recipient.path("ifsc").asString();
+        String retainedBody = json.writeValueAsString(Map.of("accountNumber", retainedNumber, "ifsc", oldIfsc));
+        String beforeMoveMail = latestMail();
+        var pending = response(mvc.perform(jsonPost(route + "/verify-recipient", retainedBody)
+                        .header(HttpHeaders.AUTHORIZATION, other.bearer())).andExpect(status().isOk()).andReturn());
+        String pendingId = pending.path("challengeId").asString();
+        String pendingCode = latestCode(6, other.email(), beforeMoveMail);
+
+        var tx = new TransactionTemplate(transactions);
+        var moved = tx.execute(status -> relocation.relocate(null, retainedOwner, retainedAccount, retainedBranch, newBranch));
+        assertThat(moved).isInstanceOf(RelocateAccount.Relocated.class);
+        mvc.perform(jsonPost(route + "/verify-recipient", retainedBody).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isNotFound());
+        String newIfsc = jdbc.sql("SELECT ifsc FROM branch WHERE id = :id").param("id", newBranch).query(String.class).single();
+        mvc.perform(get(route + "/" + retainedId).header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.recipient.ifsc").value(newIfsc))
+                .andExpect(jsonPath("$.recipient.accountNumber").value(retainedNumber));
+        var returned = tx.execute(status -> relocation.relocate(null, retainedOwner, retainedAccount, newBranch, retainedBranch));
+        assertThat(returned).isInstanceOf(RelocateAccount.Relocated.class);
+        mvc.perform(jsonPost(route + "/challenges/" + pendingId + "/verify", codeBody(pendingCode))
+                        .header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("BENEFICIARY_VERIFICATION_EXPIRED"));
         return third;
     }
 

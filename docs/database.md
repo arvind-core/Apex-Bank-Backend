@@ -340,7 +340,7 @@ V30 introduces the table and its constraints.
 - `(customer_id, account_type)` is unique across non-closed accounts
   (`WHERE status <> 'CLOSED'`). Suspended and cooling accounts occupy the slot.
 - Customer and branch foreign keys are required. The account UUID, number, customer,
-  type and creation time are immutable. The branch can change through a future authorized relocation.
+  type and creation time are immutable. The branch can change only with reconciled relocation evidence.
 - Balance is finite and nonnegative. New accounts begin at zero before financial posting.
 - A lifecycle timestamp is required only for its corresponding state. Timestamps are finite
   and ordered. A final closure requires zero balance and permanently fixes the closing status
@@ -595,6 +595,21 @@ only expired approval-stage rows and records an audit event. Rejections,
 cancellations, and scheduled requests keep their review history and outcome.
 
 The account number does not change during a branch transfer.
+
+### `account_branch_relocation`
+
+Each move retains the account, owner, original and destination branches,
+execution time, account balance, and both branches' deposit positions before
+and after. For a positive balance the evidence references a successful
+`ACCOUNT_BRANCH_RELOCATION` financial event with two deposit movements and
+four journal entries. A zero-balance account has relocation evidence without
+a financial event. Database triggers require the evidence and deposit
+positions to reconcile before accepting a branch change. Previous account
+opening results and transaction snapshots keep their original branches.
+
+The account routing revision advances on every move. Beneficiary proofs
+bind the revision, so a return to a former branch does not restore a stale
+proof. Saved beneficiaries retain the account ID and resolve the live IFSC.
 
 ---
 

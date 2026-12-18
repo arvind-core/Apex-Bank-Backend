@@ -1,5 +1,6 @@
 package com.apexbank.modules.card.support;
 
+import com.apexbank.modules.account.application.branchtransfer.RelocateAccount;
 import com.apexbank.modules.account.application.opening.OpenCustomerAccount;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.auth.domain.identity.Employee;
@@ -30,6 +31,7 @@ public abstract class DebitCardFixtures {
     @Autowired private CreateBranch createBranch;
     @Autowired private InjectCentralFunds centralFunds;
     @Autowired private OpenCustomerAccount opening;
+    @Autowired private RelocateAccount relocation;
 
     protected Actor admin;
     protected UUID branch;
@@ -75,6 +77,12 @@ public abstract class DebitCardFixtures {
                   FROM customer WHERE user_account_id = :owner
                 RETURNING id
                 """).param("branch", branch).param("owner", owner.userId()).query(UUID.class).single();
+    }
+
+    protected RelocateAccount.Result relocate(UUID account, UUID source, UUID destination) {
+        var customer = jdbc.sql("SELECT customer_id FROM account WHERE id = :id").param("id", account)
+                .query(UUID.class).single();
+        return new TransactionTemplate(transactions).execute(tx -> relocation.relocate(null, customer, account, source, destination));
     }
 
     protected Actor actor(UserRole role) {

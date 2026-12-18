@@ -63,15 +63,16 @@ public class Beneficiaries {
             access.requireReadableCustomer(actor);
             UUID account = reads.locateByAccountNumber(number, ifsc).orElseThrow(Beneficiaries::recipientNotFound);
             Recipient recipient = reads.verifyRecipient(number, ifsc).orElseThrow(Beneficiaries::recipientIneligible);
-            return new VerifiedTarget(account, recipient);
+            return new VerifiedTarget(account, recipient, reads.beneficiaryRoutingGeneration(account));
         });
-        var challenge = otp().startBeneficiary(actor, target.accountId(), target.recipient().ifsc(), ip);
+        var challenge = otp().startBeneficiary(actor, target.accountId(), target.generation(), ip,
+                () -> lockCurrentRouting(target.accountId()));
         return new Verification(challenge.challengeId(), challenge.challengeId(), target.recipient().accountNumber(),
                 target.recipient().accountHolderName(), target.recipient().ifsc(), "VERIFIED", challenge.expiresAt());
     }
 
     public Challenge verifyOtp(AuthenticatedIdentity actor, UUID challenge, String code, String ip) {
-        return otp().verifyBeneficiary(actor, challenge, code, ip);
+        return otp().verifyBeneficiary(actor, challenge, code, ip, this::lockCurrentRouting);
     }
 
     @Transactional
@@ -90,7 +91,7 @@ public class Beneficiaries {
             throw recipientIneligible();
         }
         Recipient recipient = reads.transferIdentity(account.getId());
-        if (!proof.ifsc().equals(recipient.ifsc())) {
+        if (!proof.generation().equals(reads.beneficiaryRoutingGeneration(account.getId()))) {
             throw new ApexBankException("BENEFICIARY_VERIFICATION_EXPIRED", HttpStatus.CONFLICT,
                     "Verify the recipient again after its branch changed.");
         }
@@ -172,6 +173,11 @@ public class Beneficiaries {
         return saved.accountId();
     }
 
+    private String lockCurrentRouting(UUID accountId) {
+        accounts.findByIdForUpdate(accountId).orElseThrow(Beneficiaries::recipientNotFound);
+        return reads.beneficiaryRoutingGeneration(accountId);
+    }
+
     private Details details(UUID customer, UUID id, Instant now) {
         return jdbc.sql(SELECT + " AND b.id = :id").param("customer", customer).param("id", id)
                 .query((row, index) -> details(row, now)).optional().orElseThrow(Beneficiaries::notFound);
@@ -224,6 +230,6 @@ public class Beneficiaries {
 
     public record Page(List<Details> items, int page, int pageSize, long totalElements, long totalPages) {}
 
-    private record VerifiedTarget(UUID accountId, Recipient recipient) {}
+    private record VerifiedTarget(UUID accountId, Recipient recipient, String generation) {}
     private record Saved(UUID accountId, Instant usableAt) {}
 }
