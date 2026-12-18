@@ -6,8 +6,10 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.UUID;
+import lombok.Getter;
 
 @Entity
+@Getter
 public class LoanEmi {
     @Id private UUID id;
     private UUID loanId;
@@ -32,5 +34,32 @@ public class LoanEmi {
         interest = entry.interest();
         remainingPrincipal = entry.remainingPrincipal();
         status = "PENDING";
+    }
+
+    public void pay(Instant time) {
+        settle("PAID", time);
+    }
+
+    public void closeEarly(boolean future, Instant time) {
+        settle(future ? "WAIVED" : "EARLY_SETTLED", time);
+    }
+
+    private void settle(String terminalStatus, Instant time) {
+        if (!"PENDING".equals(status) && !"OVERDUE".equals(status)) {
+            throw new IllegalStateException("The installment is already satisfied");
+        }
+        status = terminalStatus;
+        paidAt = time;
+    }
+
+    public void assessOverdue() {
+        if (!"PENDING".equals(status)) {
+            throw new IllegalStateException("The installment cannot be assessed again");
+        }
+        status = "OVERDUE";
+    }
+
+    public Instant deadline() {
+        return dueDate.plusDays(1).atStartOfDay(Loan.BUSINESS_ZONE).toInstant();
     }
 }

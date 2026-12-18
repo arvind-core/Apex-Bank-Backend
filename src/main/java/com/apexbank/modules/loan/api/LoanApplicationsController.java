@@ -190,10 +190,6 @@ class LoanApplicationsController {
                 Boolean.TRUE.equals(optionalFlag(body, "automaticEmiConsent")));
     }
 
-    private static UUID optionalUuid(JsonNode body, String field) {
-        return body.has(field) ? uuid(text(body, field)) : null;
-    }
-
     static Instant date(String input, String fallback) {
         var value = Instant.parse(Objects.requireNonNullElse(input, fallback));
         if (value.isBefore(Instant.parse("0001-01-01T00:00:00Z")) || value.isAfter(Instant.parse("9999-12-31T23:59:59Z"))) {

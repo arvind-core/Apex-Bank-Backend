@@ -214,7 +214,7 @@ class CentralLedgerPosting {
         return funded;
     }
 
-    private BranchFinancialPosition lockPosition(UUID branch) {
+    BranchFinancialPosition lockPosition(UUID branch) {
         var position = records.find(BranchFinancialPosition.class, branch, LockModeType.PESSIMISTIC_WRITE);
         if (position == null) {
             throw positionUnavailable();

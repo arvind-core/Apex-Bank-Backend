@@ -159,7 +159,20 @@ public class SecurityConfig {
                     String loans = "/api/v1/loans";
                     if (customerAccountsHttpEnabled) {
                         auth.requestMatchers(HttpMethod.GET, loans, loans + "/{loanId}", loans + "/{loanId}/summary",
-                                loans + "/{loanId}/emis", loans + "/{loanId}/emis/{emiId}").hasRole("CUSTOMER");
+                                loans + "/{loanId}/emis", loans + "/{loanId}/emis/{emiId}",
+                                loans + "/{loanId}/payments", loans + "/{loanId}/early-closure-quote").hasRole("CUSTOMER");
+                    }
+                    if (AuthHttpActivation.customerAccountVerification(environment)) {
+                        String loanMandate = loans + "/{loanId}/emi-payment-account";
+                        auth.requestMatchers(HttpMethod.PUT, loanMandate).hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.POST, loanMandate + "/challenges",
+                                loanMandate + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                        String emiPayment = loans + "/{loanId}/emi-payments";
+                        auth.requestMatchers(HttpMethod.POST, emiPayment, emiPayment + "/challenges",
+                                emiPayment + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                        String loanClosure = loans + "/{loanId}/early-closure";
+                        auth.requestMatchers(HttpMethod.POST, loanClosure, loanClosure + "/challenges",
+                                loanClosure + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
                     }
                     auth.requestMatchers(loans, loans + "/**").denyAll();
 

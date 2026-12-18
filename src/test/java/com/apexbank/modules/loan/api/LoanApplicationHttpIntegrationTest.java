@@ -430,6 +430,24 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
                     SELECT manager_decision IS NULL AND offer_id IS NULL AND reviewed_at IS NULL
                     FROM %s.loan_application
                     """.formatted(schema)).query(Boolean.class).single()).isTrue();
+            String beforeServicing = jdbc.sql("SELECT to_jsonb(a)::text FROM " + schema + ".loan_application a").query(String.class).single();
+            var servicingUpgrade = flyway.target("64").load();
+            assertThat(servicingUpgrade.migrate().migrationsExecuted).isOne();
+            servicingUpgrade.validate();
+            assertThat(jdbc.sql("SELECT to_jsonb(a)::text FROM " + schema + ".loan_application a").query(String.class).single())
+                    .isEqualTo(beforeServicing);
+            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".loan_payment").query(Long.class).single()).isZero();
+            var collectionUpgrade = flyway.target("65").load();
+            assertThat(collectionUpgrade.migrate().migrationsExecuted).isOne();
+            collectionUpgrade.validate();
+            assertThat(jdbc.sql("SELECT to_jsonb(a)::text FROM " + schema + ".loan_application a").query(String.class).single())
+                    .isEqualTo(beforeServicing);
+            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".loan_collection_slot").query(Long.class).single()).isZero();
+            var closureUpgrade = flyway.target("66").load();
+            assertThat(closureUpgrade.migrate().migrationsExecuted).isOne();
+            closureUpgrade.validate();
+            assertThat(jdbc.sql("SELECT to_jsonb(a)::text FROM " + schema + ".loan_application a").query(String.class).single())
+                    .isEqualTo(beforeServicing);
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }

@@ -7285,8 +7285,8 @@ Returns the same owner-scoped contract and summary projection as loan detail. Th
 includes paid and remaining installments, overdue state, and an early-closure estimate. The estimate
 includes all due unpaid interest and the next open installment’s interest prorated by actual elapsed
 days over the actual calendar days in its period, rounded half up to paise. It includes applicable
-overdue charges and the frozen early-closure fee. Actual repayment, closure and mandate replacement
-belong to loan servicing.
+overdue charges and the frozen early-closure fee. The summary total paid includes successful loan payment
+events and collected charges. Loan list filters accept `ACTIVE` and `CLOSED`.
 
 Summary can include:
 
@@ -7327,7 +7327,13 @@ Request:
 Authentication:
 
 - CUSTOMER
-- Strong authentication required
+- Current-email OTP through the local/test customer account verification boundary
+
+Use `POST /api/v1/loans/{loanId}/emi-payment-account/challenges` with `{"accountId":"<uuid>"}`.
+Verify with `POST /api/v1/loans/{loanId}/emi-payment-account/challenges/{challengeId}/verify`
+using the same account and a string `code` from the current email. Send the same `Idempotency-Key`
+on all three requests. Challenge issuance returns `202 Accepted`. Successful verification returns
+`200 OK` with `status: VERIFIED`. Submit the verified challenge ID on the final `PUT`.
 
 Validation:
 
@@ -7338,6 +7344,12 @@ Validation:
 - Required strong-authentication challenge is valid and intended for this operation.
 
 The replacement is atomic. There must never be a persisted intermediate state where the loan has no payment account because the old relationship was cleared before the new one was successfully stored.
+
+An active owned account at another branch is eligible. Replacement preserves the servicing branch
+and historical disbursement destination. An unexpired pending closure request blocks selection.
+If loan state changes while the challenge is outstanding, obtain a new proof. A matching final request
+replays its committed result for 24 hours. A conflicting or previously finalized expired key returns
+`IDEMPOTENCY_CONFLICT`.
 
 The system must not automatically choose a different account when the configured account later has insufficient funds.
 
@@ -7379,7 +7391,7 @@ Supports pagination and filters such as:
 
 The response contains `content`, `page`, `pageSize`, and `hasNext`. Loan and EMI pages use zero-based
 `page` and accept `pageSize` from 1 to 100. Loan dates and EMI dates are inclusive. EMI status is
-`PENDING` or `OVERDUE` until collection is available. The stored schedule values include:
+`PENDING`, `OVERDUE`, `PAID`, `EARLY_SETTLED` or `WAIVED`. The stored schedule values include:
 
 - EMI ID
 - Installment number
@@ -7461,15 +7473,22 @@ Request for advance payment:
 Authentication:
 
 - CUSTOMER
-- Strong authentication according to the active financial-operation policy
+- Current-email OTP through the local/test customer account verification boundary
+
+Start with `POST /api/v1/loans/{loanId}/emi-payments/challenges` and the payment inputs without
+`verificationChallengeId`. Verify at `POST /api/v1/loans/{loanId}/emi-payments/challenges/{challengeId}/verify`
+with the same payment inputs and a string `code`. Use one `Idempotency-Key` for challenge, verification
+and debit. The verified proof binds the business date, source, loan revision and ordered installment
+amounts. A changed selection or date requires fresh verification.
 
 Rules:
 
 - Source account must belong to the customer and be eligible for the payment.
 - Source account must be active at the time of payment.
 - Partial EMI payment is not supported.
-- A DUE payment covers a complete eligible EMI according to the current allocation rules.
-- ADVANCE payment can cover multiple future EMIs according to the loan's allocation rules.
+- A DUE payment covers the oldest due or overdue EMI plus its assessed charge. Omit `numberOfEmis`.
+- ADVANCE requires a positive integer `numberOfEmis` and covers exactly that many consecutive future
+  installments at their contractual amounts. Clear due and overdue installments first.
 - The backend determines the final principal/interest allocation.
 - The frontend must not calculate or submit authoritative principal/interest splits.
 - If an EMI was already paid through an earlier manual payment or automatic deduction, a retry must not deduct it again.
@@ -7480,6 +7499,10 @@ Successful financial payment produces the normal permanent financial transaction
 Idempotency:
 
 Required.
+
+Replay uses the original key and inputs. The response is retained for 24 hours, and a finalized
+key cannot pay a later installment after retention. Insufficient funds records a failed financial
+attempt and returns `409 INSUFFICIENT_FUNDS`. Use a fresh key and proof for a new attempt.
 
 Success:
 
@@ -7533,9 +7556,14 @@ Authentication:
 
 - CUSTOMER
 
-Supports pagination and date filtering.
+Supports zero-based `page`, `pageSize` from 1 to 100 and inclusive `fromDate` and `toDate` in
+`YYYY-MM-DD`. Dates use Asia/Kolkata. Records are newest first with a stable tie-breaker.
 
-The endpoint returns permanent financial payment records associated with the loan. It does not create a second payment-history source of truth.
+The endpoint returns permanent financial payment records associated with the loan. Each history item
+includes `paymentReference`, `status`, `postedAt`, `method`, `sourceAccountId`, the attempted total and
+its principal, interest and charge components, `failureReason` when applicable, and the ordered
+`installments` settled by the event. A failed payment has no allocations. The response contains
+`content`, `page`, `pageSize` and `hasNext`.
 
 Success:
 
@@ -7567,15 +7595,22 @@ Calculate the current amount required for early full closure, including applicab
 
 The quote is informational and is not itself a financial mutation.
 
-The response can include:
+The quote returns `asOf` in Asia/Kolkata, `servicingVersion`, `principal`, `earnedUnpaidInterest`,
+`overdueCharges`, `closureFee` and `amount`. Quote reads leave the schedule and financial state intact.
+The amount includes:
 
 - Outstanding principal
 - Applicable early-closure/prepayment charge
 - Other currently applicable charges
 - Total amount required for closure
-- Quote timestamp
+- Unpaid interest from elapsed periods and the prorated interest through the quote date for the next unpaid period
 
 Because the loan balance can change before the actual payment, the quote is not a guarantee that the final payment amount will remain identical.
+
+Partial-period interest uses elapsed calendar days divided by the days in the stored contractual
+period. The fraction is limited to zero through one and the resulting interest is rounded half up
+to paise. Interest already paid through an advance allocation stays settled. No additional interest
+accrues beyond final maturity.
 
 Success:
 
@@ -7596,6 +7631,8 @@ Request:
 ```json
 {
   "sourceAccountId": "account-456",
+  "asOf": "2028-02-15",
+  "servicingVersion": 0,
   "verificationChallengeId": "challenge-123"
 }
 ```
@@ -7603,7 +7640,13 @@ Request:
 Authentication:
 
 - CUSTOMER
-- Strong authentication required
+- Current-email OTP through the local/test customer account verification boundary
+
+Start at `POST /api/v1/loans/{loanId}/early-closure/challenges` using `sourceAccountId`, `asOf`
+and `servicingVersion` from the quote and selection. Verify at
+`POST /api/v1/loans/{loanId}/early-closure/challenges/{challengeId}/verify` with those same values
+and the string email `code`. Use the same `Idempotency-Key` throughout. A date or version mismatch
+returns `409 STALE_LOAN_QUOTE`. The verified proof binds the computed settlement amount and components.
 
 The backend recalculates the final closure amount inside the financial operation. It must not trust an amount previously displayed by the frontend.
 
@@ -7617,11 +7660,17 @@ Rules:
 - All loan, account and accounting effects are committed atomically.
 - The loan becomes closed only when the required financial settlement succeeds.
 
-The EMI schedule is not rewritten to simulate partial prepayment because partial prepayment is not supported. After full closure, remaining future EMI records follow the final loan-closure handling defined by the data/lifecycle model while historical financial records remain permanent.
+Full closure retains each original schedule row. Due and overdue installments settled by the closure
+are `EARLY_SETTLED`. Future installments are `WAIVED`, with principal and any earned interest linked
+to the settlement event. Ordinary paid installments retain `PAID`. All pending automatic slots are retired.
 
 Idempotency:
 
 Required.
+
+The response contains `paymentReference`, `loanId`, `status`, `totalPaid`, `closedAt` and the
+settlement components. An exact retry within 24 hours replays the committed response. A new request
+against a closed loan returns `LOAN_ALREADY_CLOSED`.
 
 Success:
 
@@ -7672,6 +7721,12 @@ EventBridge Scheduler / scheduled job trigger
 ```
 
 The scheduler is only a trigger. PostgreSQL remains authoritative.
+
+The scheduled job accepts `{"type":"LOAN_COLLECTION"}`. It uses the frozen debit time and retry
+dates. Each slot closes at India-local midnight and records one outcome. Unused elapsed slots are
+recorded as missed windows. A later installment cannot collect while an earlier installment is unpaid.
+On a missed deadline, the worker records the overdue fact, the frozen flat charge and any notification
+requirement. Notification delivery is a separate integration.
 
 The job must be idempotent and safe to retry.
 
@@ -7734,6 +7789,7 @@ Permanent financial records are not edited to repair a failed later operation. C
 | `INVALID_ADVANCE_PAYMENT` | Requested advance-payment allocation is not valid |
 | `LOAN_NOT_ELIGIBLE_FOR_CLOSURE` | Loan cannot currently be closed early |
 | `LOAN_ALREADY_CLOSED` | Loan is already in its terminal closed state |
+| `STALE_LOAN_QUOTE` | Business date or servicing version changed after quoting |
 | `INVALID_PAYMENT_ACCOUNT` | Selected account cannot be used for this loan operation |
 | `ACCOUNT_NOT_ACTIVE` | Selected source account is not currently active |
 | `INSUFFICIENT_FUNDS` | Source account does not have sufficient funds |

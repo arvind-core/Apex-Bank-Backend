@@ -65,6 +65,23 @@ public class TrustScoreHistory {
     public static final String BILLING_CYCLE = "CREDIT_CARD_BILLING_CYCLE";
     public static final String STATEMENT_REPAYMENT = "STATEMENT_REPAYMENT";
 
+    public enum LoanOutcome {
+        INSTALLMENT_PAID_ON_TIME("LOAN_INSTALLMENT", "INSTALLMENT_REPAYMENT"),
+        INSTALLMENT_MISSED("LOAN_INSTALLMENT", "INSTALLMENT_REPAYMENT"),
+        LOAN_PAID_OFF_CLEANLY("LOAN", "LOAN_PAYOFF");
+
+        private final String sourceType;
+        private final String family;
+
+        LoanOutcome(String sourceType, String family) {
+            this.sourceType = sourceType;
+            this.family = family;
+        }
+
+        public String sourceType() { return sourceType; }
+        public String family() { return family; }
+    }
+
     @Column(length = 32, updatable = false)
     private String sourceType;
 
@@ -118,17 +135,28 @@ public class TrustScoreHistory {
 
     public static TrustScoreHistory recordStatement(TrustScore score, UUID cycleId, StatementOutcome outcome,
                                                     Instant cutoff, Instant recordedAt, int weight, long policyVersion) {
-        if (weight < -100 || weight > 100 || (outcome == StatementOutcome.STATEMENT_MINIMUM_MISSED && weight > 0)
-                || (outcome != StatementOutcome.STATEMENT_MINIMUM_MISSED && weight < 0)
+        return recordDecision(score, BILLING_CYCLE, cycleId, STATEMENT_REPAYMENT, outcome.name(),
+                outcome == StatementOutcome.STATEMENT_MINIMUM_MISSED, cutoff, recordedAt, weight, policyVersion);
+    }
+
+    public static TrustScoreHistory recordLoan(TrustScore score, UUID sourceId, LoanOutcome outcome,
+                                                Instant effective, Instant recordedAt, int weight, long policyVersion) {
+        return recordDecision(score, outcome.sourceType(), sourceId, outcome.family(), outcome.name(),
+                outcome == LoanOutcome.INSTALLMENT_MISSED, effective, recordedAt, weight, policyVersion);
+    }
+
+    private static TrustScoreHistory recordDecision(TrustScore score, String sourceType, UUID sourceId, String family, String reason,
+            boolean missed, Instant cutoff, Instant recordedAt, int weight, long policyVersion) {
+        if (weight < -100 || weight > 100 || (missed && weight > 0) || (!missed && weight < 0)
                 || policyVersion < 1 || cutoff.isAfter(recordedAt)) {
-            throw new IllegalArgumentException("Invalid Trust Score statement decision");
+            throw new IllegalArgumentException("Invalid Trust Score repayment decision");
         }
         var entry = new TrustScoreHistory();
         entry.trustScoreId = Objects.requireNonNull(score.getId());
-        entry.sourceType = BILLING_CYCLE;
-        entry.sourceId = Objects.requireNonNull(cycleId);
-        entry.outcomeFamily = STATEMENT_REPAYMENT;
-        entry.reason = outcome.name();
+        entry.sourceType = sourceType;
+        entry.sourceId = Objects.requireNonNull(sourceId);
+        entry.outcomeFamily = family;
+        entry.reason = reason;
         entry.effectiveAt = cutoff;
         entry.createdAt = recordedAt;
         entry.weight = weight;

@@ -932,8 +932,9 @@ credit-card requests to bill and settle a positive statement before
 cutoff, then let local credit maintenance process it. Verify the saved
 decision in local `trust_score_history` by the billing cycle UUID. The
 migration initializes weights and history for future cutoffs. Registration
-continues to use `initial_trust_score`. Loan scoring and delivery of score
-notifications remain future integrations.
+continues to use `initial_trust_score`. Loan servicing records Trust Score
+outcomes for timely installments, missed deadlines, and clean payoffs.
+Score notification delivery remains a future integration.
 
 The local card worker runs every 60 seconds with Account HTTP enabled.
 For the production scheduled job, use the following manual setup.
@@ -1045,8 +1046,28 @@ the owner’s bearer token. Review the customer transaction to see gross princip
 
 The local recovery job retries accepted offers awaiting funds. Ordinary shortages remain pending
 for a new Manager review. The scheduled-jobs handler accepts a local `LOAN_ORIGINATION_RECOVERY`
-event. Funding receipt integration, notification delivery, EMI collection, and active mandate
-replacement are separate work. This feature uses local and test activation.
+event. Funding receipt integration and notification delivery remain separate. This feature uses
+local and test activation.
+
+To replace an active loan's automatic payment account, use the loan mandate requests in Postman.
+Choose an active owned account, start the challenge, verify the Mailpit code and submit the account
+with the verified challenge ID. Retain the same idempotency key across the requests. The owner can
+read permanent loan payment records at `GET /api/v1/loans/{loanId}/payments`.
+
+For a manual payment, use the EMI challenge, verification and debit requests with the same
+`Idempotency-Key`. Select `DUE` for the oldest payable installment or `ADVANCE` with a positive
+`numberOfEmis` for future installments. Only the owner's eligible source account is debited.
+
+Local mode checks EMI collection every 30 seconds. The non-web scheduled jobs handler accepts
+`{"type":"LOAN_COLLECTION"}` and derives all eligibility from PostgreSQL and the current India-local
+time. The default windows open at 09:00 on the due date and on each of the next two calendar days.
+Configure the production trigger separately to invoke the handler regularly within those windows.
+Notification facts are durable. Delivery requires a separate integration.
+
+For early closure, request a quote at `GET /api/v1/loans/{loanId}/early-closure-quote`. Use its
+`asOf` and `servicingVersion`, an eligible source account, and a fresh idempotency key with the
+Postman closure challenge, verification and settlement requests. A date or loan state change requires
+a new quote and verification. Verify the permanent payment history after settlement.
 
 ## Customer Registration
 

@@ -879,6 +879,14 @@ through the protected operation, serializing with Manager replacement.
 
 Loan disbursement records and associated financial movements are committed together according to the loan workflow.
 
+### Loan collection
+
+Loan payment locks the source account before the loan, then locks branch positions by branch UUID and
+ledger positions by their stored order. Scheduler work rechecks its observed mandate after locking the
+account and loan. Each bounded task commits independently. Loan scoring uses the effective policy
+after acquiring the financial locks and commits with the assessment or repayment. Failed deductions
+retain their financial attempt and notification facts. External delivery can be wired separately.
+
 The exact transaction boundary is determined by the invariant being protected, not simply by the number of service methods involved.
 
 ---
