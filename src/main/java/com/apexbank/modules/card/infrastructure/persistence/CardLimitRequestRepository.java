@@ -32,20 +32,20 @@ public interface CardLimitRequestRepository extends Repository<CardLimitRequest,
     Optional<CardLimitRequest> findByIdAndCreditCardId(UUID id, UUID creditCardId);
 
     @Query("""
-            select r from CardLimitRequest r where r.id = :id and r.submittedBranchId = :branch
+            select r from CardLimitRequest r where r.id = :id and coalesce(r.reviewedBranchId, r.liveReviewBranchId, r.submittedBranchId) = :branch
                 and r.creditCardId is not null
             """)
     Optional<CardLimitRequest> findCreditAtBranch(UUID id, UUID branch);
 
     @Query("""
             select r.customerId as customerId, r.creditCardId as creditCardId from CardLimitRequest r
-            where r.id = :id and r.submittedBranchId = :branch and r.creditCardId is not null
+            where r.id = :id and coalesce(r.reviewedBranchId, r.liveReviewBranchId, r.submittedBranchId) = :branch and r.creditCardId is not null
             """)
     Optional<CreditReviewTarget> findCreditReviewTarget(UUID id, UUID branch);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
-            select r from CardLimitRequest r where r.id = :id and r.submittedBranchId = :branch
+            select r from CardLimitRequest r where r.id = :id and coalesce(r.reviewedBranchId, r.liveReviewBranchId, r.submittedBranchId) = :branch
                 and r.creditCardId is not null
             """)
     Optional<CardLimitRequest> lockCreditAtBranch(UUID id, UUID branch);
@@ -57,7 +57,7 @@ public interface CardLimitRequestRepository extends Repository<CardLimitRequest,
 
     @Query("""
             select r from CardLimitRequest r
-            where r.creditCardId is not null and r.submittedBranchId = coalesce(:branch, r.submittedBranchId)
+            where r.creditCardId is not null and (:branch is null or coalesce(r.reviewedBranchId, r.liveReviewBranchId, r.submittedBranchId) = :branch)
               and r.customerId = coalesce(:customer, r.customerId) and r.creditCardId = coalesce(:card, r.creditCardId)
               and r.createdAt >= :fromTime and r.createdAt < :untilTime
               and (:state is null or

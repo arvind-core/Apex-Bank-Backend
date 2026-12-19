@@ -44,8 +44,12 @@ public class BranchLifecycleStore {
     }
 
     public boolean lockActiveBranchForRead(UUID branchId) {
-        var branch = entities.find(Branch.class, branchId, LockModeType.PESSIMISTIC_READ);
-        return branch != null && branch.getStatus() == Branch.Status.ACTIVE;
+        return lockActiveBranch(branchId).isPresent();
+    }
+
+    public Optional<Branch> lockActiveBranch(UUID branchId) {
+        return Optional.ofNullable(entities.find(Branch.class, branchId, LockModeType.PESSIMISTIC_READ))
+                .filter(branch -> branch.getStatus() == Branch.Status.ACTIVE);
     }
 
     public Optional<String> activeBranchName(UUID branchId) {

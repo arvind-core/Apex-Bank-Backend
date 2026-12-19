@@ -2,7 +2,6 @@ package com.apexbank.modules.organization.application.management;
 
 import com.apexbank.modules.auth.application.identity.ManagerIdentityService;
 import com.apexbank.modules.organization.application.query.OrganizationViews.AssignedBranches;
-import com.apexbank.modules.organization.domain.branch.Branch;
 import com.apexbank.modules.organization.infrastructure.persistence.BranchLifecycleStore;
 import com.apexbank.modules.organization.infrastructure.persistence.OrganizationReadStore;
 import com.apexbank.shared.exception.ApexBankException;
@@ -74,9 +73,10 @@ public class ManagerBranchAccess {
     @Transactional(propagation = Propagation.MANDATORY)
     public AuthorizedAssignment lockAuthorizedAssignment(AuthenticatedIdentity identity, UUID branchId) {
         UUID managerId = managers.lockEligibleCurrentManager(identity);
-        branches.lockBranch(branchId)
-                .filter(branch -> branch.getStatus() == Branch.Status.ACTIVE
-                        && managerId.equals(branch.getCurrentManagerId()))
+        // Replacement needs an exclusive branch lock. Share locks preserve the assignment
+        // while allowing account postings to check their historical branch foreign keys.
+        branches.lockActiveBranch(branchId)
+                .filter(branch -> managerId.equals(branch.getCurrentManagerId()))
                 .orElseThrow(ManagerBranchAccess::denied);
         var assignment = branches.lockCurrentAssignment(branchId)
                 .filter(current -> managerId.equals(current.getManagerId()))

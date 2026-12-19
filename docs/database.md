@@ -611,6 +611,17 @@ The account routing revision advances on every move. Beneficiary proofs
 bind the revision, so a return to a former branch does not restore a stale
 proof. Saved beneficiaries retain the account ID and resolve the live IFSC.
 
+Scheduled and processing requests are indexed by their execution time and ID.
+The worker uses that index to scan due work. A completed request and its
+relocation evidence must appear in the same transaction. The evidence records
+the execution time. The financial journal retains its monotonic posting time.
+
+Loan review routing uses a separate branch and relocation reference. Credit
+applications retain a snapshot of their submission branch when rerouted.
+Credit-limit routing uses a separate current branch on the card and on its
+pending requests, leaving the issuance and submitted-branch foreign keys in
+place. Resolved decisions retain their review branch.
+
 ---
 
 ## 6.5 `funding_request`

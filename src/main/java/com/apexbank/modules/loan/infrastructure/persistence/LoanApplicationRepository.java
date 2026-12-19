@@ -9,7 +9,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 
 public interface LoanApplicationRepository extends Repository<LoanApplication, UUID> {
-    @Query("select a.customerId from LoanApplication a where a.id = :id and a.branchId = :branch")
+    @Query("select a.customerId from LoanApplication a where a.id = :id and coalesce(a.reviewBranchId, a.branchId) = :branch")
     Optional<UUID> findApplicant(UUID id, UUID branch);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

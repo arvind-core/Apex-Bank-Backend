@@ -53,6 +53,22 @@ source Manager reviews first. The destination Manager's approval schedules
 the account for the next 02:00 Asia/Kolkata window. The customer can cancel
 while either approval is pending.
 
+The local worker runs due moves during 02:00–04:00 Asia/Kolkata, with
+04:00 excluded. If it misses a window, it saves the next opening and an
+audit event. The customer request shows the scheduled time or final outcome.
+Run the local PostgreSQL integration tests to exercise the window without
+waiting for wall-clock time.
+
+```bash
+./mvnw -B -Dtest=BranchTransferHttpIntegrationTest,RelocateAccountIntegrationTest test
+```
+
+The scheduled-jobs ZIP recognizes
+`{"type":"BRANCH_TRANSFER_EXECUTION","plannedSlot":"2028-01-01T20:30:00Z"}`.
+`plannedSlot` is the UTC instant of a 02:00 Asia/Kolkata opening. Production
+schedule creation, permissions, and customer notification delivery require
+separate deployment setup.
+
 ## Email Infrastructure
 
 The backend provides a reusable, provider-independent `EmailSender`
@@ -747,9 +763,8 @@ UPDATE bank_configuration SET account_closure_request_validity_hours = 72 WHERE 
 The local worker polls stored PostgreSQL deadlines for suspension expiry,
 final closure, and closure request cleanup. Tests can invoke the same
 processor directly. Production EventBridge and customer notification
-delivery are deferred. Cards, loans and scheduled payments will supply their
-own obligation checks when those modules are implemented. Branch relocation
-remains planned.
+delivery are deferred. Account closure also checks the existing card, loan,
+scheduled-payment and branch-transfer obligations.
 
 ## Core Transfers and Beneficiaries
 

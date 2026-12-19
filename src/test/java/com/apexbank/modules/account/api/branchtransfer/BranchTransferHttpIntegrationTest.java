@@ -1,12 +1,16 @@
 package com.apexbank.modules.account.api.branchtransfer;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.account.application.branchtransfer.BranchTransferExecution;
 import com.apexbank.modules.account.application.branchtransfer.BranchTransferExpiry;
+import com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.card.support.DebitCardFixtures;
+import com.apexbank.modules.finance.application.central.TransferFunds.Method;
 import com.apexbank.modules.organization.application.management.ReplaceBranchManager;
+import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -17,6 +21,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -46,6 +51,7 @@ import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -81,6 +87,8 @@ class BranchTransferHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private JsonMapper json;
     @Autowired private MutableClock clock;
     @Autowired private BranchTransferExpiry expiry;
+    @Autowired private BranchTransferExecution execution;
+    @Autowired private ExecuteAccountTransfer financialTransfers;
     @Autowired private ReplaceBranchManager managers;
     @MockitoSpyBean private AuditRecorder audit;
     private Actor destinationManager;
@@ -261,6 +269,137 @@ class BranchTransferHttpIntegrationTest extends DebitCardFixtures {
                 .andExpect(jsonPath("$.status").value("PENDING_CURRENT_BRANCH_APPROVAL"));
         mvc.perform(decision(branchManager, branch, id, "APPROVE", null, key)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PENDING_DESTINATION_BRANCH_APPROVAL"));
+    }
+
+    @Test
+    void respectsTheWindowAndRestartsFromTheDurableSlotAfterMissedAndDuplicateDelivery() throws Exception {
+        clock.instant.set(NOW.plus(Duration.ofDays(1)));
+        var customer = actor(UserRole.CUSTOMER);
+        UUID account = account(customer, AccountType.SAVINGS);
+        String id = create(customer, account, key()).path("requestId").asString();
+        result(decision(branchManager, branch, id, "APPROVE", null, key()), 200);
+        var approved = result(decision(destinationManager, destination, id, "APPROVE", null, key()), 200);
+        Instant slot = Instant.parse(approved.path("scheduledAt").asString());
+        clock.instant.set(slot.minusNanos(1_000));
+        execution.process(slot, () -> 50_000);
+        assertThat(currentBranch(account)).isEqualTo(branch);
+        clock.instant.set(slot.plus(Duration.ofHours(2)));
+        execution.process(slot, () -> 50_000);
+        var deferred = result(get(REQUESTS + "/" + id).with(as(customer)), 200);
+        Instant next = slot.plus(Duration.ofDays(1));
+        assertThat(deferred.path("scheduledAt").asString()).isEqualTo(next.toString());
+        assertThat(deferred.path("status").asString()).isEqualTo("SCHEDULED");
+        assertThat(currentBranch(account)).isEqualTo(branch);
+        clock.instant.set(next);
+        execution.process(slot, () -> 50_000);
+        assertThat(currentBranch(account)).isEqualTo(branch);
+        execution.process(next, () -> 50_000);
+        execution.process(next, () -> 50_000);
+        assertThat(currentBranch(account)).isEqualTo(destination);
+        mvc.perform(get(REQUESTS + "/" + id).with(as(customer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.resolvedAt").value(next.toString()));
+        assertThat(jdbc.sql("SELECT count(*) FROM account_branch_relocation WHERE request_id = CAST(:id AS uuid)")
+                .param("id", id).query(Integer.class).single()).isOne();
+    }
+
+    @Test
+    void keepsTheDueInstructionAfterRollbackAndExposesPermanentFailureForReapplication() throws Exception {
+        clock.instant.set(NOW.plus(Duration.ofDays(5)));
+        var customer = actor(UserRole.CUSTOMER);
+        UUID account = account(customer, AccountType.SAVINGS);
+        String id = create(customer, account, key()).path("requestId").asString();
+        result(decision(branchManager, branch, id, "APPROVE", null, key()), 200);
+        Instant slot = Instant.parse(result(decision(destinationManager, destination, id, "APPROVE", null, key()), 200)
+                .path("scheduledAt").asString());
+        clock.instant.set(slot);
+        var target = (AuditRecorder) AopTestUtils.getUltimateTargetObject(audit);
+        doThrow(new IllegalStateException("Injected relocation interruption")).doCallRealMethod().when(target)
+                .recordSystemEvent(eq("ACCOUNT_BRANCH_RELOCATED"), eq("ACCOUNT_BRANCH_RELOCATION"), anyString());
+        assertThatThrownBy(() -> execution.process(slot, () -> 50_000)).hasMessage("Injected relocation interruption");
+        assertThat(currentBranch(account)).isEqualTo(branch);
+        mvc.perform(get(REQUESTS + "/" + id).with(as(customer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SCHEDULED"));
+        jdbc.sql("""
+                UPDATE account SET status = 'SUSPENDED', suspended_until = greatest(created_at, :slot) + interval '1 day'
+                WHERE id = :id
+                """).param("slot", slot.atOffset(ZoneOffset.UTC)).param("id", account).update();
+        execution.process(slot, () -> 50_000);
+        mvc.perform(get(REQUESTS + "/" + id).with(as(customer))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("FAILED")).andExpect(jsonPath("$.outcome").value("INELIGIBLE"));
+        assertThat(currentBranch(account)).isEqualTo(branch);
+        jdbc.sql("UPDATE account SET status = 'ACTIVE', suspended_until = NULL WHERE id = :id").param("id", account).update();
+        assertThat(create(customer, account, key()).path("requestId").asString()).isNotEqualTo(id);
+    }
+
+    @Test
+    void skipsAContendedAccountAndCompletesOppositeMovesWithoutDuplicatedPostings() throws Exception {
+        clock.instant.set(NOW.plus(Duration.ofDays(9)));
+        var owner = actor(UserRole.CUSTOMER);
+        var other = actor(UserRole.CUSTOMER);
+        UUID outbound = account(owner, AccountType.SAVINGS, branch);
+        UUID inbound = account(other, AccountType.SAVINGS, destination);
+        UUID remaining = account(owner, AccountType.CURRENT, branch);
+        var independentOwner = actor(UserRole.CUSTOMER);
+        UUID independentSource = createBranchFor(branchManager);
+        UUID independentDestination = createBranchFor(destinationManager);
+        UUID independent = account(independentOwner, AccountType.SAVINGS, independentSource);
+        jdbc.sql("""
+                UPDATE bank_configuration SET transfer_minimum = 0.01, transfer_maximum = 100,
+                    transfer_daily_maximum = 100, transfer_otp_threshold = 10 WHERE id = 1
+                """).update();
+        String first = create(owner, outbound, key()).path("requestId").asString();
+        String second = result(send(other, REQUESTS, key(), submission(inbound, branch, null)), 201).path("requestId").asString();
+        result(decision(branchManager, branch, first, "APPROVE", null, key()), 200);
+        result(decision(destinationManager, destination, second, "APPROVE", null, key()), 200);
+        Instant slot = Instant.parse(result(decision(destinationManager, destination, first, "APPROVE", null, key()), 200)
+                .path("scheduledAt").asString());
+        result(decision(branchManager, branch, second, "APPROVE", null, key()), 200);
+        String third = result(send(independentOwner, REQUESTS, key(), submission(independent, independentDestination, null)), 201)
+                .path("requestId").asString();
+        result(decision(branchManager, independentSource, third, "APPROVE", null, key()), 200);
+        result(decision(destinationManager, independentDestination, third, "APPROVE", null, key()), 200);
+        clock.instant.set(slot);
+        var held = new CountDownLatch(1);
+        var released = new CountDownLatch(1);
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var writer = pool.submit(() -> new TransactionTemplate(transactions).executeWithoutResult(status -> {
+                financialTransfers.execute(owner, outbound, remaining, Method.OWN_ACCOUNT,
+                        new BigDecimal("3.00"), "Simulated competing payment", key());
+                held.countDown();
+                try {
+                    if (!released.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("Account contention fixture timed out");
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+            }));
+            try {
+                assertThat(held.await(5, TimeUnit.SECONDS)).isTrue();
+                execution.process(slot, () -> 50_000);
+                assertThat(currentBranch(outbound)).isEqualTo(branch);
+                assertThat(currentBranch(inbound)).isEqualTo(destination);
+                assertThat(currentBranch(independent)).isEqualTo(independentDestination);
+            } finally {
+                released.countDown();
+            }
+            writer.get(10, TimeUnit.SECONDS);
+        }
+        execution.process(slot, () -> 50_000);
+        execution.process(slot, () -> 50_000);
+        assertThat(currentBranch(outbound)).isEqualTo(destination);
+        assertThat(currentBranch(inbound)).isEqualTo(branch);
+        assertThat(jdbc.sql("SELECT amount FROM account_branch_relocation WHERE request_id = CAST(:id AS uuid)")
+                .param("id", first).query(BigDecimal.class).single()).isEqualByComparingTo("17.00");
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM account_branch_relocation WHERE request_id IN (CAST(:first AS uuid), CAST(:second AS uuid))
+                """).param("first", first).param("second", second).query(Integer.class).single()).isEqualTo(2);
+    }
+
+    private UUID currentBranch(UUID account) {
+        return jdbc.sql("SELECT branch_id FROM account WHERE id = :id").param("id", account).query(UUID.class).single();
     }
 
     @Test

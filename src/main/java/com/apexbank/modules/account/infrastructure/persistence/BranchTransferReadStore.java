@@ -85,6 +85,28 @@ public class BranchTransferReadStore {
         return new Page(rows, filter.page(), filter.pageSize(), count, pages);
     }
 
+    public List<Due> due(Instant now, Due after, int limit) {
+        return jdbc.sql("""
+                SELECT id, scheduled_at FROM branch_transfer_request
+                WHERE status IN ('SCHEDULED', 'PROCESSING') AND scheduled_at <= :now
+                  AND (scheduled_at, id) > (:afterTime, :afterId)
+                ORDER BY scheduled_at, id LIMIT :limit
+                """).param("now", now.atOffset(ZoneOffset.UTC)).param("afterTime", after.slot().atOffset(ZoneOffset.UTC))
+                .param("afterId", after.id()).param("limit", limit)
+                .query((row, index) -> new Due(uuid(row, "id"), instant(row, "scheduled_at"))).list();
+    }
+
+    public boolean lockRelocationOwner(UUID owner) {
+        var user = jdbc.sql("SELECT user_account_id FROM customer WHERE id = :owner")
+                .param("owner", owner).query(UUID.class).optional();
+        return user.isPresent() && jdbc.sql("SELECT id FROM user_account WHERE id = :user AND status = 'ACTIVE' FOR UPDATE")
+                .param("user", user.get()).query(UUID.class).optional().isPresent()
+                && jdbc.sql("SELECT id FROM customer WHERE id = :owner AND user_account_id = :user FOR UPDATE")
+                .param("owner", owner).param("user", user.get()).query(UUID.class).optional().isPresent();
+    }
+
+    public record Due(UUID id, Instant slot) {}
+
     public boolean hasOpen(UUID account) {
         return jdbc.sql("""
                 SELECT EXISTS (SELECT FROM branch_transfer_request WHERE account_id = :account

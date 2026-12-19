@@ -77,7 +77,7 @@ public class LoanApplications {
                     Instant now = now();
                     if (request.accountId() != null) {
                         otp().consumeLoanMandate(actor, request.productId(), fingerprint, key,
-                                submissionBinding(owner, fingerprint, key, checked), challenge);
+                                submissionBinding(owner, request.accountId(), fingerprint, key, checked), challenge);
                     }
                     var validity = Duration.ofDays(checked.validity().policy().applicationValidityDays());
                     var application = LoanApplication.submit(owner, checked.product(), request.branchId(), request.accountId(),
@@ -109,7 +109,7 @@ public class LoanApplications {
     private String lockSubmissionBinding(AuthenticatedIdentity actor, Submission request, String key,
                                          RequestFingerprint fingerprint) {
         UUID owner = accounts.lockCustomer(actor);
-        return submissionBinding(owner, fingerprint, key, prepare(owner, request));
+        return submissionBinding(owner, request.accountId(), fingerprint, key, prepare(owner, request));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -159,7 +159,7 @@ public class LoanApplications {
                 fingerprint, REQUEST_REPLAY_RETENTION, () -> {
                     var destination = prepareDestination(owner, branch, activeBranch, request);
                     var application = destination.application();
-                    String binding = destinationBinding(application, fingerprint, key);
+                    String binding = destinationBinding(application, request.accountId(), fingerprint, key);
                     otp().consumeLoanMandate(actor, application.getId(), fingerprint, key, binding, challenge);
                     Instant now = now();
                     requireChangeable(application, now);
@@ -192,7 +192,7 @@ public class LoanApplications {
     private String lockDestinationBinding(AuthenticatedIdentity actor, UUID branch, DestinationChange request, String key) {
         UUID owner = accounts.lockCustomer(actor);
         var prepared = prepareDestination(owner, branch, true, request);
-        return destinationBinding(prepared.application(), request.fingerprint(), key);
+        return destinationBinding(prepared.application(), request.accountId(), request.fingerprint(), key);
     }
 
     private PreparedDestination prepareDestination(UUID owner, UUID branch, boolean activeBranch, DestinationChange request) {
@@ -218,7 +218,7 @@ public class LoanApplications {
         return new PreparedDestination(application, visible.terms());
     }
 
-    private static String destinationBinding(LoanApplication application, RequestFingerprint request, String key) {
+    private String destinationBinding(LoanApplication application, UUID account, RequestFingerprint request, String key) {
         var binding = RequestFingerprint.builder("LoanDestinationMandate").uuid("customerId", application.getCustomerId())
                 .uuid("branchId", application.getBranchId()).uuid("productId", application.getLoanProductId())
                 .longValue("productVersion", application.getProductVersion())
@@ -232,6 +232,10 @@ public class LoanApplications {
         if (application.getOfferId() != null) {
             binding.uuid("offerId", application.getOfferId()).decimal("approvedAmount", application.getApprovedAmount());
         }
+        if (application.getReviewRelocationId() != null) {
+            binding.uuid("reviewRelocationId", application.getReviewRelocationId());
+        }
+        addRoutingRevision(binding, application.getCustomerId(), account);
         return binding.build().digest();
     }
 
@@ -301,11 +305,20 @@ public class LoanApplications {
         });
     }
 
-    private static String submissionBinding(UUID owner, RequestFingerprint fingerprint, String key, Prepared checked) {
-        return RequestFingerprint.builder("LoanSubmissionMandate").uuid("customerId", owner)
+    private String submissionBinding(UUID owner, UUID account, RequestFingerprint fingerprint, String key, Prepared checked) {
+        var binding = RequestFingerprint.builder("LoanSubmissionMandate").uuid("customerId", owner)
                 .longValue("productVersion", checked.product().getVersion())
                 .longValue("validityPolicyVersion", checked.validity().version())
-                .text("request", fingerprint.digest()).text("key", IdempotencyService.digestKey(key)).build().digest();
+                .text("request", fingerprint.digest()).text("key", IdempotencyService.digestKey(key));
+        addRoutingRevision(binding, owner, account);
+        return binding.build().digest();
+    }
+
+    private void addRoutingRevision(RequestFingerprint.Builder binding, UUID owner, UUID account) {
+        long revision = accounts.lockRoutingRevision(owner, account);
+        if (revision > 0) {
+            binding.longValue("accountRoutingRevision", revision);
+        }
     }
 
     private void lockBranch(UUID branch) {

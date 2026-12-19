@@ -253,7 +253,7 @@ class AccountPersistenceIntegrationTest {
     }
 
     @Test
-    void upgradesV29ThroughV39WithoutChangingFinancialHistoryOrExistingIdentities() {
+    void upgradesPopulatedAccountSchemaWithoutChangingFinancialHistoryOrExistingIdentities() {
         String schema = "account_upgrade_" + UUID.randomUUID().toString().replace("-", "");
         var flyway = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema);
         try {
@@ -371,6 +371,13 @@ class AccountPersistenceIntegrationTest {
                     .query(String.class).list()).isEqualTo(beforeAccounts);
             assertThat(jdbc.sql("SELECT branch_routing_revision FROM " + schema + ".account").query(Long.class).list())
                     .containsExactly(0L);
+            var beforeExecution = upgradeSnapshot(schema);
+            var execution = flyway.target("69").load();
+            assertThat(execution.migrate().migrationsExecuted).isOne();
+            execution.validate();
+            assertThat(upgradeSnapshot(schema)).isEqualTo(beforeExecution);
+            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".account_branch_relocation")
+                    .query(Integer.class).single()).isZero();
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }

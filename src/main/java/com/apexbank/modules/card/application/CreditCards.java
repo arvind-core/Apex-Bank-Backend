@@ -206,7 +206,9 @@ public class CreditCards {
     }
 
     static String generation(CreditCard card, Action action) {
-        return action.name() + ":" + card.getId() + ":" + card.getAuthorizationRevision();
+        String generation = action.name() + ":" + card.getId() + ":" + card.getAuthorizationRevision();
+        return action == Action.LIMIT && card.getLimitReviewRelocationId() != null
+                ? generation + ":" + card.getLimitReviewRelocationId() : generation;
     }
 
     static String requireGeneration(CreditCard card, Action action, String expected) {

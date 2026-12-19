@@ -136,6 +136,36 @@ public class BranchTransferRequest {
         resolve(Status.CANCELLED, Outcome.CANCELLED_BY_CUSTOMER, now);
     }
 
+    public boolean dueAt(Instant now) {
+        return (status == Status.SCHEDULED || status == Status.PROCESSING) && !now.isBefore(scheduledAt);
+    }
+
+    public void deferMissedWindow(Instant now) {
+        if (!dueAt(now) || now.isBefore(windowEnd(scheduledAt))) {
+            throw new IllegalStateException("Only a missed window can be rescheduled");
+        }
+        status = Status.SCHEDULED;
+        scheduledAt = nextWindow(now);
+    }
+
+    public void beginProcessing(Instant now) {
+        if (!dueAt(now) || !now.isBefore(windowEnd(scheduledAt))) {
+            throw new IllegalStateException("Migration requires an open execution window");
+        }
+        status = Status.PROCESSING;
+    }
+
+    public void finish(boolean relocated, Instant now) {
+        if (status != Status.PROCESSING || now.isBefore(scheduledAt) || !now.isBefore(windowEnd(scheduledAt))) {
+            throw new IllegalStateException("Migration outcome requires active processing within its window");
+        }
+        resolve(relocated ? Status.COMPLETED : Status.FAILED, relocated ? Outcome.RELOCATED : Outcome.INELIGIBLE, now);
+    }
+
+    public static Instant windowEnd(Instant opening) {
+        return opening.atZone(BUSINESS_ZONE).toLocalDate().atTime(WINDOW_CLOSE).atZone(BUSINESS_ZONE).toInstant();
+    }
+
     private void resolve(Status result, Outcome code, Instant now) {
         status = result;
         resolvedAt = now;

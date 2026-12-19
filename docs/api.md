@@ -3470,8 +3470,9 @@ Success:
 ```
 
 The response includes the current workflow status, source/destination branches, approval progress, creation time, `validTill`, scheduled execution information when applicable, and the final result when resolved. The response shows a rejection reason
-when applicable. Approval notes and reviewer identities are kept in the
-review record.
+when applicable. The request's `currentBranch` value identifies its original
+source. Read the account itself for its current routing. Approval notes and
+reviewer identities are kept in the review record.
 
 ## 41.4 Delete / Cancel Branch-Transfer Request
 
@@ -8550,9 +8551,18 @@ transfer ends without migration.
 Once both approvals are complete and the execution is scheduled, normal customer cancellation/editing is no longer allowed.
 
 The second approval saves `SCHEDULED` and a `scheduledAt` timestamp at the
-next 02:00 Asia/Kolkata opening. Approval never moves the account. Delivery
-of customer notifications for the durable outcomes requires separate
-integration.
+next 02:00 Asia/Kolkata opening. The worker can execute during 02:00–04:00,
+with 04:00 excluded. A missed window is auditable and updates `scheduledAt`
+to the next opening. `COMPLETED` means the new routing and any deposit
+posting committed together. `FAILED` means an eligibility conflict ended
+the workflow and the customer can submit a fresh request.
+
+After a move, use the new branch IFSC with the existing account number.
+Saved beneficiaries resolve the new IFSC from their original account ID.
+An unused proof bound to the former routing must be verified again.
+
+Delivery of customer notifications for the durable outcomes requires
+separate integration.
 
 ---
 

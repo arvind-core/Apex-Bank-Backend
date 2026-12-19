@@ -68,6 +68,13 @@ public final class AuditStatePolicy {
             return Map.copyOf(state);
         }
 
+        if (state.keySet().equals(Set.of("scheduledAt"))) {
+            if (!isInstant(state.get("scheduledAt"))) {
+                throw new IllegalArgumentException("Invalid branch transfer slot");
+            }
+            return Map.copyOf(state);
+        }
+
         if (state.keySet().equals(Set.of("accountId", "destinationRevision"))) {
             if (!matches(state.get("accountId"), UUID_TEXT)
                     || !matches(state.get("destinationRevision"), "[1-9][0-9]{0,18}")) {

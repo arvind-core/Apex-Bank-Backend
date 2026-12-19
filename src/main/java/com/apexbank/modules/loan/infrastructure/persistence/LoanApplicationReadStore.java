@@ -24,7 +24,7 @@ public class LoanApplicationReadStore {
     private static final String STATUS = "CASE WHEN a.status IN ('PENDING_REVIEW', 'OFFER_PENDING') AND "
             + DEADLINE + " <= :now THEN 'EXPIRED' ELSE a.status END";
     private static final String APPLICATION_READ = """
-            SELECT a.*, p.minimum_amount, p.maximum_amount, p.annual_interest_rate, p.minimum_tenure_months,
+            SELECT a.*, coalesce(a.review_branch_id, a.branch_id) AS current_review_branch_id, p.minimum_amount, p.maximum_amount, p.annual_interest_rate, p.minimum_tenure_months,
                    p.maximum_tenure_months, p.processing_fee_rate, p.early_closure_fee_rate, p.minimum_age,
                    p.maximum_age, p.minimum_trust_score, p.overdue_fee,
                    %s AS current_status, %s AS current_deadline,
@@ -34,13 +34,13 @@ public class LoanApplicationReadStore {
             CROSS JOIN LATERAL jsonb_populate_record(null::loan_product, v.terms) p
             JOIN customer c ON c.id = a.customer_id
             LEFT JOIN trust_score t ON t.customer_id = c.id
-            LEFT JOIN account d ON d.id = a.disbursement_account_id AND d.branch_id = a.branch_id
+            LEFT JOIN account d ON d.id = a.disbursement_account_id AND d.branch_id = coalesce(a.review_branch_id, a.branch_id)
             """.formatted(STATUS, DEADLINE);
     private final JdbcClient jdbc;
 
     public Optional<UUID> branchForUser(UUID userAccountId, UUID applicationId) {
         return jdbc.sql("""
-                SELECT a.branch_id FROM loan_application a JOIN customer c ON c.id = a.customer_id
+                SELECT coalesce(a.review_branch_id, a.branch_id) FROM loan_application a JOIN customer c ON c.id = a.customer_id
                 WHERE a.id = :id AND c.user_account_id = :userId
                 """).param("id", applicationId).param("userId", userAccountId).query(UUID.class).optional();
     }
@@ -52,7 +52,7 @@ public class LoanApplicationReadStore {
 
     public List<RecoveryCandidate> recoveryCandidates(Instant now, int limit) {
         return jdbc.sql("""
-                SELECT id, branch_id, customer_id FROM loan_application
+                SELECT id, coalesce(review_branch_id, branch_id) AS branch_id, customer_id FROM loan_application
                 WHERE status = 'ACCEPTED_AWAITING_FUNDS' AND next_origination_attempt_at <= :now
                 ORDER BY next_origination_attempt_at, id LIMIT :limit
                 """).param("now", now.atOffset(ZoneOffset.UTC)).param("limit", limit)
@@ -77,12 +77,12 @@ public class LoanApplicationReadStore {
     }
 
     public Optional<ReviewRow> findAtBranch(UUID branch, UUID application, Instant now) {
-        return query(" WHERE a.branch_id = :branch AND a.id = :id", now).param("branch", branch).param("id", application)
+        return query(" WHERE coalesce(a.review_branch_id, a.branch_id) = :branch AND a.id = :id", now).param("branch", branch).param("id", application)
                 .query(LoanApplicationReadStore::reviewRow).optional();
     }
 
     public List<ReviewRow> listAtBranch(UUID branch, UUID customer, Instant now, Filters filters) {
-        return page(query(" WHERE a.branch_id = :branch AND (cast(:customer AS uuid) IS NULL OR a.customer_id = :customer)"
+        return page(query(" WHERE coalesce(a.review_branch_id, a.branch_id) = :branch AND (cast(:customer AS uuid) IS NULL OR a.customer_id = :customer)"
                 + pageSql(filters), now).param("branch", branch).param("customer", customer), filters)
                 .query(LoanApplicationReadStore::reviewRow).list();
     }
@@ -124,7 +124,7 @@ public class LoanApplicationReadStore {
         int tenure = row.getInt("requested_tenure_months");
         LoanTerms terms = LoanProductReadStore.terms(row);
         return new LoanApplicationDetails(row.getObject("id", UUID.class), row.getObject("loan_product_id", UUID.class),
-                row.getLong("product_version"), row.getObject("branch_id", UUID.class), destination, destination,
+                row.getLong("product_version"), row.getObject("current_review_branch_id", UUID.class), destination, destination,
                 verified == null ? null : verified.toInstant(), row.getBigDecimal("requested_amount"),
                 tenure, terms, status, status == Status.PENDING_REVIEW,
                 row.getTimestamp("created_at").toInstant(), row.getTimestamp("updated_at").toInstant(),

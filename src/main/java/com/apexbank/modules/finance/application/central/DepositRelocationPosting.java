@@ -74,7 +74,7 @@ public class DepositRelocationPosting {
                 FinancialTransaction.Status.SUCCESS, amount, postedAt, postedAt, null, null);
         records.persist(event);
         records.flush();
-        retain(id, eventId, instruction, postedAt, sourceBefore, sourceAfter, destinationBefore, destinationAfter);
+        retain(id, eventId, instruction, now, sourceBefore, sourceAfter, destinationBefore, destinationAfter);
 
         records.persist(new TransactionParty(event, TransactionParty.Type.ACCOUNT, instruction.accountId().toString(), instruction.number()));
         records.persist(new TransactionParty(event, TransactionParty.Type.BRANCH, source.toString(), instruction.source().name()));

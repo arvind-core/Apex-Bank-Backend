@@ -45,6 +45,9 @@ public class Account {
     @Column(nullable = false)
     private UUID branchId;
 
+    @Column(insertable = false, updatable = false)
+    private long branchRoutingRevision;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, updatable = false, length = 16)
     private AccountType accountType;

@@ -60,11 +60,12 @@ public class CreditCardLimits {
         var fingerprint = fingerprint(CHANGE, cardId, amount, reason);
         var scope = Scope.authenticated(actor.userId(), CHANGE);
         String keyDigest = IdempotencyService.digestKey(key);
-        UUID branch = cards.readSnapshot(() -> cards.read(actor, cardId).getIssuanceBranchId());
+        UUID branch = cards.readSnapshot(() -> cards.read(actor, cardId).reviewBranchForLimit());
         var transaction = new TransactionTemplate(transactions);
         var checked = transaction.execute(tx -> {
             branches.requireActiveBranchForApplication(branch);
             CreditCard card = cards.lock(actor, cardId);
+            requireReviewBranch(card, branch);
             var replay = idempotency.replaySnapshot(scope, key, fingerprint);
             if (replay.isPresent()) {
                 return new Retained(outcome(replay.get()));
@@ -91,6 +92,7 @@ public class CreditCardLimits {
             UUID owner = accounts.lockCustomer(actor);
             boolean eligible = accounts.hasActiveAccountInBranch(owner, branch);
             CreditCard card = cards.lock(actor, cardId);
+            requireReviewBranch(card, branch);
             return outcome(idempotency.executeWithSnapshot(scope, key, fingerprint, RETENTION, () ->
                     change(actor, card, amount, reason, proof, pending, eligible)));
         });
@@ -122,7 +124,7 @@ public class CreditCardLimits {
         } else {
             card.changeLimit(amount, now);
         }
-        audit.recordActorEvent(actor.userId(), actor.role(), card.getIssuanceBranchId(),
+        audit.recordActorEvent(actor.userId(), actor.role(), card.reviewBranchForLimit(),
                 request == null ? "CREDIT_CARD_LIMIT_CHANGED" : "CREDIT_CARD_LIMIT_REQUESTED", "CREDIT_CARD",
                 card.getId().toString(), null, null, reason);
         var changed = new Outcome(card.getCreditLimit(), request == null ? null : details(request, now));
@@ -157,6 +159,9 @@ public class CreditCardLimits {
     public Detail decide(AuthenticatedIdentity actor, UUID branchId, UUID requestId, CreditCardApplications.Decision decision,
                          Money approved, String reason, String key) {
         UUID managerId = branches.lockAuthorizedBranch(actor, branchId);
+        var scope = requests.findCreditReviewTarget(requestId, branchId).orElseThrow(CreditCardLimits::notFound);
+        records.find(Customer.class, scope.getCustomerId(), LockModeType.PESSIMISTIC_WRITE);
+        requests.findCreditAtBranch(requestId, branchId).orElseThrow(CreditCardLimits::notFound);
         var fingerprint = RequestFingerprint.builder(REVIEW).uuid("branchId", branchId).uuid("requestId", requestId)
                 .text("decision", decision.name()).text("terms", fingerprint(REVIEW, requestId, approved, reason).digest()).build();
         var result = idempotency.executeWithSnapshot(Scope.authenticated(actor.userId(), REVIEW), key, fingerprint,
@@ -172,6 +177,9 @@ public class CreditCardLimits {
                 || accounts.hasActiveAccountInBranch(target.getCustomerId(), branchId);
         var card = records.find(CreditCard.class, target.getCreditCardId(), LockModeType.PESSIMISTIC_WRITE);
         var request = requests.lockCreditAtBranch(requestId, branchId).orElseThrow(CreditCardLimits::notFound);
+        if (request.getStatus() == Status.PENDING) {
+            requireReviewBranch(card, branchId);
+        }
         var now = cards.now();
         if (request.statusAt(now) == Status.EXPIRED) {
             throw CreditCards.conflict("REQUEST_ALREADY_EXPIRED", "The limit request has expired.");
@@ -210,10 +218,16 @@ public class CreditCardLimits {
     }
 
     private static Detail details(CardLimitRequest request, Instant now) {
-        return new Detail(request.getId(), request.getCreditCardId(), request.getCustomerId(), request.getSubmittedBranchId(),
+        return new Detail(request.getId(), request.getCreditCardId(), request.getCustomerId(), request.getSubmittedBranchId(), request.reviewBranch(),
                 request.getPreviousLimit(), request.getRequestedLimit(), request.getRequestReason(), request.getApprovedLimit(),
                 request.statusAt(now).name(),
                 request.getValidTill(), request.getCreatedAt(), request.getReviewedAt(), request.getReviewReason());
+    }
+
+    private static void requireReviewBranch(CreditCard card, UUID branch) {
+        if (!card.reviewBranchForLimit().equals(branch)) {
+            throw CreditCards.conflict("CARD_STATE_CHANGED", "The card limit review branch changed. Retry this action.");
+        }
     }
 
     private static void validate(CreditCard card, Money limit, CreditCardPolicy policy, Instant now) {
@@ -253,7 +267,7 @@ public class CreditCardLimits {
     public sealed interface Result permits Outcome, Pending {}
     public record Outcome(BigDecimal creditLimit, Detail request) implements Result {}
     public record Pending(Challenge verification) implements Result {}
-    public record Detail(UUID requestId, UUID cardId, UUID customerId, UUID submittedBranchId, BigDecimal previousLimit,
+    public record Detail(UUID requestId, UUID cardId, UUID customerId, UUID submittedBranchId, UUID reviewBranchId, BigDecimal previousLimit,
                          BigDecimal requestedLimit, String requestReason, BigDecimal approvedLimit, String status, Instant validTill,
                          Instant createdAt, Instant reviewedAt, String reviewReason) {}
     public record Page(List<Detail> items, int page, int pageSize, long totalElements, int totalPages) {}

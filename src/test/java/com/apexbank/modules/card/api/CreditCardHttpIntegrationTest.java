@@ -80,6 +80,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.GenericContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -278,6 +279,82 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         assertThat(decisions).extracting(result -> result.getResponse().getStatus()).containsExactlyInAnyOrder(200, 409);
         mvc.perform(authorized(customer, get(path + "/" + request))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("APPROVED"));
+    }
+
+    @Test
+    void keepsPendingCreditLimitsUntilTheLastEligibleAccountMovesAndPreservesIssuanceAndAutopay() throws Exception {
+        var initialOffset = clock.offset.get();
+        var initialFreeze = clock.frozen.get();
+        try {
+            var policy = (ObjectNode) json.valueToTree(configuration.getCreditCardPolicy());
+            policy.put("limitRequestValidityHours", 48);
+            var active = adminSettings.current(admin, DebitCardConfiguration.CREDIT_KEY);
+            adminSettings.update(admin, DebitCardConfiguration.CREDIT_KEY, json.treeToValue(policy, CreditCardPolicy.class),
+                    active.version(), "Simulated review validity");
+            var customer = actor(UserRole.CUSTOMER);
+            UUID savings = zeroBalanceAccount(customer, AccountType.SAVINGS);
+            UUID current = zeroBalanceAccount(customer, AccountType.CURRENT);
+            trust(customer, 75);
+            var card = activeCard(customer);
+            String autopay = CARDS + "/" + card + "/automatic-payment-account";
+            var challenge = mvc.perform(authorized(customer, withBody(put(autopay), Map.of("accountId", savings))))
+                    .andExpect(status().isAccepted()).andReturn();
+            mvc.perform(authorized(customer, withBody(put(autopay), Map.of("accountId", savings,
+                    "verificationChallengeId", verify(customer, card, "AUTOPAY", challenge)))))
+                    .andExpect(status().isOk());
+            UUID request = submitLimitIncrease(customer, card);
+            var incoming = actor(UserRole.MANAGER);
+            UUID target = createBranchFor(incoming);
+            String sourceQueue = "/api/v1/manager/branches/" + branch + "/card-limit-requests/" + request;
+            String destinationQueue = "/api/v1/manager/branches/" + target + "/card-limit-requests/" + request;
+
+            assertThat(moveApprovedAccount(customer, savings, branch, target, incoming, clock::freeze).status().name())
+                    .isEqualTo("COMPLETED");
+            mvc.perform(authorized(branchManager, get(sourceQueue))).andExpect(status().isOk());
+            mvc.perform(authorized(incoming, get(destinationQueue))).andExpect(status().isNotFound());
+            assertThat(moveApprovedAccount(customer, current, branch, target, incoming, clock::freeze).status().name())
+                    .isEqualTo("COMPLETED");
+            mvc.perform(authorized(branchManager, get(sourceQueue))).andExpect(status().isNotFound());
+            mvc.perform(authorized(incoming, get(destinationQueue))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.submittedBranchId").value(branch.toString()))
+                    .andExpect(jsonPath("$.reviewBranchId").value(target.toString()));
+            mvc.perform(authorized(incoming, withBody(post(destinationQueue + "/decision"),
+                    Map.of("decision", "APPROVE", "approvedLimit", 150)).header("Idempotency-Key", key())))
+                    .andExpect(status().isOk());
+            assertThat(jdbc.sql("""
+                    SELECT issuance_branch_id = :source AND automatic_payment_account_id = :account
+                    FROM credit_card WHERE id = :card
+                    """).param("source", branch).param("account", savings).param("card", card).query(Boolean.class).single()).isTrue();
+        } finally {
+            clock.offset.set(initialOffset);
+            clock.frozen.set(initialFreeze);
+        }
+    }
+
+    @Test
+    void routesPendingCreditApplicationsBeforeIssuance() throws Exception {
+        var initialOffset = clock.offset.get();
+        var initialFreeze = clock.frozen.get();
+        try {
+            var customer = actor(UserRole.CUSTOMER);
+            UUID account = zeroBalanceAccount(customer, AccountType.SAVINGS);
+            trust(customer, 75);
+            var submitted = body(mvc.perform(authorized(customer, application(branch, key())))
+                    .andExpect(status().isCreated()).andReturn());
+            String id = submitted.path("applicationId").asString();
+            var incoming = actor(UserRole.MANAGER);
+            UUID target = createBranchFor(incoming);
+            assertThat(moveApprovedAccount(customer, account, branch, target, incoming, clock::freeze).status().name())
+                    .isEqualTo("COMPLETED");
+            mvc.perform(authorized(branchManager, get(reviewPath(id)))).andExpect(status().isNotFound());
+            String path = "/api/v1/manager/branches/" + target + "/credit-card-applications/" + id;
+            mvc.perform(authorized(incoming, get(path))).andExpect(status().isOk());
+            mvc.perform(authorized(incoming, withBody(post(path + "/decision"), Map.of("decision", "APPROVE"))))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPROVED"));
+        } finally {
+            clock.offset.set(initialOffset);
+            clock.frozen.set(initialFreeze);
+        }
     }
 
     @Test

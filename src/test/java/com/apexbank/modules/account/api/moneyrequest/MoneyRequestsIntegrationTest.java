@@ -1,6 +1,7 @@
 package com.apexbank.modules.account.api.moneyrequest;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.account.application.branchtransfer.RelocateAccount;
 import com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi;
 import com.apexbank.modules.account.application.closure.AccountClosures;
 import com.apexbank.modules.account.application.lifecycle.AccountLifecycle;
@@ -123,6 +124,7 @@ class MoneyRequestsIntegrationTest {
     @Autowired private ManageCustomUpis customUpis;
     @Autowired private MoneyRequests moneyRequests;
     @Autowired private ExecuteScheduledPayment scheduledExecution;
+    @Autowired private RelocateAccount relocation;
     @Autowired private AccountLifecycle accountLifecycle;
     @Autowired private AccountClosures accountClosures;
     @MockitoBean private EmailSender email;
@@ -209,6 +211,25 @@ class MoneyRequestsIntegrationTest {
         assertThat(body(schedule(payer, payload, key).andExpect(status().isCreated()).andReturn())).isEqualTo(created);
         assertThat(desiredScheduleState(id)).isEqualTo("ABSENT:2");
         assertThat(financialCounts()).isEqualTo(before);
+    }
+
+    @Test
+    void keepsTheScheduledPaymentBindingAndDeadlineWhenItsSourceAccountMoves() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        setPin(payer.actor());
+        UUID id = scheduledId(payer, schedulePayload(payer, payer.address(), receiver.address(), Instant.now().plusSeconds(3600)));
+        String snapshot = """
+                SELECT to_jsonb(s)::text FROM scheduled_payment s WHERE id = :id
+                """;
+        String before = jdbc.sql(snapshot).param("id", id).query(String.class).single();
+        var move = new TransactionTemplate(transactions).execute(tx ->
+                relocation.relocate(null, payer.actor().customerId(), payer.account(), branch, secondBranch));
+        assertThat(move).isInstanceOf(RelocateAccount.Relocated.class);
+        scheduledExecution.execute(id);
+        assertThat(jdbc.sql(snapshot).param("id", id).query(String.class).single()).isEqualTo(before);
+        assertThat(desiredScheduleState(id)).isEqualTo("PRESENT:1");
+        request(payer.actor(), get(SCHEDULES + "/" + id)).andExpect(status().isOk());
     }
 
     @Test
@@ -619,7 +640,7 @@ class MoneyRequestsIntegrationTest {
                     + schema + ".bank_configuration").query(Boolean.class).single()).isTrue();
             assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".money_request").query(Long.class).single()).isZero();
             assertThat(jdbc.sql("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1")
-                    .query(String.class).single()).isEqualTo("68");
+                    .query(String.class).single()).isEqualTo("69");
         } finally {
             jdbc.sql("DROP SCHEMA " + schema + " CASCADE").update();
         }

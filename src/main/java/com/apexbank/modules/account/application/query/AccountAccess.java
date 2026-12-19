@@ -111,6 +111,11 @@ public class AccountAccess {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
+    public long lockRoutingRevision(UUID owner, UUID account) {
+        return lockOwnedAccount(owner, account).getBranchRoutingRevision();
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
     public DebitCardAccount lockForDebitCard(UUID customerId, UUID accountId) {
         return debitCardAccount(lockOwnedAccount(customerId, accountId));
     }
