@@ -14214,6 +14214,104 @@
           "response": []
         },
         {
+          "name": "Schedule Branch Decommissioning",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinnedKey = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "pm.environment.set(\"idempotencyKey\", pinnedKey && pinnedKey.trim() ? pinnedKey.trim() : pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Consolidation accepted for a scheduled window\", function () {",
+                  "    pm.response.to.have.status(202);",
+                  "    pm.expect(pm.response.headers.get(\"Location\")).to.be.a(\"string\");",
+                  "    pm.expect(pm.response.json().status).to.equal(\"SCHEDULED\");",
+                  "});",
+                  "if (pm.response.code === 202) {",
+                  "    pm.environment.set(\"branchDecommissionOperationId\", pm.response.json().operationId);",
+                  "    pm.environment.set(\"branchDecommissionLastKey\", pm.environment.get(\"idempotencyKey\"));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"destinationBranchId\": \"{{branchDecommissionDestinationId}}\",\n  \"reason\": \"Consolidate simulated branch operations\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/admin/branches/{{branchDecommissionSourceId}}/decommission",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "branches",
+                "{{branchDecommissionSourceId}}",
+                "decommission"
+              ]
+            },
+            "description": "Admin bearer required. Use two active synthetic branches. Resolve pending source funding and unresolved transfers first. Copy branchDecommissionLastKey to pinnedIdempotencyKey to retry the same request within retention."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Branch Decommission Status",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/branches/{{branchDecommissionSourceId}}/decommission/{{branchDecommissionOperationId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "branches",
+                "{{branchDecommissionSourceId}}",
+                "decommission",
+                "{{branchDecommissionOperationId}}"
+              ]
+            },
+            "description": "Admin bearer required. The status resource is scoped to the source branch and remains available after closure."
+          },
+          "response": []
+        },
+        {
           "name": "Replace Branch Manager",
           "event": [
             {

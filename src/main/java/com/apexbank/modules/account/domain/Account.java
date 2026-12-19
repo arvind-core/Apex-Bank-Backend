@@ -85,8 +85,8 @@ public class Account {
     }
 
     public void relocateTo(UUID destination) {
-        if (status != Status.ACTIVE || branchId.equals(Objects.requireNonNull(destination))) {
-            throw new IllegalStateException("An active account and a different destination branch are required");
+        if (status == Status.CLOSED || branchId.equals(Objects.requireNonNull(destination))) {
+            throw new IllegalStateException("A live account and a different destination branch are required");
         }
         branchId = destination;
     }

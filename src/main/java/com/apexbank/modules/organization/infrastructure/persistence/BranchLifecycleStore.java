@@ -43,6 +43,12 @@ public class BranchLifecycleStore {
                 .setParameter("status", Branch.Status.ACTIVE).setLockMode(LockModeType.PESSIMISTIC_READ).getResultList();
     }
 
+    public List<Branch> lockBranchesForChange(UUID first, UUID second) {
+        return entities.createQuery("select b from Branch b where b.id in (:first, :second) order by b.id", Branch.class)
+                .setParameter("first", first).setParameter("second", second)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
+    }
+
     public boolean lockActiveBranchForRead(UUID branchId) {
         return lockActiveBranch(branchId).isPresent();
     }
@@ -78,6 +84,16 @@ public class BranchLifecycleStore {
         branch.replaceManager(managerId, now);
         entities.flush();
         return incoming.getId();
+    }
+
+    public void close(Branch branch, BranchManagerAssignment assignment, Instant now) {
+        if (!assignment.getBranchId().equals(branch.getId())
+                || !assignment.getManagerId().equals(branch.getCurrentManagerId())) {
+            throw new IllegalStateException("Closure requires the current Manager assignment");
+        }
+        assignment.end(now);
+        branch.close(now);
+        entities.flush();
     }
 
     public boolean updateOperationalDetails(Branch branch, Branch.OperationalPatch patch, Instant now) {

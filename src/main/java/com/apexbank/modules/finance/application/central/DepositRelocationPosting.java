@@ -1,8 +1,6 @@
 package com.apexbank.modules.finance.application.central;
 
-import com.apexbank.modules.finance.domain.ledger.EntrySide;
 import com.apexbank.modules.finance.domain.ledger.LedgerAccount;
-import com.apexbank.modules.finance.domain.ledger.PostingLine;
 import com.apexbank.modules.finance.domain.transaction.FinancialTransaction;
 import com.apexbank.modules.finance.domain.transaction.TransactionParty;
 import com.apexbank.shared.money.Money;
@@ -80,12 +78,40 @@ public class DepositRelocationPosting {
         records.persist(new TransactionParty(event, TransactionParty.Type.BRANCH, source.toString(), instruction.source().name()));
         records.persist(new TransactionParty(event, TransactionParty.Type.BRANCH, destination.toString(), instruction.destination().name()));
         journal.relocateDepositPositions(eventId, source, destination, sourcePosition, destinationPosition, amount, postedAt);
-        journal.postJournal(event, List.of(new PostingLine(sourceLedger.liability(), EntrySide.DEBIT, amount),
-                new PostingLine(sourceLedger.backing(), EntrySide.CREDIT, amount),
-                new PostingLine(destinationLedger.backing(), EntrySide.DEBIT, amount),
-                new PostingLine(destinationLedger.liability(), EntrySide.CREDIT, amount)), postedAt);
+        journal.postJournal(event, CentralLedgerPosting.depositRelocationLines(sourceLedger, destinationLedger, amount), postedAt);
         records.flush();
         return new Posted(id, eventId);
+    }
+
+    /** The caller holds both branches and every live source account. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Consolidated consolidate(UUID operation, Branch source, Branch destination, Money deposits, List<UUID> accounts) {
+        var result = journal.settleBranch(source.id(), source.name(), destination.id(), destination.name(),
+                deposits, clock.instant());
+        jdbc.sql("""
+                INSERT INTO branch_decommission_settlement (operation_id, funds_event_id, deposits_event_id,
+                    funds, deposits, central_before, central_after, destination_before, destination_after,
+                    loan_receivables, account_count, settled_at)
+                VALUES (:id, :fundsEvent, :depositEvent, :funds, :deposits, :centralBefore, :centralAfter,
+                    :destinationBefore, :destinationAfter, :receivables, :count, :time)
+                """).param("id", operation).param("fundsEvent", result.fundsEvent()).param("depositEvent", result.depositsEvent())
+                .param("funds", result.funds().value()).param("deposits", result.deposits().value())
+                .param("centralBefore", result.centralBefore().value()).param("centralAfter", result.centralAfter().value())
+                .param("destinationBefore", result.destinationBefore().value()).param("destinationAfter", result.destinationAfter().value())
+                .param("receivables", result.receivables().value()).param("count", accounts.size())
+                .param("time", result.at().atOffset(ZoneOffset.UTC)).update();
+        if (!accounts.isEmpty()) {
+            int retained = jdbc.sql("""
+                    INSERT INTO branch_decommission_account (operation_id, account_id, customer_id, balance,
+                        status, previous_routing_revision)
+                    SELECT :operation, id, customer_id, balance, status, branch_routing_revision
+                    FROM account WHERE id IN (:accounts) AND branch_id = :source AND status <> 'CLOSED'
+                    """).param("operation", operation).param("accounts", accounts).param("source", source.id()).update();
+            if (retained != accounts.size()) {
+                throw CentralLedgerPosting.positionUnavailable();
+            }
+        }
+        return new Consolidated(result.fundsEvent(), result.depositsEvent(), result.at(), accounts.size());
     }
 
     private void retain(UUID id, UUID event, Instruction instruction, Instant at, Money sourceBefore, Money sourceAfter,
@@ -118,6 +144,8 @@ public class DepositRelocationPosting {
             return "DepositRelocationInstruction[REDACTED]";
         }
     }
+
+    public record Consolidated(UUID fundsEventId, UUID depositsEventId, Instant settledAt, int accountCount) {}
 
     public sealed interface Result permits Posted, PositionConflict {}
     public record Posted(UUID relocationId, UUID eventId) implements Result {}

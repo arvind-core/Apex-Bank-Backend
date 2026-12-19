@@ -9214,48 +9214,60 @@ breaks ties in the chosen direction.
 
 ## 130.8 Branch decommissioning
 
-Planned endpoint.
-
 ```http
 POST /api/v1/admin/branches/{branchId}/decommission
+Authorization: Bearer <admin-access-token>
+Idempotency-Key: <unique-key>
+Content-Type: application/json
 ```
-
-Example request:
 
 ```json
 {
-  "destinationBranchId": "...",
+  "destinationBranchId": "a5920d5c-3778-4246-9ffb-5ff6d304ec29",
   "reason": "Branch consolidation"
 }
 ```
 
-The decommissioning workflow must validate before migration begins:
+Requires an eligible Admin and the direct local/test organization HTTP
+activation. The reason is trimmed, must be nonblank and permits at most 500
+characters without control characters. The source and destination must be
+distinct and active. The destination must have an eligible current Manager.
+An Admin must resolve pending source funding through the funding API and
+open individual transfers involving the source must be resolved through
+their normal lifecycle.
 
-- Customers/accounts/products have a valid destination where required.
-- Pending work is handled according to migration rules.
-- Branch Funds are returned to Central Ledger first.
-- Branch financial state reaches the required settled state.
-- Destination branch is active.
-- Destination branch has a valid Manager.
-- The migration will not leave financial or domain records half-migrated.
-
-Because the actual migration is performed during the defined low-traffic execution period, the final implementation may execute this operation asynchronously.
-
-Where an asynchronous implementation is used, the API must return a business-visible operation state rather than pretending that the branch is already closed.
+Returns `202 Accepted`, `Cache-Control: no-store` and a `Location` of
+`/api/v1/admin/branches/{branchId}/decommission/{operationId}`. The body
+contains `operationId`, `sourceBranchId`, `destinationBranchId`,
+`scheduledAt` and `status: "SCHEDULED"`. The initial scheduled time is
+the next 02:00 Asia/Kolkata window opening. Within the 24-hour receipt
+retention period, the same eligible Admin and normalized request return
+the original acceptance. Reusing the key for different input returns
+`409 IDEMPOTENCY_CONFLICT`. Use the status resource for the current
+operation state.
 
 ```http
-202 Accepted
+GET /api/v1/admin/branches/{branchId}/decommission/{operationId}
+Authorization: Bearer <admin-access-token>
 ```
 
-After successful completion:
+An eligible Admin can read this resource after closure. It returns the
+current scheduled time, status, timestamps, attempt count, safe outcome
+code when applicable and settlement event IDs when present. States are
+`SCHEDULED`, `PROCESSING`, `BLOCKED`, `FAILED` and `COMPLETED`.
+`COMPLETED` means settlement, account and servicing migration, and branch
+closure committed together. Worker attempts use 02:00–04:00 Asia/Kolkata
+and defer a missed slot. A terminal failure releases the source and destination
+for a corrected request with a new key. The worker checks the original
+Admin's current eligibility before moving a branch.
+The operation ID is scoped to its source branch and the response is
+non-cacheable. A missing or mismatched operation returns 404.
 
-- Branch becomes inactive/closed.
-- Branch code is never reused.
-- Historical branch financial information remains.
-- Historical Manager assignments remain.
-- Former Manager loses branch access immediately.
-
-The operation is audited.
+A branch can participate in only one outstanding consolidation. New
+account openings, funding requests and individual transfers at the source
+are unavailable while the reservation is held. Invalid input gives 400,
+an ineligible destination Manager gives 422, and branch state, pending work,
+reservation and position conflicts give 409.
 
 ---
 
@@ -10292,6 +10304,7 @@ Application logging and audit logging remain separate concerns.
 | Assign/replace Manager | `POST` | `/api/v1/admin/branches/{branchId}/manager` | `200 OK` |
 | Manager assignments | `GET` | `/api/v1/admin/branches/{branchId}/manager-assignments` | `200 OK` |
 | Decommission branch | `POST` | `/api/v1/admin/branches/{branchId}/decommission` | `202 Accepted` |
+| Read decommission status | `GET` | `/api/v1/admin/branches/{branchId}/decommission/{operationId}` | `200 OK` |
 | List Managers | `GET` | `/api/v1/admin/managers` | `200 OK` |
 | Manager details | `GET` | `/api/v1/admin/managers/{managerId}` | `200 OK` |
 | Create Manager | `POST` | `/api/v1/admin/managers` | `201 Created` |

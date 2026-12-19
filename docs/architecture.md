@@ -823,6 +823,41 @@ Future branch-scoped profile review requests should follow the same account
 selection and last-eligible-account rules. Existing profile verification
 does not store a branch review queue.
 
+### Branch decommissioning
+
+Organization records a scheduled Admin request and reserves both branches with
+one row per branch. Account opening, funding creation and individual transfers
+share the branch lock and respect the source reservation. Other branch work
+can continue until execution. A valid replacement Manager can take over during
+this period, and the worker rechecks the current assignments before closure.
+
+The bounded PostgreSQL worker leases due operations at the next 02:00
+Asia/Kolkata opening. The execution window ends before 04:00. It audits missed
+windows, checks the fixed 24-hour trigger limit, and recovers expired leases.
+Each operation has at most three execution attempts. The worker can hold up to
+200 accounts or rows of each servicing kind in a single consolidation. A
+precondition or capacity failure releases the reservations for a corrected
+request.
+
+The move locks the original Admin identity, affected Manager identities in
+account ID order, both branches by ID, then affected customer identities,
+accounts, servicing records, financial positions and ledger accounts. The
+branch rows gate new entrants and the product and money locks serialize existing
+writes. The worker rechecks after acquiring locks and checks the remaining
+invocation time before committing. One transaction returns operating funds,
+posts the aggregate deposit transfer and relocates accounts and live servicing
+work. It then ends the assignment, clears the current Manager and closes the
+source. A rollback leaves the pre-move records and balances intact.
+
+Loan servicing routes and credit review routes retain their migration evidence.
+Loan origination, original mandates and schedules, credit card issuance,
+submitted branches, financial history and resolved decisions remain historical.
+Debit-card and closure work follow the linked account. Existing profile
+verification has no branch review queue. A future branch-scoped profile workflow
+can follow the synchronous branch servicing relocation event under the same
+transaction boundary. Future money and review decisions recheck the current
+routing and product eligibility.
+
 ### Saved beneficiaries
 
 Account owns saved-recipient verification, lookup and cooling. Auth owns the

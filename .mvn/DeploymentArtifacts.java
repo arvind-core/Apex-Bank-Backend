@@ -24,6 +24,8 @@ class DeploymentArtifacts {
     private static final String LOAN_COLLECTION = "com/apexbank/modules/loan/application/LoanCollection.class";
     private static final String BRANCH_TRANSFER_EXECUTION =
             "com/apexbank/modules/account/application/branchtransfer/BranchTransferExecution.class";
+    private static final String BRANCH_DECOMMISSION_EXECUTION =
+            "com/apexbank/modules/organization/application/decommission/BranchDecommissionExecution.class";
     private static final Set<String> REQUIRED_RESOURCES = Set.of("application.yml", "application-prod.yml",
             "logback-spring.xml", "redis/login-rate-limit.lua", "redis/otp-rate-limit.lua",
             "redis/refresh-token-state.lua", "redis/debit-card-pin-attempts.lua");
@@ -44,7 +46,8 @@ class DeploymentArtifacts {
                     && MAIN.equals(manifest.getValue("Start-Class")), "Invalid executable HTTP JAR");
             var files = lambdaEntries(boot);
             require(files.containsKey(HANDLER) && files.containsKey(LOAN_COLLECTION)
-                    && files.containsKey(BRANCH_TRANSFER_EXECUTION) && files.keySet().containsAll(REQUIRED_RESOURCES),
+                    && files.containsKey(BRANCH_TRANSFER_EXECUTION) && files.containsKey(BRANCH_DECOMMISSION_EXECUTION)
+                    && files.keySet().containsAll(REQUIRED_RESOURCES),
                     "Missing application classes or production resources");
             try (var migrations = Files.list(migrationDirectory)) {
                 require(migrations.filter(path -> path.getFileName().toString().endsWith(".sql"))

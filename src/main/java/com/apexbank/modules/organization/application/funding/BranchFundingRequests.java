@@ -62,6 +62,7 @@ public class BranchFundingRequests {
     }
 
     private UUID submit(UUID actor, UUID branchId, AuthorizedAssignment assignment, String digest, Money amount, String reason) {
+        branches.requireAvailableForNewWork(branchId);
         if (reads.usedCreateKey(assignment.managerId(), digest)) {
             throw new ApexBankException("IDEMPOTENCY_CONFLICT", HttpStatus.CONFLICT,
                     "The retained idempotency context has expired.");

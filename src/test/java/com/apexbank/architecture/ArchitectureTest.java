@@ -249,6 +249,10 @@ class ArchitectureTest {
                 "com.apexbank.modules.finance.application.central.DepositRelocationPosting");
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.DepositRelocationPosting", "post",
                 "com.apexbank.modules.account.application.branchtransfer.RelocateAccount");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.DepositRelocationPosting", "consolidate",
+                "com.apexbank.modules.account.application.branchtransfer.RelocateAccount");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "settleBranch",
+                "com.apexbank.modules.finance.application.central.DepositRelocationPosting");
         assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "relocateTo",
                 "com.apexbank.modules.account.application.branchtransfer.RelocateAccount");
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.LoanRepaymentPosting", "post",

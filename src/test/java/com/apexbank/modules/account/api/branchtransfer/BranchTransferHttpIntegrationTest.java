@@ -272,6 +272,30 @@ class BranchTransferHttpIntegrationTest extends DebitCardFixtures {
     }
 
     @Test
+    void decommissionPreservesAnApprovedTransferAndBlocksNewTransfersAtItsSource() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID account = account(owner, AccountType.SAVINGS);
+        String transfer = create(owner, account, key()).path("requestId").asString();
+        result(decision(branchManager, branch, transfer, "APPROVE", null, key()), 200);
+        var approved = result(decision(destinationManager, destination, transfer, "APPROVE", null, key()), 200);
+        UUID otherBranch = createBranchFor(actor(UserRole.MANAGER));
+        String body = "{\"destinationBranchId\":\"%s\",\"reason\":\"Consolidation\"}".formatted(otherBranch);
+        String route = "/api/v1/admin/branches/%s/decommission";
+        for (UUID end : List.of(branch, destination)) {
+            mvc.perform(send(admin, route.formatted(end), key(), body)).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("BRANCH_TRANSFER_PENDING"));
+        }
+
+        Instant slot = Instant.parse(approved.path("scheduledAt").asString());
+        clock.instant.set(slot);
+        execution.process(slot, () -> 50_000);
+        assertThat(currentBranch(account)).isEqualTo(destination);
+        result(send(admin, route.formatted(destination), key(), body), 202);
+        mvc.perform(send(owner, REQUESTS, key(), submission(account, branch, "Return")))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("BRANCH_DECOMMISSION_CONFLICT"));
+    }
+
+    @Test
     void respectsTheWindowAndRestartsFromTheDurableSlotAfterMissedAndDuplicateDelivery() throws Exception {
         clock.instant.set(NOW.plus(Duration.ofDays(1)));
         var customer = actor(UserRole.CUSTOMER);

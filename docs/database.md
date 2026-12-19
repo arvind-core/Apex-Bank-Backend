@@ -311,6 +311,35 @@ transaction, that the new deposit position is zero, and that the allocation has
 the matching Central Ledger credit, Branch Funds debit, both movement snapshots
 and both parties. A failed allocation has no entries or movements.
 
+## 4.5 Branch decommission operations and settlement
+
+`branch_decommission` retains the Admin request, original and current slot,
+transition, attempt count and outcome. `branch_decommission_reservation`
+uniquely reserves each affected branch while the operation is unresolved,
+including a branch used as another operation's destination. A durable claim
+stores the attempt and lease expiry. Completion must link the same-transaction
+settlement and leave the source closed without any active assignment or live
+servicing route. Closed sources retain their history and reject new account
+openings, funding requests, individual transfers and branch ledger changes.
+
+`branch_decommission_settlement` retains the exact opening and closing
+central and destination positions, the source operating funds and deposits,
+loan receivables, manifest size and the recorded financial event references.
+`branch_decommission_account` retains one immutable row per live moved account
+with its owner, unchanged balance, lifecycle state and previous routing revision.
+The account routing guard requires evidence from the current transaction and
+the reconciled positions before changing the branch and advancing its routing
+revision.
+
+A positive `BRANCH_FUNDS_RETURN` debits Central Funding and credits the source
+Branch Funds asset. A positive `BRANCH_DEPOSIT_CONSOLIDATION` debits source
+deposit liability and destination deposit backing and credits source deposit
+backing and destination deposit liability. The deposit event has one aggregate
+journal and no customer account effects. The manifest preserves evidence when
+the aggregate is zero. Each zero phase has no financial event. PostgreSQL
+matches event, journal and movement snapshots and checks the final positions
+and preserved account balances inside the settlement transaction.
+
 ---
 
 # 5. Customer Banking Tables

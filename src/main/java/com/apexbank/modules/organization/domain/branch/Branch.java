@@ -94,6 +94,15 @@ public class Branch {
         updatedAt = now;
     }
 
+    public void close(Instant now) {
+        if (status != Status.ACTIVE || now.isBefore(updatedAt)) {
+            throw new IllegalStateException("An active branch and a current closure time are required");
+        }
+        status = Status.CLOSED;
+        currentManagerId = null;
+        updatedAt = now;
+    }
+
     public boolean updateOperationalDetails(OperationalPatch patch, Instant now) {
         String nameValue = patch.name() == null ? name : patch.name();
         String addressValue = patch.address() == null ? address : patch.address();

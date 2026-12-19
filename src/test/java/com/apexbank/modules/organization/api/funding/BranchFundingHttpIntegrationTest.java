@@ -265,6 +265,27 @@ class BranchFundingHttpIntegrationTest {
             assertThat(jdbc.sql(snapshot).query(String.class).single()).isEqualTo(request);
             assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".branch_funding_attempt").query(Long.class).single()).isZero();
             assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".branch_initial_funding").query(Long.class).single()).isOne();
+
+            var reserved = migrations.target("72").load();
+            assertThat(reserved.migrate().migrationsExecuted).isOne();
+            reserved.validate();
+            assertThat(jdbc.sql(snapshot).query(String.class).single()).isEqualTo(request);
+            assertThat(jdbc.sql(history).query(String.class).list()).isEqualTo(prior);
+            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".branch_decommission_reservation")
+                    .query(Long.class).single()).isZero();
+
+            var settlement = migrations.target("73").load();
+            assertThat(settlement.migrate().migrationsExecuted).isOne();
+            settlement.validate();
+            assertThat(jdbc.sql(snapshot).query(String.class).single()).isEqualTo(request);
+            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".branch_decommission_settlement")
+                    .query(Long.class).single()).isZero();
+
+            var completed = migrations.target("74").load();
+            assertThat(completed.migrate().migrationsExecuted).isOne();
+            completed.validate();
+            assertThat(jdbc.sql(snapshot).query(String.class).single()).isEqualTo(request);
+            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".branch_initial_funding").query(Long.class).single()).isOne();
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }

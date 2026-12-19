@@ -9,6 +9,7 @@ import com.apexbank.modules.account.application.scheduled.ExecuteScheduledPaymen
 import com.apexbank.modules.account.application.scheduled.LoanOriginationRecoveryRequested;
 import com.apexbank.modules.account.application.scheduled.LoanCollectionRequested;
 import com.apexbank.modules.account.application.scheduled.ScheduledPaymentRecovery;
+import com.apexbank.modules.organization.application.decommission.BranchDecommissionExecution;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -43,6 +44,7 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
     private final Consumer<IntSupplier> loanRecovery;
     private final Consumer<IntSupplier> loanCollections;
     private final BiConsumer<Instant, IntSupplier> branchTransfers;
+    private final BiConsumer<Instant, IntSupplier> branchDecommission;
 
     private final BiConsumer<UUID, Context> execution;
 
@@ -56,6 +58,8 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
         this.loanRecovery = remaining -> applicationContext().publishEvent(new LoanOriginationRecoveryRequested(remaining));
         this.loanCollections = remaining -> applicationContext().publishEvent(new LoanCollectionRequested(remaining));
         this.branchTransfers = (slot, remaining) -> applicationContext().getBean(BranchTransferExecution.class).process(slot, remaining);
+        this.branchDecommission = (slot, remaining) -> applicationContext().getBean(BranchDecommissionExecution.class)
+                .process(slot, remaining);
     }
 
     ScheduledJobsHandler(Consumer<UUID> execution) {
@@ -98,7 +102,16 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
     ScheduledJobsHandler(Consumer<UUID> execution, Consumer<IntSupplier> recovery, Consumer<IntSupplier> creditCards,
                          Consumer<IntSupplier> loanRecovery, Consumer<IntSupplier> loanCollections,
                          BiConsumer<Instant, IntSupplier> branchTransfers) {
+        this(execution, recovery, creditCards, loanRecovery, loanCollections, branchTransfers, (slot, remaining) -> {
+            throw new IllegalStateException("Branch decommissioning is not configured");
+        });
+    }
+
+    ScheduledJobsHandler(Consumer<UUID> execution, Consumer<IntSupplier> recovery, Consumer<IntSupplier> creditCards,
+                         Consumer<IntSupplier> loanRecovery, Consumer<IntSupplier> loanCollections,
+                         BiConsumer<Instant, IntSupplier> branchTransfers, BiConsumer<Instant, IntSupplier> branchDecommission) {
         Objects.requireNonNull(execution);
+        this.branchDecommission = Objects.requireNonNull(branchDecommission);
         this.branchTransfers = Objects.requireNonNull(branchTransfers);
         this.loanCollections = Objects.requireNonNull(loanCollections);
         this.loanRecovery = Objects.requireNonNull(loanRecovery);
@@ -127,17 +140,19 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
             Map<String, Object> event,
             Context context
     ) {
-        if (event != null && "BRANCH_TRANSFER_EXECUTION".equals(event.get("type"))) {
+        if (event != null && ("BRANCH_TRANSFER_EXECUTION".equals(event.get("type"))
+                || "BRANCH_DECOMMISSION_EXECUTION".equals(event.get("type")))) {
             if (event.size() != 2 || context == null || !(event.get("plannedSlot") instanceof String value)) {
-                throw new IllegalArgumentException("Invalid branch transfer execution event");
+                throw new IllegalArgumentException("Invalid scheduled branch operation");
             }
             Instant slot;
             try {
                 slot = Instant.parse(value);
             } catch (DateTimeParseException invalid) {
-                throw new IllegalArgumentException("Invalid branch transfer execution slot");
+                throw new IllegalArgumentException("Invalid scheduled branch operation slot");
             }
-            branchTransfers.accept(slot, context::getRemainingTimeInMillis);
+            var job = "BRANCH_DECOMMISSION_EXECUTION".equals(event.get("type")) ? branchDecommission : branchTransfers;
+            job.accept(slot, context::getRemainingTimeInMillis);
             return;
         }
 

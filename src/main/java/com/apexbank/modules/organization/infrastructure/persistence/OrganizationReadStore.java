@@ -87,8 +87,10 @@ public class OrganizationReadStore {
         // The active state requires both a current assignment and initial funding at commit.
         return jdbc.sql("""
                 SELECT id, branch_code, ifsc, name, address
-                FROM branch
-                WHERE status = 'ACTIVE'
+                FROM branch b
+                WHERE status = 'ACTIVE' AND NOT EXISTS (
+                    SELECT FROM branch_decommission_reservation r WHERE r.branch_id = b.id AND r.is_source
+                )
                 ORDER BY branch_code COLLATE "C", id
                 """).query((row, index) -> new SelectableBranch(uuid(row, "id"), row.getString("branch_code"), row.getString("ifsc"),
                         row.getString("name"), row.getString("address"), true)).list();
