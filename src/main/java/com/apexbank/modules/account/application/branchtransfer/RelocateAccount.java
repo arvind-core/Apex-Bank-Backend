@@ -7,10 +7,15 @@ import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.finance.application.central.DepositRelocationPosting;
 import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
+import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.money.Money;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import java.util.List;
 import java.time.Clock;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class RelocateAccount {
+    private static final int MAX_ACCOUNTS = 200;
     private final AccountAccess accounts;
     private final ManagerBranchAccess branches;
     private final AccountClosureRequestRepository closures;
@@ -56,6 +62,49 @@ public class RelocateAccount {
                 yield new Relocated(posted.relocationId(), posted.eventId());
             }
         };
+    }
+
+    /** Both branches are already locked for change by the caller. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Cohort lockLiveAccounts(UUID source) {
+        var live = records.createQuery("""
+                SELECT a FROM Account a WHERE a.branchId = :source AND a.status <> :closed ORDER BY a.id
+                """, Account.class).setParameter("source", source).setParameter("closed", Account.Status.CLOSED)
+                .setMaxResults(MAX_ACCOUNTS + 1).setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
+        if (live.size() > MAX_ACCOUNTS) {
+            throw new ApexBankException("BRANCH_DECOMMISSION_CAPACITY", HttpStatus.CONFLICT,
+                    "The branch exceeds the account limit for automated decommissioning.");
+        }
+        return new Cohort(source, List.copyOf(live));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public DepositRelocationPosting.Consolidated consolidate(UUID operation, Cohort cohort, String sourceName,
+                                                            UUID destination, String destinationName) {
+        Money deposits;
+        try {
+            deposits = cohort.accounts.stream().map(Account::balance).reduce(Money.ZERO, Money::add);
+        } catch (IllegalArgumentException overflow) {
+            throw new ApexBankException("BRANCH_POSITIONS_UNAVAILABLE", HttpStatus.CONFLICT,
+                    "The branch account balances cannot be reconciled.");
+        }
+        var settlement = posting.consolidate(operation, new DepositRelocationPosting.Branch(cohort.source, sourceName),
+                new DepositRelocationPosting.Branch(destination, destinationName), deposits,
+                cohort.accounts.stream().map(Account::getId).toList());
+        cohort.accounts.forEach(account -> account.relocateTo(destination));
+        records.flush();
+        audit.recordSystemEvent("BRANCH_ACCOUNTS_RELOCATED", "BRANCH_DECOMMISSION", operation.toString());
+        return settlement;
+    }
+
+    public static final class Cohort {
+        private final UUID source;
+        private final List<Account> accounts;
+
+        private Cohort(UUID source, List<Account> accounts) {
+            this.source = source;
+            this.accounts = accounts;
+        }
     }
 
     public sealed interface Result permits Relocated, Ineligible {}

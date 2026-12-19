@@ -244,6 +244,106 @@ class CentralLedgerPosting {
         return funded;
     }
 
+    BranchSettlement settleBranch(UUID source, String sourceName, UUID destination, String destinationName,
+                                  Money deposits, Instant earliest) {
+        requireWritableTransaction();
+        var ordered = Stream.of(source, destination).sorted(Comparator.comparing(UUID::toString)).toList();
+        var first = lockPosition(ordered.getFirst());
+        var second = lockPosition(ordered.getLast());
+        var from = source.equals(ordered.getFirst()) ? first : second;
+        var to = source.equals(ordered.getFirst()) ? second : first;
+        Money destinationBefore = to.customerDepositPosition();
+        if (!from.customerDepositPosition().equals(deposits)) {
+            throw positionUnavailable();
+        }
+
+        String sourceFunds = LedgerAccount.branchFundsCode(source);
+        String destinationFunds = LedgerAccount.branchFundsCode(destination);
+        String sourceBacking = LedgerAccount.depositBackingCode(source);
+        String sourceLiability = LedgerAccount.depositLiabilityCode(source);
+        String destinationBacking = LedgerAccount.depositBackingCode(destination);
+        String destinationLiability = LedgerAccount.depositLiabilityCode(destination);
+        var locked = accounts.lockAccounts(List.of(LedgerAccount.CENTRAL_FUNDING, LedgerAccount.LOAN_RECEIVABLES,
+                sourceFunds, destinationFunds, sourceBacking, sourceLiability, destinationBacking, destinationLiability));
+        var central = requireAccount(locked, LedgerAccount.CENTRAL_FUNDING, LedgerAccount.Type.ASSET);
+        var receivables = requireAccount(locked, LedgerAccount.LOAN_RECEIVABLES, LedgerAccount.Type.ASSET);
+        var funding = requireAccount(locked, sourceFunds, LedgerAccount.Type.ASSET);
+        var receivingFunds = requireAccount(locked, destinationFunds, LedgerAccount.Type.ASSET);
+        if (!from.fundingAccountId().equals(funding.id()) || !to.fundingAccountId().equals(receivingFunds.id())) {
+            throw positionUnavailable();
+        }
+
+        Instant now = postingTime(locked, latest(earliest, latest(from.depositUpdatedAt(), to.depositUpdatedAt())));
+        boolean moveDeposits = !deposits.equals(Money.ZERO);
+        var sourceLedger = settlementDepositAccounts(locked, source, sourceBacking, sourceLiability, deposits, now, false);
+        var destinationLedger = settlementDepositAccounts(locked, destination, destinationBacking, destinationLiability,
+                destinationBefore, now, moveDeposits);
+        Money funds = funding.balance();
+        Money destinationAfter;
+        Money centralBefore = central.balance();
+        Money loanBalance = receivables.balance();
+        try {
+            destinationAfter = destinationBefore.add(deposits);
+            centralBefore.add(funds);
+        } catch (IllegalArgumentException overflow) {
+            throw positionLimitExceeded();
+        }
+
+        UUID returnId = null;
+        if (!funds.equals(Money.ZERO)) {
+            var returned = recordPosting(FinancialTransaction.Type.BRANCH_FUNDS_RETURN, funds,
+                    "Branch decommissioning funds return", central,
+                    List.of(new PostingLine(central, EntrySide.DEBIT, funds),
+                            new PostingLine(funding, EntrySide.CREDIT, funds)), now);
+            returnId = returned.id();
+            records.persist(new TransactionParty(returned.transaction(), TransactionParty.Type.BRANCH, source.toString(), sourceName));
+            records.persist(new BranchFinancialMovement(returnId, source, BranchFinancialMovement.PositionType.BRANCH_FUNDS,
+                    funds, funding.balance()));
+            records.flush();
+        }
+
+        UUID depositsId = null;
+        if (moveDeposits) {
+            depositsId = UUID.randomUUID();
+            var event = new FinancialTransaction(depositsId, "FT-" + depositsId,
+                    FinancialTransaction.Type.BRANCH_DEPOSIT_CONSOLIDATION, FinancialTransaction.Status.SUCCESS,
+                    deposits, now, now, null, null);
+            records.persist(event);
+            records.flush();
+            records.persist(new TransactionParty(event, TransactionParty.Type.BRANCH, source.toString(), sourceName));
+            records.persist(new TransactionParty(event, TransactionParty.Type.BRANCH, destination.toString(), destinationName));
+            relocateDepositPositions(depositsId, source, destination, from, to, deposits, now);
+            postJournal(event, depositRelocationLines(sourceLedger, destinationLedger, deposits), now);
+            records.flush();
+        }
+        if (!funding.balance().equals(Money.ZERO) || !from.customerDepositPosition().equals(Money.ZERO)
+                || !to.customerDepositPosition().equals(destinationAfter) || !central.balance().equals(centralBefore.add(funds))
+                || !receivables.balance().equals(loanBalance)) {
+            throw positionUnavailable();
+        }
+        return new BranchSettlement(returnId, depositsId, funds, deposits, centralBefore, central.balance(), destinationBefore,
+                destinationAfter, loanBalance, now);
+    }
+
+    private DepositAccounts settlementDepositAccounts(List<LedgerAccount> locked, UUID branch, String backing,
+                                                       String liability, Money balance, Instant now, boolean create) {
+        if (!create && balance.equals(Money.ZERO) && locked.stream()
+                .noneMatch(account -> account.code().equals(backing) || account.code().equals(liability))) {
+            return null;
+        }
+        return depositAccounts(locked, branch, backing, liability, balance, now);
+    }
+
+    static List<PostingLine> depositRelocationLines(DepositAccounts source, DepositAccounts destination, Money amount) {
+        return List.of(new PostingLine(source.liability(), EntrySide.DEBIT, amount),
+                new PostingLine(source.backing(), EntrySide.CREDIT, amount),
+                new PostingLine(destination.backing(), EntrySide.DEBIT, amount),
+                new PostingLine(destination.liability(), EntrySide.CREDIT, amount));
+    }
+
+    record BranchSettlement(UUID fundsEvent, UUID depositsEvent, Money funds, Money deposits, Money centralBefore,
+                            Money centralAfter, Money destinationBefore, Money destinationAfter, Money receivables, Instant at) {}
+
     BranchFinancialPosition lockPosition(UUID branch) {
         var position = records.find(BranchFinancialPosition.class, branch, LockModeType.PESSIMISTIC_WRITE);
         if (position == null) {

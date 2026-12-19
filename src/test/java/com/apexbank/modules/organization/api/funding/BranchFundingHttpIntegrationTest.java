@@ -273,6 +273,13 @@ class BranchFundingHttpIntegrationTest {
             assertThat(jdbc.sql(history).query(String.class).list()).isEqualTo(prior);
             assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".branch_decommission_reservation")
                     .query(Long.class).single()).isZero();
+
+            var settlement = migrations.target("73").load();
+            assertThat(settlement.migrate().migrationsExecuted).isOne();
+            settlement.validate();
+            assertThat(jdbc.sql(snapshot).query(String.class).single()).isEqualTo(request);
+            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".branch_decommission_settlement")
+                    .query(Long.class).single()).isZero();
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }
