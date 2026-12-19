@@ -7,6 +7,7 @@ import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.finance.application.central.DepositRelocationPosting;
 import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
+import com.apexbank.modules.organization.application.decommission.BranchAccountsSettlement;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import jakarta.persistence.EntityManager;
@@ -22,7 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
-public class RelocateAccount {
+public class RelocateAccount implements BranchAccountsSettlement {
     private static final int MAX_ACCOUNTS = 200;
     private final AccountAccess accounts;
     private final ManagerBranchAccess branches;
@@ -61,6 +62,16 @@ public class RelocateAccount {
                 audit.recordSystemEvent("ACCOUNT_BRANCH_RELOCATED", "ACCOUNT_BRANCH_RELOCATION", posted.relocationId().toString());
                 yield new Relocated(posted.relocationId(), posted.eventId());
             }
+        };
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public LockedAccounts lockForConsolidation(UUID source) {
+        var accounts = lockLiveAccounts(source);
+        return (operation, sourceName, destination, destinationName) -> {
+            var posted = consolidate(operation, accounts, sourceName, destination, destinationName);
+            return new Posted(posted.fundsEventId(), posted.depositsEventId());
         };
     }
 

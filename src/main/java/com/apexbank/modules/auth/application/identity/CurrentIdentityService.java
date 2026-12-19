@@ -52,6 +52,13 @@ public class CurrentIdentityService implements CustomerProfileIdentity {
         requireAdmin(identity, false);
     }
 
+    /** Rechecks the persisted actor of accepted Admin work without creating an authenticated session. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean lockEligibleRecordedAdmin(UUID actor) {
+        return accounts.findByIdForUpdate(actor).filter(account -> account.getRole() == UserRole.ADMIN)
+                .filter(eligibility::isEligibleWithEmployeeLock).isPresent();
+    }
+
     private UUID requireAdmin(AuthenticatedIdentity identity, boolean lock) {
         if (identity == null) {
             throw new ApexBankException("AUTHENTICATION_REQUIRED", HttpStatus.UNAUTHORIZED,

@@ -43,6 +43,16 @@ public class ManagerDeactivation {
         return scheduleUnassigned(adminId, null, manager, normalized);
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void scheduleAfterClosure(ManagerSummary manager) {
+        if (!branches.hasActiveAssignments(manager.employeeId()) && manager.employeeStatus() == EmployeeStatus.ACTIVE) {
+            var updated = startDeadline(manager);
+            audit.recordSystemEvent("MANAGER_DEACTIVATION_SCHEDULED", "EMPLOYEE", manager.employeeId().toString(),
+                    AuditState.status("ACTIVE"), AuditState.managerDeactivationSchedule(
+                            updated.deactivationScheduleId(), updated.deactivationDeadline()), null);
+        }
+    }
+
     /** The caller holds the Manager locks and has verified the absence of active assignments. */
     @Transactional(propagation = Propagation.MANDATORY)
     Scheduled scheduleUnassigned(UUID adminId, UUID branchId, ManagerSummary manager, String reason) {
@@ -53,13 +63,17 @@ public class ManagerDeactivation {
             throw new ApexBankException("MANAGER_ALREADY_INACTIVE", HttpStatus.CONFLICT,
                     "The Manager is already inactive.");
         }
-        var grace = configuration.getManagerDeactivationGracePeriod();
-        var updated = managers.scheduleDeactivation(manager.employeeId(), clock.instant().plus(grace)).orElseThrow();
+        var updated = startDeadline(manager);
         audit.recordActorEvent(adminId, "ADMIN", branchId, "MANAGER_DEACTIVATION_SCHEDULED", "EMPLOYEE",
                 manager.employeeId().toString(), AuditState.status("ACTIVE"),
                 AuditState.managerDeactivationSchedule(updated.deactivationScheduleId(), updated.deactivationDeadline()),
                 reason);
         return scheduled(updated);
+    }
+
+    private ManagerSummary startDeadline(ManagerSummary manager) {
+        var grace = configuration.getManagerDeactivationGracePeriod();
+        return managers.scheduleDeactivation(manager.employeeId(), clock.instant().plus(grace)).orElseThrow();
     }
 
     private static Scheduled scheduled(ManagerSummary manager) {

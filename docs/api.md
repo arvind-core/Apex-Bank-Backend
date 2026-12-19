@@ -9255,6 +9255,11 @@ An eligible Admin can read this resource after closure. It returns the
 current scheduled time, status, timestamps, attempt count, safe outcome
 code when applicable and settlement event IDs when present. States are
 `SCHEDULED`, `PROCESSING`, `BLOCKED`, `FAILED` and `COMPLETED`.
+`COMPLETED` means settlement, account and servicing migration, and branch
+closure committed together. Worker attempts use 02:00–04:00 Asia/Kolkata
+and defer a missed slot. A terminal failure releases the source and destination
+for a corrected request with a new key. The worker checks the original
+Admin's current eligibility before moving a branch.
 The operation ID is scoped to its source branch and the response is
 non-cacheable. A missing or mismatched operation returns 404.
 
@@ -10299,6 +10304,7 @@ Application logging and audit logging remain separate concerns.
 | Assign/replace Manager | `POST` | `/api/v1/admin/branches/{branchId}/manager` | `200 OK` |
 | Manager assignments | `GET` | `/api/v1/admin/branches/{branchId}/manager-assignments` | `200 OK` |
 | Decommission branch | `POST` | `/api/v1/admin/branches/{branchId}/decommission` | `202 Accepted` |
+| Read decommission status | `GET` | `/api/v1/admin/branches/{branchId}/decommission/{operationId}` | `200 OK` |
 | List Managers | `GET` | `/api/v1/admin/managers` | `200 OK` |
 | Manager details | `GET` | `/api/v1/admin/managers/{managerId}` | `200 OK` |
 | Create Manager | `POST` | `/api/v1/admin/managers` | `201 Created` |

@@ -11,6 +11,14 @@ final class DecommissionWindow {
 
     private DecommissionWindow() {}
 
+    static Instant end(Instant opening) {
+        return opening.atZone(ZONE).toLocalDate().atTime(CLOSE).atZone(ZONE).toInstant();
+    }
+
+    static boolean isOpening(Instant instant) {
+        return instant.atZone(ZONE).toLocalTime().equals(OPEN);
+    }
+
     static Instant nextOpening(Instant after) {
         var opening = after.atZone(ZONE).toLocalDate().atTime(OPEN).atZone(ZONE);
         return (after.isBefore(opening.toInstant()) ? opening : opening.plusDays(1)).toInstant();

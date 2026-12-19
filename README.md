@@ -69,6 +69,42 @@ The scheduled-jobs ZIP recognizes
 schedule creation, permissions, and customer notification delivery require
 separate deployment setup.
 
+## Branch decommissioning
+
+With direct local organization HTTP enabled, use an eligible Admin bearer
+token and send `POST /api/v1/admin/branches/{branchId}/decommission`.
+Send a fresh `Idempotency-Key` and a JSON body with a distinct active
+`destinationBranchId` and a reason of up to 500 characters. Resolve any
+pending source funding and open individual transfers involving the source
+first. The destination needs an eligible current Manager.
+
+The response is `202 Accepted`. Poll its `Location` with an eligible Admin
+token to see the current schedule, outcome and settlement references. The
+local worker polls PostgreSQL and executes at 02:00–04:00 Asia/Kolkata.
+A missed slot is audited and deferred. A terminal blocked or failed operation
+releases the reservations. After correcting the precondition, submit a new
+request with a new key.
+
+Run the focused tests with local Docker:
+
+```sh
+./mvnw -B -Dtest=BranchDecommissionHttpIntegrationTest,BranchSettlementIntegrationTest,ScheduledJobsHandlerTest,LoanServicingHttpIntegrationTest,CreditCardHttpIntegrationTest test
+```
+
+The scheduled jobs ZIP includes the existing `ScheduledJobsHandler`, which
+accepts this payload for manual invocation in a separately authorized staging
+environment. Set `plannedSlot` to the stored UTC opening.
+
+```json
+{"type":"BRANCH_DECOMMISSION_EXECUTION","plannedSlot":"2028-01-01T20:30:00Z"}
+```
+
+Cloud scheduling, manual invocation and staging verification remain pending.
+In staging, use synthetic branches and verify a missed slot, a duplicate
+delivery, rollback under contention and post-closure Manager access. Durable
+audit records retain the operation and settlement references. External
+notification delivery remains unintegrated.
+
 ## Email Infrastructure
 
 The backend provides a reusable, provider-independent `EmailSender`

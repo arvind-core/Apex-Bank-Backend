@@ -316,7 +316,11 @@ and both parties. A failed allocation has no entries or movements.
 `branch_decommission` retains the Admin request, original and current slot,
 transition, attempt count and outcome. `branch_decommission_reservation`
 uniquely reserves each affected branch while the operation is unresolved,
-including a branch used as another operation's destination.
+including a branch used as another operation's destination. A durable claim
+stores the attempt and lease expiry. Completion must link the same-transaction
+settlement and leave the source closed without any active assignment or live
+servicing route. Closed sources retain their history and reject new account
+openings, funding requests, individual transfers and branch ledger changes.
 
 `branch_decommission_settlement` retains the exact opening and closing
 central and destination positions, the source operating funds and deposits,

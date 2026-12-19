@@ -20,6 +20,8 @@ import com.apexbank.modules.configuration.domain.TrustScorePolicy;
 import com.apexbank.modules.finance.application.central.InjectCentralFunds;
 import com.apexbank.modules.organization.application.configuration.ManageDebitCardConfiguration;
 import com.apexbank.shared.email.EmailSender;
+import com.apexbank.modules.organization.application.decommission.BranchDecommissionExecution;
+import com.apexbank.modules.organization.application.decommission.BranchDecommissioning;
 import java.math.BigDecimal;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -119,6 +121,8 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
     private static final Pattern OTP_CODE = Pattern.compile("verification code is: ([0-9]{6})");
     private final Map<String, String> codes = new ConcurrentHashMap<>();
 
+    @Autowired private BranchDecommissioning decommission;
+    @Autowired private BranchDecommissionExecution decommissioning;
     @Autowired private MockMvc mvc;
     @Autowired private TokenOperations tokens;
     @Autowired private JsonMapper json;
@@ -351,6 +355,56 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
             mvc.perform(authorized(incoming, get(path))).andExpect(status().isOk());
             mvc.perform(authorized(incoming, withBody(post(path + "/decision"), Map.of("decision", "APPROVE"))))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPROVED"));
+        } finally {
+            clock.offset.set(initialOffset);
+            clock.frozen.set(initialFreeze);
+        }
+    }
+
+    @Test
+    void closingABranchMovesCardReviewsAndPreservesTheIssuanceBranch() throws Exception {
+        var initialOffset = clock.offset.get();
+        var initialFreeze = clock.frozen.get();
+        try {
+            UUID source = createBranchFor(branchManager);
+            var incoming = actor(UserRole.MANAGER);
+            UUID destination = createBranchFor(incoming);
+            var owner = actor(UserRole.CUSTOMER);
+            UUID account = account(owner, AccountType.SAVINGS, source);
+            trust(owner, 75);
+            UUID card = activeCard(owner, source);
+            UUID limit = submitLimitIncrease(owner, card);
+            var applicant = actor(UserRole.CUSTOMER);
+            account(applicant, AccountType.SAVINGS, source);
+            trust(applicant, 75);
+            var submitted = body(mvc.perform(authorized(applicant, application(source, key())))
+                    .andExpect(status().isCreated()).andReturn());
+            var request = decommission.schedule(admin, source, destination, "Consolidate card servicing", key());
+            clock.freeze(request.scheduledAt());
+
+            decommissioning.process(request.scheduledAt(), () -> 60_000);
+
+            assertThat(decommission.status(admin, source, request.operationId()).status()).isEqualTo("COMPLETED");
+            String oldQueue = "/api/v1/manager/branches/" + source + "/card-limit-requests/" + limit;
+            String queue = "/api/v1/manager/branches/" + destination;
+            mvc.perform(authorized(branchManager, get(oldQueue))).andExpect(status().isForbidden());
+            String limitPath = queue + "/card-limit-requests/" + limit;
+            mvc.perform(authorized(incoming, get(limitPath))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.submittedBranchId").value(source.toString()))
+                    .andExpect(jsonPath("$.reviewBranchId").value(destination.toString()));
+            mvc.perform(authorized(incoming, withBody(post(limitPath + "/decision"),
+                    Map.of("decision", "APPROVE", "approvedLimit", 150)).header("Idempotency-Key", key())))
+                    .andExpect(status().isOk());
+            String app = queue + "/credit-card-applications/" + submitted.path("applicationId").asString();
+            mvc.perform(authorized(incoming, withBody(post(app + "/decision"), Map.of("decision", "APPROVE"))))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPROVED"));
+            assertThat(jdbc.sql("""
+                    SELECT issuance_branch_id = :source AND limit_review_branch_id = :destination
+                    FROM credit_card WHERE id = :id
+                    """).param("source", source).param("destination", destination).param("id", card)
+                    .query(Boolean.class).single()).isTrue();
+            assertThat(jdbc.sql("SELECT branch_id FROM account WHERE id = :id").param("id", account)
+                    .query(UUID.class).single()).isEqualTo(destination);
         } finally {
             clock.offset.set(initialOffset);
             clock.frozen.set(initialFreeze);
@@ -1717,14 +1771,24 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
     }
 
     private UUID issue(Actor customer) throws Exception {
-        var id = body(mvc.perform(authorized(customer, application(branch, key()))).andExpect(status().isCreated()).andReturn())
-                .get("applicationId").asString();
-        return UUID.fromString(body(mvc.perform(authorized(branchManager, approve(id))).andExpect(status().isOk()).andReturn())
+        return issue(customer, branch);
+    }
+
+    private UUID issue(Actor customer, UUID applicationBranch) throws Exception {
+        var id = body(mvc.perform(authorized(customer, application(applicationBranch, key())))
+                .andExpect(status().isCreated()).andReturn()).get("applicationId").asString();
+        String path = "/api/v1/manager/branches/" + applicationBranch + "/credit-card-applications/" + id + "/decision";
+        return UUID.fromString(body(mvc.perform(authorized(branchManager,
+                withBody(post(path), Map.of("decision", "APPROVE")))).andExpect(status().isOk()).andReturn())
                 .get("cardId").asString());
     }
 
     private UUID activeCard(Actor customer) throws Exception {
-        var card = issue(customer);
+        return activeCard(customer, branch);
+    }
+
+    private UUID activeCard(Actor customer, UUID applicationBranch) throws Exception {
+        var card = issue(customer, applicationBranch);
         mvc.perform(authorized(customer, post(CARDS + "/" + card + "/activate"))).andExpect(status().isOk());
         var path = CARDS + "/" + card + "/pin";
         var pending = mvc.perform(authorized(customer, withBody(put(path), Map.of("newPin", "1234"))))

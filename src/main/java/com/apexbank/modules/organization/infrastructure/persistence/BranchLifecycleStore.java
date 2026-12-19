@@ -86,6 +86,16 @@ public class BranchLifecycleStore {
         return incoming.getId();
     }
 
+    public void close(Branch branch, BranchManagerAssignment assignment, Instant now) {
+        if (!assignment.getBranchId().equals(branch.getId())
+                || !assignment.getManagerId().equals(branch.getCurrentManagerId())) {
+            throw new IllegalStateException("Closure requires the current Manager assignment");
+        }
+        assignment.end(now);
+        branch.close(now);
+        entities.flush();
+    }
+
     public boolean updateOperationalDetails(Branch branch, Branch.OperationalPatch patch, Instant now) {
         boolean changed = branch.updateOperationalDetails(patch, now);
         if (changed) {

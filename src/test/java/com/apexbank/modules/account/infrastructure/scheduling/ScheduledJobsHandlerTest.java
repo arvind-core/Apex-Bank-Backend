@@ -162,6 +162,27 @@ class ScheduledJobsHandlerTest {
     }
 
     @Test
+    void dispatchesOnlyTheScheduledDecommissionSlotAndPassesTheLiveBudget() throws Exception {
+        var calls = new ArrayList<Instant>();
+        var handler = new ScheduledJobsHandler(executed::add, ignored -> {}, ignored -> {}, ignored -> {}, ignored -> {},
+                (slot, remaining) -> { throw new AssertionError("Wrong branch job"); }, (slot, remaining) -> {
+                    assertThat(remaining.getAsInt()).isEqualTo(50_000);
+                    calls.add(slot);
+                });
+        var context = mock(Context.class);
+        when(context.getRemainingTimeInMillis()).thenReturn(50_000);
+        var slot = Instant.parse("2028-01-01T20:30:00Z");
+        var output = new ByteArrayOutputStream();
+        handler.handleRequest(stream("""
+                {"type":"BRANCH_DECOMMISSION_EXECUTION","plannedSlot":"2028-01-01T20:30:00Z"}
+                """), output, context);
+        assertThat(calls).containsExactly(slot);
+        assertThat(output.toString(StandardCharsets.UTF_8)).isEqualTo("null");
+        assertThatThrownBy(() -> handler.handleRequest(Map.of("type", "BRANCH_DECOMMISSION_EXECUTION",
+                "plannedSlot", slot.toString(), "branchId", "override"), context)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void delegatesLoanCollectionWithTheLiveBudgetAndRejectsOverrides() throws Exception {
         var calls = new ArrayList<Integer>();
         var handler = new ScheduledJobsHandler(executed::add, ignored -> {}, ignored -> {}, ignored -> {},

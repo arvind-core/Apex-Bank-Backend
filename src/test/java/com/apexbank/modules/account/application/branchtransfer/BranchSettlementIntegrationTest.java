@@ -6,15 +6,23 @@ import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.finance.application.central.DepositRelocationPosting.Consolidated;
 import com.apexbank.modules.organization.application.decommission.BranchDecommissioning;
+import com.apexbank.modules.organization.application.decommission.BranchDecommissionExecution;
+import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
+import com.apexbank.modules.organization.application.management.ReplaceBranchManager;
 import com.apexbank.modules.organization.application.decommission.BranchDecommissioning.Accepted;
 import com.apexbank.shared.exception.ApexBankException;
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,6 +49,14 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
     @Autowired private BranchDecommissioning decommission;
     @Autowired private RelocateAccount relocation;
     @Autowired private MutableClock clock;
+    @Autowired private BranchDecommissionExecution execution;
+    @Autowired private ManagerBranchAccess branches;
+    @Autowired private ReplaceBranchManager replacements;
+
+    @BeforeEach
+    void configureGracePeriod() {
+        jdbc.sql("UPDATE bank_configuration SET manager_deactivation_grace_days = 30 WHERE id = 1").update();
+    }
 
     @Test
     void reconcilesTwoDistinctEventsInOneTransactionAndMovesAllLiveBalances() {
@@ -161,6 +177,8 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
             jdbc.sql("DROP TRIGGER fail_consolidation_deposits ON financial_transaction").update();
             jdbc.sql("DROP FUNCTION fail_consolidation_deposits()").update();
         }
+        execution.process(request.scheduledAt(), () -> 60_000);
+        assertThat(decommission.status(admin, source, request.operationId()).status()).isEqualTo("COMPLETED");
     }
 
     @Test
@@ -178,6 +196,174 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
         assertThat(balance("CENTRAL_FUNDING")).isEqualByComparingTo(central);
         assertThat(balance("BRANCH_FUNDS:" + source)).isEqualByComparingTo("5");
         assertThat(decommission.status(admin, source, request.operationId()).attempts()).isZero();
+        execution.process(request.scheduledAt(), () -> 60_000);
+        assertThat(decommission.status(admin, source, request.operationId()).status()).isEqualTo("BLOCKED");
+    }
+
+    @Test
+    void workerDefersMissedWindowsAndCompletesOnceWithoutRemovingAnotherAssignment() {
+        UUID source = createBranchFor(branchManager);
+        UUID destination = createBranchFor(branchManager);
+        UUID account = account(actor(UserRole.CUSTOMER), AccountType.CURRENT, source);
+        UUID cooling = zeroAccount(source);
+        UUID closed = zeroAccount(source);
+        jdbc.sql("""
+                UPDATE account SET status = 'CLOSURE_COOLING', closure_cooling_ends_at = updated_at + interval '3 days'
+                WHERE id = :id
+                """).param("id", cooling).update();
+        jdbc.sql("UPDATE account SET status = 'CLOSED', closed_at = updated_at WHERE id = :id")
+                .param("id", closed).update();
+        String coolingBefore = snapshot(cooling);
+        var request = schedule(source, destination);
+        clock.now = request.scheduledAt().plus(Duration.ofHours(2));
+        execution.process(request.scheduledAt(), () -> 60_000);
+        var deferred = decommission.status(admin, source, request.operationId());
+        assertThat(deferred.status()).isEqualTo("SCHEDULED");
+        assertThat(deferred.attempts()).isZero();
+        assertThat(deferred.scheduledAt()).isEqualTo(request.scheduledAt().plus(Duration.ofDays(1)));
+
+        clock.now = deferred.scheduledAt();
+        execution.process(request.scheduledAt(), () -> 60_000);
+        execution.process(deferred.scheduledAt(), () -> 6_000);
+        assertThat(currentBranch(account)).isEqualTo(source);
+        execution.process(deferred.scheduledAt(), () -> 60_000);
+        var completed = decommission.status(admin, source, request.operationId());
+        execution.process(deferred.scheduledAt(), () -> 60_000);
+        assertThat(decommission.status(admin, source, request.operationId())).isEqualTo(completed);
+        assertThat(completed.status()).isEqualTo("COMPLETED");
+        assertThat(completed.attempts()).isOne();
+        assertThat(currentBranch(account)).isEqualTo(destination);
+        assertThat(currentBranch(cooling)).isEqualTo(destination);
+        assertThat(snapshot(cooling)).isEqualTo(coolingBefore);
+        assertThat(currentBranch(closed)).isEqualTo(source);
+        assertThat(jdbc.sql("SELECT status = 'CLOSED' AND current_manager_id IS NULL FROM branch WHERE id = :id")
+                .param("id", source).query(Boolean.class).single()).isTrue();
+        assertThat(jdbc.sql("SELECT status FROM branch_manager_assignment WHERE branch_id = :id")
+                .param("id", source).query(String.class).single()).isEqualTo("ENDED");
+        assertThat(branches.assignedBranches(branchManager).branches().stream().map(branch -> branch.branchId()))
+                .contains(destination).doesNotContain(source);
+    }
+
+    @Test
+    void anInterruptedMoveCanRecoverTheLeaseAndTheOutgoingManagerCanBeReassigned() {
+        var outgoing = actor(UserRole.MANAGER);
+        UUID source = createBranchFor(outgoing);
+        UUID destination = createBranchFor(branchManager);
+        var request = schedule(source, destination);
+        clock.now = request.scheduledAt();
+        jdbc.sql("""
+                UPDATE branch_decommission SET status = 'PROCESSING', updated_at = scheduled_at, attempts = 1,
+                    lease_until = scheduled_at + interval '30 seconds' WHERE id = :id
+                """).param("id", request.operationId()).update();
+        execution.process(request.scheduledAt(), () -> 60_000);
+        assertThat(decommission.status(admin, source, request.operationId()).status()).isEqualTo("PROCESSING");
+        clock.now = clock.now.plusSeconds(31);
+        execution.process(request.scheduledAt(), () -> 60_000);
+        assertThat(decommission.status(admin, source, request.operationId()).attempts()).isEqualTo(2);
+        assertThat(decommission.status(admin, source, request.operationId()).status()).isEqualTo("COMPLETED");
+        assertThat(employeeState(outgoing.employeeId())).isEqualTo("DEACTIVATION_SCHEDULED");
+        replacements.replace(admin, destination, outgoing.employeeId(), "Reassignment before deadline");
+        assertThat(employeeState(outgoing.employeeId())).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void actorIneligibilityTerminatesTheMoveAndReleasesTheReservation() {
+        var requester = actor(UserRole.ADMIN);
+        UUID source = createBranchFor(branchManager);
+        UUID destination = createBranchFor(branchManager);
+        var request = decommission.schedule(requester, source, destination, "Consolidation", key());
+        jdbc.sql("UPDATE user_account SET status = 'LOCKED' WHERE id = :id").param("id", requester.userId()).update();
+        clock.now = request.scheduledAt();
+
+        execution.process(request.scheduledAt(), () -> 60_000);
+
+        var blocked = decommission.status(admin, source, request.operationId());
+        assertThat(blocked.status()).isEqualTo("BLOCKED");
+        assertThat(blocked.outcome()).isEqualTo("REQUESTING_ADMIN_INELIGIBLE");
+        assertThat(balance("BRANCH_FUNDS:" + source)).isEqualByComparingTo("5.00");
+        var corrected = schedule(source, destination);
+        assertThat(corrected.operationId()).isNotEqualTo(request.operationId());
+        clock.now = corrected.scheduledAt();
+        execution.process(corrected.scheduledAt(), () -> 60_000);
+        assertThat(decommission.status(admin, source, corrected.operationId()).status()).isEqualTo("COMPLETED");
+    }
+
+    @Test
+    void failureBeforeEndingTheAssignmentRollsBackSettlementAndRecoversOnTheNextAttempt() {
+        UUID source = createBranchFor(branchManager);
+        UUID destination = createBranchFor(branchManager);
+        UUID account = account(actor(UserRole.CUSTOMER), AccountType.SAVINGS, source);
+        var request = schedule(source, destination);
+        BigDecimal before = balance("CENTRAL_FUNDING");
+        jdbc.sql("""
+                CREATE FUNCTION fail_decommission_assignment() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'Injected failure before assignment closure' USING ERRCODE = '23514'; END;
+                $$;
+                CREATE TRIGGER fail_decommission_assignment BEFORE UPDATE ON branch_manager_assignment
+                    FOR EACH ROW WHEN (NEW.status = 'ENDED') EXECUTE FUNCTION fail_decommission_assignment();
+                """).update();
+        clock.now = request.scheduledAt();
+        try {
+            assertThatThrownBy(() -> execution.process(request.scheduledAt(), () -> 60_000))
+                    .hasStackTraceContaining("Injected failure before assignment closure");
+            assertThat(currentBranch(account)).isEqualTo(source);
+            assertThat(balance("CENTRAL_FUNDING")).isEqualByComparingTo(before);
+            assertThat(decommission.status(admin, source, request.operationId()).attempts()).isOne();
+        } finally {
+            jdbc.sql("DROP TRIGGER fail_decommission_assignment ON branch_manager_assignment").update();
+            jdbc.sql("DROP FUNCTION fail_decommission_assignment()").update();
+        }
+        clock.now = clock.now.plusSeconds(31);
+        execution.process(request.scheduledAt(), () -> 60_000);
+        assertThat(currentBranch(account)).isEqualTo(destination);
+        assertThat(decommission.status(admin, source, request.operationId()).status()).isEqualTo("COMPLETED");
+    }
+
+    @Test
+    void aContendedAccountDefersAllMovementUntilARecoverableAttempt() throws Exception {
+        UUID source = createBranchFor(branchManager);
+        UUID destination = createBranchFor(branchManager);
+        UUID account = account(actor(UserRole.CUSTOMER), AccountType.SAVINGS, source);
+        var request = schedule(source, destination);
+        BigDecimal before = balance("CENTRAL_FUNDING");
+        clock.now = request.scheduledAt();
+        var locked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var thread = Executors.newSingleThreadExecutor()) {
+            var mutation = thread.submit(() -> new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                jdbc.sql("""
+                        UPDATE account SET status = 'SUSPENDED', suspended_until = updated_at + interval '2 days'
+                        WHERE id = :id
+                        """).param("id", account).update();
+                locked.countDown();
+                try {
+                    assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+            }));
+            try {
+                assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+                execution.process(request.scheduledAt(), () -> 60_000);
+                assertThat(decommission.status(admin, source, request.operationId()).status()).isEqualTo("PROCESSING");
+                assertThat(balance("CENTRAL_FUNDING")).isEqualByComparingTo(before);
+                assertThat(currentBranch(account)).isEqualTo(source);
+            } finally {
+                release.countDown();
+            }
+            mutation.get(10, TimeUnit.SECONDS);
+        }
+        String suspended = snapshot(account);
+        clock.now = clock.now.plusSeconds(31);
+        execution.process(request.scheduledAt(), () -> 60_000);
+        assertThat(decommission.status(admin, source, request.operationId()).status()).isEqualTo("COMPLETED");
+        assertThat(snapshot(account)).isEqualTo(suspended);
+        assertThat(currentBranch(account)).isEqualTo(destination);
+    }
+
+    private String employeeState(UUID id) {
+        return jdbc.sql("SELECT status FROM employee WHERE id = :id").param("id", id).query(String.class).single();
     }
 
     private Accepted schedule(UUID source, UUID destination) {
@@ -189,12 +375,26 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
         jdbc.sql("SELECT id FROM branch WHERE id IN (:branches) ORDER BY id FOR NO KEY UPDATE")
                 .param("branches", List.of(request.sourceBranchId(), request.destinationBranchId())).query(UUID.class).list();
         jdbc.sql("""
-                UPDATE branch_decommission SET status = 'PROCESSING', updated_at = scheduled_at, attempts = attempts + 1
+                UPDATE branch_decommission SET status = 'PROCESSING', updated_at = scheduled_at,
+                    lease_until = scheduled_at + interval '30 seconds', attempts = attempts + 1
                 WHERE id = :id
                 """).param("id", request.operationId()).update();
         var cohort = relocation.lockLiveAccounts(request.sourceBranchId());
-        return relocation.consolidate(request.operationId(), cohort, name(request.sourceBranchId()),
+        var settled = relocation.consolidate(request.operationId(), cohort, name(request.sourceBranchId()),
                 request.destinationBranchId(), name(request.destinationBranchId()));
+        jdbc.sql("""
+                UPDATE branch_manager_assignment SET status = 'ENDED', ended_at = assigned_at
+                WHERE branch_id = :id AND status = 'ACTIVE'
+                """).param("id", request.sourceBranchId()).update();
+        jdbc.sql("UPDATE branch SET status = 'CLOSED', current_manager_id = NULL WHERE id = :id")
+                .param("id", request.sourceBranchId()).update();
+        jdbc.sql("""
+                UPDATE branch_decommission SET status = 'COMPLETED', lease_until = NULL,
+                    funds_return_event_id = :funds, deposit_relocation_event_id = :deposits
+                WHERE id = :id
+                """).param("id", request.operationId()).param("funds", settled.fundsEventId())
+                .param("deposits", settled.depositsEventId()).update();
+        return settled;
     }
 
     private BigDecimal balance(String code) {

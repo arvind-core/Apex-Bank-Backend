@@ -19,6 +19,8 @@ import com.apexbank.modules.trustscore.application.initialization.TrustScoreInit
 import com.apexbank.modules.trustscore.application.scoring.RecordStatementTrustScore;
 import com.apexbank.modules.trustscore.domain.score.TrustScoreHistory.LoanOutcome;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.modules.organization.application.decommission.BranchDecommissioning;
+import com.apexbank.modules.organization.application.decommission.BranchDecommissionExecution;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
@@ -89,6 +91,8 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private TestClock clock;
     @Autowired private LoanServicing servicing;
     @Autowired private LoanCollection collection;
+    @Autowired private BranchDecommissioning decommission;
+    @Autowired private BranchDecommissionExecution decommissioning;
     @Autowired private InjectCentralFunds centralFunds;
     @Autowired private TrustScoreInitializationService scores;
     @MockitoSpyBean private SecureRandomOtpGenerator generator;
@@ -326,6 +330,52 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
                 """).param("source", destination).param("servicing", fixture.branch()).param("loan", fixture.loan())
                 .query(Boolean.class).single()).isTrue();
         assertLoanBalances(fixture.loan());
+    }
+
+    @Test
+    void closingTheServicingBranchKeepsTheOutsideMandateAndFutureRepaymentUsesTheNewBranch() throws Exception {
+        var fixture = originate();
+        var owner = fixture.owner();
+        UUID repaymentAccount = currentAccount(owner, "100.00");
+        UUID repaymentBranch = accountBranch(repaymentAccount);
+        UUID destination = createBranchFor(branchManager);
+        UUID loan = fixture.loan();
+        String path = "/api/v1/loans/" + loan;
+        String mandate = path + "/emi-payment-account";
+        String requestKey = key();
+        var selection = json.createObjectNode().put("accountId", repaymentAccount.toString());
+        UUID proof = proveChange(owner, mandate, selection, requestKey);
+        mvc.perform(change(owner, mandate, selection, requestKey, proof)).andExpect(status().isOk());
+        Instant due = firstDue(loan);
+        var before = accountBalance(fixture.account());
+        assertThat(branchFunds(fixture.branch())).isEqualByComparingTo("0.00");
+
+        var request = decommission.schedule(admin, fixture.branch(), destination, "Consolidate loan servicing", key());
+        clock.set(request.scheduledAt());
+        decommissioning.process(request.scheduledAt(), () -> 60_000);
+
+        var complete = decommission.status(admin, fixture.branch(), request.operationId());
+        assertThat(complete.status()).isEqualTo("COMPLETED");
+        assertThat(complete.fundsReturnEventId()).isNull();
+        assertThat(complete.depositRelocationEventId()).isNotNull();
+        assertThat(accountBranch(fixture.account())).isEqualTo(destination);
+        assertThat(accountBalance(fixture.account())).isEqualByComparingTo(before);
+        assertThat(accountBranch(repaymentAccount)).isEqualTo(repaymentBranch);
+        assertThat(firstDue(loan)).isEqualTo(due);
+        assertThat(jdbc.sql("""
+                SELECT origination_branch_id = :original AND servicing_branch_id = :current
+                    AND disbursement_account_id = :disbursed AND emi_payment_account_id = :mandate
+                FROM loan WHERE id = :id
+                """).param("original", fixture.branch()).param("current", destination)
+                .param("disbursed", fixture.account()).param("mandate", repaymentAccount).param("id", loan)
+                .query(Boolean.class).single()).isTrue();
+
+        BigDecimal destinationFunds = branchFunds(destination);
+        clock.set(due);
+        runCollection();
+        assertThat(branchFunds(destination)).isEqualByComparingTo(destinationFunds.add(new BigDecimal("100.00")));
+        assertThat(branchFunds(fixture.branch())).isEqualByComparingTo("0.00");
+        assertLoanBalances(loan);
     }
 
     @Test
