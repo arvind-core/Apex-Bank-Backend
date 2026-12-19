@@ -2,6 +2,7 @@ package com.apexbank.modules.configuration.application;
 
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.configuration.domain.BankConfiguration;
+import com.apexbank.modules.configuration.domain.BranchTransferValidityPolicy;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy;
 import com.apexbank.modules.configuration.domain.LoanValidityPolicy;
@@ -38,6 +39,9 @@ public class DebitCardConfiguration {
 
     public static final String LOAN_CATEGORY = "loans";
     public static final String LOAN_VALIDITY_KEY = "loanValidityPolicy";
+
+    public static final String BRANCH_TRANSFER_CATEGORY = "branch-transfers";
+    public static final String BRANCH_TRANSFER_KEY = "branchTransferValidityPolicy";
 
     private final BankConfigurationRepository repository;
     private final AuditRecorder audit;
@@ -111,6 +115,25 @@ public class DebitCardConfiguration {
     public record EffectiveLoanValidityPolicy(long version, LoanValidityPolicy policy) {}
 
     @Transactional(propagation = Propagation.MANDATORY)
+    public EffectiveBranchTransferValidity branchTransferValidity() {
+        jdbc.sql("SELECT id FROM bank_configuration WHERE id = 1 FOR SHARE").query(Short.class).optional()
+                .orElseThrow(DebitCardConfiguration::branchTransferValidityUnavailable);
+        return jdbc.sql("""
+                SELECT version, value::text FROM configuration_history WHERE setting_key = 'branchTransferValidityPolicy'
+                ORDER BY version DESC LIMIT 1
+                """).query((row, index) -> new EffectiveBranchTransferValidity(row.getLong(1),
+                        json.readValue(row.getString(2), BranchTransferValidityPolicy.class)))
+                .optional().orElseThrow(DebitCardConfiguration::branchTransferValidityUnavailable);
+    }
+
+    private static ApexBankException branchTransferValidityUnavailable() {
+        return new ApexBankException("BRANCH_TRANSFER_POLICY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "Branch transfer validity is temporarily unavailable.");
+    }
+
+    public record EffectiveBranchTransferValidity(long version, BranchTransferValidityPolicy policy) {}
+
+    @Transactional(propagation = Propagation.MANDATORY)
     public Setting update(UUID adminId, String key, Object policy, Long expectedVersion, String reason) {
         if (policy == null || expectedVersion == null || expectedVersion < 0 || reason == null
                 || reason.isBlank() || reason.length() > 500 || reason.codePoints().anyMatch(Character::isISOControl)) {
@@ -139,6 +162,8 @@ public class DebitCardConfiguration {
             case CreditCardPolicy credit when CREDIT_KEY.equals(key) -> configuration.updateCreditCardPolicy(credit, now);
             case TrustScorePolicy trust when TRUST_SCORE_KEY.equals(key) -> configuration.updateTrustScorePolicy(trust, now);
             case LoanValidityPolicy validity when LOAN_VALIDITY_KEY.equals(key) -> configuration.updateLoanValidityPolicy(validity, now);
+            case BranchTransferValidityPolicy validity when BRANCH_TRANSFER_KEY.equals(key) ->
+                    configuration.updateBranchTransferValidityPolicy(validity, now);
             default -> throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
                     "The policy does not match the requested setting.");
         }
@@ -162,7 +187,8 @@ public class DebitCardConfiguration {
         return jdbc.sql("""
                 SELECT version, setting_key, actor_id, previous_value, value, reason, changed_at
                   FROM configuration_history
-                 WHERE (CAST(:key AS varchar) IS NULL OR setting_key = :key) AND setting_key IN ('debitCardPolicy', 'creditCardPolicy', 'trustScorePolicy', 'loanValidityPolicy') AND version < :beforeVersion
+                 WHERE (CAST(:key AS varchar) IS NULL OR setting_key = :key) AND setting_key IN ('debitCardPolicy', 'creditCardPolicy', 'trustScorePolicy', 'loanValidityPolicy', 'branchTransferValidityPolicy')
+                   AND version < :beforeVersion
                    AND (CAST(:version AS bigint) IS NULL OR version = :version)
                    AND (CAST(:actor AS uuid) IS NULL OR actor_id = :actor)
                    AND (CAST(:fromTime AS timestamptz) IS NULL OR changed_at >= :fromTime)
@@ -189,6 +215,7 @@ public class DebitCardConfiguration {
             case CREDIT_KEY -> json.readValue(value, CreditCardPolicy.class);
             case TRUST_SCORE_KEY -> json.readValue(value, TrustScorePolicy.class);
             case LOAN_VALIDITY_KEY -> json.readValue(value, LoanValidityPolicy.class);
+            case BRANCH_TRANSFER_KEY -> json.readValue(value, BranchTransferValidityPolicy.class);
             default -> throw new IllegalStateException("Unknown policy setting");
         };
     }
@@ -208,6 +235,11 @@ public class DebitCardConfiguration {
             return new Setting(LOAN_VALIDITY_KEY, "Loan validity periods",
                     "Validity in days for new loan applications and revised offers.", "OBJECT", true, true,
                     configuration.getConfigurationVersion(), configuration.getLoanValidityPolicy());
+        }
+        if (BRANCH_TRANSFER_KEY.equals(key)) {
+            return new Setting(BRANCH_TRANSFER_KEY, "Branch transfer validity",
+                    "Validity in days for new account branch transfer requests.", "OBJECT", true, true,
+                    configuration.getConfigurationVersion(), configuration.getBranchTransferValidityPolicy());
         }
         return new Setting(KEY, "Debit card policy",
                 "Eligibility, issuance defaults, limit approval, PIN policy, purchase verification and fees.",

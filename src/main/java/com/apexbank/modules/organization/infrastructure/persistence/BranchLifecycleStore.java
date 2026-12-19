@@ -5,6 +5,7 @@ import com.apexbank.modules.organization.domain.branch.BranchManagerAssignment;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -35,9 +36,20 @@ public class BranchLifecycleStore {
         return Optional.ofNullable(entities.find(Branch.class, branchId, LockModeType.PESSIMISTIC_WRITE));
     }
 
+    public List<Branch> lockActiveBranches(UUID first, UUID second) {
+        return entities.createQuery("""
+                select b from Branch b where b.id in (:first, :second) and b.status = :status order by b.id
+                """, Branch.class).setParameter("first", first).setParameter("second", second)
+                .setParameter("status", Branch.Status.ACTIVE).setLockMode(LockModeType.PESSIMISTIC_READ).getResultList();
+    }
+
     public boolean lockActiveBranchForRead(UUID branchId) {
-        var branch = entities.find(Branch.class, branchId, LockModeType.PESSIMISTIC_READ);
-        return branch != null && branch.getStatus() == Branch.Status.ACTIVE;
+        return lockActiveBranch(branchId).isPresent();
+    }
+
+    public Optional<Branch> lockActiveBranch(UUID branchId) {
+        return Optional.ofNullable(entities.find(Branch.class, branchId, LockModeType.PESSIMISTIC_READ))
+                .filter(branch -> branch.getStatus() == Branch.Status.ACTIVE);
     }
 
     public Optional<String> activeBranchName(UUID branchId) {

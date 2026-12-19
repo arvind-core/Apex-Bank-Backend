@@ -298,6 +298,21 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(managerClosures, managerClosures + "/**").denyAll();
 
+                    String branchTransfers = "/api/v1/branch-transfer-requests";
+                    String branchTransferReviews = "/api/v1/manager/branches/{branchId}/branch-transfer-requests";
+                    if (customerAccountsHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, branchTransfers).hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.GET, branchTransfers, branchTransfers + "/{requestId}").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.DELETE, branchTransfers + "/{requestId}").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(branchTransfers, branchTransfers + "/**").denyAll();
+                    if (customerAccountsHttpEnabled && organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, branchTransferReviews, branchTransferReviews + "/{requestId}")
+                                .hasRole("MANAGER");
+                        auth.requestMatchers(HttpMethod.POST, branchTransferReviews + "/{requestId}/decision").hasRole("MANAGER");
+                    }
+                    auth.requestMatchers(branchTransferReviews, branchTransferReviews + "/**").denyAll();
+
                     String managerCardLimits = "/api/v1/manager/branches/{branchId}/debit-card-limit-requests";
                     if (customerAccountsHttpEnabled && organizationHttpEnabled) {
                         auth.requestMatchers(HttpMethod.GET, managerCardLimits, managerCardLimits + "/{requestId}")

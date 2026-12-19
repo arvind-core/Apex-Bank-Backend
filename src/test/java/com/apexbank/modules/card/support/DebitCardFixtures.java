@@ -1,5 +1,9 @@
 package com.apexbank.modules.card.support;
 
+import com.apexbank.modules.account.application.branchtransfer.BranchTransferExecution;
+import com.apexbank.modules.account.application.branchtransfer.BranchTransferViews.Details;
+import com.apexbank.modules.account.application.branchtransfer.BranchTransfers;
+import com.apexbank.modules.account.application.branchtransfer.RelocateAccount;
 import com.apexbank.modules.account.application.opening.OpenCustomerAccount;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.auth.domain.identity.Employee;
@@ -15,6 +19,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.UUID;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeAll;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -30,6 +35,9 @@ public abstract class DebitCardFixtures {
     @Autowired private CreateBranch createBranch;
     @Autowired private InjectCentralFunds centralFunds;
     @Autowired private OpenCustomerAccount opening;
+    @Autowired private RelocateAccount relocation;
+    @Autowired private BranchTransfers transfers;
+    @Autowired private BranchTransferExecution execution;
 
     protected Actor admin;
     protected UUID branch;
@@ -69,12 +77,33 @@ public abstract class DebitCardFixtures {
     }
 
     protected UUID zeroBalanceAccount(Actor owner) {
+        return zeroBalanceAccount(owner, AccountType.SAVINGS);
+    }
+
+    protected UUID zeroBalanceAccount(Actor owner, AccountType type) {
         return jdbc.sql("""
                 INSERT INTO account (id, customer_id, branch_id, account_type, balance, status, created_at, updated_at)
-                SELECT gen_random_uuid(), id, :branch, 'SAVINGS', 0, 'ACTIVE', now(), now()
+                SELECT gen_random_uuid(), id, :branch, :type, 0, 'ACTIVE', now(), now()
                   FROM customer WHERE user_account_id = :owner
                 RETURNING id
-                """).param("branch", branch).param("owner", owner.userId()).query(UUID.class).single();
+                """).param("branch", branch).param("owner", owner.userId()).param("type", type.name()).query(UUID.class).single();
+    }
+
+    protected RelocateAccount.Result relocate(UUID account, UUID source, UUID destination) {
+        var customer = jdbc.sql("SELECT customer_id FROM account WHERE id = :id").param("id", account)
+                .query(UUID.class).single();
+        return new TransactionTemplate(transactions).execute(tx -> relocation.relocate(null, customer, account, source, destination));
+    }
+
+    protected Details moveApprovedAccount(Actor owner, UUID account, UUID source, UUID target,
+                                          Actor destinationManager, Consumer<Instant> advanceClock) {
+        var request = transfers.create(owner, account, target, "Simulated branch relocation", key());
+        transfers.decide(branchManager, source, request.requestId(), BranchTransfers.Decision.APPROVE, null, key());
+        var approved = transfers.decide(destinationManager, target, request.requestId(),
+                BranchTransfers.Decision.APPROVE, null, key());
+        advanceClock.accept(approved.scheduledAt());
+        execution.process(approved.scheduledAt(), () -> 45_000);
+        return transfers.customerDetails(owner, request.requestId());
     }
 
     protected Actor actor(UserRole role) {

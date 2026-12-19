@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.UUID;
@@ -134,6 +135,29 @@ class ScheduledJobsHandlerTest {
         assertThat(calls).containsExactly(80_000);
         assertThatThrownBy(() -> handler.handleRequest(Map.of("type", "LOAN_ORIGINATION_RECOVERY", "id", "extra"), context))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThat(executed).isEmpty();
+    }
+
+    @Test
+    void dispatchesBranchTransfersForOnlyTheExplicitPlannedSlot() throws Exception {
+        var calls = new ArrayList<Instant>();
+        var handler = new ScheduledJobsHandler(executed::add, ignored -> {}, ignored -> {}, ignored -> {}, ignored -> {},
+                (slot, budget) -> {
+                    assertThat(budget.getAsInt()).isEqualTo(52_000);
+                    calls.add(slot);
+                });
+        var context = mock(Context.class);
+        when(context.getRemainingTimeInMillis()).thenReturn(52_000);
+        var slot = Instant.parse("2028-01-01T20:30:00Z");
+        var output = new ByteArrayOutputStream();
+        handler.handleRequest(stream("""
+                {"type":"BRANCH_TRANSFER_EXECUTION","plannedSlot":"2028-01-01T20:30:00Z"}
+                """), output, context);
+        assertThat(calls).containsExactly(slot);
+        assertThatThrownBy(() -> handler.handleRequest(Map.of("type", "BRANCH_TRANSFER_EXECUTION",
+                "plannedSlot", slot.toString(), "force", true), context)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> handler.handleRequest(Map.of("type", "BRANCH_TRANSFER_EXECUTION",
+                "plannedSlot", "invalid"), context)).isInstanceOf(IllegalArgumentException.class);
         assertThat(executed).isEmpty();
     }
 

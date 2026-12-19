@@ -307,6 +307,28 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
     }
 
     @Test
+    void collectsAnExistingMandateFromItsNewAccountBranchAndKeepsLoanServicingAtTheOrigin() throws Exception {
+        var fixture = originate();
+        var incoming = actor(UserRole.MANAGER);
+        UUID destination = createBranchFor(incoming);
+        assertThat(moveApprovedAccount(fixture.owner(), fixture.account(), fixture.branch(), destination, incoming, clock::set)
+                .status().name()).isEqualTo("COMPLETED");
+        assertThat(jdbc.sql("""
+                SELECT servicing_branch_id = :branch AND emi_payment_account_id = :account FROM loan WHERE id = :loan
+                """).param("branch", fixture.branch()).param("account", fixture.account()).param("loan", fixture.loan())
+                .query(Boolean.class).single()).isTrue();
+        moveTo(firstDueDate(fixture.loan()), 9, 0);
+        runCollection();
+        assertThat(slotOutcomes(fixture.loan())).containsExactly("PAID", "SATISFIED", "SATISFIED");
+        assertThat(jdbc.sql("""
+                SELECT source_branch_id = :source AND servicing_branch_id = :servicing
+                FROM loan_payment WHERE loan_id = :loan
+                """).param("source", destination).param("servicing", fixture.branch()).param("loan", fixture.loan())
+                .query(Boolean.class).single()).isTrue();
+        assertLoanBalances(fixture.loan());
+    }
+
+    @Test
     void retriesOnlyWithinEachSlotAndManualCureCollectsTheFrozenFeeWithoutNewScore() throws Exception {
         var fixture = originateWithOverdueFee(10);
         UUID source = currentAccount(fixture.owner(), "99.99");

@@ -45,6 +45,9 @@ public class Account {
     @Column(nullable = false)
     private UUID branchId;
 
+    @Column(insertable = false, updatable = false)
+    private long branchRoutingRevision;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, updatable = false, length = 16)
     private AccountType accountType;
@@ -79,6 +82,13 @@ public class Account {
         account.createdAt = Objects.requireNonNull(now, "Opening time is required");
         account.updatedAt = now;
         return account;
+    }
+
+    public void relocateTo(UUID destination) {
+        if (status != Status.ACTIVE || branchId.equals(Objects.requireNonNull(destination))) {
+            throw new IllegalStateException("An active account and a different destination branch are required");
+        }
+        branchId = destination;
     }
 
     public void applyOpeningCredit(Money amount) {

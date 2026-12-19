@@ -147,15 +147,23 @@ public class LoanOffers {
         }
     }
 
-    private static String binding(LoanApplication application, OfferResponse request, String key) {
-        return RequestFingerprint.builder("LoanOfferAcceptance")
+    private String binding(LoanApplication application, OfferResponse request, String key) {
+        var binding = RequestFingerprint.builder("LoanOfferAcceptance")
                 .uuid("offerId", application.getOfferId()).uuid("customerId", application.getCustomerId())
                 .uuid("productId", application.getLoanProductId()).longValue("productVersion", application.getProductVersion())
                 .uuid("branchId", application.getBranchId()).decimal("amount", application.getApprovedAmount())
                 .longValue("tenureMonths", application.getRequestedTenureMonths())
                 .longValue("destinationRevision", application.getDestinationRevision())
                 .text("validTill", application.getValidTill().toString())
-                .text("request", request.fingerprint().digest()).text("key", IdempotencyService.digestKey(key)).build().digest();
+                .text("request", request.fingerprint().digest()).text("key", IdempotencyService.digestKey(key));
+        if (application.getReviewRelocationId() != null) {
+            binding.uuid("reviewRelocationId", application.getReviewRelocationId());
+        }
+        long revision = accounts.lockRoutingRevision(application.getCustomerId(), request.accountId());
+        if (revision > 0) {
+            binding.longValue("accountRoutingRevision", revision);
+        }
+        return binding.build().digest();
     }
 
     private static void requireAcceptance(OfferResponse request) {

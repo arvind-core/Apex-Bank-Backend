@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
@@ -72,9 +73,10 @@ public class CustomerAccountOtp {
         }, intent);
     }
 
-    public Challenge startBeneficiary(AuthenticatedIdentity identity, UUID accountId, String ifsc, String ip) {
-        return startBound(identity, accountId, BENEFICIARY, beneficiaryBinding(accountId, ifsc),
-                accountId.toString(), ip, () -> ifsc, null);
+    public Challenge startBeneficiary(AuthenticatedIdentity identity, UUID accountId, String generation, String ip,
+                                      Supplier<String> lockRouting) {
+        return startBound(identity, accountId, BENEFICIARY, beneficiaryBinding(accountId, generation),
+                accountId.toString(), ip, () -> requireBeneficiaryRouting(generation, lockRouting.get()), null);
     }
 
     Challenge startPin(AuthenticatedIdentity identity, UUID customerId, String fingerprint,
@@ -261,8 +263,25 @@ public class CustomerAccountOtp {
         return intent == null || intent.generation.equals(challenge.getContextPayload().get("generation"));
     }
 
-    public Challenge verifyBeneficiary(AuthenticatedIdentity identity, UUID reference, String code, String ip) {
-        return verifyBound(identity, null, reference, code, ip, () -> null, BENEFICIARY::equals);
+    public Challenge verifyBeneficiary(AuthenticatedIdentity identity, UUID reference, String code, String ip,
+                                        Function<UUID, String> lockRouting) {
+        return verifyBound(identity, null, reference, code, ip, () -> {
+            var row = challenges.findByChallengeReference(reference)
+                    .filter(challenge -> challenge.getPurpose() == BENEFICIARY && challenge.getUserAccount() != null
+                            && identity.userId().equals(challenge.getUserAccount().getId())
+                            && ACTIVE.contains(challenge.getStatus()))
+                    .orElseThrow(CustomerAccountOtp::beneficiaryRequired);
+            var context = row.getContextPayload();
+            UUID accountId = UUID.fromString((String) context.get("accountId"));
+            return requireBeneficiaryRouting((String) context.get("generation"), lockRouting.apply(accountId));
+        }, BENEFICIARY::equals);
+    }
+
+    private static String requireBeneficiaryRouting(String expected, String current) {
+        if (!expected.equals(current)) {
+            throw beneficiaryExpired();
+        }
+        return current;
     }
 
     Challenge verifyPin(AuthenticatedIdentity identity, UUID reference, String code, String ip,
@@ -371,9 +390,9 @@ public class CustomerAccountOtp {
     public void consumeBeneficiary(AuthenticatedIdentity identity, VerifiedBeneficiary recipient, UUID reference) {
         var owner = lockOwner(identity);
         try {
-            var row = lockBound(owner, recipient.accountId(), recipient.ifsc(), reference, BENEFICIARY::equals);
+            var row = lockBound(owner, recipient.accountId(), recipient.generation(), reference, BENEFICIARY::equals);
             consumer.authorizeCustomerAction(row, owner.getId(), BENEFICIARY,
-                    beneficiaryBinding(recipient.accountId(), recipient.ifsc()),
+                    beneficiaryBinding(recipient.accountId(), recipient.generation()),
                     IdempotencyService.digestKey(recipient.accountId().toString()), true);
         } catch (OtpChallengeConsumer.ConsumptionRejectedException rejected) {
             if (rejected.reason() == OtpChallengeConsumer.Rejection.CHALLENGE_EXPIRED) {
@@ -388,9 +407,9 @@ public class CustomerAccountOtp {
         }
     }
 
-    private static String beneficiaryBinding(UUID accountId, String ifsc) {
+    private static String beneficiaryBinding(UUID accountId, String generation) {
         return RequestFingerprint.builder("BeneficiaryCreation").uuid("recipientAccountId", accountId)
-                .text("ifsc", ifsc).build().digest();
+                .text("ifsc", generation).build().digest();
     }
 
     private static ApexBankException beneficiaryExpired() {
@@ -403,7 +422,7 @@ public class CustomerAccountOtp {
                 "A verified beneficiary challenge is required.");
     }
 
-    public record VerifiedBeneficiary(UUID accountId, String ifsc) {}
+    public record VerifiedBeneficiary(UUID accountId, String generation) {}
 
     void consumePin(UserAccount owner, UUID customerId, String generation, String fingerprint,
                     String operation, UUID reference) {

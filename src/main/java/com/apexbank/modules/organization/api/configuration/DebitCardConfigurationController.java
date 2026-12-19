@@ -1,6 +1,7 @@
 package com.apexbank.modules.organization.api.configuration;
 
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
+import com.apexbank.modules.configuration.domain.BranchTransferValidityPolicy;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy;
 import com.apexbank.modules.configuration.domain.LoanValidityPolicy;
@@ -91,9 +92,11 @@ class DebitCardConfigurationController {
                 case DebitCardConfiguration.CREDIT_KEY -> CreditCardPolicy.class;
                 case DebitCardConfiguration.TRUST_SCORE_KEY -> TrustScorePolicy.class;
                 case DebitCardConfiguration.LOAN_VALIDITY_KEY -> LoanValidityPolicy.class;
+                case DebitCardConfiguration.BRANCH_TRANSFER_KEY -> BranchTransferValidityPolicy.class;
                 default -> DebitCardPolicy.class;
             };
-            if ((policyType == TrustScorePolicy.class || policyType == LoanValidityPolicy.class) && (!payload.path("expectedVersion").isIntegralNumber()
+            if ((policyType == TrustScorePolicy.class || policyType == LoanValidityPolicy.class
+                    || policyType == BranchTransferValidityPolicy.class) && (!payload.path("expectedVersion").isIntegralNumber()
                     || update.value() == null || !update.value().isObject()
                     || update.value().valueStream().anyMatch(weight -> !weight.isIntegralNumber()))) {
                 throw new IllegalArgumentException("Policy values and version must be integers");

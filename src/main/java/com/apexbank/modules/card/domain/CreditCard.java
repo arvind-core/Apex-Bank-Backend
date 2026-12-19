@@ -29,6 +29,10 @@ public class CreditCard {
     private UUID customerId;
     @Column(nullable = false, updatable = false)
     private UUID issuanceBranchId;
+    @Column(insertable = false, updatable = false)
+    private UUID limitReviewBranchId;
+    @Column(insertable = false, updatable = false)
+    private UUID limitReviewRelocationId;
     @Getter(AccessLevel.NONE)
     @Column(nullable = false, updatable = false)
     private byte[] numberCiphertext;
@@ -63,6 +67,10 @@ public class CreditCard {
     private Instant updatedAt;
     @Version
     private long version;
+
+    public UUID reviewBranchForLimit() {
+        return limitReviewBranchId == null ? issuanceBranchId : limitReviewBranchId;
+    }
 
     public static CreditCard issue(UUID id, UUID customerId, UUID branchId, byte[] ciphertext, byte[] fingerprint,
                                    String lastFour, Money limit, Instant now, Instant expiresAt) {

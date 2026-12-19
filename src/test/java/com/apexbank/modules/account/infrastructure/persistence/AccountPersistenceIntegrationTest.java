@@ -164,13 +164,14 @@ class AccountPersistenceIntegrationTest {
     }
 
     @Test
-    void allowsFutureRelocationToAnExistingBranchAndProtectsPermanentRecords() {
+    void requiresRelocationEvidenceAndProtectsPermanentRecords() {
         Account account = open(insertCustomer(), insertBranch(), AccountType.CURRENT);
         UUID branch = insertBranch();
-        jdbc.sql("UPDATE account SET branch_id = :branch WHERE id = :id")
-                .param("branch", branch).param("id", account.getId()).update();
+        assertThatThrownBy(() -> jdbc.sql("UPDATE account SET branch_id = :branch WHERE id = :id")
+                .param("branch", branch).param("id", account.getId()).update())
+                .hasStackTraceContaining("Account branch change requires reconciled relocation evidence");
         assertThat(jdbc.sql("SELECT account_number FROM account WHERE id = :id AND branch_id = :branch")
-                .param("branch", branch).param("id", account.getId()).query(String.class).single())
+                .param("branch", account.getBranchId()).param("id", account.getId()).query(String.class).single())
                 .isEqualTo(account.getAccountNumber());
         assertThatThrownBy(() -> jdbc.sql("DELETE FROM account WHERE id = :id").param("id", account.getId()).update())
                 .hasStackTraceContaining("Customer account records are permanent");
@@ -252,7 +253,7 @@ class AccountPersistenceIntegrationTest {
     }
 
     @Test
-    void upgradesV29ThroughV39WithoutChangingFinancialHistoryOrExistingIdentities() {
+    void upgradesPopulatedAccountSchemaWithoutChangingFinancialHistoryOrExistingIdentities() {
         String schema = "account_upgrade_" + UUID.randomUUID().toString().replace("-", "");
         var flyway = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema);
         try {
@@ -357,6 +358,26 @@ class AccountPersistenceIntegrationTest {
                     .containsExactly(false, false);
             assertThat(jdbc.sql("SELECT max_custom_upis_per_account FROM " + schema + ".bank_configuration")
                     .query(Integer.class).single()).isEqualTo(3);
+
+            flyway.target("67").load().migrate();
+            var beforeRelocation = upgradeSnapshot(schema);
+            var beforeAccounts = jdbc.sql("SELECT to_jsonb(a)::text FROM " + schema + ".account a ORDER BY a.id")
+                    .query(String.class).list();
+            var relocation = flyway.target("68").load();
+            assertThat(relocation.migrate().migrationsExecuted).isOne();
+            relocation.validate();
+            assertThat(upgradeSnapshot(schema)).isEqualTo(beforeRelocation);
+            assertThat(jdbc.sql("SELECT (to_jsonb(a) - 'branch_routing_revision')::text FROM " + schema + ".account a ORDER BY a.id")
+                    .query(String.class).list()).isEqualTo(beforeAccounts);
+            assertThat(jdbc.sql("SELECT branch_routing_revision FROM " + schema + ".account").query(Long.class).list())
+                    .containsExactly(0L);
+            var beforeExecution = upgradeSnapshot(schema);
+            var execution = flyway.target("69").load();
+            assertThat(execution.migrate().migrationsExecuted).isOne();
+            execution.validate();
+            assertThat(upgradeSnapshot(schema)).isEqualTo(beforeExecution);
+            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".account_branch_relocation")
+                    .query(Integer.class).single()).isZero();
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }

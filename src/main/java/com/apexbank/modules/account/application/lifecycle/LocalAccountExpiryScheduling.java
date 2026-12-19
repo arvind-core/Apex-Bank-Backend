@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.lifecycle;
 
+import com.apexbank.modules.account.application.branchtransfer.BranchTransferExpiry;
 import com.apexbank.modules.account.application.closure.AccountClosures;
 import com.apexbank.modules.account.application.moneyrequest.MoneyRequests;
 import com.apexbank.shared.security.AuthHttpActivation;
@@ -21,6 +22,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 class LocalAccountExpiryScheduling {
     private final AccountExpiry expiry;
     private final AccountClosures closures;
+    private final BranchTransferExpiry branchTransfers;
     private final MoneyRequests moneyRequests;
     private final Environment environment;
 
@@ -29,6 +31,7 @@ class LocalAccountExpiryScheduling {
         if (AuthHttpActivation.customerAccounts(environment)) {
             expiry.expireBatch();
             closures.removeExpiredBatch();
+            branchTransfers.removeExpiredBatch();
             moneyRequests.removeExpiredBatch(MoneyRequests.MAX_EXPIRY_BATCH_SIZE);
         }
     }

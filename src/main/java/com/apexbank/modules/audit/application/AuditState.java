@@ -72,6 +72,10 @@ public final class AuditState {
         return new AuditState(Map.of("accountId", accountId.toString(), "status", status));
     }
 
+    public static AuditState branchTransferSlot(Instant opening) {
+        return new AuditState(Map.of("scheduledAt", opening.toString()));
+    }
+
     public static AuditState scheduledPayment(UUID customerId, UUID accountId, String status, String reference) {
         return new AuditState(reference == null
                 ? Map.of("customerId", customerId.toString(), "accountId", accountId.toString(), "status", status)

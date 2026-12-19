@@ -3,6 +3,7 @@ package com.apexbank.modules.account.infrastructure.scheduling;
 import com.amazonaws.services.lambda.runtime.Context;
 import com.amazonaws.services.lambda.runtime.RequestStreamHandler;
 import com.apexbank.ApexBankBackendApplication;
+import com.apexbank.modules.account.application.branchtransfer.BranchTransferExecution;
 import com.apexbank.modules.account.application.scheduled.CreditCardMaintenanceRequested;
 import com.apexbank.modules.account.application.scheduled.ExecuteScheduledPayment;
 import com.apexbank.modules.account.application.scheduled.LoanOriginationRecoveryRequested;
@@ -19,6 +20,8 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -39,6 +42,7 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
     private final Consumer<IntSupplier> creditCards;
     private final Consumer<IntSupplier> loanRecovery;
     private final Consumer<IntSupplier> loanCollections;
+    private final BiConsumer<Instant, IntSupplier> branchTransfers;
 
     private final BiConsumer<UUID, Context> execution;
 
@@ -51,6 +55,7 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
         this.creditCards = remaining -> applicationContext().publishEvent(new CreditCardMaintenanceRequested(remaining));
         this.loanRecovery = remaining -> applicationContext().publishEvent(new LoanOriginationRecoveryRequested(remaining));
         this.loanCollections = remaining -> applicationContext().publishEvent(new LoanCollectionRequested(remaining));
+        this.branchTransfers = (slot, remaining) -> applicationContext().getBean(BranchTransferExecution.class).process(slot, remaining);
     }
 
     ScheduledJobsHandler(Consumer<UUID> execution) {
@@ -85,7 +90,16 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
 
     ScheduledJobsHandler(Consumer<UUID> execution, Consumer<IntSupplier> recovery, Consumer<IntSupplier> creditCards,
                          Consumer<IntSupplier> loanRecovery, Consumer<IntSupplier> loanCollections) {
+        this(execution, recovery, creditCards, loanRecovery, loanCollections, (slot, remaining) -> {
+            throw new IllegalStateException("Branch transfer execution is not configured");
+        });
+    }
+
+    ScheduledJobsHandler(Consumer<UUID> execution, Consumer<IntSupplier> recovery, Consumer<IntSupplier> creditCards,
+                         Consumer<IntSupplier> loanRecovery, Consumer<IntSupplier> loanCollections,
+                         BiConsumer<Instant, IntSupplier> branchTransfers) {
         Objects.requireNonNull(execution);
+        this.branchTransfers = Objects.requireNonNull(branchTransfers);
         this.loanCollections = Objects.requireNonNull(loanCollections);
         this.loanRecovery = Objects.requireNonNull(loanRecovery);
         this.creditCards = Objects.requireNonNull(creditCards);
@@ -113,6 +127,20 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
             Map<String, Object> event,
             Context context
     ) {
+        if (event != null && "BRANCH_TRANSFER_EXECUTION".equals(event.get("type"))) {
+            if (event.size() != 2 || context == null || !(event.get("plannedSlot") instanceof String value)) {
+                throw new IllegalArgumentException("Invalid branch transfer execution event");
+            }
+            Instant slot;
+            try {
+                slot = Instant.parse(value);
+            } catch (DateTimeParseException invalid) {
+                throw new IllegalArgumentException("Invalid branch transfer execution slot");
+            }
+            branchTransfers.accept(slot, context::getRemainingTimeInMillis);
+            return;
+        }
+
         if (event != null && "LOAN_COLLECTION".equals(event.get("type"))) {
             if (event.size() != 1 || context == null) {
                 throw new IllegalArgumentException("Invalid loan collection event");

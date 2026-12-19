@@ -86,15 +86,15 @@ public class LoanReviews {
     @Transactional
     public ReviewDetails decide(AuthenticatedIdentity actor, UUID branch, UUID id, ReviewRequest request, String key) {
         UUID manager = branches.lockAuthorizedBranch(actor, branch);
+        UUID owner = applications.findApplicant(id, branch).orElseThrow(LoanReviews::notFound);
+        var applicant = records.find(Customer.class, owner);
+        var user = records.find(UserAccount.class, applicant.getUserAccountId(), LockModeType.PESSIMISTIC_WRITE);
+        records.refresh(applicant, LockModeType.PESSIMISTIC_WRITE);
+        var application = applications.lockOwned(id, owner)
+                .filter(row -> branch.equals(row.getBranchId())).orElseThrow(LoanReviews::notFound);
         var fingerprint = request.fingerprint(branch, id);
         var saved = idempotency.executeWithSnapshot(Scope.authenticated(actor.userId(), REVIEW), key,
                 fingerprint, RETENTION, () -> {
-                    UUID owner = applications.findApplicant(id, branch).orElseThrow(LoanReviews::notFound);
-                    var applicant = records.find(Customer.class, owner);
-                    var user = records.find(UserAccount.class, applicant.getUserAccountId(), LockModeType.PESSIMISTIC_WRITE);
-                    records.refresh(applicant, LockModeType.PESSIMISTIC_WRITE);
-                    var application = applications.lockOwned(id, owner)
-                            .filter(row -> branch.equals(row.getBranchId())).orElseThrow(LoanReviews::notFound);
                     Instant checkedAt = now();
                     requirePending(application, checkedAt);
                     if (request.decision() == Decision.REJECT) {

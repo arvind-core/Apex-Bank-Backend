@@ -1089,8 +1089,8 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
         UUID pending = pendingIncrease(owner, card, "DOMESTIC_MONTHLY", "65");
         var newManager = actor(UserRole.MANAGER);
         UUID destination = createBranchFor(newManager);
-        jdbc.sql("UPDATE account SET branch_id = :branch, updated_at = now() WHERE id = :id")
-                .param("branch", destination).param("id", account).update();
+        assertThat(relocate(account, branch, destination))
+                .isInstanceOf(com.apexbank.modules.account.application.branchtransfer.RelocateAccount.Relocated.class);
 
         mvc.perform(authorized(branchManager, get(managerLimitsPath() + "/" + pending))).andExpect(status().isNotFound());
         mvc.perform(authorized(newManager, get("/api/v1/manager/branches/" + destination

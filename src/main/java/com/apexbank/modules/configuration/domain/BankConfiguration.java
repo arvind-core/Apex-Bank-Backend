@@ -108,6 +108,10 @@ public class BankConfiguration {
     @Column(nullable = false, columnDefinition = "jsonb")
     private LoanValidityPolicy loanValidityPolicy;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(nullable = false, columnDefinition = "jsonb")
+    private BranchTransferValidityPolicy branchTransferValidityPolicy;
+
     @Column(nullable = false)
     private long configurationVersion;
 
@@ -134,6 +138,11 @@ public class BankConfiguration {
 
     public void updateLoanValidityPolicy(LoanValidityPolicy policy, Instant now) {
         loanValidityPolicy = Objects.requireNonNull(policy);
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateBranchTransferValidityPolicy(BranchTransferValidityPolicy policy, Instant now) {
+        branchTransferValidityPolicy = Objects.requireNonNull(policy);
         advanceConfigurationVersion(now);
     }
 

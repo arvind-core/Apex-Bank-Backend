@@ -340,7 +340,7 @@ V30 introduces the table and its constraints.
 - `(customer_id, account_type)` is unique across non-closed accounts
   (`WHERE status <> 'CLOSED'`). Suspended and cooling accounts occupy the slot.
 - Customer and branch foreign keys are required. The account UUID, number, customer,
-  type and creation time are immutable. The branch can change through a future authorized relocation.
+  type and creation time are immutable. The branch can change only with reconciled relocation evidence.
 - Balance is finite and nonnegative. New accounts begin at zero before financial posting.
 - A lifecycle timestamp is required only for its corresponding state. Timestamps are finite
   and ordered. A final closure requires zero balance and permanently fixes the closing status
@@ -583,24 +583,44 @@ the saved status, deadline and generation before applying a transition.
 
 Purpose: workflow for moving one account between branches.
 
-Key fields:
+The request references the original account and owner, immutable source and
+destination branches, and the configuration-history version used to calculate
+`valid_till`. Each review stores its Manager and historical branch assignment,
+its time, and its optional note. Destination approval requires a different
+Manager. A second approval saves the next window opening in `scheduled_at`.
 
-- `id`
-- `account_id`
-- `source_branch_id`
-- `destination_branch_id`
-- current approval state
-- source Manager decision
-- destination Manager decision
-- `valid_till`
-- timestamps
-
-Constraint:
-
-- Only one active branch-transfer request is allowed per account.
-- A new request requires the previous one to be resolved or deleted.
+A partial unique index covers both approval stages and scheduled or processing
+requests. Account row locks serialize submission with closure. Cleanup deletes
+only expired approval-stage rows and records an audit event. Rejections,
+cancellations, and scheduled requests keep their review history and outcome.
 
 The account number does not change during a branch transfer.
+
+### `account_branch_relocation`
+
+Each move retains the account, owner, original and destination branches,
+execution time, account balance, and both branches' deposit positions before
+and after. For a positive balance the evidence references a successful
+`ACCOUNT_BRANCH_RELOCATION` financial event with two deposit movements and
+four journal entries. A zero-balance account has relocation evidence without
+a financial event. Database triggers require the evidence and deposit
+positions to reconcile before accepting a branch change. Previous account
+opening results and transaction snapshots keep their original branches.
+
+The account routing revision advances on every move. Beneficiary proofs
+bind the revision, so a return to a former branch does not restore a stale
+proof. Saved beneficiaries retain the account ID and resolve the live IFSC.
+
+Scheduled and processing requests are indexed by their execution time and ID.
+The worker uses that index to scan due work. A completed request and its
+relocation evidence must appear in the same transaction. The evidence records
+the execution time. The financial journal retains its monotonic posting time.
+
+Loan review routing uses a separate branch and relocation reference. Credit
+applications retain a snapshot of their submission branch when rerouted.
+Credit-limit routing uses a separate current branch on the card and on its
+pending requests, leaving the issuance and submitted-branch foreign keys in
+place. Resolved decisions retain their review branch.
 
 ---
 

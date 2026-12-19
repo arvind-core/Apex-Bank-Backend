@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.closure;
 
+import com.apexbank.modules.account.application.branchtransfer.BranchTransferExpiry;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.lifecycle.AccountPaymentSourceCheck;
 import com.apexbank.modules.account.application.query.AccountAccess;
@@ -37,6 +38,7 @@ public class AccountClosures {
 
     private final AccountAccess access;
     private final AccountExpiry expiry;
+    private final BranchTransferExpiry branchTransfers;
     private final AccountClosureRequestRepository requests;
     private final ManagerBranchAccess branches;
     private final BankConfigurationService configuration;
@@ -56,6 +58,7 @@ public class AccountClosures {
                     Instant now = expiry.now();
                     expiry.reconcile(account, now);
                     requireEligible(account);
+                    branchTransfers.requireNoOpenTransfer(accountId, branchTransfers.now());
                     events.publishEvent(new AccountPaymentSourceCheck(accountId, AccountPaymentSourceCheck.Operation.CLOSURE));
                     requests.removeExpiredForAccount(accountId, now);
                     if (requests.existsByAccountIdAndStatus(accountId, Status.PENDING)) {
@@ -110,6 +113,7 @@ public class AccountClosures {
                     if (approve) {
                         expiry.reconcile(account, now);
                         requireEligible(account);
+                        branchTransfers.requireNoOpenTransfer(accountId, branchTransfers.now());
                         events.publishEvent(new AccountPaymentSourceCheck(accountId, AccountPaymentSourceCheck.Operation.CLOSURE));
                         var deadline = now.plus(configuration.getAccountClosureCoolingPeriod());
                         schedules.removeForClosureApproval(actor, account);

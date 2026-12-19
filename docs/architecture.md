@@ -768,6 +768,35 @@ backing moves from the source branch’s deposit asset into the dedicated
 bank-owned Transfer Fee Backing asset and the bank credits Fee Income.
 Central Ledger and Branch Funds keep their existing balances.
 
+### Account branch relocation
+
+Relocation holds the two branch rows, the account, both financial positions
+and the deposit ledger accounts in the same transaction. For a positive
+account balance, the shared posting service debits the source deposit
+liability and credits its backing. It debits destination deposit backing
+and credits destination deposit liability. The account branch change,
+posting, branch deposit movements, relocation evidence and audit commit
+together. Central Ledger funds, Branch Funds and the account balance are
+unchanged. A zero balance leaves an audit trail without journal entries.
+
+The worker reads due requests in bounded pages and rechecks the stored
+window after acquiring the branch, owner, account and request locks.
+Processing and completion use one database transaction. An interruption
+before commit leaves the move due for another delivery. A transient lock
+conflict can be skipped while the worker processes other due accounts.
+
+The relocation transaction also reroutes pending reviews. A loan with a
+selected disbursement account follows that account. Reviews without a
+selected account move when the customer has no other eligible account at the
+source branch. This rule applies to pending credit-card applications and
+credit-limit review. Credit-card issuance and submitted branch IDs remain
+historical. Existing loans retain their servicing branch, and payment
+accounts, mandates, and scheduled deadlines retain their identity.
+
+Future branch-scoped profile review requests should follow the same account
+selection and last-eligible-account rules. Existing profile verification
+does not store a branch review queue.
+
 ### Saved beneficiaries
 
 Account owns saved-recipient verification, lookup and cooling. Auth owns the

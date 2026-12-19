@@ -33,6 +33,8 @@ public class CardLimitRequest {
     private UUID customerId;
     @Column(updatable = false, nullable = false)
     private UUID submittedBranchId;
+    @Column(updatable = false)
+    private UUID liveReviewBranchId;
     @Getter(AccessLevel.NONE)
     @Column(updatable = false, nullable = false)
     private String limitType;
@@ -78,6 +80,7 @@ public class CardLimitRequest {
         request.creditCardId = card.getId();
         request.customerId = card.getCustomerId();
         request.submittedBranchId = card.getIssuanceBranchId();
+        request.liveReviewBranchId = card.getLimitReviewBranchId();
         request.limitType = "CREDIT";
         request.previousLimit = card.getCreditLimit();
         request.requestReason = reason;
@@ -86,6 +89,13 @@ public class CardLimitRequest {
         request.createdAt = now;
         request.validTill = validTill;
         return request;
+    }
+
+    public UUID reviewBranch() {
+        if (reviewedBranchId != null) {
+            return reviewedBranchId;
+        }
+        return liveReviewBranchId == null ? submittedBranchId : liveReviewBranchId;
     }
 
     public Limits.Type getLimitType() {

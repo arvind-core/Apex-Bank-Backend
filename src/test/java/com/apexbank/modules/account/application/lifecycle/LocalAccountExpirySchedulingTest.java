@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.lifecycle;
 
+import com.apexbank.modules.account.application.branchtransfer.BranchTransferExpiry;
 import com.apexbank.modules.account.application.closure.AccountClosures;
 import com.apexbank.modules.account.application.moneyrequest.MoneyRequests;
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,7 @@ class LocalAccountExpirySchedulingTest {
     private final WebApplicationContextRunner context = new WebApplicationContextRunner()
             .withBean(AccountExpiry.class, () -> mock(AccountExpiry.class))
             .withBean(AccountClosures.class, () -> mock(AccountClosures.class))
+            .withBean(BranchTransferExpiry.class, () -> mock(BranchTransferExpiry.class))
             .withBean(MoneyRequests.class, () -> mock(MoneyRequests.class))
             .withUserConfiguration(LocalAccountExpiryScheduling.class);
 
@@ -39,19 +41,21 @@ class LocalAccountExpirySchedulingTest {
     void usesTheExistingLocalBoundaryAndRunsOneBoundedCleanup() {
         var expiry = mock(AccountExpiry.class);
         var closures = mock(AccountClosures.class);
+        var branchTransfers = mock(BranchTransferExpiry.class);
         var requests = mock(MoneyRequests.class);
         var environment = new MockEnvironment().withProperty("apexbank.account.http-enabled", "true")
                 .withProperty("apexbank.auth.jwt.enabled", "true")
                 .withProperty("server.forward-headers-strategy", "framework");
         environment.setActiveProfiles("local");
-        var scheduler = new LocalAccountExpiryScheduling(expiry, closures, requests, environment);
+        var scheduler = new LocalAccountExpiryScheduling(expiry, closures, branchTransfers, requests, environment);
         scheduler.process();
-        verifyNoInteractions(expiry, closures, requests);
+        verifyNoInteractions(expiry, closures, branchTransfers, requests);
 
         environment.setProperty("server.forward-headers-strategy", "none");
         scheduler.process();
         verify(expiry).expireBatch();
         verify(closures).removeExpiredBatch();
+        verify(branchTransfers).removeExpiredBatch();
         verify(requests).removeExpiredBatch(MoneyRequests.MAX_EXPIRY_BATCH_SIZE);
     }
 }

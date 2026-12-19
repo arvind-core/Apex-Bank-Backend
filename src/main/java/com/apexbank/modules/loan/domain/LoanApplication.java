@@ -1,5 +1,6 @@
 package com.apexbank.modules.loan.domain;
 
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -25,6 +26,10 @@ public class LoanApplication {
     private long productVersion;
     private long validityPolicyVersion;
     private UUID branchId;
+    @Column(insertable = false, updatable = false)
+    private UUID reviewBranchId;
+    @Column(insertable = false, updatable = false)
+    private UUID reviewRelocationId;
     private UUID disbursementAccountId;
     private Instant mandateVerifiedAt;
     private long destinationRevision;
@@ -74,6 +79,10 @@ public class LoanApplication {
             application.changeDestination(accountId, now);
         }
         return application;
+    }
+
+    public UUID getBranchId() {
+        return reviewBranchId == null ? branchId : reviewBranchId;
     }
 
     public boolean expiredAt(Instant now) {

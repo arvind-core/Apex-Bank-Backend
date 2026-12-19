@@ -579,6 +579,18 @@ class CentralLedgerPosting {
         return accounts.lockAccounts(codes);
     }
 
+    void relocateDepositPositions(UUID event, UUID source, UUID destination, BranchFinancialPosition sourcePosition,
+                                  BranchFinancialPosition destinationPosition, Money amount, Instant postedAt) {
+        Money sourceBefore = sourcePosition.customerDepositPosition();
+        Money destinationBefore = destinationPosition.customerDepositPosition();
+        sourcePosition.debitCustomerDeposits(amount, postedAt);
+        destinationPosition.creditCustomerDeposits(amount, postedAt);
+        records.persist(new BranchFinancialMovement(event, source, BranchFinancialMovement.PositionType.CUSTOMER_DEPOSIT_POSITION,
+                sourceBefore, sourcePosition.customerDepositPosition()));
+        records.persist(new BranchFinancialMovement(event, destination, BranchFinancialMovement.PositionType.CUSTOMER_DEPOSIT_POSITION,
+                destinationBefore, destinationPosition.customerDepositPosition()));
+    }
+
     void decreaseCreditCardPaymentDeposits(BranchFinancialPosition branch, Money total, Instant now) {
         branch.debitCustomerDeposits(total, now);
     }

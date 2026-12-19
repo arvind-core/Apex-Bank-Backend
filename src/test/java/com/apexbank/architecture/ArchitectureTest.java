@@ -245,7 +245,12 @@ class ArchitectureTest {
                 "com.apexbank.modules.card.application.CreditCardCreditSettlement");
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "lockPositions",
                 "com.apexbank.modules.finance.application.central.CreditCardSettlementPosting",
-                "com.apexbank.modules.finance.application.central.LoanRepaymentPosting");
+                "com.apexbank.modules.finance.application.central.LoanRepaymentPosting",
+                "com.apexbank.modules.finance.application.central.DepositRelocationPosting");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.DepositRelocationPosting", "post",
+                "com.apexbank.modules.account.application.branchtransfer.RelocateAccount");
+        assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "relocateTo",
+                "com.apexbank.modules.account.application.branchtransfer.RelocateAccount");
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.LoanRepaymentPosting", "post",
                 "com.apexbank.modules.loan.application.LoanServicing");
         assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "debitLoanPayment",

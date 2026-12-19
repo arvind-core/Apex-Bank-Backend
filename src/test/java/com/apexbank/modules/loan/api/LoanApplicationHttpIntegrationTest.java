@@ -286,8 +286,8 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
         var body = submission(product(18, 100, 50), branch);
         try (var pool = Executors.newSingleThreadExecutor()) {
             var pending = new TransactionTemplate(transactions).execute(tx -> {
-                jdbc.sql("UPDATE account SET branch_id = :branch WHERE id = :id")
-                        .param("branch", otherBranch).param("id", account).update();
+                assertThat(relocate(account, branch, otherBranch))
+                        .isInstanceOf(com.apexbank.modules.account.application.branchtransfer.RelocateAccount.Relocated.class);
                 var result = pool.submit(() -> mvc.perform(send(owner, APPLICATIONS, body, key()))
                         .andExpect(status().isUnprocessableContent()).andReturn());
                 await().pollInSameThread().atMost(Duration.ofSeconds(8)).until(() -> jdbc.sql("""
@@ -961,6 +961,51 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
     }
 
     @Test
+    void movesTheSelectedDisbursementAccountWithAnApprovedOfferAndRequiresFreshAcceptanceProof() throws Exception {
+        UUID source = lendingBranch("1200.00");
+        var incoming = actor(UserRole.MANAGER);
+        UUID target = lendingBranch("1200.00", incoming);
+        var fixture = fundedApplication(source, "0");
+        UUID other = account(fixture.owner(), AccountType.CURRENT, source);
+        String decisionKey = key();
+        var change = json.createObjectNode().put("decision", "APPROVE_WITH_DIFFERENT_AMOUNT").put("approvedAmount", 1000);
+        mvc.perform(send(branchManager, decisionPath(source, fixture.application()), change, decisionKey))
+                .andExpect(status().isOk());
+        String path = APPLICATIONS + "/" + fixture.application();
+        var before = parse(mvc.perform(get(path).with(as(fixture.owner()))).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        String offer = before.at("/review/offerId").asString();
+        var consent = json.createObjectNode().put("offerId", offer).put("accountId", fixture.account().toString())
+                .put("automaticEmiConsent", true);
+        String acceptanceKey = key();
+        clock.set(NOW.plusSeconds(1798));
+        UUID oldProof = proveChange(fixture.owner(), path + "/offer-acceptance", consent, acceptanceKey);
+        assertThat(moveApprovedAccount(fixture.owner(), fixture.account(), source, target, incoming, clock::set).status().name())
+                .isEqualTo("COMPLETED");
+        assertThat(jdbc.sql("SELECT branch_id FROM account WHERE id = :id").param("id", other).query(UUID.class).single())
+                .isEqualTo(source);
+        mvc.perform(get(path).with(as(fixture.owner()))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.branchId").value(target.toString()))
+                .andExpect(jsonPath("$.review.offerId").value(offer))
+                .andExpect(jsonPath("$.validTill").value(before.path("validTill").asString()));
+        mvc.perform(send(branchManager, decisionPath(source, fixture.application()), change, decisionKey))
+                .andExpect(status().isNotFound());
+        String review = "/api/v1/manager/branches/" + target + "/loan-applications/" + fixture.application();
+        mvc.perform(get(review).with(as(incoming))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.review.application.status").value("OFFER_PENDING"));
+        var accept = consent.deepCopy().put("decision", "ACCEPT").put("verificationChallengeId", oldProof.toString());
+        mvc.perform(send(fixture.owner(), path + "/offer-acceptance", accept, acceptanceKey)).andExpect(status().isForbidden());
+        assertThat(proofStatus(oldProof)).isEqualTo("VERIFIED");
+        UUID renewed = proveChange(fixture.owner(), path + "/offer-acceptance", consent, acceptanceKey);
+        mvc.perform(send(fixture.owner(), path + "/offer-acceptance",
+                accept.put("verificationChallengeId", renewed.toString()), acceptanceKey))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("DISBURSED"));
+        assertThat(jdbc.sql("""
+                SELECT servicing_branch_id FROM loan WHERE disbursement_account_id = :account
+                """).param("account", fixture.account()).query(UUID.class).single()).isEqualTo(target);
+    }
+
+    @Test
     void simultaneousOfferResponsesHaveOneWinnerAndConsumeOnlyTheWinningProof() throws Exception {
         UUID branch = lendingBranch("1200.00");
         var fixture = fundedApplication(branch, "0");
@@ -997,10 +1042,14 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
     }
 
     private UUID lendingBranch(String funding) {
+        return lendingBranch(funding, branchManager);
+    }
+
+    private UUID lendingBranch(String funding, Actor manager) {
         jdbc.sql("UPDATE bank_configuration SET initial_branch_funding = :funding WHERE id = 1")
                 .param("funding", new BigDecimal(funding)).update();
         try {
-            return createBranchFor(branchManager);
+            return createBranchFor(manager);
         } finally {
             jdbc.sql("UPDATE bank_configuration SET initial_branch_funding = 5 WHERE id = 1").update();
         }

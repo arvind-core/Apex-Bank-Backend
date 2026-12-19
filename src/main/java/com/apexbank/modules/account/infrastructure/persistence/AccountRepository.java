@@ -32,6 +32,14 @@ public interface AccountRepository extends Repository<Account, UUID> {
     List<Account> lockPotentialPaymentAccountsAtBranch(UUID customerId, UUID branchId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select a from Account a where a.customerId = :owner
+            and (a.id = :moved or a.status in (ACTIVE, SUSPENDED, CLOSURE_COOLING))
+            order by a.id
+            """)
+    List<Account> lockRelocationAccounts(UUID owner, UUID moved);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select a from Account a where a.id = :accountId and a.branchId = :branchId")
     Optional<Account> findAtBranchForUpdate(UUID accountId, UUID branchId);
 
