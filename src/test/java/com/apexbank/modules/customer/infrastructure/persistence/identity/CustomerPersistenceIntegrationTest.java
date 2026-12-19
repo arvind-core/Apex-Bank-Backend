@@ -94,6 +94,11 @@ class CustomerPersistenceIntegrationTest {
                                 entry("country", "varchar:NO"),
                                 entry("telegram_chat_id", "int8:YES"),
                                 entry("profile_photo_object_key", "text:YES"),
+                                entry("profile_photo_generation", "uuid:YES"),
+                                entry("profile_photo_revision", "uuid:YES"),
+                                entry("profile_photo_size", "int4:YES"),
+                                entry("profile_photo_type", "text:YES"),
+                                entry("profile_photo_updated_at", "timestamptz:YES"),
                                 entry("nickname", "varchar:YES"),
                                 entry("created_at", "timestamptz:NO"),
                                 entry("updated_at", "timestamptz:NO")
