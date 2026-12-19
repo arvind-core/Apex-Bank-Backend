@@ -46,6 +46,10 @@ public class BranchFinancialPosition {
         return position;
     }
 
+    public UUID fundingAccountId() {
+        return fundingAccount.id();
+    }
+
     public Money branchFunds() {
         return fundingAccount.balance();
     }

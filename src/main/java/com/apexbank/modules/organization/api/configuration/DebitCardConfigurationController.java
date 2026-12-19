@@ -1,6 +1,7 @@
 package com.apexbank.modules.organization.api.configuration;
 
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
+import com.apexbank.modules.configuration.domain.BranchFundingPolicy;
 import com.apexbank.modules.configuration.domain.BranchTransferValidityPolicy;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy;
@@ -93,6 +94,7 @@ class DebitCardConfigurationController {
                 case DebitCardConfiguration.TRUST_SCORE_KEY -> TrustScorePolicy.class;
                 case DebitCardConfiguration.LOAN_VALIDITY_KEY -> LoanValidityPolicy.class;
                 case DebitCardConfiguration.BRANCH_TRANSFER_KEY -> BranchTransferValidityPolicy.class;
+                case DebitCardConfiguration.BRANCH_FUNDING_KEY -> BranchFundingPolicy.class;
                 default -> DebitCardPolicy.class;
             };
             if ((policyType == TrustScorePolicy.class || policyType == LoanValidityPolicy.class
@@ -100,6 +102,11 @@ class DebitCardConfigurationController {
                     || update.value() == null || !update.value().isObject()
                     || update.value().valueStream().anyMatch(weight -> !weight.isIntegralNumber()))) {
                 throw new IllegalArgumentException("Policy values and version must be integers");
+            }
+            if (policyType == BranchFundingPolicy.class && (!payload.path("expectedVersion").isIntegralNumber()
+                    || update.value() == null || !update.value().isObject()
+                    || update.value().valueStream().anyMatch(bound -> !bound.isNumber()))) {
+                throw new IllegalArgumentException("Branch funding limits must be numeric");
             }
             policy = update.value() == null || update.value().isNull() ? null : json.readerFor(policyType)
                     .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(update.value());

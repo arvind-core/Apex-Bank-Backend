@@ -1071,7 +1071,7 @@ the owner’s bearer token. Review the customer transaction to see gross princip
 
 The local recovery job retries accepted offers awaiting funds. Ordinary shortages remain pending
 for a new Manager review. The scheduled-jobs handler accepts a local `LOAN_ORIGINATION_RECOVERY`
-event. Funding receipt integration and notification delivery remain separate. This feature uses
+event. Branch funding leaves ordinary applications in the Manager review queue and accepted offers in their independent recovery workflow. This feature uses
 local and test activation.
 
 To replace an active loan's automatic payment account, use the loan mandate requests in Postman.
@@ -1572,3 +1572,19 @@ opt-in. Production activation and employee recovery require separate approval.
 Verify Redis durability, eviction and failover before activating session
 endpoints in production. Production SMTP and scheduled
 cleanup infrastructure require separate deployment.
+
+### Verify branch funding requests locally
+
+Enable JWT and `ORGANIZATION_HTTP_ENABLED` under the direct local profile.
+Use an assigned Manager bearer token and a fresh `Idempotency-Key` to submit
+a request from the Manager Portal folder in Postman. List branch history using
+the same Manager token. Use an Admin token to list requests across branches or
+filter by branch and status. A Manager replacement transfers branch visibility
+to the incoming Manager. Use the Admin Portal decision requests to approve an
+explicit amount or reject with a reason. Compare Central Ledger movement history
+and Manager branch financial movement history using `BRANCH_FUNDING_APPROVAL`.
+A central shortfall keeps the request pending. Submit a new idempotency key
+for a fresh approval attempt after funds are available. Notification delivery
+remains a separate integration. See the [Manager funding API](docs/api.md#118-manager-funding-request-apis)
+and [Admin funding API](docs/api.md#133-admin-funding-request-apis) for filters
+and replay rules.

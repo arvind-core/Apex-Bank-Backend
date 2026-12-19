@@ -19,7 +19,7 @@ public class CentralLedgerHistory {
             JOIN central_ledger_movement m ON m.financial_transaction_id = f.id
             WHERE f.status = 'SUCCESS'
                 AND f.transaction_type IN ('CENTRAL_FUND_INJECTION', 'BRANCH_INITIAL_FUNDING', 'ACCOUNT_INITIAL_FUNDING',
-                    'CREDIT_CARD_CREDIT_SETTLEMENT')
+                    'CREDIT_CARD_CREDIT_SETTLEMENT', 'BRANCH_FUNDING_APPROVAL')
             """;
 
     private final JdbcClient jdbc;
