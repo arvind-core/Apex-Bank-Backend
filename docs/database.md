@@ -688,6 +688,12 @@ inserting the new request. The local cleanup worker uses a bounded expiry
 index scan with `FOR UPDATE SKIP LOCKED`. Submission receipts retain the
 reference only and cannot return the contents of deleted requests.
 
+A recorded decision includes the Manager and active assignment, the decision
+timestamp and any decision reason. Its status and evidence are immutable.
+Live routing changes reference the transaction's account relocation or branch
+consolidation. A consolidation cannot complete if a live review remains at the
+source. The expiry worker selects pending rows only.
+
 ---
 
 # 7. Financial Transaction Tables

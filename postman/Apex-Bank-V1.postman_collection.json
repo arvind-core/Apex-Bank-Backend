@@ -11858,6 +11858,216 @@
       },
       "item": [
         {
+          "name": "Profile Change Reviews",
+          "item": [
+            {
+              "name": "List Branch Profile Change Requests",
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{managerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/profile-change-requests",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "profile-change-requests"
+                  ]
+                },
+                "description": "Use the Manager token for the selected branch. Supports the status, customerId, requestType, from, until, page, pageSize and sort filters."
+              },
+              "response": []
+            },
+            {
+              "name": "Read Branch Profile Change Request",
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{managerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/profile-change-requests/{{profileChangeRequestId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "profile-change-requests",
+                    "{{profileChangeRequestId}}"
+                  ]
+                },
+                "description": "Reads the request scoped to the Manager’s selected branch."
+              },
+              "response": []
+            },
+            {
+              "name": "Approve Profile Change",
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{managerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{profileReviewIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/profile-change-requests/{{profileChangeRequestId}}/approval",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "profile-change-requests",
+                    "{{profileChangeRequestId}}",
+                    "approval"
+                  ]
+                },
+                "description": "Applies the proposed fields. Set pinnedIdempotencyKey to retry this same decision.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"decision\": \"APPROVE\",\n  \"reason\": \"Reviewed the request\"\n}"
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const pinned = pm.environment.get(\"pinnedIdempotencyKey\");",
+                      "pm.variables.set(\"profileReviewIdempotencyKey\", pinned && pinned.trim() ? pinned.trim() : pm.variables.replaceIn(\"{{$guid}}\"));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Reject Profile Change",
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{managerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{profileReviewIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/profile-change-requests/{{profileChangeRequestId}}/approval",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "profile-change-requests",
+                    "{{profileChangeRequestId}}",
+                    "approval"
+                  ]
+                },
+                "description": "Leaves the profile unchanged. The reason is visible to the customer.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"decision\": \"REJECT\",\n  \"reason\": \"Please submit an updated request.\"\n}"
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const pinned = pm.environment.get(\"pinnedIdempotencyKey\");",
+                      "pm.variables.set(\"profileReviewIdempotencyKey\", pinned && pinned.trim() ? pinned.trim() : pm.variables.replaceIn(\"{{$guid}}\"));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
           "name": "List Manager Assigned Branches",
           "event": [
             {

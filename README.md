@@ -1494,6 +1494,13 @@ The direct local profile removes expired pending requests in bounded batches.
 The Admin configuration setting `profileChangeValidityPolicy` applies to new
 requests.
 
+Enable `ORGANIZATION_HTTP_ENABLED=true` and use a Manager token for the
+selected branch to list, inspect and decide requests. The Postman Manager
+Profile Change Reviews folder uses the request ID saved by customer submission.
+Verify the result by reading the request and the current profile with the
+customer token. An account move or branch consolidation keeps the same review
+request and deadline.
+
 ### Primary email change
 
 Set `CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED=true` with `JWT_ENABLED=true` and

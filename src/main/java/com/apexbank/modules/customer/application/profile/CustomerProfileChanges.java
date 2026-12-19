@@ -113,7 +113,8 @@ public class CustomerProfileChanges {
             throw notFound();
         }
         return new Details(request.getId(), request.getStatus(), request.getBranchId(),
-                request.getCreatedAt(), request.getValidTill(), request.getProposedChanges(), request.getReason());
+                request.getCreatedAt(), request.getValidTill(), request.getProposedChanges(), request.getReason(),
+                request.getDecidedAt(), request.getStatus() == Status.REJECTED ? request.getDecisionReason() : null);
     }
 
     private static ProfileChanges normalize(ProfileChanges proposed) {
@@ -176,7 +177,7 @@ public class CustomerProfileChanges {
     }
 
     public record Details(UUID requestId, Status status, UUID branchId, Instant createdAt, Instant validTill,
-                          ProfileChanges requestedChanges, String reason) {
+                          ProfileChanges requestedChanges, String reason, Instant decidedAt, String decisionReason) {
         @Override
         public String toString() {
             return "ProfileChangeDetails[REDACTED]";

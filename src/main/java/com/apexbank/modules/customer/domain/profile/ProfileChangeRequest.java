@@ -52,6 +52,13 @@ public class ProfileChangeRequest {
     @Column(nullable = false, length = 16)
     private Status status;
 
+    private UUID reviewManagerId;
+    private UUID reviewAssignmentId;
+    private Instant decidedAt;
+
+    @Column(length = 500)
+    private String decisionReason;
+
     public static ProfileChangeRequest submit(UUID customer, UUID branch, long policyVersion, ProfileChanges changes,
                                               ProfileChanges original, String reason, Instant now, Instant validTill) {
         var request = new ProfileChangeRequest();
@@ -72,5 +79,16 @@ public class ProfileChangeRequest {
         return status == Status.PENDING && !now.isBefore(validTill);
     }
 
-    public enum Status { PENDING }
+    public void decide(boolean approved, UUID manager, UUID assignment, String reason, Instant now) {
+        if (status != Status.PENDING || expiredAt(now) || now.isBefore(createdAt)) {
+            throw new IllegalStateException("The profile change is outside its review window.");
+        }
+        status = approved ? Status.APPROVED : Status.REJECTED;
+        reviewManagerId = manager;
+        reviewAssignmentId = assignment;
+        decisionReason = reason;
+        decidedAt = now;
+    }
+
+    public enum Status { PENDING, APPROVED, REJECTED }
 }

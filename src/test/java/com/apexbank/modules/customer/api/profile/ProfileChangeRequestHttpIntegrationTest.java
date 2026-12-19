@@ -6,6 +6,9 @@ import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.customer.application.profile.ProfileChangeExpiry;
+import com.apexbank.modules.organization.application.decommission.BranchDecommissionExecution;
+import com.apexbank.modules.organization.application.decommission.BranchDecommissioning;
+import com.apexbank.modules.organization.application.management.ReplaceBranchManager;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -50,6 +53,8 @@ import tools.jackson.databind.json.JsonMapper;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
@@ -82,6 +87,9 @@ class ProfileChangeRequestHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private MockMvc mvc;
     @Autowired private JsonMapper json;
     @Autowired private ProfileChangeExpiry expiry;
+    @Autowired private ReplaceBranchManager managers;
+    @Autowired private BranchDecommissioning decommission;
+    @Autowired private BranchDecommissionExecution consolidation;
     @Autowired private MutableClock clock;
     @MockitoSpyBean private AuditRecorder audit;
 
@@ -98,6 +106,7 @@ class ProfileChangeRequestHttpIntegrationTest extends DebitCardFixtures {
     @BeforeEach
     void time() {
         clock.instant.set(START);
+        jdbc.sql("UPDATE bank_configuration SET manager_deactivation_grace_days = 30 WHERE id = 1").update();
     }
 
     @Test
@@ -208,7 +217,8 @@ class ProfileChangeRequestHttpIntegrationTest extends DebitCardFixtures {
         String changes = "{\"fullName\":\"Changed Name\"}";
         submit(owner, key(), body(second, changes)).andExpect(status().isConflict());
         jdbc.sql("""
-                UPDATE account SET status = 'SUSPENDED', suspended_until = '2028-11-03T01:00:00Z' WHERE id = :id
+                UPDATE account SET status = 'SUSPENDED', suspended_until = greatest(created_at, updated_at) + interval '1 day'
+                WHERE id = :id
                 """).param("id", account).update();
         submit(owner, key(), body(branch, changes)).andExpect(status().isConflict());
         jdbc.sql("UPDATE account SET status = 'ACTIVE', suspended_until = NULL WHERE id = :id")
@@ -220,6 +230,219 @@ class ProfileChangeRequestHttpIntegrationTest extends DebitCardFixtures {
                 eq("CUSTOMER_PROFILE_CHANGE_REQUEST"), anyString());
         submit(owner, retryKey, body(branch, changes)).andExpect(status().isInternalServerError());
         submit(owner, retryKey, body(branch, changes)).andExpect(status().isCreated());
+    }
+
+    @Test
+    void listsSafeBranchSummariesAndAppliesOnlyTheReviewedFields() throws Exception {
+        Actor owner = actor(UserRole.CUSTOMER);
+        account(owner, AccountType.SAVINGS);
+        UUID ownerId = customerId(owner);
+        UUID otherBranch = createBranchFor(actor(UserRole.MANAGER));
+        String id = result(submit(owner, key(), body(branch, "{\"fullName\":\"Asha Example\",\"address\":" + ADDRESS + "}")), 201)
+                .get("requestId").asString();
+
+        mvc.perform(get(queue(branch)).with(as(branchManager)).param("customerId", ownerId.toString())
+                        .param("requestType", "FULL_NAME_AND_ADDRESS").param("status", "PENDING")
+                        .param("from", START.toString()).param("until", START.plusSeconds(1).toString())
+                        .param("page", "0").param("pageSize", "1").param("sort", "createdAt,asc"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].requestId").value(id))
+                .andExpect(jsonPath("$.items[0].requestedChanges").doesNotExist())
+                .andExpect(jsonPath("$.items[0].reason").doesNotExist());
+        mvc.perform(get(queue(branch)).with(as(branchManager)).param("sort", "email")).andExpect(status().isBadRequest());
+        mvc.perform(get(queue(branch)).with(as(branchManager)).param("pageSize", "101")).andExpect(status().isBadRequest());
+        mvc.perform(get(queue(otherBranch) + "/" + id).with(as(branchManager))).andExpect(status().isForbidden());
+        mvc.perform(get(queue(branch) + "/" + id).with(as(admin))).andExpect(status().isForbidden());
+        mvc.perform(get(queue(branch) + "/" + id).with(as(branchManager))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.requestedChanges.fullName").value("Asha Example"))
+                .andExpect(jsonPath("$.originalValues").doesNotExist()).andExpect(jsonPath("$.email").doesNotExist());
+        review(branchManager, branch, id, "REJECT", " ", key()).andExpect(status().isBadRequest());
+        review(branchManager, branch, id, "REJECT", "Invalid\nreason", key()).andExpect(status().isBadRequest());
+
+        mvc.perform(patch("/api/v1/customers/me").with(as(owner)).contentType("application/json")
+                        .content("{\"nickname\":\"Different nickname\"}")).andExpect(status().isOk());
+        String email = jdbc.sql("SELECT email FROM customer WHERE id = :id").param("id", ownerId).query(String.class).single();
+        long revision = jdbc.sql("SELECT auth_revision FROM user_account WHERE id = :id")
+                .param("id", owner.userId()).query(Long.class).single();
+        String approvalKey = key();
+        JsonNode approved = result(review(branchManager, branch, id, "APPROVE", null, approvalKey), 200);
+        assertThat(approved.path("status").asString()).isEqualTo("APPROVED");
+        assertThat(result(review(branchManager, branch, id, "APPROVE", null, approvalKey), 200)).isEqualTo(approved);
+        review(branchManager, branch, id, "REJECT", "Different decision", approvalKey)
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        mvc.perform(get("/api/v1/customers/me").with(as(owner))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.fullName").value("Asha Example")).andExpect(jsonPath("$.address.line1").value("Flat 1"))
+                .andExpect(jsonPath("$.nickname").value("Different nickname")).andExpect(jsonPath("$.email").value(email));
+        assertThat(jdbc.sql("SELECT auth_revision FROM user_account WHERE id = :id").param("id", owner.userId())
+                .query(Long.class).single()).isEqualTo(revision);
+        assertThat(jdbc.sql("SELECT count(*) FROM audit_log WHERE entity_id = :id AND action = 'CUSTOMER_PROFILE_CHANGE_APPROVED'")
+                .param("id", id).query(Long.class).single()).isOne();
+    }
+
+    @Test
+    void keepsRequestsWithTheirBranchWhenManagersChangeAndRejectsStaleOriginalValues() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        var former = actor(UserRole.MANAGER);
+        var replacement = actor(UserRole.MANAGER);
+        UUID selected = createBranchFor(former);
+        account(owner, AccountType.SAVINGS, selected);
+        String id = result(submit(owner, key(), body(selected, "{\"fullName\":\"Requested Name\"}")), 201)
+                .get("requestId").asString();
+        managers.replace(admin, selected, replacement.employeeId(), "Manager rotation");
+        review(former, selected, id, "APPROVE", null, key()).andExpect(status().isForbidden());
+        jdbc.sql("UPDATE customer SET full_name = 'Concurrent Name' WHERE user_account_id = :owner")
+                .param("owner", owner.userId()).update();
+        review(replacement, selected, id, "APPROVE", null, key()).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CONCURRENT_PROFILE_CHANGE"));
+        review(replacement, selected, id, "REJECT", "Please submit an updated request.", key()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REJECTED"));
+        mvc.perform(get(PATH + "/" + id).with(as(owner))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.decisionReason").value("Please submit an updated request."));
+        mvc.perform(get("/api/v1/customers/me").with(as(owner))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.fullName").value("Concurrent Name"));
+    }
+
+    @Test
+    void rollsBackApprovedProfileAndReceiptOnAuditFailure() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        account(owner, AccountType.SAVINGS);
+        String id = result(submit(owner, key(), body(branch, "{\"fullName\":\"New Name\"}")), 201)
+                .get("requestId").asString();
+        AuditRecorder target = AopTestUtils.getUltimateTargetObject(audit);
+        doThrow(new IllegalStateException("Injected review audit failure")).doCallRealMethod().when(target).recordActorEvent(
+                eq(branchManager.userId()), eq("MANAGER"), eq(branch), eq("CUSTOMER_PROFILE_CHANGE_APPROVED"),
+                eq("CUSTOMER_PROFILE_CHANGE_REQUEST"), eq(id), any(), any(), isNull());
+        String retry = key();
+        review(branchManager, branch, id, "APPROVE", null, retry).andExpect(status().isInternalServerError());
+        mvc.perform(get(PATH + "/" + id).with(as(owner))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PENDING"));
+        mvc.perform(get("/api/v1/customers/me").with(as(owner))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.fullName").value("Debit Card Customer"));
+        review(branchManager, branch, id, "APPROVE", null, retry).andExpect(status().isOk());
+    }
+
+    @Test
+    void serializesDecisionsWithEachOtherAndWithCustomerCancellation() throws Exception {
+        Actor owner = actor(UserRole.CUSTOMER);
+        account(owner, AccountType.SAVINGS);
+        String body = body(branch, "{\"fullName\":\"Race Name\"}");
+        String id = result(submit(owner, key(), body), 201).get("requestId").asString();
+        var firstRace = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var approve = pool.submit(() -> {
+                firstRace.await(10, TimeUnit.SECONDS);
+                return review(branchManager, branch, id, "APPROVE", null, key()).andReturn().getResponse().getStatus();
+            });
+            var reject = pool.submit(() -> {
+                firstRace.await(10, TimeUnit.SECONDS);
+                return review(branchManager, branch, id, "REJECT", "Request not verified", key()).andReturn().getResponse().getStatus();
+            });
+            assertThat(List.of(approve.get(15, TimeUnit.SECONDS), reject.get(15, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(200, 409);
+
+            String next = result(submit(owner, key(), body(branch, "{\"fullName\":\"Second Race Name\"}")), 201)
+                    .get("requestId").asString();
+            var secondRace = new CyclicBarrier(2);
+            var decision = pool.submit(() -> {
+                secondRace.await(10, TimeUnit.SECONDS);
+                return review(branchManager, branch, next, "APPROVE", null, key()).andReturn().getResponse().getStatus();
+            });
+            var cancel = pool.submit(() -> {
+                secondRace.await(10, TimeUnit.SECONDS);
+                return mvc.perform(delete(PATH + "/" + next).with(as(owner))).andReturn().getResponse().getStatus();
+            });
+            assertThat(List.of(decision.get(15, TimeUnit.SECONDS), cancel.get(15, TimeUnit.SECONDS)))
+                    .isIn(List.of(200, 409), List.of(404, 204));
+        }
+    }
+
+    @Test
+    void deniesApprovalAtTheDeadlineAndLetsCleanupRemoveTheExpiredRequest() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        account(owner, AccountType.SAVINGS);
+        var submitted = result(submit(owner, key(), body(branch, "{\"fullName\":\"Expired Name\"}")), 201);
+        String id = submitted.get("requestId").asString();
+        clock.instant.set(Instant.parse(submitted.get("validTill").asString()));
+        mvc.perform(get(queue(branch) + "/" + id).with(as(branchManager))).andExpect(status().isNotFound());
+        var barrier = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var decide = pool.submit(() -> {
+                barrier.await(10, TimeUnit.SECONDS);
+                return review(branchManager, branch, id, "APPROVE", null, key()).andReturn().getResponse().getStatus();
+            });
+            var cleanup = pool.submit(() -> {
+                barrier.await(10, TimeUnit.SECONDS);
+                return expiry.removeExpiredBatch();
+            });
+            assertThat(decide.get(15, TimeUnit.SECONDS)).isIn(404, 409);
+            cleanup.get(15, TimeUnit.SECONDS);
+        }
+        expiry.removeExpiredBatch();
+        assertThat(exists(id)).isFalse();
+        mvc.perform(get("/api/v1/customers/me").with(as(owner))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.fullName").value("Debit Card Customer"));
+    }
+
+    @Test
+    void routesOnlyAfterTheLastEligibleAccountMovesAndPreservesTheDeadline() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        var destinationManager = actor(UserRole.MANAGER);
+        UUID destination = createBranchFor(destinationManager);
+        UUID savings = account(owner, AccountType.SAVINGS);
+        UUID current = account(owner, AccountType.CURRENT);
+        var submitted = result(submit(owner, key(), body(branch, "{\"fullName\":\"Routing Name\"}")), 201);
+        String id = submitted.get("requestId").asString();
+        var first = moveApprovedAccount(owner, savings, branch, destination, destinationManager, clock.instant::set);
+        assertThat(first.status().name()).isEqualTo("COMPLETED");
+        mvc.perform(get(queue(branch) + "/" + id).with(as(branchManager))).andExpect(status().isOk());
+        mvc.perform(get(queue(destination) + "/" + id).with(as(destinationManager))).andExpect(status().isNotFound());
+
+        var second = moveApprovedAccount(owner, current, branch, destination, destinationManager, clock.instant::set);
+        assertThat(second.status().name()).isEqualTo("COMPLETED");
+        review(branchManager, branch, id, "APPROVE", null, key()).andExpect(status().isNotFound());
+        mvc.perform(get(queue(destination) + "/" + id).with(as(destinationManager))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.validTill").value(submitted.get("validTill").asString()));
+        review(destinationManager, destination, id, "APPROVE", null, key()).andExpect(status().isOk());
+    }
+
+    @Test
+    void consolidatesPendingReviewsBeforeClosingTheSourceBranch() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        var sourceManager = actor(UserRole.MANAGER);
+        var destinationManager = actor(UserRole.MANAGER);
+        UUID source = createBranchFor(sourceManager);
+        UUID destination = createBranchFor(destinationManager);
+        account(owner, AccountType.SAVINGS, source);
+        var submitted = result(submit(owner, key(), body(source, "{\"fullName\":\"Consolidated Name\"}")), 201);
+        String id = submitted.get("requestId").asString();
+        var operation = decommission.schedule(admin, source, destination, "Consolidate review work", key());
+        clock.instant.set(operation.scheduledAt());
+        consolidation.process(operation.scheduledAt(), () -> 50_000);
+        assertThat(decommission.status(admin, source, operation.operationId()).status()).isEqualTo("COMPLETED");
+        mvc.perform(get(queue(source) + "/" + id).with(as(sourceManager))).andExpect(status().isForbidden());
+        mvc.perform(get(PATH + "/" + id).with(as(owner))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.branchId").value(destination.toString()))
+                .andExpect(jsonPath("$.validTill").value(submitted.get("validTill").asString()));
+        review(destinationManager, destination, id, "APPROVE", null, key()).andExpect(status().isOk());
+    }
+
+    private ResultActions review(Actor manager, UUID branch, String id, String decision, String reason, String key)
+            throws Exception {
+        var body = json.createObjectNode().put("decision", decision);
+        if (reason != null) {
+            body.put("reason", reason);
+        }
+        return mvc.perform(post(queue(branch) + "/" + id + "/approval").with(as(manager)).header("Idempotency-Key", key)
+                .contentType("application/json").content(json.writeValueAsString(body)));
+    }
+
+    private UUID customerId(Actor owner) {
+        return jdbc.sql("SELECT id FROM customer WHERE user_account_id = :owner").param("owner", owner.userId())
+                .query(UUID.class).single();
+    }
+
+    private static String queue(UUID branch) {
+        return "/api/v1/manager/branches/" + branch + "/profile-change-requests";
     }
 
     @Test
@@ -263,6 +486,11 @@ class ProfileChangeRequestHttpIntegrationTest extends DebitCardFixtures {
                     .query(String.class).single()).isEqualTo("14");
             assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".customer_profile_change_request")
                     .query(Long.class).single()).isZero();
+            var reviewUpgrade = migrations.target("76").load();
+            assertThat(reviewUpgrade.migrate().migrationsExecuted).isOne();
+            reviewUpgrade.validate();
+            assertThat(jdbc.sql(customers).query(String.class).single()).isEqualTo(existingCustomer);
+            assertThat(jdbc.sql(previousHistory).query(String.class).list()).containsExactlyElementsOf(existingPolicies);
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }

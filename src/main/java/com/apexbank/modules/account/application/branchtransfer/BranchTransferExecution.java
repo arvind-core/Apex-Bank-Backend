@@ -10,6 +10,7 @@ import com.apexbank.modules.account.infrastructure.persistence.BranchTransferRea
 import com.apexbank.modules.account.infrastructure.persistence.BranchTransferRequestRepository;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
+import com.apexbank.modules.customer.application.profile.RouteProfileChangeReviews;
 import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -42,6 +43,7 @@ public class BranchTransferExecution {
     private final AccountClosureRequestRepository closures;
     private final ManagerBranchAccess branches;
     private final RelocateAccount relocation;
+    private final RouteProfileChangeReviews profileReviews;
     private final AuditRecorder audit;
     private final ApplicationEventPublisher events;
     private final PlatformTransactionManager transactions;
@@ -121,6 +123,10 @@ public class BranchTransferExecution {
         boolean moved = result instanceof RelocateAccount.Relocated;
         if (result instanceof RelocateAccount.Relocated posted) {
             boolean remainingAtSource = cohort.stream().anyMatch(account -> eligibleAtSource(account, route));
+            if (!remainingAtSource) {
+                profileReviews.relocateLastAccount(route.customerId(), route.sourceBranch(), route.destinationBranch(),
+                        posted.relocationId(), now);
+            }
             events.publishEvent(new AccountBranchRelocated(posted.relocationId(), route.customerId(), route.accountId(),
                     route.sourceBranch(), route.destinationBranch(), !remainingAtSource, now));
         }

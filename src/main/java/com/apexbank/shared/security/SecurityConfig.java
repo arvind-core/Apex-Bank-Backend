@@ -313,6 +313,14 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(branchTransferReviews, branchTransferReviews + "/**").denyAll();
 
+                    String managerProfileReviews = "/api/v1/manager/branches/{branchId}/profile-change-requests";
+                    if (organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, managerProfileReviews, managerProfileReviews + "/{requestId}")
+                                .hasRole("MANAGER");
+                        auth.requestMatchers(HttpMethod.POST, managerProfileReviews + "/{requestId}/approval").hasRole("MANAGER");
+                    }
+                    auth.requestMatchers(managerProfileReviews, managerProfileReviews + "/**").denyAll();
+
                     String managerCardLimits = "/api/v1/manager/branches/{branchId}/debit-card-limit-requests";
                     if (customerAccountsHttpEnabled && organizationHttpEnabled) {
                         auth.requestMatchers(HttpMethod.GET, managerCardLimits, managerCardLimits + "/{requestId}")

@@ -2082,7 +2082,8 @@ DELETE /api/v1/customer-profile-change-requests/{requestId}
 ```
 
 Only the owner can read or cancel the request. A read returns `200 OK` with
-the current request details and omits the original-value comparison. A
+the current request details, including the decision time and any rejection
+reason, and omits the original-value comparison. A
 successful cancellation returns `204 No Content` and removes the temporary
 request. The audit event is retained. An unknown request or one owned by
 another customer returns `404 PROFILE_CHANGE_REQUEST_NOT_FOUND`. An expired
@@ -8011,19 +8012,9 @@ If the customer has accounts in other branches, those accounts are not silently 
 
 # 111. Manager Profile-Change Review APIs
 
-Certain sensitive customer profile changes require Manager review.
-
-The review workflow must preserve the separation between:
-
-```text
-Customer requests change
-        ↓
-Manager reviews request
-        ↓
-Approve / Reject
-        ↓
-Customer profile updated only when approved
-```
+These routes require a Manager bearer token, the current assignment in an
+active branch, and organization HTTP activation in direct `local` or `test`.
+Responses include `Cache-Control: no-store`.
 
 ## 111.1 List profile-change requests
 
@@ -8031,18 +8022,13 @@ Customer profile updated only when approved
 GET /api/v1/manager/branches/{branchId}/profile-change-requests
 ```
 
-Optional filters:
-
-```text
-status
-customerId
-requestType
-from
-until
-page
-pageSize
-sort
-```
+The paged response includes request and customer references, type, status and
+timestamps. Filters include `status` (`PENDING`, `APPROVED`, `REJECTED`),
+`customerId`, `requestType` (`FULL_NAME`, `ADDRESS`, `FULL_NAME_AND_ADDRESS`),
+`from` inclusive and `until` exclusive against `createdAt`. Use timestamps
+with an offset. The default page is 0, the default size is 20, and the maximum
+size is 100. Sort by `createdAt,desc` (default) or `createdAt,asc`. Pending
+requests stop appearing at their deadline.
 
 ## 111.2 Get profile-change request
 
@@ -8050,37 +8036,48 @@ sort
 GET /api/v1/manager/branches/{branchId}/profile-change-requests/{requestId}
 ```
 
+The detail includes the proposed changes, submission reason and any decision
+recorded for this request. The comparison snapshot stays internal. A request
+outside the selected branch or an expired pending request returns
+`404 PROFILE_CHANGE_REQUEST_NOT_FOUND`.
+
 ## 111.3 Approve profile change
 
 ```http
 POST /api/v1/manager/branches/{branchId}/profile-change-requests/{requestId}/approval
+Idempotency-Key: <key>
+Content-Type: application/json
 ```
-
-Request:
 
 ```json
 {
   "decision": "APPROVE",
-  "reason": "Verified customer request"
+  "reason": "Verified the request"
 }
 ```
+
+Approval commits the requested fields, decision, audit and receipt together.
+The backend rechecks the Manager assignment, live branch eligibility, pending
+status, deadline and original values under lock. Changes to a reviewed field
+return `409 CONCURRENT_PROFILE_CHANGE`. A request no longer eligible for a
+decision returns `409 REQUEST_STATE_CONFLICT` or `404` if removed or rerouted.
 
 ## 111.4 Reject profile change
 
-The same action endpoint supports rejection:
+Use the same action endpoint with `REJECT` and a nonblank reason of at most
+500 UTF-16 code units. The customer can read the rejection reason. Rejection
+leaves the profile unchanged.
 
-```json
-{
-  "decision": "REJECT",
-  "reason": "Supporting information does not match the request"
-}
-```
+A decision returns `200 OK`. Retrying with the same key and payload replays
+the decision within the receipt window for a currently authorized Manager
+while the customer remains eligible in that branch. Reusing the key for
+another decision or payload returns `409 IDEMPOTENCY_CONFLICT`.
 
-The request is resolved through the persisted `customer_profile_change_request` workflow. The backend applies the approved changes only after verifying the request's current state, `valid_till`, branch scope and reviewing Manager authorization.
-
-Approval and rejection are state-changing operations and should use `Idempotency-Key`.
-
-Concurrent decisions are resolved so that only one valid terminal decision is applied.
+When an account moves, a pending request remains in its original branch
+while another eligible account remains there. If the last eligible account
+moves, the request follows it. Consolidation transfers live requests to the
+destination branch before the source closes. The request ID and deadline
+remain the same in both paths.
 
 ---
 

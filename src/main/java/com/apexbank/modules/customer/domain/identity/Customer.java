@@ -171,6 +171,16 @@ public class Customer {
         this.nickname = normalized;
     }
 
+    public void applyReviewedProfile(String fullName, CustomerAddress address, Instant now) {
+        if (fullName != null) {
+            this.fullName = normalizeFullName(fullName);
+        }
+        if (address != null) {
+            this.address = address;
+        }
+        this.updatedAt = now.isAfter(updatedAt) ? now : updatedAt;
+    }
+
     public void replacePrimaryEmail(String email, Instant now) {
         String normalized = normalizeEmail(email);
         if (this.email.equals(normalized)) {

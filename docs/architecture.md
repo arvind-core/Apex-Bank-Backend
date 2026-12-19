@@ -794,6 +794,15 @@ backing moves from the source branch’s deposit asset into the dedicated
 bank-owned Transfer Fee Backing asset and the bank credits Fee Income.
 Central Ledger and Branch Funds keep their existing balances.
 
+### Profile review
+
+A Manager decision locks the current branch assignment, the owning identity
+and eligible branch accounts, and the request before applying a reviewed name
+or address. The approval and profile update commit with the audit and
+idempotency receipt. Relocation uses the same branch-to-owner lock order and
+changes only the live review route. The decision audit retains identifiers and
+outcome, while the request holds the proposed values and decision reason.
+
 ### Account branch relocation
 
 Relocation holds the two branch rows, the account, both financial positions
