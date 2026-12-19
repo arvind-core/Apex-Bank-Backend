@@ -12679,7 +12679,7 @@
           "response": []
         },
         {
-          "name": "Create Branch Funding Request [CONTRACT - UNIMPLEMENTED]",
+          "name": "Create Branch Funding Request",
           "event": [
             {
               "listen": "prerequest",
@@ -12700,14 +12700,13 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"Branch funding request created\", function () {",
+                  "    pm.response.to.have.status(201);",
+                  "    pm.expect(pm.response.json().status).to.eql(\"PENDING\");",
+                  "});",
                   "if (pm.response.code === 201) {",
-                  "    pm.test(\"Contract 201 Created: branch funding request created\", function () {",
-                  "        pm.response.to.have.status(201);",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/403/404 until Manager Funding Request is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
+                  "    pm.environment.set(\"branchFundingRequestId\", pm.response.json().requestId);",
+                  "    pm.environment.set(\"branchFundingLastKey\", pm.environment.get(\"idempotencyKey\"));",
                   "}"
                 ]
               }
@@ -12748,7 +12747,92 @@
                 "funding-requests"
               ]
             },
-            "description": "`docs/api.md` Section 118.1 — Requests additional Branch Funds from Admin for the selected branch. Only one active funding request per branch is permitted."
+            "description": "Requires an assigned Manager and direct local/test Organization HTTP. A branch can have one pending request. Pin branchFundingLastKey for a matching 24-hour replay.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{managerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List Branch Funding Requests",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{managerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/funding-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "funding-requests"
+              ]
+            },
+            "description": "List selected branch requests with optional status, from, to, page, pageSize and sort."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Branch Funding Request",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{managerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/funding-requests/{{branchFundingRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "funding-requests",
+                "{{branchFundingRequestId}}"
+              ]
+            },
+            "description": "Read a request in the selected, currently assigned branch."
           },
           "response": []
         }
@@ -13602,6 +13686,77 @@
               "response": []
             }
           ]
+        },
+        {
+          "name": "Admin List Branch Funding Requests",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/funding-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "funding-requests"
+              ]
+            },
+            "description": "List branch requests with optional branchId, status, from, to, page, pageSize and sort."
+          },
+          "response": []
+        },
+        {
+          "name": "Admin Get Branch Funding Request",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/funding-requests/{{branchFundingRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "funding-requests",
+                "{{branchFundingRequestId}}"
+              ]
+            },
+            "description": "Read the originating Manager and the current request state."
+          },
+          "response": []
         },
         {
           "name": "Get Central Ledger Position",

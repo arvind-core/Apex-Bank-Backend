@@ -1572,3 +1572,14 @@ opt-in. Production activation and employee recovery require separate approval.
 Verify Redis durability, eviction and failover before activating session
 endpoints in production. Production SMTP and scheduled
 cleanup infrastructure require separate deployment.
+
+### Verify branch funding requests locally
+
+Enable JWT and `ORGANIZATION_HTTP_ENABLED` under the direct local profile.
+Use an assigned Manager bearer token and a fresh `Idempotency-Key` to submit
+a request from the Manager Portal folder in Postman. List branch history using
+the same Manager token. Use an Admin token to list requests across branches or
+filter by branch and status. A Manager replacement transfers branch visibility
+to the incoming Manager. See the [Manager funding API](docs/api.md#118-manager-funding-request-apis)
+and [Admin funding API](docs/api.md#133-admin-funding-request-apis) for filters
+and replay rules.

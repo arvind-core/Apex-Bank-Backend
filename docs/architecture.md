@@ -648,6 +648,21 @@ A replay requires current Admin eligibility
 and returns the original result without reapplying policy, eligibility or
 financial effects to the original Manager or branch.
 
+### Branch funding requests
+
+Organization checks the active Manager identity and selected assignment before
+claiming the creation receipt, including on replay. The existing branch and
+assignment locks serialize submissions and assignment changes. PostgreSQL enforces
+one pending request per branch. Creation records the accepted policy version and
+writes the request, audit and receipt in one transaction. Reads use an
+authorization-consistent repeatable-read snapshot, with bounded pages and an
+allowlisted sort.
+
+The branch owns the request through Manager replacement. A future notification
+integration must reference the durable request UUID and preserve notices while
+the request is pending, including after normal notification expiry. Resolution
+can release those notices for cleanup. Delivery remains unintegrated.
+
 ### Account creation
 
 Account owns the permanent banking account identity, type, customer ownership,

@@ -8568,12 +8568,15 @@ separate integration.
 
 # 118. Manager Funding Request APIs
 
-Managers can request additional Branch Funds for the selected branch.
+The direct local and test API uses a Manager bearer token, the Organization HTTP
+switch, and the Manager's current active assignment to the selected branch.
+The request and its history stay with the branch when the Manager is replaced.
 
 ## 118.1 Create funding request
 
 ```http
 POST /api/v1/manager/branches/{branchId}/funding-requests
+Idempotency-Key: <unique-key>
 ```
 
 Request:
@@ -8587,18 +8590,36 @@ Request:
 
 Rules:
 
-- The request belongs to the selected branch.
+- The request belongs to the selected branch. Send a positive exact INR amount and an optional reason.
+  A provided reason is trimmed and must contain 1–500 characters without control characters.
+- The current `branchFundingPolicy` limits apply. The simulation defaults are ₹0.01 and ₹1,00,00,000,
+  inclusive. The original requested amount and policy version are retained.
+- Central capacity is checked at approval. A request can be created with no available central funds.
 - Only one active funding request is allowed for a branch.
 - The Manager does not decide the final funding amount.
 - Admin approval is required before Branch Funds increase.
 - Funding is not automatically tied to a particular loan.
 - Receiving funding does not automatically approve or disburse a pending loan.
 
+Returns `201 Created` with the request UUID, branch UUID, requested amount,
+currency, normalized reason, `PENDING` status, policy version and creation time.
+The same Manager, key and normalized submission replay the creation response for
+24 hours, while the Manager remains assigned. A changed payload, expired key
+or existing pending request returns `409 Conflict`. A valid amount outside the
+current policy returns `422 Unprocessable Content`. Use a new key for a new
+request after resolution.
+
 ## 118.2 List funding requests
 
 ```http
 GET /api/v1/manager/branches/{branchId}/funding-requests
 ```
+
+Supports `status` (`PENDING`, `APPROVED` or `REJECTED`), inclusive business dates
+`from` and `to` in Asia/Kolkata, `page` (0–1000), `pageSize` (1–100, default 20)
+and `sort=createdAt,asc` or `sort=createdAt,desc` (default). Sorting breaks ties
+by request UUID in the same direction. The response contains `items`, `page`,
+`pageSize`, `totalElements` and `totalPages`.
 
 ## 118.3 Get funding request
 
@@ -8607,6 +8628,9 @@ GET /api/v1/manager/branches/{branchId}/funding-requests/{requestId}
 ```
 
 The Manager can see the request's status and approved amount when available.
+A branch outside the Manager's active scope returns `403 Forbidden`. A request
+outside the selected authorized branch returns `404 Not Found`. Responses use
+`Cache-Control: no-store`.
 
 Admin approval/rejection is defined in the Admin API section, not in the Manager contract.
 
@@ -9582,7 +9606,8 @@ record can create a new injection.
 
 Funding requests are created by Managers and resolved by Admin.
 
-Funding requests do not have automatic expiry.
+Funding requests do not expire. Admin reads require an eligible Admin bearer
+token and use the same direct local and test Organization HTTP activation.
 
 ## 133.1 List funding requests
 
@@ -9590,15 +9615,9 @@ Funding requests do not have automatic expiry.
 GET /api/v1/admin/funding-requests
 ```
 
-Supports:
-
-- Pagination
-- Branch filtering
-- Status filtering
-- Date filtering where supported
-- Sorting
-
-Pending funding requests remain available until Admin resolves them.
+Supports the bounded pagination, status, date and sort filters in §118.2,
+plus an optional `branchId`. Pending funding requests remain available until
+Admin resolves them.
 
 ---
 
@@ -9618,6 +9637,10 @@ Returns request information such as:
 - Current status
 - Created time
 - Decision information where resolved
+
+The requesting Manager is identified by employee UUID. `decidedBy` identifies
+the deciding Admin's user account. These actor identifiers are confined to the
+Admin read. A missing request returns `404 Not Found`.
 
 ---
 

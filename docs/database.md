@@ -2262,3 +2262,13 @@ The database follows these practical rules:
 13. Redis and R2 are supporting services and never replace PostgreSQL as the source of financial truth.
 14. Historical records are retained when operational objects become inactive or closed.
 15. The schema should remain understandable and maintainable rather than introducing complexity only for architectural appearance.
+
+### Branch funding requests
+
+`branch_funding_request` keeps permanent branch-owned history. The request records
+the originating Manager, assignment, requested amount, reason, creation instant,
+and configuration history version. A partial unique index allows one pending
+request per branch. The request has no expiry. A retained digest prevents reuse
+of a successful creation key after receipt cleanup. The typed `branchFundingPolicy`
+sets independent limits for additional funding and preserves earlier versions
+in configuration history. Existing branch opening allocations keep their own policy.

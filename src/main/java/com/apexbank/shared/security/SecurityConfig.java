@@ -321,6 +321,15 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(managerCardLimits, managerCardLimits + "/**").denyAll();
 
+                    String managerFunding = "/api/v1/manager/branches/{branchId}/funding-requests";
+                    String adminFunding = "/api/v1/admin/funding-requests";
+                    if (organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, managerFunding).hasRole("MANAGER");
+                        auth.requestMatchers(HttpMethod.GET, managerFunding, managerFunding + "/{requestId}").hasRole("MANAGER");
+                        auth.requestMatchers(HttpMethod.GET, adminFunding, adminFunding + "/{requestId}").hasRole("ADMIN");
+                    }
+                    auth.requestMatchers(managerFunding, managerFunding + "/**", adminFunding, adminFunding + "/**").denyAll();
+
                     if (!centralLedgerHttpEnabled) {
                         auth.requestMatchers("/api/v1/admin/ledger/central/**").denyAll();
                     }
