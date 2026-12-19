@@ -35,6 +35,7 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Base64;
@@ -1042,6 +1043,10 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
 
     @Test
     void branchFundingAndLoanSpendingSerializeOnTheSameFinancialPosition() throws Exception {
+        // Earlier cases can post beyond NOW. Start this application inside the journal's current timeline.
+        Instant latestPosting = jdbc.sql("SELECT max(updated_at) FROM ledger_account")
+                .query(OffsetDateTime.class).single().toInstant();
+        clock.set(latestPosting.isAfter(NOW) ? latestPosting : NOW);
         UUID branch = lendingBranch("1200.00");
         UUID request = submitBranchFunding(branch, 50);
         var loan = fundedApplication(branch, "0");
@@ -1055,10 +1060,11 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
             var disbursement = pool.submit(() -> {
                 start.await(8, TimeUnit.SECONDS);
                 return mvc.perform(send(branchManager, decisionPath(branch, loan.application()),
-                        json.createObjectNode().put("decision", "APPROVE"), key())).andReturn().getResponse().getStatus();
+                        json.createObjectNode().put("decision", "APPROVE"), key()))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.review.application.status").value("DISBURSED"));
             });
             assertThat(grant.get(10, TimeUnit.SECONDS)).isTrue();
-            assertThat(disbursement.get(10, TimeUnit.SECONDS)).isEqualTo(200);
+            disbursement.get(10, TimeUnit.SECONDS);
         }
         assertThat(originationCount(loan.application())).isOne();
         assertThat(branchFunds(branch)).isEqualByComparingTo("50");
