@@ -7,6 +7,7 @@ import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.idempotency.application.cleanup.IdempotencyRetentionCleanup;
 import jakarta.persistence.EntityManager;
+import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
@@ -254,9 +255,379 @@ class BranchFundingHttpIntegrationTest {
                     + "(branch_funding_policy->>'minimum')::numeric = 0.01 AND "
                     + "(branch_funding_policy->>'maximum')::numeric = 10000000 FROM " + schema + ".bank_configuration")
                     .query(Boolean.class).single()).isTrue();
+            seedHistoricalFundingRequest(schema);
+            String snapshot = "SELECT to_jsonb(r)::text FROM " + schema + ".branch_funding_request r";
+            String request = jdbc.sql(snapshot).query(String.class).single();
+
+            var settled = migrations.target("71").load();
+            assertThat(settled.migrate().migrationsExecuted).isOne();
+            settled.validate();
+            assertThat(jdbc.sql(snapshot).query(String.class).single()).isEqualTo(request);
+            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".branch_funding_attempt").query(Long.class).single()).isZero();
+            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".branch_initial_funding").query(Long.class).single()).isOne();
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }
+    }
+
+    private void seedHistoricalFundingRequest(String schema) {
+        new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+            jdbc.sql("SET LOCAL search_path TO " + schema).update();
+            jdbc.sql("""
+                    INSERT INTO user_account (id, login_id, password_hash, role, status, created_at, updated_at)
+                    VALUES ('be61da1b-bcb1-48a7-9fd9-45331a377a58', 'legacy-manager', 'fixture-hash',
+                            'MANAGER', 'ACTIVE', now(), now());
+                    INSERT INTO employee (id, user_account_id, user_account_role, employee_number, full_name, email,
+                                          status, created_at, updated_at)
+                    VALUES ('be8e27b8-41aa-498e-a4c0-e4b7be3f7813', 'be61da1b-bcb1-48a7-9fd9-45331a377a58',
+                            'MANAGER', 'FIXTURE', 'Historical Manager', 'legacy-manager@example.test', 'ACTIVE', now(), now());
+                    INSERT INTO branch (id, branch_code, name, address, current_manager_id, status, created_at, updated_at)
+                    VALUES ('ca2bf214-68bf-4ece-954f-de973321cd28', 'HISTORICAL', 'Historical Branch', 'Fixture Road',
+                            'be8e27b8-41aa-498e-a4c0-e4b7be3f7813', 'ACTIVE', now(), now());
+                    INSERT INTO branch_manager_assignment (id, branch_id, manager_id, assigned_at, status)
+                    VALUES ('f16151fe-40ab-4027-8f58-3ebeb8e08706', 'ca2bf214-68bf-4ece-954f-de973321cd28',
+                            'be8e27b8-41aa-498e-a4c0-e4b7be3f7813', now(), 'ACTIVE');
+                    INSERT INTO ledger_account (id, branch_id, account_code, account_name, account_type, status,
+                                                balance, created_at, updated_at)
+                    VALUES ('3ece2d3a-8bde-4d2f-ba80-cbe603a08f4b', 'ca2bf214-68bf-4ece-954f-de973321cd28',
+                            'BRANCH_FUNDS:ca2bf214-68bf-4ece-954f-de973321cd28', 'Branch Funds', 'ASSET', 'ACTIVE', 0, now(), now());
+                    INSERT INTO branch_financial_position (branch_id, funding_account_id, customer_deposit_position, created_at, updated_at)
+                    VALUES ('ca2bf214-68bf-4ece-954f-de973321cd28', '3ece2d3a-8bde-4d2f-ba80-cbe603a08f4b', 0, now(), now());
+                    INSERT INTO financial_transaction
+                        (id, transaction_reference, transaction_type, status, amount, transaction_at, created_at, remark)
+                    VALUES ('6152417b-ed97-46f3-864c-8ad4bc09c788', 'FT-HISTORICAL-INJECTION', 'CENTRAL_FUND_INJECTION',
+                            'SUCCESS', 50.00, now(), now(), 'Historical simulated capital'),
+                           ('2e02cf1f-7b1d-4133-92c6-ec5a82671bc5', 'FT-HISTORICAL-OPENING', 'BRANCH_INITIAL_FUNDING',
+                            'SUCCESS', 25.01, now(), now(), 'Initial branch funding');
+                    INSERT INTO transaction_party (id, financial_transaction_id, party_type, party_reference, display_snapshot)
+                    VALUES (gen_random_uuid(), '6152417b-ed97-46f3-864c-8ad4bc09c788', 'CENTRAL_LEDGER', 'CENTRAL_FUNDING', 'Central Ledger'),
+                           (gen_random_uuid(), '2e02cf1f-7b1d-4133-92c6-ec5a82671bc5', 'CENTRAL_LEDGER', 'CENTRAL_FUNDING', 'Central Ledger'),
+                           (gen_random_uuid(), '2e02cf1f-7b1d-4133-92c6-ec5a82671bc5', 'BRANCH',
+                            'ca2bf214-68bf-4ece-954f-de973321cd28', 'Historical Branch');
+                    INSERT INTO ledger_entry (id, financial_transaction_id, ledger_account_id, entry_type, amount, entry_at)
+                    VALUES (gen_random_uuid(), '6152417b-ed97-46f3-864c-8ad4bc09c788', '00000000-0000-4000-8000-000000000001', 'DEBIT', 50.00, now()),
+                           (gen_random_uuid(), '6152417b-ed97-46f3-864c-8ad4bc09c788', '00000000-0000-4000-8000-000000000002', 'CREDIT', 50.00, now()),
+                           (gen_random_uuid(), '2e02cf1f-7b1d-4133-92c6-ec5a82671bc5', '00000000-0000-4000-8000-000000000001', 'CREDIT', 25.01, now()),
+                           (gen_random_uuid(), '2e02cf1f-7b1d-4133-92c6-ec5a82671bc5', '3ece2d3a-8bde-4d2f-ba80-cbe603a08f4b', 'DEBIT', 25.01, now());
+                    UPDATE ledger_account SET balance = CASE account_code
+                        WHEN 'CENTRAL_FUNDING' THEN 24.99 WHEN 'SYSTEM_CAPITAL' THEN 50.00 ELSE 25.01 END
+                    WHERE account_code IN ('CENTRAL_FUNDING', 'SYSTEM_CAPITAL', 'BRANCH_FUNDS:ca2bf214-68bf-4ece-954f-de973321cd28');
+                    INSERT INTO central_ledger_movement (financial_transaction_id, previous_balance, resulting_balance)
+                    VALUES ('6152417b-ed97-46f3-864c-8ad4bc09c788', 0, 50.00), ('2e02cf1f-7b1d-4133-92c6-ec5a82671bc5', 50.00, 24.99);
+                    INSERT INTO branch_financial_movement (id, financial_transaction_id, branch_id, position_type, direction,
+                                                           amount, previous_position, resulting_position)
+                    VALUES (gen_random_uuid(), '2e02cf1f-7b1d-4133-92c6-ec5a82671bc5', 'ca2bf214-68bf-4ece-954f-de973321cd28',
+                            'BRANCH_FUNDS', 'INCREASE', 25.01, 0, 25.01);
+                    INSERT INTO branch_initial_funding (branch_id, financial_transaction_id, assignment_id, branch_name, branch_address)
+                    VALUES ('ca2bf214-68bf-4ece-954f-de973321cd28', '2e02cf1f-7b1d-4133-92c6-ec5a82671bc5',
+                            'f16151fe-40ab-4027-8f58-3ebeb8e08706', 'Historical Branch', 'Fixture Road');
+                    INSERT INTO branch_funding_request (id, branch_id, manager_id, assignment_id, create_key_digest,
+                                                        request_policy_version, requested_amount, status, created_at)
+                    SELECT gen_random_uuid(), 'ca2bf214-68bf-4ece-954f-de973321cd28', 'be8e27b8-41aa-498e-a4c0-e4b7be3f7813',
+                           'f16151fe-40ab-4027-8f58-3ebeb8e08706', repeat('a', 64), version, 40.00, 'PENDING', now()
+                    FROM configuration_history WHERE setting_key = 'branchFundingPolicy';
+                    """).update();
+        });
+    }
+
+    @Test
+    void postsExactBalancesAndReadsBothSidesWhilePreservingDeposits() throws Exception {
+        var admin = identity(UserRole.ADMIN);
+        var manager = identity(UserRole.MANAGER);
+        UUID branch = branch(admin, manager);
+        inject(admin, "48.37").andExpect(status().isCreated());
+        BigDecimal funds = balance("BRANCH_FUNDS:" + branch);
+        BigDecimal central = balance("CENTRAL_FUNDING");
+        BigDecimal capital = balance("SYSTEM_CAPITAL");
+        BigDecimal deposits = deposits(branch);
+        UUID id = created(manager, branch, key(), REQUEST);
+        String receiptKey = key();
+        var approved = decide(admin, id, receiptKey, approve("18.32")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED")).andExpect(jsonPath("$.requestedAmount").value(30))
+                .andExpect(jsonPath("$.approvedAmount").value(18.32))
+                .andExpect(jsonPath("$.decidedBy").value(admin.accountId().toString()))
+                .andReturn().getResponse().getContentAsString();
+        String reference = json.readTree(approved).path("transactionReference").stringValue();
+        assertThat(decide(admin, id, receiptKey, approve("18.320")).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).isEqualTo(approved);
+        decide(admin, id, receiptKey, approve("18.33")).andExpect(status().isConflict());
+        assertThat(balance("CENTRAL_FUNDING")).isEqualByComparingTo(central.subtract(new BigDecimal("18.32")));
+        assertThat(balance("BRANCH_FUNDS:" + branch)).isEqualByComparingTo(funds.add(new BigDecimal("18.32")));
+        assertThat(balance("SYSTEM_CAPITAL")).isEqualByComparingTo(capital);
+        assertThat(deposits(branch)).isEqualByComparingTo(deposits);
+        assertThat(attemptCount(id, "SUCCESS")).isOne();
+        assertThat(auditCount(id, "BRANCH_FUNDING_REQUEST_APPROVED")).isOne();
+
+        http.perform(get(CENTRAL + "/movements").param("type", "BRANCH_FUNDING_APPROVAL")
+                .header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[?(@.transactionReference == '%s')].direction", reference)
+                        .value(org.hamcrest.Matchers.contains("DECREASE")));
+        http.perform(get("/api/v1/manager/branches/" + branch + "/financial-movements")
+                .param("movementType", "BRANCH_FUNDING_APPROVAL").header(HttpHeaders.AUTHORIZATION, bearer(manager)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].transactionReference").value(reference))
+                .andExpect(jsonPath("$.items[0].direction").value("INCREASE"));
+        http.perform(get(ADMIN + "/" + id).header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.transactionReference").value(reference));
+        assertThatThrownBy(() -> jdbc.sql("""
+                UPDATE branch_financial_movement SET amount = amount + 1
+                WHERE financial_transaction_id = (SELECT event_id FROM branch_funding_request WHERE id = :id)
+                """).param("id", id).update()).isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.sql("""
+                UPDATE branch_funding_request SET status = 'PENDING' WHERE id = :id
+                """).param("id", id).update()).isInstanceOf(DataIntegrityViolationException.class);
+
+        expireReceipts();
+        decide(admin, id, receiptKey, approve("18.32")).andExpect(status().isConflict());
+        decide(admin, id, key(), approve("18.32")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("BRANCH_FUNDING_REQUEST_RESOLVED"));
+        assertThat(attemptCount(id, "SUCCESS")).isOne();
+        created(manager, branch, key(), REQUEST);
+    }
+
+    @Test
+    void retainsShortfallAndAllowsNewKeyToSpendExactlyAvailableCapacity() throws Exception {
+        var manager = identity(UserRole.MANAGER);
+        var admin = identity(UserRole.ADMIN);
+        UUID branch = branch(admin, manager);
+        var otherAdmin = identity(UserRole.ADMIN);
+        inject(admin, "41.11").andExpect(status().isCreated());
+        BigDecimal available = balance("CENTRAL_FUNDING");
+        BigDecimal originalFunds = balance("BRANCH_FUNDS:" + branch);
+        BigDecimal attempted = available.add(new BigDecimal("0.01"));
+        UUID id = created(manager, branch, key(), REQUEST);
+        String failedKey = key();
+        decide(admin, id, failedKey, approve(attempted.toPlainString())).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INSUFFICIENT_CENTRAL_LEDGER_FUNDS"));
+        assertThat(balance("CENTRAL_FUNDING")).isEqualByComparingTo(available);
+        assertThat(balance("BRANCH_FUNDS:" + branch)).isEqualByComparingTo(originalFunds);
+        assertThat(attemptCount(id, "FAILED")).isOne();
+        assertThat(attemptCount(id, "SUCCESS")).isZero();
+        http.perform(get(ADMIN + "/" + id).header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PENDING"));
+
+        inject(otherAdmin, "0.01").andExpect(status().isCreated());
+        decide(admin, id, failedKey, approve(attempted.toPlainString())).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INSUFFICIENT_CENTRAL_LEDGER_FUNDS"));
+        expireReceipts();
+        decide(admin, id, failedKey, approve(attempted.toPlainString())).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        decide(admin, id, key(), approve(attempted.toPlainString())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.approvedAmount").value(attempted.doubleValue()));
+        assertThat(balance("CENTRAL_FUNDING")).isEqualByComparingTo("0.00");
+        assertThat(balance("BRANCH_FUNDS:" + branch)).isEqualByComparingTo(originalFunds.add(attempted));
+        assertThat(attemptCount(id, "FAILED")).isOne();
+        assertThat(attemptCount(id, "SUCCESS")).isOne();
+    }
+
+    @Test
+    void rejectionIsRoleRestrictedStrictAndAllowsSubsequentRequest() throws Exception {
+        var manager = identity(UserRole.MANAGER);
+        var admin = identity(UserRole.ADMIN);
+        UUID branch = branch(admin, manager);
+        UUID id = created(manager, branch, key(), REQUEST);
+        String reject = """
+                {"decision":"REJECT","reason":" Revisit the lending forecast "}
+                """;
+        decide(manager, id, key(), reject).andExpect(status().isForbidden());
+        decide(identity(UserRole.CUSTOMER), id, key(), reject).andExpect(status().isForbidden());
+        decide(admin, id, key(), "{\"decision\":\"REJECT\",\"approvedAmount\":null,\"reason\":\"No\"}")
+                .andExpect(status().isBadRequest());
+        decide(admin, id, key(), "{\"decision\":\"REJECT\",\"reason\":\" \"}")
+                .andExpect(status().isBadRequest());
+        decide(admin, id, key(), "{\"decision\":\"APPROVE\"}").andExpect(status().isBadRequest());
+        String receipt = key();
+        decide(admin, id, receipt, reject).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REJECTED"))
+                .andExpect(jsonPath("$.decisionReason").value("Revisit the lending forecast"))
+                .andExpect(jsonPath("$.transactionReference").doesNotExist());
+        decide(admin, id, receipt, reject).andExpect(status().isOk());
+        var stale = bearer(admin);
+        jdbc.sql("UPDATE user_account SET status = 'LOCKED' WHERE id = :id").param("id", admin.accountId()).update();
+        http.perform(post(ADMIN + "/" + id + "/decision").header(HttpHeaders.AUTHORIZATION, stale)
+                .header("Idempotency-Key", receipt).contentType(MediaType.APPLICATION_JSON).content(reject))
+                .andExpect(status().isUnauthorized());
+        assertThat(attemptCount(id, "SUCCESS")).isZero();
+        assertThat(attemptCount(id, "FAILED")).isZero();
+        assertThat(auditCount(id, "BRANCH_FUNDING_REQUEST_REJECTED")).isOne();
+        created(manager, branch, key(), REQUEST);
+    }
+
+    @Test
+    void differentAdminDecisionsOnTheSameRequestCommitAtMostOneTransition() throws Exception {
+        var first = identity(UserRole.ADMIN);
+        var second = identity(UserRole.ADMIN);
+        var manager = identity(UserRole.MANAGER);
+        UUID branch = branch(first, manager);
+        UUID id = created(manager, branch, key(), REQUEST);
+        inject(first, "30.00").andExpect(status().isCreated());
+        var results = concurrently(() -> httpStatus(decide(first, id, key(), approve("30.00"))),
+                () -> httpStatus(decide(second, id, key(), "{\"decision\":\"REJECT\",\"reason\":\"Review forecast\"}")));
+        assertThat(results).containsExactlyInAnyOrder(200, 409);
+        assertThat(auditCount(id, "BRANCH_FUNDING_REQUEST_APPROVED")
+                + auditCount(id, "BRANCH_FUNDING_REQUEST_REJECTED")).isOne();
+    }
+
+    @Test
+    void concurrentBranchesCannotOversubscribeCentralFunds() throws Exception {
+        var first = identity(UserRole.ADMIN);
+        var second = identity(UserRole.ADMIN);
+        var manager = identity(UserRole.MANAGER);
+        UUID branch = branch(first, manager);
+        UUID other = branch(second, manager);
+        UUID a = created(manager, branch, key(), REQUEST);
+        UUID b = created(manager, other, key(), REQUEST);
+        inject(first, "32.11").andExpect(status().isCreated());
+        BigDecimal central = balance("CENTRAL_FUNDING");
+        BigDecimal before = balance("BRANCH_FUNDS:" + branch).add(balance("BRANCH_FUNDS:" + other));
+        String body = approve(central.toPlainString());
+        var results = concurrently(() -> httpStatus(decide(first, a, key(), body)),
+                () -> httpStatus(decide(second, b, key(), body)));
+        assertThat(results).containsExactlyInAnyOrder(200, 409);
+        assertThat(balance("CENTRAL_FUNDING")).isEqualByComparingTo("0.00");
+        assertThat(balance("BRANCH_FUNDS:" + branch).add(balance("BRANCH_FUNDS:" + other)))
+                .isEqualByComparingTo(before.add(central));
+        assertThat(attemptCount(a, "FAILED") + attemptCount(b, "FAILED")).isOne();
+        assertThat(attemptCount(a, "SUCCESS") + attemptCount(b, "SUCCESS")).isOne();
+    }
+
+    @Test
+    void openingAllocationAndFundingDecisionCompeteForExistingCentralCapacity() throws Exception {
+        var approver = identity(UserRole.ADMIN);
+        var opener = identity(UserRole.ADMIN);
+        var manager = identity(UserRole.MANAGER);
+        UUID target = branch(approver, manager);
+        UUID request = created(manager, target, key(), REQUEST);
+        inject(approver, "25.01").andExpect(status().isCreated());
+        BigDecimal central = balance("CENTRAL_FUNDING");
+        BigDecimal funds = balance("BRANCH_FUNDS:" + target);
+        var results = concurrently(() -> httpStatus(decide(approver, request, key(), approve(central.toPlainString()))),
+                () -> httpStatus(openBranch(opener, manager)));
+        if (results.getFirst() == 200) {
+            assertThat(results.getLast()).isEqualTo(409);
+            assertThat(balance("BRANCH_FUNDS:" + target)).isEqualByComparingTo(funds.add(central));
+            assertThat(balance("CENTRAL_FUNDING")).isEqualByComparingTo("0");
+        } else {
+            assertThat(results).containsExactly(409, 201);
+            assertThat(balance("BRANCH_FUNDS:" + target)).isEqualByComparingTo(funds);
+            assertThat(balance("CENTRAL_FUNDING")).isEqualByComparingTo(central.subtract(new BigDecimal("25.01")));
+        }
+    }
+
+    @Test
+    void newerPolicyAndBranchStateProtectThePendingRequest() throws Exception {
+        var admin = identity(UserRole.ADMIN);
+        var manager = identity(UserRole.MANAGER);
+        UUID branch = branch(admin, manager);
+        UUID id = created(manager, branch, key(), REQUEST);
+        inject(admin, "30.00").andExpect(status().isCreated());
+        try {
+            changePolicy(admin, "0.01", "29.99").andExpect(status().isOk());
+            decide(admin, id, key(), approve("30.00")).andExpect(status().isUnprocessableContent());
+            jdbc.sql("UPDATE ledger_account SET status = 'INACTIVE' WHERE account_code = :code")
+                    .param("code", "BRANCH_FUNDS:" + branch).update();
+            decide(admin, id, key(), approve("29.99")).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("FINANCIAL_OPERATION_FAILED"));
+            jdbc.sql("UPDATE ledger_account SET status = 'ACTIVE' WHERE account_code = :code")
+                    .param("code", "BRANCH_FUNDS:" + branch).update();
+            new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                jdbc.sql("""
+                        UPDATE branch_manager_assignment SET status = 'ENDED', ended_at = assigned_at
+                        WHERE branch_id = :id AND status = 'ACTIVE'
+                        """).param("id", branch).update();
+                jdbc.sql("UPDATE branch SET status = 'CLOSED' WHERE id = :id").param("id", branch).update();
+            });
+            decide(admin, id, key(), approve("1.00")).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("BRANCH_FUNDING_BRANCH_UNAVAILABLE"));
+            create(manager, branch, key(), REQUEST).andExpect(status().isForbidden());
+            assertThat(attemptCount(id, "SUCCESS")).isZero();
+            assertThat(attemptCount(id, "FAILED")).isZero();
+        } finally {
+            changePolicy(admin, "0.01", "10000000.00").andExpect(status().isOk());
+        }
+    }
+
+    @Test
+    void rejectsForeignApprovalLinkAndRollsBackAfterAnAuditFailure() throws Exception {
+        var admin = identity(UserRole.ADMIN);
+        var manager = identity(UserRole.MANAGER);
+        UUID branch = branch(admin, manager);
+        UUID id = created(manager, branch, key(), REQUEST);
+        inject(admin, "30.00").andExpect(status().isCreated());
+        BigDecimal initial = balance("BRANCH_FUNDS:" + branch);
+        BigDecimal central = balance("CENTRAL_FUNDING");
+
+        assertThatThrownBy(() -> jdbc.sql("""
+                UPDATE branch_funding_request r SET status = 'APPROVED', decided_by = :admin,
+                    approved_amount = requested_amount, decided_at = created_at, decision_policy_version = request_policy_version,
+                    event_id = i.financial_transaction_id
+                FROM branch_initial_funding i WHERE r.id = :request AND i.branch_id = r.branch_id
+                """).param("admin", admin.accountId()).param("request", id).update())
+                .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("same-transaction funding attempt");
+
+        jdbc.sql("""
+                CREATE FUNCTION fail_funding_audit_fixture() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+                BEGIN
+                    RAISE EXCEPTION 'Funding audit fixture' USING ERRCODE = '23514';
+                END;
+                $$
+                """).update();
+        String receipt = key();
+        try {
+            jdbc.sql("""
+                    CREATE TRIGGER fail_funding_audit_fixture BEFORE INSERT ON audit_log
+                    FOR EACH ROW WHEN (NEW.action = 'BRANCH_FUNDING_REQUEST_APPROVED')
+                    EXECUTE FUNCTION fail_funding_audit_fixture()
+                    """).update();
+            decide(admin, id, receipt, approve("30.00")).andExpect(status().isInternalServerError());
+        } finally {
+            jdbc.sql("DROP TRIGGER fail_funding_audit_fixture ON audit_log").update();
+            jdbc.sql("DROP FUNCTION fail_funding_audit_fixture()").update();
+        }
+        assertThat(balance("CENTRAL_FUNDING")).isEqualByComparingTo(central);
+        assertThat(balance("BRANCH_FUNDS:" + branch)).isEqualByComparingTo(initial);
+        assertThat(attemptCount(id, "SUCCESS")).isZero();
+        assertThat(auditCount(id, "BRANCH_FUNDING_REQUEST_APPROVED")).isZero();
+        decide(admin, id, receipt, approve("30.00")).andExpect(status().isOk());
+    }
+
+    private ResultActions decide(Identity admin, UUID id, String key, String body) throws Exception {
+        return http.perform(post(ADMIN + "/" + id + "/decision").header(HttpHeaders.AUTHORIZATION, bearer(admin))
+                .header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    private static String approve(String amount) {
+        return "{\"decision\":\"APPROVE\",\"approvedAmount\":" + amount + "}";
+    }
+
+    private BigDecimal balance(String code) {
+        return jdbc.sql("SELECT balance FROM ledger_account WHERE account_code = :code")
+                .param("code", code).query(BigDecimal.class).single();
+    }
+
+    private BigDecimal deposits(UUID branch) {
+        return jdbc.sql("SELECT customer_deposit_position FROM branch_financial_position WHERE branch_id = :id")
+                .param("id", branch).query(BigDecimal.class).single();
+    }
+
+    private long attemptCount(UUID request, String status) {
+        return jdbc.sql("""
+                SELECT count(*) FROM branch_funding_attempt a JOIN financial_transaction f ON f.id = a.financial_transaction_id
+                WHERE a.request_id = :id AND f.status = :status
+                """).param("id", request).param("status", status).query(Long.class).single();
+    }
+
+    private long auditCount(UUID request, String action) {
+        return jdbc.sql("SELECT count(*) FROM audit_log WHERE entity_id = :id AND action = :action")
+                .param("id", request.toString()).param("action", action).query(Long.class).single();
+    }
+
+    private void expireReceipts() {
+        new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+            while (cleanup.deleteExpiredBatch(NOW.plus(150, ChronoUnit.DAYS), 100) == 100) {
+                // The production cleanup API uses bounded batches.
+            }
+        });
     }
 
     private ResultActions changePolicy(Identity admin, String minimum, String maximum) throws Exception {
@@ -270,12 +641,15 @@ class BranchFundingHttpIntegrationTest {
 
     private UUID branch(Identity admin, Identity manager) throws Exception {
         inject(admin, "25.01").andExpect(status().isCreated());
-        var response = http.perform(post("/api/v1/admin/branches").header(HttpHeaders.AUTHORIZATION, bearer(admin))
+        var response = openBranch(admin, manager).andExpect(status().isCreated()).andReturn().getResponse();
+        return UUID.fromString(json.readTree(response.getContentAsString()).path("branchId").stringValue());
+    }
+
+    private ResultActions openBranch(Identity admin, Identity manager) throws Exception {
+        return http.perform(post("/api/v1/admin/branches").header(HttpHeaders.AUTHORIZATION, bearer(admin))
                 .header("Idempotency-Key", key()).contentType(MediaType.APPLICATION_JSON).content("""
                         {"branchCode":"BR-%s","name":"Test Branch","location":{"address":"10 Test Road"},"managerId":"%s"}
-                        """.formatted(key().substring(0, 12).toUpperCase(java.util.Locale.ROOT), manager.employeeId())))
-                .andExpect(status().isCreated()).andReturn().getResponse();
-        return UUID.fromString(json.readTree(response.getContentAsString()).path("branchId").stringValue());
+                        """.formatted(key().substring(0, 12).toUpperCase(java.util.Locale.ROOT), manager.employeeId())));
     }
 
     private ResultActions inject(Identity admin, String amount) throws Exception {

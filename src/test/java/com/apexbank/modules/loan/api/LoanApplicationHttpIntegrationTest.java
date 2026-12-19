@@ -932,9 +932,12 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
         mvc.perform(change(owner, changePath, newMandate, mandateKey, mandateProof)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.replacementRequired").value(false));
 
-        // Fixture models funds already available from a separate, future branch funding use case.
-        jdbc.sql("UPDATE ledger_account SET balance = 2200 WHERE account_code = :code")
-                .param("code", "BRANCH_FUNDS:" + branch).update();
+        grantBranchFunding(submitBranchFunding(branch, 2200), 2200);
+        assertThat(branchFunds(branch)).isEqualByComparingTo("2200");
+        assertThat(originationCount(revised.application())).isZero();
+        assertThat(originationCount(ordinary.application())).isZero();
+        mvc.perform(get(APPLICATIONS + "/" + revised.application()).with(as(owner))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACCEPTED_AWAITING_FUNDS"));
         mvc.perform(send(branchManager, decisionPath(branch, ordinary.application()), approve, oldReviewKey))
                 .andExpect(status().isConflict());
         assertThat(originationCount(ordinary.application())).isZero();
@@ -1035,6 +1038,43 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
     private int raceOffer(CyclicBarrier start, Actor owner, String path, ObjectNode body, String key) throws Exception {
         start.await(8, TimeUnit.SECONDS);
         return mvc.perform(send(owner, path, body, key)).andReturn().getResponse().getStatus();
+    }
+
+    @Test
+    void branchFundingAndLoanSpendingSerializeOnTheSameFinancialPosition() throws Exception {
+        UUID branch = lendingBranch("1200.00");
+        UUID request = submitBranchFunding(branch, 50);
+        var loan = fundedApplication(branch, "0");
+        var start = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var grant = pool.submit(() -> {
+                start.await(8, TimeUnit.SECONDS);
+                grantBranchFunding(request, 50);
+                return true;
+            });
+            var disbursement = pool.submit(() -> {
+                start.await(8, TimeUnit.SECONDS);
+                return mvc.perform(send(branchManager, decisionPath(branch, loan.application()),
+                        json.createObjectNode().put("decision", "APPROVE"), key())).andReturn().getResponse().getStatus();
+            });
+            assertThat(grant.get(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(disbursement.get(10, TimeUnit.SECONDS)).isEqualTo(200);
+        }
+        assertThat(originationCount(loan.application())).isOne();
+        assertThat(branchFunds(branch)).isEqualByComparingTo("50");
+    }
+
+    private UUID submitBranchFunding(UUID branch, int amount) throws Exception {
+        var response = mvc.perform(send(branchManager, "/api/v1/manager/branches/" + branch + "/funding-requests",
+                json.createObjectNode().put("requestedAmount", amount), key()))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        return UUID.fromString(parse(response).path("requestId").asString());
+    }
+
+    private void grantBranchFunding(UUID request, int amount) throws Exception {
+        mvc.perform(send(admin, "/api/v1/admin/funding-requests/" + request + "/decision",
+                json.createObjectNode().put("decision", "APPROVE").put("approvedAmount", amount), key()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPROVED"));
     }
 
     private static String decisionPath(UUID branch, UUID application) {

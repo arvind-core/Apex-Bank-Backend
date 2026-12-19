@@ -39,6 +39,8 @@ public final class AuditStatePolicy {
             "INVALID_PAYMENT_ACCOUNT",
             "INSUFFICIENT_FUNDS",
             "MISSED_WINDOW",
+            "PENDING",
+            "APPROVED",
             "PENDING_REVIEW",
             "OFFER_PENDING",
             "ACCEPTED_AWAITING_FUNDS",
@@ -79,6 +81,15 @@ public final class AuditStatePolicy {
             if (!matches(state.get("accountId"), UUID_TEXT)
                     || !matches(state.get("destinationRevision"), "[1-9][0-9]{0,18}")) {
                 throw new IllegalArgumentException("Invalid loan mandate audit state");
+            }
+            return Map.copyOf(state);
+        }
+
+        if (state.keySet().equals(Set.of("status", "transactionReference", "approvedAmount"))) {
+            if (!"APPROVED".equals(state.get("status")) || !matches(state.get("transactionReference"), "FT-" + UUID_TEXT)
+                    || !matches(state.get("approvedAmount"), CENTRAL_LEDGER_BALANCE.pattern())
+                    || "0.00".equals(state.get("approvedAmount"))) {
+                throw new IllegalArgumentException("Invalid branch funding approval audit state");
             }
             return Map.copyOf(state);
         }

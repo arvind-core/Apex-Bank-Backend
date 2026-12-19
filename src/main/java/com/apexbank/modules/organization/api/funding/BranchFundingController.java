@@ -1,9 +1,12 @@
 package com.apexbank.modules.organization.api.funding;
 
+import com.apexbank.modules.finance.application.central.ReadBranchMovements;
 import com.apexbank.modules.organization.application.funding.BranchFundingRequests;
 import com.apexbank.modules.organization.application.funding.BranchFundingViews.Created;
 import com.apexbank.modules.organization.application.funding.BranchFundingViews.Page;
 import com.apexbank.modules.organization.application.funding.BranchFundingViews.Request;
+import com.apexbank.modules.organization.application.funding.DecideBranchFunding;
+import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthBrowserOrigin;
 import com.apexbank.shared.security.AuthHttpActivation;
 import com.apexbank.shared.security.AuthenticatedIdentity;
@@ -41,6 +44,7 @@ class BranchFundingController {
     private static final String ADMIN = "/api/v1/admin/funding-requests";
 
     private final BranchFundingRequests funding;
+    private final DecideBranchFunding decisions;
     private final JsonMapper json;
 
     @PostMapping(path = MANAGER, consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -70,6 +74,13 @@ class BranchFundingController {
         return ok(funding.managerDetail(identity, id(branchId), id(requestId)));
     }
 
+    @GetMapping("/api/v1/manager/branches/{branchId}/financial-movements")
+    ResponseEntity<ReadBranchMovements.Page> managerMovements(@AuthenticationPrincipal AuthenticatedIdentity identity,
+            @PathVariable String branchId, HttpServletRequest request, @RequestParam MultiValueMap<String, String> query) {
+        AuthBrowserOrigin.requireSameOrigin(request);
+        return ok(funding.managerMovements(identity, id(branchId), movements(query)));
+    }
+
     @GetMapping(ADMIN)
     ResponseEntity<Page> adminList(@AuthenticationPrincipal AuthenticatedIdentity identity, HttpServletRequest request,
                                    @RequestParam MultiValueMap<String, String> query) {
@@ -83,6 +94,22 @@ class BranchFundingController {
         AuthBrowserOrigin.requireSameOrigin(request);
         requireEmpty(query);
         return ok(funding.adminDetail(identity, id(requestId)));
+    }
+
+    @PostMapping(path = ADMIN + "/{requestId}/decision", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<Request> decide(@AuthenticationPrincipal AuthenticatedIdentity identity, @PathVariable String requestId,
+                                   HttpServletRequest request, @RequestParam MultiValueMap<String, String> query,
+                                   InputStream input) {
+        AuthBrowserOrigin.requireSameOrigin(request);
+        requireEmpty(query);
+        var body = readDecision(json, input);
+        var result = decisions.decide(identity, id(requestId), idempotencyKey(request), body.decision(),
+                body.approvedAmount(), body.reason());
+        if (result.shortfall()) {
+            throw new ApexBankException("INSUFFICIENT_CENTRAL_LEDGER_FUNDS", HttpStatus.CONFLICT,
+                    "Central Ledger funds are insufficient for the approved amount.");
+        }
+        return ok(result.request());
     }
 
     private static <T> ResponseEntity<T> ok(T result) {

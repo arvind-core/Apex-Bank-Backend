@@ -8659,22 +8659,19 @@ These must remain separate concepts in the API as they are in the database and a
 GET /api/v1/manager/branches/{branchId}/financial-movements
 ```
 
-Supported filters can include:
+Use the selected branch's current Manager bearer with direct local or test
+Organization HTTP activation. The API returns committed movement snapshots for
+Branch Funds and Customer Deposit Position, including opening allocations and
+approved funding. The funding grant uses movement type `BRANCH_FUNDING_APPROVAL`
+and direction `INCREASE`.
 
-```text
-from
-until
-movementType
-page
-pageSize
-sort
-```
-
-Branch history represents branch-level financial movement rather than replacing customer transaction history.
-
-A Manager cannot use this API to modify financial records.
-
-Historical finalized financial records are read-only.
+Filters are inclusive business dates `from` and `until` in Asia/Kolkata and
+optional `movementType` matching a branch financial event. Use `page` (0–1000),
+`pageSize` (1–100, default 20), and `sort=transactionAt,desc` (default) or
+`sort=transactionAt,asc`. Movement UUID breaks timestamp ties in the same
+direction. Each item includes the transaction reference, movement type,
+position type, direction, amount, previous and resulting positions, and UTC
+transaction time. This history contains branch-level financial movements.
 
 ---
 
@@ -8831,10 +8828,10 @@ FinancialTransaction + ledger movement
 
 Approval should not directly mutate customer balances unless the specific business rule defines that operation as the disbursement step itself.
 
-Similarly:
+For branch funding:
 
 ```text
-Manager approves funding request
+Manager submits funding request
         ↓
 Admin approval
         ↓
@@ -9503,7 +9500,7 @@ activation as fund injection. Returns `200 OK` with `Cache-Control: no-store`.
 | --- | --- |
 | `page` | Zero-based integer, default `0` |
 | `pageSize` | Integer `1`–`100`, default `20` |
-| `type` | Optional `CENTRAL_FUND_INJECTION`, `BRANCH_INITIAL_FUNDING`, `ACCOUNT_INITIAL_FUNDING`, or `CREDIT_CARD_CREDIT_SETTLEMENT` |
+| `type` | Optional `CENTRAL_FUND_INJECTION`, `BRANCH_INITIAL_FUNDING`, `BRANCH_FUNDING_APPROVAL`, `ACCOUNT_INITIAL_FUNDING`, or `CREDIT_CARD_CREDIT_SETTLEMENT` |
 | `from`, `to` | Optional inclusive dates (`YYYY-MM-DD`) in the configured business time zone, `Asia/Kolkata` by default |
 | `sort` | `transactionAt,desc` (default) or `transactionAt,asc` |
 
@@ -9532,8 +9529,9 @@ An out-of-range page returns an empty `items` array and unchanged totals.
 }
 ```
 
-Movement history contains committed injections, branch allocations and
-successful initial account funding, with their original balance snapshots.
+Movement history contains committed injections, opening allocations, approved
+branch funding, successful account opening funding and credit-card settlements
+with their original balance snapshots.
 Branch and account funding have direction `DECREASE`. The account-funding
 view contains the Central Ledger movement only. Failed operations and
 replays create no additional Central Ledger movements. Both reads use the
@@ -9648,6 +9646,7 @@ Admin read. A missing request returns `404 Not Found`.
 
 ```http
 POST /api/v1/admin/funding-requests/{requestId}/decision
+Idempotency-Key: <unique-key>
 ```
 
 Approve example:
@@ -9669,19 +9668,40 @@ Reject example:
 }
 ```
 
-Business rules:
+An eligible Admin can resolve a pending request for an active branch. Approval
+requires an explicit positive exact INR `approvedAmount` within the current
+`branchFundingPolicy` limits. The approved amount can be smaller than, equal to,
+or larger than the original request. Approval accepts an optional reason.
+Rejection requires a nonblank reason and forbids the `approvedAmount` field,
+including an explicit null. Reasons are trimmed, with a 500-character limit.
 
-- Approved amount may be less than, equal to, or greater than the requested amount.
-- Approved amount must satisfy all Admin-configured limits.
-- Central Ledger must not become negative.
-- The funding request must still be pending when the decision is made.
-- Concurrent Admin decisions must allow only one valid final transition.
-- Approval creates the required permanent financial movement.
-- Rejection creates the required operational/audit outcome without creating a funding movement.
-- Pending funding-request notifications remain available until the request is resolved.
-- The operation is audited.
+Both decisions return `200 OK` with the resolved request. Approval includes an
+immutable `transactionReference` and the approval policy version. It credits the
+Central Ledger asset and debits the branch's Branch Funds asset by equal amounts.
+Rejection records the decision and audit without creating a financial event.
+Loan review and accepted-offer recovery continue through their own workflows.
 
-Because approval may create financial movement, the request must support idempotent submission.
+| Outcome | Result |
+| --- | --- |
+| Exact cent amount outside the current policy | `422 BRANCH_FUNDING_AMOUNT_OUT_OF_RANGE` |
+| Unknown request | `404 BRANCH_FUNDING_REQUEST_NOT_FOUND` |
+| Inactive or closed branch | `409 BRANCH_FUNDING_BRANCH_UNAVAILABLE` |
+| Already resolved with a different key | `409 BRANCH_FUNDING_REQUEST_RESOLVED` |
+| Insufficient central capacity | `409 INSUFFICIENT_CENTRAL_LEDGER_FUNDS` |
+| Changed payload or expired retained key | `409 IDEMPOTENCY_CONFLICT` |
+
+The same Admin, key and normalized inputs replay the committed result for
+24 hours, subject to current Admin eligibility. A shortfall records a failed
+financial attempt and leaves the request pending with no balance movement.
+Use a new key after central capacity is available to make a new attempt.
+Matching keys cannot allocate funds twice, including after receipt cleanup.
+
+The existing configuration APIs expose the `branch-funding` category and the
+`branchFundingPolicy` setting. For a change, send a PATCH to
+`/api/v1/admin/configuration/settings/branchFundingPolicy` with an
+`Idempotency-Key`, the setting's current `expectedVersion`, a reason, and
+`value` with numeric `minimum` and `maximum` INR amounts. A policy change
+affects future submissions and approvals and retains prior request terms.
 
 ---
 

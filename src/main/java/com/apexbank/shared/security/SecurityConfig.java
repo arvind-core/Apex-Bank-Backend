@@ -323,12 +323,16 @@ public class SecurityConfig {
 
                     String managerFunding = "/api/v1/manager/branches/{branchId}/funding-requests";
                     String adminFunding = "/api/v1/admin/funding-requests";
+                    String branchMovements = "/api/v1/manager/branches/{branchId}/financial-movements";
                     if (organizationHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST, managerFunding).hasRole("MANAGER");
+                        auth.requestMatchers(HttpMethod.GET, branchMovements).hasRole("MANAGER");
                         auth.requestMatchers(HttpMethod.GET, managerFunding, managerFunding + "/{requestId}").hasRole("MANAGER");
                         auth.requestMatchers(HttpMethod.GET, adminFunding, adminFunding + "/{requestId}").hasRole("ADMIN");
+                        auth.requestMatchers(HttpMethod.POST, adminFunding + "/{requestId}/decision").hasRole("ADMIN");
                     }
-                    auth.requestMatchers(managerFunding, managerFunding + "/**", adminFunding, adminFunding + "/**").denyAll();
+                    auth.requestMatchers(managerFunding, managerFunding + "/**", adminFunding, adminFunding + "/**",
+                            branchMovements, branchMovements + "/**").denyAll();
 
                     if (!centralLedgerHttpEnabled) {
                         auth.requestMatchers("/api/v1/admin/ledger/central/**").denyAll();

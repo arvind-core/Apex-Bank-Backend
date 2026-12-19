@@ -55,6 +55,11 @@ public class BranchFundingReadStore {
         return new Page(items, query.page(), query.pageSize(), total, pages);
     }
 
+    public Optional<UUID> branchOf(UUID requestId) {
+        return jdbc.sql("SELECT branch_id FROM branch_funding_request WHERE id = :id")
+                .param("id", requestId).query(UUID.class).optional();
+    }
+
     public boolean hasPending(UUID branchId) {
         return jdbc.sql("""
                 SELECT EXISTS (SELECT 1 FROM branch_funding_request WHERE branch_id = :branch AND status = 'PENDING')

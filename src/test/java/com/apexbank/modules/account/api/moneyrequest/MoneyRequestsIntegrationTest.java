@@ -639,8 +639,16 @@ class MoneyRequestsIntegrationTest {
             assertThat(jdbc.sql("SELECT otp_length = 7 AND money_request_validity_hours IS NULL FROM "
                     + schema + ".bank_configuration").query(Boolean.class).single()).isTrue();
             assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".money_request").query(Long.class).single()).isZero();
+            var pristine = Flyway.configure().dataSource(dataSource).load();
+            pristine.validate();
+            var pristineHistory = pristine.info();
+            assertThat(pristineHistory.pending()).isEmpty();
+            var latestVersion = java.util.Arrays.stream(pristineHistory.all())
+                    .map(org.flywaydb.core.api.MigrationInfo::getVersion)
+                    .filter(java.util.Objects::nonNull)
+                    .max(java.util.Comparator.naturalOrder()).orElseThrow();
             assertThat(jdbc.sql("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1")
-                    .query(String.class).single()).isEqualTo("69");
+                    .query(String.class).single()).isEqualTo(latestVersion.getVersion());
         } finally {
             jdbc.sql("DROP SCHEMA " + schema + " CASCADE").update();
         }

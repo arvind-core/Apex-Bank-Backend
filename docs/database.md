@@ -624,29 +624,23 @@ place. Resolved decisions retain their review branch.
 
 ---
 
-## 6.5 `funding_request`
+## 6.5 `branch_funding_request`
 
-Purpose: Manager request for additional branch funds.
+This branch-owned permanent history records the originating Manager and
+assignment, requested amount, reason, creation instant, and configuration
+history version. A partial unique index allows one pending request per branch.
+The request has no expiry. A retained digest prevents reuse of a successful
+creation key after receipt cleanup. The independently configured funding
+policy and its previous versions are stored in configuration history.
+Branch opening allocations keep their original independent policy.
 
-Key fields:
-
-- `id`
-- `branch_id`
-- `requesting_manager_id`
-- requested amount
-- approved amount
-- reason
-- status
-- Admin decision fields
-- timestamps
-
-Constraint:
-
-- Only one active funding request is allowed per branch.
-- Another request can be created only after the previous request is approved or rejected.
-- A Manager managing multiple branches can therefore have one active funding request per branch.
-
-Funding requests do not use normal `valid_till` expiry cleanup.
+A request permits one transition from `PENDING` to `APPROVED` or `REJECTED`.
+A successful approval records the deciding Admin, decision instant and reason,
+actual amount, approval policy version and a unique financial event. A rejection
+requires a reason and keeps its decision without a financial event. Each
+approval attempt links its same-transaction event to the request, Admin and
+policy through immutable `branch_funding_attempt` evidence. A shortfall attempt
+retains the failed event and key digest while the request stays pending.
 
 ---
 
@@ -2262,13 +2256,3 @@ The database follows these practical rules:
 13. Redis and R2 are supporting services and never replace PostgreSQL as the source of financial truth.
 14. Historical records are retained when operational objects become inactive or closed.
 15. The schema should remain understandable and maintainable rather than introducing complexity only for architectural appearance.
-
-### Branch funding requests
-
-`branch_funding_request` keeps permanent branch-owned history. The request records
-the originating Manager, assignment, requested amount, reason, creation instant,
-and configuration history version. A partial unique index allows one pending
-request per branch. The request has no expiry. A retained digest prevents reuse
-of a successful creation key after receipt cleanup. The typed `branchFundingPolicy`
-sets independent limits for additional funding and preserves earlier versions
-in configuration history. Existing branch opening allocations keep their own policy.

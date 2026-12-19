@@ -93,6 +93,36 @@ class CentralLedgerPosting {
         return new AllocateInitialBranchFunds.Allocation(event.id(), event.reference(), event.resultingBalance());
     }
 
+    PostBranchFunding.Result fundBranch(UUID branchId, String branchName, Money amount, Instant requestedAt) {
+        requireWritableTransaction();
+        var position = lockPosition(branchId);
+        String code = LedgerAccount.branchFundsCode(branchId);
+        var locked = accounts.lockAccounts(List.of(LedgerAccount.CENTRAL_FUNDING, code));
+        var central = requireAccount(locked, LedgerAccount.CENTRAL_FUNDING, LedgerAccount.Type.ASSET);
+        var branch = requireAccount(locked, code, LedgerAccount.Type.ASSET);
+        if (!position.fundingAccountId().equals(branch.id())) {
+            throw positionUnavailable();
+        }
+        Instant now = postingTime(locked, latest(latest(clock.instant(), requestedAt), position.depositUpdatedAt()));
+        var type = FinancialTransaction.Type.BRANCH_FUNDING_APPROVAL;
+        String remark = "Branch funding request approval";
+        boolean funded = central.balance().value().compareTo(amount.value()) >= 0;
+        FinancialTransaction event;
+        if (funded) {
+            Money previous = branch.balance();
+            var lines = List.of(new PostingLine(central, EntrySide.CREDIT, amount),
+                    new PostingLine(branch, EntrySide.DEBIT, amount));
+            event = recordPosting(type, amount, remark, central, lines, now).transaction();
+            records.persist(new BranchFinancialMovement(event.id(), branchId,
+                    BranchFinancialMovement.PositionType.BRANCH_FUNDS, previous, branch.balance()));
+        } else {
+            event = recordEvent(type, FinancialTransaction.Status.FAILED, amount, remark, INSUFFICIENT_FUNDS, central, now);
+        }
+        records.persist(new TransactionParty(event, TransactionParty.Type.BRANCH, branchId.toString(), branchName));
+        records.flush();
+        return new PostBranchFunding.Result(event.id(), event.reference(), now, funded);
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     FundAccountOpening.Outcome fundOpening(FundAccountOpening.Instruction instruction, FundAccountOpening.NewAccount newAccount) {
         requireWritableTransaction();

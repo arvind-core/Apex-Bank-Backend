@@ -1,8 +1,10 @@
 package com.apexbank.modules.organization.application.funding;
 
 import com.apexbank.modules.audit.application.AuditRecorder;
+import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.auth.application.identity.CurrentIdentityService;
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
+import com.apexbank.modules.finance.application.central.ReadBranchMovements;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
 import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerprint;
 import com.apexbank.modules.organization.application.funding.BranchFundingViews.Created;
@@ -41,6 +43,7 @@ public class BranchFundingRequests {
     private final IdempotencyService idempotency;
     private final AuditRecorder audit;
     private final BranchFundingReadStore reads;
+    private final ReadBranchMovements movements;
     private final EntityManager records;
     private final Clock clock;
 
@@ -74,7 +77,8 @@ public class BranchFundingRequests {
         var request = BranchFundingRequest.submit(branchId, assignment.managerId(), assignment.assignmentId(),
                 digest, policy.version(), amount, reason, clock.instant().truncatedTo(ChronoUnit.MICROS));
         records.persist(request);
-        audit.recordActorEvent(actor, "MANAGER", branchId, CREATE, ENTITY, request.getId().toString());
+        audit.recordActorEvent(actor, "MANAGER", branchId, CREATE, ENTITY, request.getId().toString(),
+                null, AuditState.status("PENDING"), reason);
         return request.getId();
     }
 
@@ -88,6 +92,13 @@ public class BranchFundingRequests {
     public Page managerList(AuthenticatedIdentity identity, UUID branchId, Query query) {
         branches.requireAuthorizedBranch(identity, branchId);
         return reads.list(branchId, query, false);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public ReadBranchMovements.Page managerMovements(AuthenticatedIdentity identity, UUID branchId,
+                                                     ReadBranchMovements.Query query) {
+        branches.requireAuthorizedBranch(identity, branchId);
+        return movements.list(branchId, query);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

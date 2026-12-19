@@ -12799,6 +12799,43 @@
           "response": []
         },
         {
+          "name": "List Branch Financial Movements",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{managerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/financial-movements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "financial-movements"
+              ]
+            },
+            "description": "View the selected branch journal movements as its assigned Manager. Use movementType=BRANCH_FUNDING_APPROVAL to filter for additional funding."
+          },
+          "response": []
+        },
+        {
           "name": "Get Branch Funding Request",
           "request": {
             "auth": {
@@ -13755,6 +13792,158 @@
               ]
             },
             "description": "Read the originating Manager and the current request state."
+          },
+          "response": []
+        },
+        {
+          "name": "Approve Branch Funding Request",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinned = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "pm.environment.set(\"idempotencyKey\", pinned?.trim() || pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Funding request approved\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql(\"APPROVED\");",
+                  "});",
+                  "if (pm.response.code === 200) pm.environment.set(\"branchFundingDecisionLastKey\", pm.environment.get(\"idempotencyKey\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"APPROVE\",\n  \"approvedAmount\": 75000,\n  \"reason\": \"Approved within available branch funding\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/admin/funding-requests/{{branchFundingRequestId}}/decision",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "funding-requests",
+                "{{branchFundingRequestId}}",
+                "decision"
+              ]
+            },
+            "description": "Requires a current Admin bearer. Use an exact INR amount within the policy. A shortfall returns 409 and is retained for this key. Use a new key to retry after funding is available."
+          },
+          "response": []
+        },
+        {
+          "name": "Reject Branch Funding Request",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const pinned = pm.environment.get(\"pinnedIdempotencyKey\");",
+                  "pm.environment.set(\"idempotencyKey\", pinned?.trim() || pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Funding request rejected\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql(\"REJECTED\");",
+                  "});",
+                  "if (pm.response.code === 200) pm.environment.set(\"branchFundingDecisionLastKey\", pm.environment.get(\"idempotencyKey\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotencyKey}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"REJECT\",\n  \"reason\": \"Revisit the lending forecast\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/admin/funding-requests/{{branchFundingRequestId}}/decision",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "funding-requests",
+                "{{branchFundingRequestId}}",
+                "decision"
+              ]
+            },
+            "description": "Requires a current Admin bearer and a nonblank reason. No movement is made. Use branchFundingDecisionLastKey as the pinned key to replay."
           },
           "response": []
         },

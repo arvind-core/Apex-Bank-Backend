@@ -658,6 +658,17 @@ writes the request, audit and receipt in one transaction. Reads use an
 authorization-consistent repeatable-read snapshot, with bounded pages and an
 allowlisted sort.
 
+The Admin decision transaction locks the current Admin identity and the receipt,
+then the active branch and request. Finance locks the branch financial position
+before locking the Central Ledger and branch asset accounts in ascending ledger
+UUID order. The shared branch lock prevents lifecycle changes while retaining
+the established loan and account migration order. The Central Ledger and Branch
+Funds assets carry equal and opposite movements, with a permanent journal,
+request link and Admin audit in the same transaction. Deferred guards reconcile
+both account changes with the exact entries and movement snapshots. A shortfall
+retains an audited failed attempt and the request remains pending. No funding
+decision calls the loan workflow.
+
 The branch owns the request through Manager replacement. A future notification
 integration must reference the durable request UUID and preserve notices while
 the request is pending, including after normal notification expiry. Resolution

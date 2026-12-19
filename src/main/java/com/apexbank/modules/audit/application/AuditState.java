@@ -46,6 +46,11 @@ public final class AuditState {
         return new AuditState(Map.of("centralLedgerBalance", balance.toPlainString()));
     }
 
+    public static AuditState branchFundingApproval(String reference, Money approvedAmount) {
+        return new AuditState(Map.of("status", "APPROVED", "transactionReference", reference,
+                "approvedAmount", Money.positive(approvedAmount.value()).value().toPlainString()));
+    }
+
     public static AuditState branchCreated(UUID managerId, UUID assignmentId, String transactionReference,
                                           Money initialFunding, Money centralBalance) {
         return new AuditState(Map.of("managerId", managerId.toString(), "assignmentId", assignmentId.toString(),
