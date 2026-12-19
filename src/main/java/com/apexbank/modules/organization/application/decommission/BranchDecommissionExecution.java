@@ -5,6 +5,7 @@ import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.auth.application.identity.CurrentIdentityService;
 import com.apexbank.modules.auth.application.identity.ManagerIdentityService;
 import com.apexbank.modules.auth.application.identity.ManagerIdentityService.ManagerSummary;
+import com.apexbank.modules.customer.application.profile.RouteProfileChangeReviews;
 import com.apexbank.modules.organization.application.management.ManagerDeactivation;
 import com.apexbank.modules.organization.domain.branch.Branch;
 import com.apexbank.modules.organization.infrastructure.persistence.BranchDecommissionStore;
@@ -41,6 +42,7 @@ public class BranchDecommissionExecution {
     private final BranchDecommissionStore operations;
     private final BranchLifecycleStore branches;
     private final BranchServicingStore servicing;
+    private final RouteProfileChangeReviews profileReviews;
     private final BranchDecommissioning requests;
     private final CurrentIdentityService identities;
     private final ManagerIdentityService managers;
@@ -53,12 +55,14 @@ public class BranchDecommissionExecution {
     private final TransactionTemplate transactions;
 
     BranchDecommissionExecution(BranchDecommissionStore operations, BranchLifecycleStore branches, BranchServicingStore servicing,
-                                BranchDecommissioning requests, CurrentIdentityService identities, ManagerIdentityService managers,
+                                BranchDecommissioning requests, RouteProfileChangeReviews profileReviews,
+                                CurrentIdentityService identities, ManagerIdentityService managers,
                                 ManagerDeactivation deactivation, BranchAccountsSettlement relocation, ApplicationEventPublisher events,
                                 AuditRecorder audit, JdbcClient jdbc, Clock clock, PlatformTransactionManager manager) {
         this.operations = operations;
         this.branches = branches;
         this.servicing = servicing;
+        this.profileReviews = profileReviews;
         this.requests = requests;
         this.identities = identities;
         this.managers = managers;
@@ -164,6 +168,7 @@ public class BranchDecommissionExecution {
         var work = servicing.lockWork(source.getId(), started);
 
         var settled = accounts.settle(row.id(), source.getName(), destination.getId(), destination.getName());
+        profileReviews.consolidate(work.profileReviews(), source.getId(), destination.getId(), row.id());
         events.publishEvent(new BranchServicingRelocated(row.id(), source.getId(), destination.getId(), work.loans(),
                 work.loanReviews(), work.cards(), work.cardReviews(), work.limitReviews()));
         jdbc.sql("SET CONSTRAINTS reconcile_branch_decommission_settlement IMMEDIATE").update();

@@ -794,6 +794,26 @@ backing moves from the source branch’s deposit asset into the dedicated
 bank-owned Transfer Fee Backing asset and the bank credits Fee Income.
 Central Ledger and Branch Funds keep their existing balances.
 
+### Mobile number replacement
+
+A dedicated customer workflow uses the existing email OTP and rate limits.
+The challenge ties consent to the original UPI mapping and the outgoing
+instructions observed for deletion. Completion locks the authenticated
+identity, affected accounts, the old UPI and the payment rows in that order.
+It consumes the proof and updates the phone, UPI identity and scheduled-payment
+deletions transactionally. V43 synchronization handles ABSENT intent outside
+the transaction. Recipient matching uses the saved UPI identity and account
+mapping even after the number becomes available for reuse.
+
+### Profile review
+
+A Manager decision locks the current branch assignment, the owning identity
+and eligible branch accounts, and the request before applying a reviewed name
+or address. The approval and profile update commit with the audit and
+idempotency receipt. Relocation uses the same branch-to-owner lock order and
+changes only the live review route. The decision audit retains identifiers and
+outcome, while the request holds the proposed values and decision reason.
+
 ### Account branch relocation
 
 Relocation holds the two branch rows, the account, both financial positions

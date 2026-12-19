@@ -5,6 +5,7 @@ import com.apexbank.modules.configuration.application.DebitCardConfiguration;
 import com.apexbank.modules.configuration.domain.BranchFundingPolicy;
 import com.apexbank.modules.configuration.domain.BranchTransferValidityPolicy;
 import com.apexbank.modules.configuration.domain.LoanValidityPolicy;
+import com.apexbank.modules.configuration.domain.ProfileChangeValidityPolicy;
 import com.apexbank.modules.configuration.domain.TrustScorePolicy;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService.Scope;
@@ -43,7 +44,8 @@ public class ManageDebitCardConfiguration {
                 new Category(DebitCardConfiguration.TRUST_SCORE_CATEGORY, "Trust Score"),
                 new Category(DebitCardConfiguration.LOAN_CATEGORY, "Loans"),
                 new Category(DebitCardConfiguration.BRANCH_TRANSFER_CATEGORY, "Branch Transfers"),
-                new Category(DebitCardConfiguration.BRANCH_FUNDING_CATEGORY, "Branch Funding"));
+                new Category(DebitCardConfiguration.BRANCH_FUNDING_CATEGORY, "Branch Funding"),
+                new Category(DebitCardConfiguration.PROFILE_CHANGE_CATEGORY, "Profile Changes"));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -69,6 +71,19 @@ public class ManageDebitCardConfiguration {
                                                  Long expectedVersion, String reason, String idempotencyKey) {
         UUID admin = identities.lockEligibleAdmin(identity);
         requireKey(key);
+        if (DebitCardConfiguration.PROFILE_CHANGE_KEY.equals(key)) {
+            if (!(policy instanceof ProfileChangeValidityPolicy validity) || expectedVersion == null || expectedVersion < 1
+                    || reason == null || reason.isBlank() || reason.length() > 500
+                    || reason.codePoints().anyMatch(Character::isISOControl)) {
+                throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
+                        "Provide a valid profile change period, the expected version and a reason.");
+            }
+            var fingerprint = RequestFingerprint.builder("ProfileChangeValidityPolicyUpdate")
+                    .longValue("expectedVersion", expectedVersion).text("reason", reason.strip())
+                    .longValue("validityDays", validity.validityDays()).build();
+            return updateRetained(admin, key, validity, expectedVersion, reason, idempotencyKey, fingerprint,
+                    "UPDATE_PROFILE_CHANGE_VALIDITY_POLICY");
+        }
         if (DebitCardConfiguration.BRANCH_FUNDING_KEY.equals(key)) {
             if (!(policy instanceof BranchFundingPolicy funding) || expectedVersion == null || expectedVersion < 1
                     || reason == null || reason.isBlank() || reason.length() > 500
@@ -165,7 +180,8 @@ public class ManageDebitCardConfiguration {
         return switch (key) {
             case DebitCardConfiguration.KEY, DebitCardConfiguration.CREDIT_KEY,
                     DebitCardConfiguration.TRUST_SCORE_KEY, DebitCardConfiguration.LOAN_VALIDITY_KEY,
-                    DebitCardConfiguration.BRANCH_TRANSFER_KEY, DebitCardConfiguration.BRANCH_FUNDING_KEY -> key;
+                    DebitCardConfiguration.BRANCH_TRANSFER_KEY, DebitCardConfiguration.BRANCH_FUNDING_KEY,
+                    DebitCardConfiguration.PROFILE_CHANGE_KEY -> key;
             default -> throw notFound();
         };
     }
@@ -177,6 +193,7 @@ public class ManageDebitCardConfiguration {
             case DebitCardConfiguration.TRUST_SCORE_CATEGORY -> DebitCardConfiguration.TRUST_SCORE_KEY;
             case DebitCardConfiguration.LOAN_CATEGORY -> DebitCardConfiguration.LOAN_VALIDITY_KEY;
             case DebitCardConfiguration.BRANCH_TRANSFER_CATEGORY -> DebitCardConfiguration.BRANCH_TRANSFER_KEY;
+            case DebitCardConfiguration.PROFILE_CHANGE_CATEGORY -> DebitCardConfiguration.PROFILE_CHANGE_KEY;
             case DebitCardConfiguration.BRANCH_FUNDING_CATEGORY -> DebitCardConfiguration.BRANCH_FUNDING_KEY;
             default -> throw notFound();
         };

@@ -1483,6 +1483,35 @@ Both routes use the same profile switch and customer bearer token. The Telegram
 preference applies independently of account linkage. Critical notifications
 remain mandatory.
 
+### Reviewed profile changes
+
+With the customer profile routes enabled, submit a legal name or complete
+address change against an active owned account branch using
+`POST /api/v1/customer-profile-change-requests` and an `Idempotency-Key`.
+The Postman customer profile folder includes submit, read and cancel requests.
+The request remains pending until review and has an exclusive deadline.
+The direct local profile removes expired pending requests in bounded batches.
+The Admin configuration setting `profileChangeValidityPolicy` applies to new
+requests.
+
+Enable `ORGANIZATION_HTTP_ENABLED=true` and use a Manager token for the
+selected branch to list, inspect and decide requests. The Postman Manager
+Profile Change Reviews folder uses the request ID saved by customer submission.
+Verify the result by reading the request and the current profile with the
+customer token. An account move or branch consolidation keeps the same review
+request and deadline.
+
+### Replace a simulated mobile number
+
+Enable `CUSTOMER_PROFILE_HTTP_ENABLED=true`, `JWT_ENABLED=true` and
+`OTP_CRYPTO_ENABLED=true` in the direct local profile. In the Postman customer
+profile folder, use the Mobile Number Replacement requests with a customer
+token and a synthetic ten-digit number. Start the challenge, enter the code
+from the current email's Mailpit message, verify, then complete with the same
+key. If the API reports outgoing instructions using the old default UPI,
+confirm their removal before starting the challenge. Refresh the current
+profile and UPI details after completion. See [the mobile-number API](docs/api.md#334-mobile-number-change).
+
 ### Primary email change
 
 Set `CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED=true` with `JWT_ENABLED=true` and

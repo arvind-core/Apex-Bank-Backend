@@ -3,6 +3,7 @@ package com.apexbank.modules.upi.infrastructure.persistence.identity;
 import com.apexbank.modules.upi.domain.identity.Upi;
 import com.apexbank.modules.upi.domain.identity.UpiType;
 import jakarta.persistence.LockModeType;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -18,6 +19,21 @@ public interface UpiRepository extends Repository<Upi, UUID> {
     Upi saveAndFlush(Upi upi);
 
     Optional<Upi> findById(UUID id);
+
+    void delete(Upi upi);
+
+    void flush();
+
+    @Query("""
+            select u.id as upiId, u.accountId as accountId, u.upiAddress as address, u.updatedAt as updatedAt
+            from Upi u where u.customerId = :customer and u.type = DEFAULT_PHONE
+            """)
+    Optional<PhoneMapping> observeDefaultPhone(UUID customer);
+
+    interface PhoneMapping extends PaymentMapping {
+        String getAddress();
+        Instant getUpdatedAt();
+    }
 
     List<Upi> findByCustomerIdOrderByTypeDescCreatedAtAscIdAsc(UUID customerId);
 

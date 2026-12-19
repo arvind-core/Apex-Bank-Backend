@@ -2,6 +2,7 @@ package com.apexbank.modules.customer.api.profile;
 
 import com.apexbank.modules.customer.application.preferences.CustomerPreferencesService;
 import com.apexbank.modules.customer.application.profile.CurrentCustomerProfile;
+import com.apexbank.modules.customer.application.profile.CustomerProfileChanges;
 import com.apexbank.modules.customer.application.profile.UpdateCustomerNickname;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -18,38 +19,44 @@ class CustomerProfileHttpActivationTest {
             .withBean(UpdateCustomerNickname.class, () -> mock(UpdateCustomerNickname.class))
             .withBean(CustomerPreferencesService.class, () -> mock(CustomerPreferencesService.class))
             .withBean(JsonMapper.class, () -> JsonMapper.builder().build())
-            .withUserConfiguration(CustomerProfileController.class)
+            .withBean(CustomerProfileChanges.class, () -> mock(CustomerProfileChanges.class))
+            .withUserConfiguration(CustomerProfileController.class, ProfileChangeRequestController.class)
             .withPropertyValues("server.forward-headers-strategy=none", "apexbank.auth.jwt.enabled=true");
 
     @Test
     void missingSwitchDoesNotRegisterController() {
         direct.withPropertyValues("spring.profiles.active=test")
-                .run(context -> assertThat(context).doesNotHaveBean(CustomerProfileController.class));
+                .run(context -> assertThat(context).doesNotHaveBean(CustomerProfileController.class)
+                        .doesNotHaveBean(ProfileChangeRequestController.class));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"local", "test"})
     void registersControllerForExplicitDirectLocalAndTestActivation(String profile) {
-        enabled(profile).run(context -> assertThat(context).hasSingleBean(CustomerProfileController.class));
+        enabled(profile).run(context -> assertThat(context).hasSingleBean(CustomerProfileController.class)
+                .hasSingleBean(ProfileChangeRequestController.class));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"prod", "local,prod", "test,prod", "staging"})
     void blocksUnsupportedProfiles(String profile) {
-        enabled(profile).run(context -> assertThat(context).doesNotHaveBean(CustomerProfileController.class));
+        enabled(profile).run(context -> assertThat(context).doesNotHaveBean(CustomerProfileController.class)
+                        .doesNotHaveBean(ProfileChangeRequestController.class));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"native", "framework"})
     void blocksForwardedHeaders(String strategy) {
         enabled("test").withPropertyValues("server.forward-headers-strategy=" + strategy)
-                .run(context -> assertThat(context).doesNotHaveBean(CustomerProfileController.class));
+                .run(context -> assertThat(context).doesNotHaveBean(CustomerProfileController.class)
+                        .doesNotHaveBean(ProfileChangeRequestController.class));
     }
 
     @Test
     void requiresJwtActivation() {
         enabled("test").withPropertyValues("apexbank.auth.jwt.enabled=false")
-                .run(context -> assertThat(context).doesNotHaveBean(CustomerProfileController.class));
+                .run(context -> assertThat(context).doesNotHaveBean(CustomerProfileController.class)
+                        .doesNotHaveBean(ProfileChangeRequestController.class));
     }
 
     private WebApplicationContextRunner enabled(String profile) {

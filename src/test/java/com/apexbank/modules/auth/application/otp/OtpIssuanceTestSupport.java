@@ -80,6 +80,10 @@ final class OtpIssuanceTestSupport {
         if (purpose == OtpPurpose.LOGIN) {
             return LoginChallengeState.context(owner);
         }
+        if (purpose == OtpPurpose.CUSTOMER_PHONE_NUMBER_CHANGE) {
+            return Map.of("userAccountId", owner.getId().toString(), "generation", "d".repeat(64) + ":",
+                    "authRevision", Long.toString(owner.getAuthRevision()));
+        }
         if (purpose == OtpPurpose.CUSTOMER_UPI_PIN_MANAGEMENT) {
             return Map.of("customerId", UUID.randomUUID().toString(), "generation", "UNCONFIGURED", "authRevision", "1");
         }

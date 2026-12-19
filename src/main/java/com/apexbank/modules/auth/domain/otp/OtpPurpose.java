@@ -41,6 +41,7 @@ public enum OtpPurpose {
 
     public boolean isCustomerBoundAction() {
         return isCustomerAccountAction() || this == CUSTOMER_TRANSFER_AUTHORIZATION
+                || this == CUSTOMER_PHONE_NUMBER_CHANGE
                 || isLoanAction()
                 || this == CUSTOMER_BENEFICIARY_CREATION || this == CUSTOMER_UPI_PIN_MANAGEMENT || isCardAction();
     }

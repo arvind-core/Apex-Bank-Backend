@@ -313,6 +313,14 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(branchTransferReviews, branchTransferReviews + "/**").denyAll();
 
+                    String managerProfileReviews = "/api/v1/manager/branches/{branchId}/profile-change-requests";
+                    if (organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, managerProfileReviews, managerProfileReviews + "/{requestId}")
+                                .hasRole("MANAGER");
+                        auth.requestMatchers(HttpMethod.POST, managerProfileReviews + "/{requestId}/approval").hasRole("MANAGER");
+                    }
+                    auth.requestMatchers(managerProfileReviews, managerProfileReviews + "/**").denyAll();
+
                     String managerCardLimits = "/api/v1/manager/branches/{branchId}/debit-card-limit-requests";
                     if (customerAccountsHttpEnabled && organizationHttpEnabled) {
                         auth.requestMatchers(HttpMethod.GET, managerCardLimits, managerCardLimits + "/{requestId}")
@@ -372,6 +380,14 @@ public class SecurityConfig {
                             "/api/v1/manager/**"
                     ).hasRole("MANAGER");
 
+                    String profileChanges = "/api/v1/customer-profile-change-requests";
+                    if (customerProfileHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, profileChanges).hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.GET, profileChanges + "/{requestId}").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.DELETE, profileChanges + "/{requestId}").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(profileChanges, profileChanges + "/**").denyAll();
+
                     if (!customerProfileHttpEnabled) {
                         auth.requestMatchers("/api/v1/customers/me", "/api/v1/customers/me/preferences").denyAll();
                     }
@@ -381,6 +397,13 @@ public class SecurityConfig {
                         auth.requestMatchers(HttpMethod.PUT, "/api/v1/customers/me/email").hasRole("CUSTOMER");
                     }
                     auth.requestMatchers("/api/v1/customers/me/email/change", "/api/v1/customers/me/email").denyAll();
+
+                    String mobileChange = "/api/v1/customers/me/mobile-number/change";
+                    if (AuthHttpActivation.customerMobileNumberChange(environment)) {
+                        auth.requestMatchers(HttpMethod.POST, mobileChange, mobileChange + "/challenges",
+                                mobileChange + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(mobileChange, mobileChange + "/**").denyAll();
 
                     String defaultPhoneUpi = "/api/v1/customers/me/default-upi";
                     if (customerAccountsHttpEnabled) {

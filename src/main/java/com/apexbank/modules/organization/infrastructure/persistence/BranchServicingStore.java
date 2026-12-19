@@ -29,11 +29,15 @@ public class BranchServicingStore {
             credit_card_application WHERE branch_id = :source AND status = 'APPLICATION' AND valid_till > :now
             """;
 
+    private static final String PROFILE_REVIEWS = """
+            customer_profile_change_request WHERE branch_id = :source AND status = 'PENDING' AND valid_till > :now
+            """;
+
     private final JdbcClient jdbc;
 
     /** Manager and branch locks precede customer identities, which precede accounts and servicing rows. */
     public void lockOwners(UUID source, Instant at) {
-        var owners = Stream.of(ACCOUNTS, LOANS, LOAN_REVIEWS, CARDS, CARD_REVIEWS)
+        var owners = Stream.of(ACCOUNTS, LOANS, LOAN_REVIEWS, CARDS, CARD_REVIEWS, PROFILE_REVIEWS)
                 .flatMap(table -> bounded(table, "customer_id", source, at, false).stream()).distinct().toList();
         if (owners.isEmpty()) {
             return;
@@ -56,7 +60,7 @@ public class BranchServicingStore {
                     AND status = 'PENDING' AND valid_till > :now ORDER BY id LIMIT :limit FOR NO KEY UPDATE
                 """).param("cards", cards).param("now", at.atOffset(ZoneOffset.UTC)).param("limit", MAX_ROWS + 1)
                 .query(UUID.class).list());
-        return new Work(loans, loanReviews, cards, cardReviews, limitReviews);
+        return new Work(loans, loanReviews, cards, cardReviews, limitReviews, bounded(PROFILE_REVIEWS, "id", source, at, true));
     }
 
     private List<UUID> bounded(String table, String column, UUID source, Instant at, boolean lock) {
@@ -78,5 +82,5 @@ public class BranchServicingStore {
     }
 
     public record Work(List<UUID> loans, List<UUID> loanReviews, List<UUID> cards, List<UUID> cardReviews,
-                       List<UUID> limitReviews) {}
+                       List<UUID> limitReviews, List<UUID> profileReviews) {}
 }

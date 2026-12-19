@@ -42,6 +42,13 @@ public class CurrentIdentityService implements CustomerProfileIdentity {
         requireCustomer(identity, true);
     }
 
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean lockEligibleReviewOwner(UUID userId) {
+        return accounts.findByIdForUpdate(userId).filter(account -> account.getRole() == UserRole.CUSTOMER)
+                .filter(eligibility::isEligible).isPresent();
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     public UUID lockEligibleAdmin(AuthenticatedIdentity identity) {
         return requireAdmin(identity, true);

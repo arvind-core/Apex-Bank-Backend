@@ -163,7 +163,6 @@ class OtpChallengeConsumerIntegrationTest {
             names = {
                     "UPI_TRANSFER",
                     "CHANGE_PASSWORD",
-                    "CUSTOMER_PHONE_NUMBER_CHANGE",
                     "TELEGRAM_UNLINK"
             }
     )
@@ -188,6 +187,16 @@ class OtpChallengeConsumerIntegrationTest {
         ));
 
         assertConsumed(challenge);
+    }
+
+    @Test
+    void genericBoundConsumptionCannotConsumeMobileReplacementProofs() {
+        UserAccount owner = createOwner();
+        OtpChallenge challenge = seedVerified(owner, OtpPurpose.CUSTOMER_PHONE_NUMBER_CHANGE, FINGERPRINT, IDEMPOTENCY_KEY);
+        assertRejected(OtpChallengeConsumer.Rejection.INVALID_CHALLENGE, () -> consumer.consumeBoundOperation(
+                owner.getId(), challenge.getChallengeReference(), OtpPurpose.CUSTOMER_PHONE_NUMBER_CHANGE,
+                FINGERPRINT, IDEMPOTENCY_KEY));
+        assertUnchanged(challenge);
     }
 
     @Test
@@ -1004,6 +1013,11 @@ class OtpChallengeConsumerIntegrationTest {
                 "passwordHash", "test-password-hash"
         )
                 : purpose == OtpPurpose.LOGIN ? LoginChallengeState.context(owner) : null;
+
+        if (purpose == OtpPurpose.CUSTOMER_PHONE_NUMBER_CHANGE) {
+            context = Map.of("userAccountId", owner.getId().toString(), "authRevision", Long.toString(owner.getAuthRevision()),
+                    "generation", "a".repeat(64) + ":");
+        }
 
         String targetEmail =
                 owner == null && !registration

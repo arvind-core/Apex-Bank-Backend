@@ -2652,7 +2652,7 @@
           ]
         },
         {
-          "name": "Create Customer Profile Change Request [CONTRACT - UNIMPLEMENTED]",
+          "name": "Submit Profile Change Request",
           "event": [
             {
               "listen": "prerequest",
@@ -2673,20 +2673,13 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 201) {",
+                  "pm.test(\"Profile change submitted\", function () {",
+                  "    pm.expect(pm.response.code).to.eql(201);",
                   "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 201 Created: returns PENDING profile change request\", function () {",
-                  "        pm.expect(body).to.have.property(\"requestId\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"status\", \"PENDING\");",
-                  "        pm.expect(body).to.have.property(\"validTill\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"requestedChanges\").that.is.an(\"object\");",
-                  "    });",
-                  "    pm.environment.set(\"requestId\", body.requestId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Customer module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "    pm.expect(body).to.have.property(\"requestId\").that.is.a(\"string\");",
+                  "    pm.expect(body).to.have.property(\"validTill\").that.is.a(\"string\");",
+                  "    pm.environment.set(\"profileChangeRequestId\", body.requestId);",
+                  "});"
                 ]
               }
             }
@@ -2712,7 +2705,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"branchId\": \"{{branchId}}\",\n  \"changes\": {\n    \"fullName\": \"Arvind Kumar Dhakar\"\n  },\n  \"reason\": \"Legal name update\"\n}"
+              "raw": "{\n  \"branchId\": \"{{branchId}}\",\n  \"changes\": {\n    \"fullName\": \"Asha Example\"\n  },\n  \"reason\": \"Update my legal name\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/customer-profile-change-requests",
@@ -2723,9 +2716,282 @@
                 "customer-profile-change-requests"
               ]
             },
-            "description": "`docs/api.md` Section 33.3 — Creates a Manager-reviewed request for sensitive KYC/legal profile fields. Requires `Idempotency-Key`."
+            "description": "Select an active managed branch where the customer owns an active account. Set pinnedIdempotencyKey to retry the identical submission. Use a fresh key after cancellation or expiry.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
           },
           "response": []
+        },
+        {
+          "name": "Read Profile Change Request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Read Profile Change Request\", function () { pm.expect(pm.response.code).to.eql(200); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/customer-profile-change-requests/{{profileChangeRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "customer-profile-change-requests",
+                "{{profileChangeRequestId}}"
+              ]
+            },
+            "description": "Reads the customer’s own unexpired pending request or recorded decision."
+          },
+          "response": []
+        },
+        {
+          "name": "Cancel Pending Profile Change Request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Cancel Pending Profile Change Request\", function () { pm.expect(pm.response.code).to.eql(204); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/customer-profile-change-requests/{{profileChangeRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "customer-profile-change-requests",
+                "{{profileChangeRequestId}}"
+              ]
+            },
+            "description": "Removes the customer’s pending request before its deadline."
+          },
+          "response": []
+        },
+        {
+          "name": "Mobile Number Replacement",
+          "item": [
+            {
+              "name": "Start or Resend Mobile Number Verification",
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{mobileChangeKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobileNumber\": \"{{mobileChangeNumber}}\",\n  \"confirmScheduledPaymentDeletion\": {{mobileChangeConfirmDeletion}}\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/mobile-number/change/challenges",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "mobile-number",
+                    "change",
+                    "challenges"
+                  ]
+                },
+                "description": "Uses the customer’s current verified email. If the response requires deletion confirmation, confirm the reported count before sending true. Set a fresh key when confirming any newly affected instructions."
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "if (!pm.environment.get(\"mobileChangeKey\")) {",
+                      "    pm.environment.set(\"mobileChangeKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "if (pm.response.code === 202) {",
+                      "    pm.environment.set(\"mobileChangeChallengeId\", pm.response.json().challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Verify Mobile Number Replacement",
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{mobileChangeKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobileNumber\": \"{{mobileChangeNumber}}\",\n  \"confirmScheduledPaymentDeletion\": {{mobileChangeConfirmDeletion}},\n  \"code\": \"{{mobileChangeOtp}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/mobile-number/change/challenges/{{mobileChangeChallengeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "mobile-number",
+                    "change",
+                    "challenges",
+                    "{{mobileChangeChallengeId}}",
+                    "verify"
+                  ]
+                },
+                "description": "Use the code captured by local Mailpit and keep the original key."
+              },
+              "response": []
+            },
+            {
+              "name": "Complete Mobile Number Replacement",
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{mobileChangeKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobileNumber\": \"{{mobileChangeNumber}}\",\n  \"confirmScheduledPaymentDeletion\": {{mobileChangeConfirmDeletion}},\n  \"verificationChallengeId\": \"{{mobileChangeChallengeId}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/mobile-number/change",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "mobile-number",
+                    "change"
+                  ]
+                },
+                "description": "Retry with the original key and challenge ID. Clear mobileChangeKey before starting a different replacement."
+              },
+              "response": []
+            }
+          ]
         },
         {
           "name": "List Customer Pending Requests (Aggregated) [CONTRACT - UNIMPLEMENTED]",
@@ -11762,6 +12028,216 @@
         ]
       },
       "item": [
+        {
+          "name": "Profile Change Reviews",
+          "item": [
+            {
+              "name": "List Branch Profile Change Requests",
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{managerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/profile-change-requests",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "profile-change-requests"
+                  ]
+                },
+                "description": "Use the Manager token for the selected branch. Supports the status, customerId, requestType, from, until, page, pageSize and sort filters."
+              },
+              "response": []
+            },
+            {
+              "name": "Read Branch Profile Change Request",
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{managerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/profile-change-requests/{{profileChangeRequestId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "profile-change-requests",
+                    "{{profileChangeRequestId}}"
+                  ]
+                },
+                "description": "Reads the request scoped to the Manager’s selected branch."
+              },
+              "response": []
+            },
+            {
+              "name": "Approve Profile Change",
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{managerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{profileReviewIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/profile-change-requests/{{profileChangeRequestId}}/approval",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "profile-change-requests",
+                    "{{profileChangeRequestId}}",
+                    "approval"
+                  ]
+                },
+                "description": "Applies the proposed fields. Set pinnedIdempotencyKey to retry this same decision.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"decision\": \"APPROVE\",\n  \"reason\": \"Reviewed the request\"\n}"
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const pinned = pm.environment.get(\"pinnedIdempotencyKey\");",
+                      "pm.variables.set(\"profileReviewIdempotencyKey\", pinned && pinned.trim() ? pinned.trim() : pm.variables.replaceIn(\"{{$guid}}\"));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Reject Profile Change",
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{managerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{profileReviewIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/profile-change-requests/{{profileChangeRequestId}}/approval",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "profile-change-requests",
+                    "{{profileChangeRequestId}}",
+                    "approval"
+                  ]
+                },
+                "description": "Leaves the profile unchanged. The reason is visible to the customer.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"decision\": \"REJECT\",\n  \"reason\": \"Please submit an updated request.\"\n}"
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const pinned = pm.environment.get(\"pinnedIdempotencyKey\");",
+                      "pm.variables.set(\"profileReviewIdempotencyKey\", pinned && pinned.trim() ? pinned.trim() : pm.variables.replaceIn(\"{{$guid}}\"));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
         {
           "name": "List Manager Assigned Branches",
           "event": [

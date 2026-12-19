@@ -15,6 +15,8 @@ import com.apexbank.shared.email.EmailDeliveryException;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -44,6 +46,7 @@ public class CustomerAccountOtp {
     private static final OtpPurpose LOAN_MANDATE = OtpPurpose.CUSTOMER_LOAN_MANDATE;
     private static final Runnable NO_SCOPE_LOCK = () -> {};
     private static final OtpPurpose PIN = OtpPurpose.CUSTOMER_UPI_PIN_MANAGEMENT;
+    private static final OtpPurpose PHONE = OtpPurpose.CUSTOMER_PHONE_NUMBER_CHANGE;
 
     private final CurrentIdentityService identities;
     private final UserAccountRepository users;
@@ -89,6 +92,30 @@ public class CustomerAccountOtp {
         return startBound(identity, cardId, action.purpose, request.digest(), action.name(), ip, lockCard, null);
     }
 
+    public Challenge startPhoneReplacement(AuthenticatedIdentity identity, RequestFingerprint request, String key,
+                                           String ip, Supplier<String> lockBinding) {
+        return startBound(identity, identity.userId(), PHONE, request.digest(), key, ip, lockBinding, null);
+    }
+
+    public Challenge verifyPhoneReplacement(AuthenticatedIdentity identity, UUID reference, String code, String ip,
+                                            Supplier<String> lockBinding) {
+        return verifyBound(identity, identity.userId(), reference, code, ip, lockBinding, PHONE::equals);
+    }
+
+    public void admitPhoneReplacement(AuthenticatedIdentity identity, UUID reference, String ip) {
+        OtpChallengeIssuer.requireStandaloneTransaction();
+        if (reference == null) {
+            throw required();
+        }
+        abuse.admitPhoneChangeCompletion(identity.userId(), reference, OtpChallengeApplicationService.requestContext(ip));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void consumePhoneReplacement(AuthenticatedIdentity identity, RequestFingerprint request, String key,
+                                        String generation, UUID reference) {
+        consumeBoundProof(identity, identity.userId(), request, key, generation, reference, PHONE);
+    }
+
     public Challenge startLoanMandate(AuthenticatedIdentity identity, UUID subject, RequestFingerprint request,
                                        String key, String ip, Runnable lockBranch, Supplier<String> lockTerms) {
         return startBound(identity, subject, LOAN_MANDATE, request.digest(), key, ip, lockTerms, null, lockBranch);
@@ -102,10 +129,10 @@ public class CustomerAccountOtp {
     @Transactional(propagation = Propagation.MANDATORY)
     public void consumeLoanMandate(AuthenticatedIdentity identity, UUID subject, RequestFingerprint request,
                                     String key, String terms, UUID reference) {
-        consumeLoanProof(identity, subject, request, key, terms, reference, LOAN_MANDATE);
+        consumeBoundProof(identity, subject, request, key, terms, reference, LOAN_MANDATE);
     }
 
-    private void consumeLoanProof(AuthenticatedIdentity identity, UUID subject, RequestFingerprint request,
+    private void consumeBoundProof(AuthenticatedIdentity identity, UUID subject, RequestFingerprint request,
                                   String key, String terms, UUID reference, OtpPurpose purpose) {
         if (reference == null) {
             throw required();
@@ -135,7 +162,7 @@ public class CustomerAccountOtp {
     @Transactional(propagation = Propagation.MANDATORY)
     public void consumeLoanOffer(AuthenticatedIdentity identity, UUID offer, RequestFingerprint request,
                                  String key, String terms, UUID reference) {
-        consumeLoanProof(identity, offer, request, key, terms, reference, OtpPurpose.CUSTOMER_LOAN_OFFER_ACCEPTANCE);
+        consumeBoundProof(identity, offer, request, key, terms, reference, OtpPurpose.CUSTOMER_LOAN_OFFER_ACCEPTANCE);
     }
 
     public Challenge startLoanServicing(AuthenticatedIdentity identity, UUID loan, LoanAction action,
@@ -151,7 +178,7 @@ public class CustomerAccountOtp {
     @Transactional(propagation = Propagation.MANDATORY)
     public void consumeLoanServicing(AuthenticatedIdentity identity, UUID loan, LoanAction action,
                                      RequestFingerprint request, String key, String terms, UUID reference) {
-        consumeLoanProof(identity, loan, request, key, terms, reference, action.purpose);
+        consumeBoundProof(identity, loan, request, key, terms, reference, action.purpose);
     }
 
     private Challenge startBound(AuthenticatedIdentity identity, UUID subjectId, OtpPurpose purpose, String fingerprint,
@@ -193,7 +220,17 @@ public class CustomerAccountOtp {
                                 && !purpose.isLoanAction()
                                 || digest.equals(row.getIdempotencyKey())))
                     .toList(), now);
-            if (previous != null && matches(previous, subjectId, generation, owner, email)
+            if (purpose == PHONE && previous != null && digest.equals(previous.getIdempotencyKey())) {
+                if (!fingerprint.equals(previous.getRequestFingerprint())) {
+                    throw new ApexBankException("IDEMPOTENCY_CONFLICT", HttpStatus.CONFLICT,
+                            "This key already identifies a different mobile-number verification.");
+                }
+                if (!matches(previous, subjectId, null, owner, email)) {
+                    throw required();
+                }
+                requirePhoneGeneration(previous, generation);
+            }
+            if (previous != null && matches(previous, subjectId, purpose == PHONE ? null : generation, owner, email)
                     && fingerprint.equals(previous.getRequestFingerprint()) && digest.equals(previous.getIdempotencyKey())) {
                 if (previous.getStatus() == OtpChallengeStatus.VERIFIED) {
                     return new Issued(IssuanceResult.reused(previous), null, "VERIFIED");
@@ -443,9 +480,38 @@ public class CustomerAccountOtp {
     private OtpChallenge lockBound(UserAccount owner, UUID subjectId, String generation, UUID reference,
                                    Predicate<OtpPurpose> purposes) {
         String email = emails.resolve(owner).orElseThrow(CustomerAccountOtp::required);
-        return challenges.findOwnedChallengeForUpdate(reference, owner.getId()).filter(challenge ->
-                purposes.test(challenge.getPurpose())
-                        && matches(challenge, subjectId, generation, owner, email)).orElseThrow(CustomerAccountOtp::required);
+        var challenge = challenges.findOwnedChallengeForUpdate(reference, owner.getId()).filter(row ->
+                purposes.test(row.getPurpose())
+                        && matches(row, subjectId, row.getPurpose() == PHONE ? null : generation, owner, email))
+                .orElseThrow(CustomerAccountOtp::required);
+        if (challenge.getPurpose() == PHONE && generation != null) {
+            requirePhoneGeneration(challenge, generation);
+        }
+        return challenge;
+    }
+
+    private static void requirePhoneGeneration(OtpChallenge challenge, String generation) {
+        Object value = challenge.getContextPayload().get("generation");
+        if (!(value instanceof String encoded)) {
+            throw required();
+        }
+        String[] original = encoded.split(":", 2);
+        String[] current = generation.split(":", 2);
+        if (original.length != 2 || current.length != 2 || !original[0].equals(current[0])) {
+            throw new ApexBankException("CONCURRENT_PROFILE_CHANGE", HttpStatus.CONFLICT,
+                    "The mobile-number verification no longer matches. Start a fresh verification.");
+        }
+        var confirmed = scheduleIds(original[1]);
+        var affected = scheduleIds(current[1]);
+        if (!confirmed.containsAll(affected)) {
+            throw new ApexBankException("SCHEDULED_PAYMENT_CONFIRMATION_REQUIRED", HttpStatus.CONFLICT,
+                    "Additional outgoing scheduled payments would be removed. Confirm again with a new key and verification.",
+                    Map.of("affectedScheduledPaymentCount", affected.size()));
+        }
+    }
+
+    private static java.util.Set<String> scheduleIds(String value) {
+        return value.isEmpty() ? java.util.Set.of() : new HashSet<>(Arrays.asList(value.split(",")));
     }
 
     private static boolean matches(OtpChallenge row, UUID subjectId, String generation, UserAccount owner, String email) {
@@ -462,6 +528,9 @@ public class CustomerAccountOtp {
         }
         if (purpose.isCardAction()) {
             return "cardId";
+        }
+        if (purpose == PHONE) {
+            return "userAccountId";
         }
         return purpose == PIN ? "customerId" : "accountId";
     }

@@ -2892,7 +2892,7 @@ class RegistrationHttpLifecycleIntegrationTest {
                 owner,
                 purpose,
                 customer.email(),
-                isolationContext(purpose),
+                isolationContext(purpose, owner),
                 codeHasher.hash(
                         pendingReference,
                         purpose,
@@ -2946,7 +2946,7 @@ class RegistrationHttpLifecycleIntegrationTest {
                 null,
                 purpose,
                 null,
-                isolationContext(purpose),
+                isolationContext(purpose, null),
                 codeHasher.hash(
                         reference,
                         purpose,
@@ -3051,9 +3051,13 @@ class RegistrationHttpLifecycleIntegrationTest {
     }
 
     private static Map<String, Object> isolationContext(
-            OtpPurpose purpose
+            OtpPurpose purpose,
+            UserAccount owner
     ) {
-
+        if (purpose == OtpPurpose.CUSTOMER_PHONE_NUMBER_CHANGE) {
+            return Map.of("userAccountId", owner.getId().toString(), "generation", "d".repeat(64) + ":",
+                    "authRevision", Long.toString(owner.getAuthRevision()));
+        }
         if (purpose == OtpPurpose.CUSTOMER_UPI_PIN_MANAGEMENT) {
             return Map.of("customerId", UUID.randomUUID().toString(), "generation", "UNCONFIGURED", "authRevision", "1");
         }

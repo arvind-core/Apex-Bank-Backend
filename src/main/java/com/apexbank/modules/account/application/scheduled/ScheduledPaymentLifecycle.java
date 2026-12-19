@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -38,15 +39,34 @@ public class ScheduledPaymentLifecycle {
     /** Hold the owner/customer and original account and UPI locks before retiring a custom or phone UPI. */
     public void removeForSourceUpiDeletion(AuthenticatedIdentity actor, UUID customer, UUID upi, UUID branch,
                                            boolean confirmed) {
+        removeForSourceUpiDeletion(actor, customer, upi, branch, confirmed, false, ignored -> {});
+    }
+
+    /** Authorizes the locked set of unexecuted source instructions before replacing a phone identity. */
+    public int removeForSourceUpiDeletion(AuthenticatedIdentity actor, UUID customer, UUID upi, UUID branch,
+                                          boolean confirmed, Consumer<List<UUID>> authorize) {
+        return removeForSourceUpiDeletion(actor, customer, upi, branch, confirmed, true, authorize);
+    }
+
+    private int removeForSourceUpiDeletion(AuthenticatedIdentity actor, UUID customer, UUID upi, UUID branch,
+                                           boolean confirmed, boolean unexecutedOnly, Consumer<List<UUID>> authorize) {
         var affected = payments.lockUpiDeletionRows(upi).stream()
                 .filter(row -> customer.equals(row.getSourceCustomerId()) && upi.equals(row.getSourceUpiId()))
+                .filter(row -> !unexecutedOnly || row.getStatus() == ScheduledPayment.Status.SCHEDULED
+                        || row.getStatus() == ScheduledPayment.Status.PROCESSING)
                 .toList();
-        if (!affected.isEmpty() && !confirmed) {
+        requireSourceDeletionConsent(affected.size(), confirmed);
+        authorize.accept(affected.stream().map(ScheduledPayment::getId).toList());
+        remove(actor, branch, affected, "SOURCE_UPI_DELETED");
+        return affected.size();
+    }
+
+    public void requireSourceDeletionConsent(int count, boolean confirmed) {
+        if (count > 0 && !confirmed) {
             throw new ApexBankException("SCHEDULED_PAYMENT_DELETION_CONFIRMATION_REQUIRED", HttpStatus.CONFLICT,
                     "Deleting this UPI also deletes the scheduled payments that use it to send money.",
-                    Map.of("affectedScheduledPaymentCount", affected.size()));
+                    Map.of("affectedScheduledPaymentCount", count));
         }
-        remove(actor, branch, affected, "SOURCE_UPI_DELETED");
     }
 
     /** The Manager already holds the branch authorization and account locks. */

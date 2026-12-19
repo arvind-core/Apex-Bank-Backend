@@ -2028,179 +2028,159 @@ neither OTP nor an idempotency key and leave the authentication revision intact.
 
 ## 33.3 Customer Profile Change Request
 
+These routes use the same direct `local` and `test` activation and customer
+bearer authentication as §33.1. Responses carry `Cache-Control: no-store`.
+
 ```http
 POST /api/v1/customer-profile-change-requests
+Idempotency-Key: <key>
+Content-Type: application/json
 ```
 
-Purpose:
-
-Create a Manager-reviewed request for a sensitive customer profile change.
-
-Authentication:
-
-Required.
-
-Authorization:
-
-`CUSTOMER` only.
-
-Idempotency:
-
-Required.
-
-The request is a workflow resource, not a direct profile update. The `branchId` identifies the branch whose Manager reviews the request and must match one of the customer's selected active account branches.
-
-Baseline request shape:
+Select a managed branch with an active account you own. Send `fullName`,
+`address` or both, and a nonblank reason of at most 500 UTF-16 code units.
 
 ```json
 {
   "branchId": "...",
   "changes": {
-    "fullName": "New Legal Name"
+    "fullName": "Asha Example",
+    "address": {
+      "line1": "Flat 1",
+      "line2": null,
+      "city": "Indore",
+      "state": "Madhya Pradesh",
+      "postalCode": "452002",
+      "country": "IN"
+    }
   },
-  "reason": "Legal name update"
+  "reason": "Update my name and address"
 }
 ```
 
-The exact sensitive-field list must follow the finalized profile/KYC rules. The API must reject fields that are not supported by this workflow.
+An address is a complete replacement. Only `line2` may be omitted or null.
+The name and address use the customer profile normalization and field limits.
+Extra or duplicate fields, malformed JSON, invalid types and a normalized
+no-op return `400 VALIDATION_FAILED`.
 
-Success:
+A successful submission returns `201 Created` with `requestId`, `status`,
+`branchId`, `createdAt`, `validTill`, `requestedChanges` and `reason`. The live
+profile stays unchanged. An eligible customer can hold one `PENDING` request
+across all branches. An ineligible branch or existing live request returns
+`409 REQUEST_NOT_ALLOWED_IN_CURRENT_STATE`.
 
-```http
-201 Created
-```
+Retry the same normalized submission with the same key. Changing the branch,
+reason or proposed values with a retained key returns `409 IDEMPOTENCY_CONFLICT`.
+After cancellation or expiry the old key returns `404 PROFILE_CHANGE_REQUEST_NOT_FOUND`.
+Submit a new request with a fresh key.
 
-Example response:
-
-```json
-{
-  "requestId": "...",
-  "status": "PENDING",
-  "createdAt": "...",
-  "validTill": "...",
-  "requestedChanges": {
-    "fullName": "New Legal Name"
-  }
-}
-```
-
-The request does not change the live customer profile until the required Manager workflow completes successfully.
-
-Possible errors:
-
-- `VALIDATION_FAILED`
-- `REQUEST_NOT_ALLOWED_IN_CURRENT_STATE`
-- `IDEMPOTENCY_CONFLICT`
-
-### Get customer profile-change request
+### Get and cancel
 
 ```http
 GET /api/v1/customer-profile-change-requests/{requestId}
-```
-
-Authentication:
-
-Required.
-
-Authorization:
-
-`CUSTOMER` only; the request must belong to the authenticated customer.
-
-The response includes the request status, requested changes, reason, review branch, `createdAt`, `validTill` where applicable and Manager decision information that is safe for the customer to view. The current customer profile is returned separately and is not changed by reading this request.
-
-Success:
-
-```http
-200 OK
-```
-
-Customer request cancellation follows the request lifecycle defined for sensitive profile changes. Approval/rejection remains a Manager operation.
-
----
-
-### Cancel customer profile-change request
-
-```http
 DELETE /api/v1/customer-profile-change-requests/{requestId}
 ```
 
-The authenticated customer can cancel only their own profile-change request while it remains `PENDING` and before a Manager decision. Cancellation removes the temporary request; it does not alter the current customer profile or delete audit records. The UI must ask the customer to confirm before sending this request.
+Only the owner can read or cancel the request. A read returns `200 OK` with
+the current request details, including the decision time and any rejection
+reason, and omits the original-value comparison. A
+successful cancellation returns `204 No Content` and removes the temporary
+request. The audit event is retained. An unknown request or one owned by
+another customer returns `404 PROFILE_CHANGE_REQUEST_NOT_FOUND`. An expired
+request is already ineligible for cancellation and returns
+`409 PROFILE_CHANGE_REQUEST_NOT_CANCELLABLE` until cleanup removes it.
 
-Success:
-
-```http
-204 No Content
-```
-
-Possible errors include `PROFILE_CHANGE_REQUEST_NOT_FOUND`, `PROFILE_CHANGE_REQUEST_NOT_CANCELLABLE` and `REQUEST_STATE_CONFLICT`.
+The deadline is exclusive and frozen from the version of
+`profileChangeValidityPolicy` at submission. The default is 14 days. Admins
+can update `validityDays` (1–90) through the existing configuration setting
+with `expectedVersion`, an idempotency key and a reason.
 
 ---
 
 ## 33.4 Mobile Number Change
 
+The customer profile routes and OTP crypto must be enabled for a direct
+`local` or `test` connection. All three requests require the customer bearer
+token and the same `Idempotency-Key` and return `Cache-Control: no-store`. The
+OTP goes to the customer's current verified email. The simulated mobile
+number is used for UPI payment addressing.
+
+### Start and verify
+
 ```http
-POST /api/v1/customers/me/mobile-number/change
+POST /api/v1/customers/me/mobile-number/change/challenges
+Idempotency-Key: <key>
+Content-Type: application/json
 ```
-
-Purpose:
-
-Replace the customer's simulated Indian mobile number used for UPI payment addressing.
-
-Authentication:
-
-Required.
-
-Authorization:
-
-`CUSTOMER` only.
-
-Strong authentication:
-
-Required through the approved non-SMS verification flow.
-
-Idempotency:
-
-Required because the operation changes identity/addressing data and may remove future scheduled payments tied to the old default UPI.
-
-Request:
 
 ```json
 {
-  "mobileNumber": "9123456789",
+  "mobileNumber": "7300000017",
+  "confirmScheduledPaymentDeletion": false
+}
+```
+
+Send a string of ten ASCII digits starting with 6, 7, 8 or 9. An invalid or
+unchanged number returns `400 INVALID_MOBILE_NUMBER`. A number held by another
+customer returns `409 MOBILE_NUMBER_ALREADY_IN_USE`. Use a fresh key for a
+different number or confirmation.
+
+If outgoing instructions use the current default UPI and confirmation is
+absent or false, the server returns
+`409 SCHEDULED_PAYMENT_CONFIRMATION_REQUIRED` with
+`details.affectedScheduledPaymentCount` before issuing an OTP. After confirming the
+deletion, send `true`. A successful start returns `202 Accepted` with
+`challengeId`, `expiresAt`, `status`, and the affected count. Repeat the start
+with the same key and payload to resend under the existing OTP cooldown and
+rate limits.
+
+```http
+POST /api/v1/customers/me/mobile-number/change/challenges/{challengeId}/verify
+Idempotency-Key: <same key>
+Content-Type: application/json
+```
+
+Repeat the number and confirmation and add the email OTP as the `code` string.
+A successful verification returns `200 OK` and `VERIFIED` with the short
+consumption deadline. If the address, authenticated identity, or payment
+instructions have changed, use a fresh request and verification. Additional
+outgoing deletions require renewed confirmation and a fresh key.
+
+### Complete
+
+```http
+POST /api/v1/customers/me/mobile-number/change
+Idempotency-Key: <same key>
+Content-Type: application/json
+```
+
+```json
+{
+  "mobileNumber": "7300000017",
   "verificationChallengeId": "...",
   "confirmScheduledPaymentDeletion": true
 }
 ```
 
-Validation:
+A successful replacement returns `200 OK` with the new `defaultUpiId`,
+`accountId` (null if reserved), and `deletedScheduledPaymentCount`. Only the
+customer's unexecuted source instructions tied to the old default UPI are
+removed. The original eligible active mapping carries over to a new UPI
+identity. When it is ineligible or absent, the new identity is reserved.
 
-- Exactly 10 digits.
-- First digit must be 6, 7, 8 or 9.
-- Number must be unique among customers.
-- Phone number is required and cannot be set to `NULL` or removed.
-- The verification challenge must have purpose `CUSTOMER_PHONE_NUMBER_CHANGE`, belong to the customer, be `VERIFIED` and remain inside its short consumption window.
+The change, schedule removals, proof consumption, audit and receipt commit
+together. Retry the same completion with the original key and challenge ID.
+Conflicting key reuse returns `409 IDEMPOTENCY_CONFLICT`. A missing, expired
+or unusable proof returns `403 STRONG_AUTHENTICATION_REQUIRED`. A changed
+payment-address binding returns `409 CONCURRENT_PROFILE_CHANGE`. A mandatory
+rate limiter outage returns `503 OTP_RATE_LIMIT_UNAVAILABLE`.
 
-Business behaviour:
-
-1. The current mobile-number/default-UPI relationship is identified.
-2. The customer is warned that future scheduled payments using the old source/default UPI will be deleted according to the product rules.
-3. The change is applied only after the required confirmation is present.
-4. In one PostgreSQL transaction, affected customer-owned source scheduled-payment rows are deleted, the old default phone UPI row is deleted, the customer's phone number is updated, the new phone-derived default UPI row is created with the previous eligible receiving-account mapping, and the verified challenge is consumed.
-5. After commit, the backend requests removal of external EventBridge schedules corresponding to deleted rows. A delayed removal is harmless because each scheduled invocation rechecks PostgreSQL state before processing.
-6. Other customers' scheduled payments addressed to the old phone/UPI are not deleted from those senders' records. At execution, receiver identity and current account mapping must match the saved values; otherwise the payment fails and a notification is queued for the sender.
-
-If confirmation has not been supplied and affected scheduled payments exist, the operation must not partially update the phone number.
-
-Possible errors:
-
-- `INVALID_MOBILE_NUMBER`
-- `MOBILE_NUMBER_ALREADY_IN_USE`
-- `STRONG_AUTHENTICATION_REQUIRED`
-- `SCHEDULED_PAYMENT_CONFIRMATION_REQUIRED`
-- `VERIFICATION_FAILED`
-- `CONCURRENT_PROFILE_CHANGE`
-
-The mobile number is never used as a login identifier or OTP-delivery address. It is required for every customer and cannot be removed independently; a customer changes it through the verified mobile-number change operation.
+The existing scheduled-payment worker processes deletion intent after commit.
+Other senders' instructions retain their saved recipient identity and fail
+if the old address is retired, including when another customer reuses the
+number. A money request with a retired receiving UPI fails its original-mapping
+check. Scheduled-payment failure facts remain in the audit trail for the
+deferred notification integration.
 
 ---
 
@@ -8051,19 +8031,9 @@ If the customer has accounts in other branches, those accounts are not silently 
 
 # 111. Manager Profile-Change Review APIs
 
-Certain sensitive customer profile changes require Manager review.
-
-The review workflow must preserve the separation between:
-
-```text
-Customer requests change
-        ↓
-Manager reviews request
-        ↓
-Approve / Reject
-        ↓
-Customer profile updated only when approved
-```
+These routes require a Manager bearer token, the current assignment in an
+active branch, and organization HTTP activation in direct `local` or `test`.
+Responses include `Cache-Control: no-store`.
 
 ## 111.1 List profile-change requests
 
@@ -8071,18 +8041,13 @@ Customer profile updated only when approved
 GET /api/v1/manager/branches/{branchId}/profile-change-requests
 ```
 
-Optional filters:
-
-```text
-status
-customerId
-requestType
-from
-until
-page
-pageSize
-sort
-```
+The paged response includes request and customer references, type, status and
+timestamps. Filters include `status` (`PENDING`, `APPROVED`, `REJECTED`),
+`customerId`, `requestType` (`FULL_NAME`, `ADDRESS`, `FULL_NAME_AND_ADDRESS`),
+`from` inclusive and `until` exclusive against `createdAt`. Use timestamps
+with an offset. The default page is 0, the default size is 20, and the maximum
+size is 100. Sort by `createdAt,desc` (default) or `createdAt,asc`. Pending
+requests stop appearing at their deadline.
 
 ## 111.2 Get profile-change request
 
@@ -8090,37 +8055,48 @@ sort
 GET /api/v1/manager/branches/{branchId}/profile-change-requests/{requestId}
 ```
 
+The detail includes the proposed changes, submission reason and any decision
+recorded for this request. The comparison snapshot stays internal. A request
+outside the selected branch or an expired pending request returns
+`404 PROFILE_CHANGE_REQUEST_NOT_FOUND`.
+
 ## 111.3 Approve profile change
 
 ```http
 POST /api/v1/manager/branches/{branchId}/profile-change-requests/{requestId}/approval
+Idempotency-Key: <key>
+Content-Type: application/json
 ```
-
-Request:
 
 ```json
 {
   "decision": "APPROVE",
-  "reason": "Verified customer request"
+  "reason": "Verified the request"
 }
 ```
+
+Approval commits the requested fields, decision, audit and receipt together.
+The backend rechecks the Manager assignment, live branch eligibility, pending
+status, deadline and original values under lock. Changes to a reviewed field
+return `409 CONCURRENT_PROFILE_CHANGE`. A request no longer eligible for a
+decision returns `409 REQUEST_STATE_CONFLICT` or `404` if removed or rerouted.
 
 ## 111.4 Reject profile change
 
-The same action endpoint supports rejection:
+Use the same action endpoint with `REJECT` and a nonblank reason of at most
+500 UTF-16 code units. The customer can read the rejection reason. Rejection
+leaves the profile unchanged.
 
-```json
-{
-  "decision": "REJECT",
-  "reason": "Supporting information does not match the request"
-}
-```
+A decision returns `200 OK`. Retrying with the same key and payload replays
+the decision within the receipt window for a currently authorized Manager
+while the customer remains eligible in that branch. Reusing the key for
+another decision or payload returns `409 IDEMPOTENCY_CONFLICT`.
 
-The request is resolved through the persisted `customer_profile_change_request` workflow. The backend applies the approved changes only after verifying the request's current state, `valid_till`, branch scope and reviewing Manager authorization.
-
-Approval and rejection are state-changing operations and should use `Idempotency-Key`.
-
-Concurrent decisions are resolved so that only one valid terminal decision is applied.
+When an account moves, a pending request remains in its original branch
+while another eligible account remains there. If the last eligible account
+moves, the request follows it. Consolidation transfers live requests to the
+destination branch before the source closes. The request ID and deadline
+remain the same in both paths.
 
 ---
 

@@ -497,7 +497,6 @@ class OtpChallengeConsumer {
         return switch (purpose) {
             case UPI_TRANSFER,
                  CHANGE_PASSWORD,
-                 CUSTOMER_PHONE_NUMBER_CHANGE,
                  TELEGRAM_UNLINK -> true;
 
             default -> false;
