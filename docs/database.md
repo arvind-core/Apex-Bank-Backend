@@ -2190,17 +2190,15 @@ Validate request
 
 ### Customer phone-number change
 
-```text
-Lock customer and default phone UPI
-+ consume verified OTP challenge
-+ validate new unique non-null phone number
-+ delete source scheduled payments tied to old default UPI
-+ retire old default phone UPI
-+ update customer phone number
-+ create new default phone UPI with the previous eligible account mapping
-```
-
-All listed PostgreSQL changes occur in one database transaction. EventBridge schedule deletion is requested after commit, and each execution rechecks PostgreSQL before processing. Other customers' scheduled payments addressed to the old UPI remain sender-owned and fail at execution if the saved recipient mapping no longer matches.
+The customer, old default UPI, account and related payment locks protect the
+phone replacement. The OTP row binds the authenticated owner, revision, verified
+email destination, old mapping, proposal and accepted outgoing instruction set.
+On success the old default is deleted, the required globally unique phone is
+replaced, and a new default row is inserted. An eligible original mapping is
+restored. Scheduled source removals, proof consumption and the audit and receipt
+commit with the replacement. Receiver UPI foreign keys clear without replacing
+the saved receiver identity. Each removed schedule leaves ABSENT intent for the
+existing synchronization worker.
 
 ### Telegram update batch
 

@@ -145,6 +145,20 @@ public class CustomerIdentityService {
         customerRepository.flush();
     }
 
+    public static String validateMobileNumber(String mobileNumber) {
+        return Customer.validatePhoneNumber(mobileNumber);
+    }
+
+    /** The caller holds the owning user account and customer locks. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void replaceLockedMobileNumber(UUID userAccountId, UUID customerId, String mobileNumber) {
+        var customer = customerRepository.findById(customerId)
+                .filter(row -> row.getUserAccountId().equals(userAccountId))
+                .orElseThrow(() -> new IllegalTransactionStateException("Locked customer association is missing"));
+        customer.replaceMobileNumber(mobileNumber, clock.instant().truncatedTo(ChronoUnit.MICROS));
+        customerRepository.flush();
+    }
+
     @Transactional(readOnly = true)
     public boolean existsByCustomerId(UUID customerId) {
 

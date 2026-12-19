@@ -398,6 +398,13 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers("/api/v1/customers/me/email/change", "/api/v1/customers/me/email").denyAll();
 
+                    String mobileChange = "/api/v1/customers/me/mobile-number/change";
+                    if (AuthHttpActivation.customerMobileNumberChange(environment)) {
+                        auth.requestMatchers(HttpMethod.POST, mobileChange, mobileChange + "/challenges",
+                                mobileChange + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(mobileChange, mobileChange + "/**").denyAll();
+
                     String defaultPhoneUpi = "/api/v1/customers/me/default-upi";
                     if (customerAccountsHttpEnabled) {
                         auth.requestMatchers(HttpMethod.PATCH, defaultPhoneUpi).hasRole("CUSTOMER");

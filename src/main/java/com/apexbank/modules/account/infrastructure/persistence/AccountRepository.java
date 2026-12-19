@@ -20,6 +20,10 @@ public interface AccountRepository extends Repository<Account, UUID> {
     boolean existsByIdAndCustomerIdAndStatusNot(UUID id, UUID customerId, Account.Status status);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from Account a where a.customerId = :owner and a.id in :ids order by a.id")
+    List<Account> lockOwnedAccounts(UUID owner, Set<UUID> ids);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select a from Account a where a.id = :accountId and a.customerId = :customerId")
     Optional<Account> findOwnedForUpdate(@Param("accountId") UUID accountId, @Param("customerId") UUID customerId);
 

@@ -2823,6 +2823,177 @@
           "response": []
         },
         {
+          "name": "Mobile Number Replacement",
+          "item": [
+            {
+              "name": "Start or Resend Mobile Number Verification",
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{mobileChangeKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobileNumber\": \"{{mobileChangeNumber}}\",\n  \"confirmScheduledPaymentDeletion\": {{mobileChangeConfirmDeletion}}\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/mobile-number/change/challenges",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "mobile-number",
+                    "change",
+                    "challenges"
+                  ]
+                },
+                "description": "Uses the customer’s current verified email. If the response requires deletion confirmation, confirm the reported count before sending true. Set a fresh key when confirming any newly affected instructions."
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "if (!pm.environment.get(\"mobileChangeKey\")) {",
+                      "    pm.environment.set(\"mobileChangeKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "if (pm.response.code === 202) {",
+                      "    pm.environment.set(\"mobileChangeChallengeId\", pm.response.json().challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Verify Mobile Number Replacement",
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{mobileChangeKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobileNumber\": \"{{mobileChangeNumber}}\",\n  \"confirmScheduledPaymentDeletion\": {{mobileChangeConfirmDeletion}},\n  \"code\": \"{{mobileChangeOtp}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/mobile-number/change/challenges/{{mobileChangeChallengeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "mobile-number",
+                    "change",
+                    "challenges",
+                    "{{mobileChangeChallengeId}}",
+                    "verify"
+                  ]
+                },
+                "description": "Use the code captured by local Mailpit and keep the original key."
+              },
+              "response": []
+            },
+            {
+              "name": "Complete Mobile Number Replacement",
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{mobileChangeKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobileNumber\": \"{{mobileChangeNumber}}\",\n  \"confirmScheduledPaymentDeletion\": {{mobileChangeConfirmDeletion}},\n  \"verificationChallengeId\": \"{{mobileChangeChallengeId}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/mobile-number/change",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "mobile-number",
+                    "change"
+                  ]
+                },
+                "description": "Retry with the original key and challenge ID. Clear mobileChangeKey before starting a different replacement."
+              },
+              "response": []
+            }
+          ]
+        },
+        {
           "name": "List Customer Pending Requests (Aggregated) [CONTRACT - UNIMPLEMENTED]",
           "event": [
             {

@@ -50,6 +50,10 @@ public final class AuthHttpActivation {
                 && "true".equalsIgnoreCase(environment.getProperty("apexbank.customer.profile.http-enabled"));
     }
 
+    public static boolean customerMobileNumberChange(Environment environment) {
+        return customerProfile(environment) && directOtp(environment);
+    }
+
     public static boolean centralLedger(Environment environment) {
         return directConnection(environment) && enabled(environment, "jwt.enabled")
                 && "true".equalsIgnoreCase(environment.getProperty("apexbank.finance.central-ledger.http-enabled"));

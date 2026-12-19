@@ -1501,6 +1501,17 @@ Verify the result by reading the request and the current profile with the
 customer token. An account move or branch consolidation keeps the same review
 request and deadline.
 
+### Replace a simulated mobile number
+
+Enable `CUSTOMER_PROFILE_HTTP_ENABLED=true`, `JWT_ENABLED=true` and
+`OTP_CRYPTO_ENABLED=true` in the direct local profile. In the Postman customer
+profile folder, use the Mobile Number Replacement requests with a customer
+token and a synthetic ten-digit number. Start the challenge, enter the code
+from the current email's Mailpit message, verify, then complete with the same
+key. If the API reports outgoing instructions using the old default UPI,
+confirm their removal before starting the challenge. Refresh the current
+profile and UPI details after completion. See [the mobile-number API](docs/api.md#334-mobile-number-change).
+
 ### Primary email change
 
 Set `CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED=true` with `JWT_ENABLED=true` and

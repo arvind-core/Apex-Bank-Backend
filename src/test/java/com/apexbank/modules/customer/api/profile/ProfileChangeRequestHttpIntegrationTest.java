@@ -491,6 +491,23 @@ class ProfileChangeRequestHttpIntegrationTest extends DebitCardFixtures {
             reviewUpgrade.validate();
             assertThat(jdbc.sql(customers).query(String.class).single()).isEqualTo(existingCustomer);
             assertThat(jdbc.sql(previousHistory).query(String.class).list()).containsExactlyElementsOf(existingPolicies);
+            new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                jdbc.sql("SET LOCAL search_path TO " + schema).update();
+                jdbc.sql("""
+                        INSERT INTO otp_challenge (id, challenge_reference, user_account_id, purpose, target_email,
+                            code_hash, status, expires_at, attempt_count, request_fingerprint, idempotency_key,
+                            created_at, updated_at, last_code_issued_at)
+                        SELECT gen_random_uuid(), gen_random_uuid(), id, 'CUSTOMER_PHONE_NUMBER_CHANGE', 'upgrade@example.test',
+                            repeat('a',64), 'PENDING', now() + interval '1 minute', 0, repeat('b',64), repeat('c',64),
+                            now(), now(), now() FROM user_account WHERE login_id = 'upgrade-customer'
+                        """).update();
+            });
+            String proofs = "SELECT to_jsonb(c)::text FROM " + schema + ".otp_challenge c";
+            String legacyProof = jdbc.sql(proofs).query(String.class).single();
+            var mobileUpgrade = migrations.target("77").load();
+            assertThat(mobileUpgrade.migrate().migrationsExecuted).isOne();
+            mobileUpgrade.validate();
+            assertThat(jdbc.sql(proofs).query(String.class).single()).isEqualTo(legacyProof);
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }

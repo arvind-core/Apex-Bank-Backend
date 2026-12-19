@@ -2099,69 +2099,88 @@ with `expectedVersion`, an idempotency key and a reason.
 
 ## 33.4 Mobile Number Change
 
+The customer profile routes and OTP crypto must be enabled for a direct
+`local` or `test` connection. All three requests require the customer bearer
+token and the same `Idempotency-Key` and return `Cache-Control: no-store`. The
+OTP goes to the customer's current verified email. The simulated mobile
+number is used for UPI payment addressing.
+
+### Start and verify
+
 ```http
-POST /api/v1/customers/me/mobile-number/change
+POST /api/v1/customers/me/mobile-number/change/challenges
+Idempotency-Key: <key>
+Content-Type: application/json
 ```
-
-Purpose:
-
-Replace the customer's simulated Indian mobile number used for UPI payment addressing.
-
-Authentication:
-
-Required.
-
-Authorization:
-
-`CUSTOMER` only.
-
-Strong authentication:
-
-Required through the approved non-SMS verification flow.
-
-Idempotency:
-
-Required because the operation changes identity/addressing data and may remove future scheduled payments tied to the old default UPI.
-
-Request:
 
 ```json
 {
-  "mobileNumber": "9123456789",
+  "mobileNumber": "7300000017",
+  "confirmScheduledPaymentDeletion": false
+}
+```
+
+Send a string of ten ASCII digits starting with 6, 7, 8 or 9. An invalid or
+unchanged number returns `400 INVALID_MOBILE_NUMBER`. A number held by another
+customer returns `409 MOBILE_NUMBER_ALREADY_IN_USE`. Use a fresh key for a
+different number or confirmation.
+
+If outgoing instructions use the current default UPI and confirmation is
+absent or false, the server returns
+`409 SCHEDULED_PAYMENT_CONFIRMATION_REQUIRED` with
+`details.affectedScheduledPaymentCount` before issuing an OTP. After confirming the
+deletion, send `true`. A successful start returns `202 Accepted` with
+`challengeId`, `expiresAt`, `status`, and the affected count. Repeat the start
+with the same key and payload to resend under the existing OTP cooldown and
+rate limits.
+
+```http
+POST /api/v1/customers/me/mobile-number/change/challenges/{challengeId}/verify
+Idempotency-Key: <same key>
+Content-Type: application/json
+```
+
+Repeat the number and confirmation and add the email OTP as the `code` string.
+A successful verification returns `200 OK` and `VERIFIED` with the short
+consumption deadline. If the address, authenticated identity, or payment
+instructions have changed, use a fresh request and verification. Additional
+outgoing deletions require renewed confirmation and a fresh key.
+
+### Complete
+
+```http
+POST /api/v1/customers/me/mobile-number/change
+Idempotency-Key: <same key>
+Content-Type: application/json
+```
+
+```json
+{
+  "mobileNumber": "7300000017",
   "verificationChallengeId": "...",
   "confirmScheduledPaymentDeletion": true
 }
 ```
 
-Validation:
+A successful replacement returns `200 OK` with the new `defaultUpiId`,
+`accountId` (null if reserved), and `deletedScheduledPaymentCount`. Only the
+customer's unexecuted source instructions tied to the old default UPI are
+removed. The original eligible active mapping carries over to a new UPI
+identity. When it is ineligible or absent, the new identity is reserved.
 
-- Exactly 10 digits.
-- First digit must be 6, 7, 8 or 9.
-- Number must be unique among customers.
-- Phone number is required and cannot be set to `NULL` or removed.
-- The verification challenge must have purpose `CUSTOMER_PHONE_NUMBER_CHANGE`, belong to the customer, be `VERIFIED` and remain inside its short consumption window.
+The change, schedule removals, proof consumption, audit and receipt commit
+together. Retry the same completion with the original key and challenge ID.
+Conflicting key reuse returns `409 IDEMPOTENCY_CONFLICT`. A missing, expired
+or unusable proof returns `403 STRONG_AUTHENTICATION_REQUIRED`. A changed
+payment-address binding returns `409 CONCURRENT_PROFILE_CHANGE`. A mandatory
+rate limiter outage returns `503 OTP_RATE_LIMIT_UNAVAILABLE`.
 
-Business behaviour:
-
-1. The current mobile-number/default-UPI relationship is identified.
-2. The customer is warned that future scheduled payments using the old source/default UPI will be deleted according to the product rules.
-3. The change is applied only after the required confirmation is present.
-4. In one PostgreSQL transaction, affected customer-owned source scheduled-payment rows are deleted, the old default phone UPI row is deleted, the customer's phone number is updated, the new phone-derived default UPI row is created with the previous eligible receiving-account mapping, and the verified challenge is consumed.
-5. After commit, the backend requests removal of external EventBridge schedules corresponding to deleted rows. A delayed removal is harmless because each scheduled invocation rechecks PostgreSQL state before processing.
-6. Other customers' scheduled payments addressed to the old phone/UPI are not deleted from those senders' records. At execution, receiver identity and current account mapping must match the saved values; otherwise the payment fails and a notification is queued for the sender.
-
-If confirmation has not been supplied and affected scheduled payments exist, the operation must not partially update the phone number.
-
-Possible errors:
-
-- `INVALID_MOBILE_NUMBER`
-- `MOBILE_NUMBER_ALREADY_IN_USE`
-- `STRONG_AUTHENTICATION_REQUIRED`
-- `SCHEDULED_PAYMENT_CONFIRMATION_REQUIRED`
-- `VERIFICATION_FAILED`
-- `CONCURRENT_PROFILE_CHANGE`
-
-The mobile number is never used as a login identifier or OTP-delivery address. It is required for every customer and cannot be removed independently; a customer changes it through the verified mobile-number change operation.
+The existing scheduled-payment worker processes deletion intent after commit.
+Other senders' instructions retain their saved recipient identity and fail
+if the old address is retired, including when another customer reuses the
+number. A money request with a retired receiving UPI fails its original-mapping
+check. Scheduled-payment failure facts remain in the audit trail for the
+deferred notification integration.
 
 ---
 

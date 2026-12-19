@@ -181,6 +181,11 @@ public class Customer {
         this.updatedAt = now.isAfter(updatedAt) ? now : updatedAt;
     }
 
+    public void replaceMobileNumber(String mobileNumber, Instant now) {
+        this.phoneNumber = validatePhoneNumber(mobileNumber);
+        this.updatedAt = now.isAfter(updatedAt) ? now : updatedAt;
+    }
+
     public void replacePrimaryEmail(String email, Instant now) {
         String normalized = normalizeEmail(email);
         if (this.email.equals(normalized)) {

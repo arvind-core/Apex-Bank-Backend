@@ -8,6 +8,7 @@ import org.hibernate.exception.ConstraintViolationException;
 /** Identifies PostgreSQL uniqueness failures through Spring and Hibernate wrappers. */
 public final class IdentityUniqueConstraint {
     public static final String CUSTOMER_EMAIL = "uk_customer_email_lower";
+    public static final String CUSTOMER_PHONE = "uk_customer_phone_number";
 
     private IdentityUniqueConstraint() {}
 

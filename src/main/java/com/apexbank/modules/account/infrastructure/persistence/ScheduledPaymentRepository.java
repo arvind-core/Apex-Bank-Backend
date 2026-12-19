@@ -17,6 +17,18 @@ public interface ScheduledPaymentRepository extends Repository<ScheduledPayment,
 
     void delete(ScheduledPayment payment);
 
+    @Query("""
+            select p.id as id, p.sourceAccountId as sourceAccountId from ScheduledPayment p
+            where p.sourceCustomerId = :customer and p.sourceUpiId = :upi and p.status in (SCHEDULED, PROCESSING)
+            order by p.id
+            """)
+    List<SourceInstruction> observeSourceInstructions(UUID customer, UUID upi);
+
+    interface SourceInstruction {
+        UUID getId();
+        UUID getSourceAccountId();
+    }
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from ScheduledPayment p where p.id = :id")
     Optional<ScheduledPayment> lock(UUID id);
