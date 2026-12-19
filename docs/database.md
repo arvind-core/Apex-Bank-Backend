@@ -675,24 +675,18 @@ retains the failed event and key digest while the request stays pending.
 
 ## 6.6 `customer_profile_change_request`
 
-Purpose: Manager-reviewed request for sensitive customer profile changes (such as legal name or KYC address fields).
+A request references its owner, review branch and the append-only
+`profileChangeValidityPolicy` version used to compute its exclusive
+`valid_till`. PostgreSQL stores typed proposed name and address values, a
+comparison snapshot scoped to those same fields, the reason, creation time
+and workflow state. The partial unique index applies across all branches
+for a given customer.
 
-Key fields:
-
-- `id`
-- `customer_id`
-- `branch_id` — target branch whose Manager reviews the request
-- `review_manager_id` — nullable FK to `employee`
-- `requested_changes` — structured JSON/fields representing the requested profile updates
-- `reason`
-- `status`
-- `valid_till`
-- timestamps
-
-Constraints:
-
-- Only one active profile-change request is allowed per customer at a time.
-- Expired requests pass `valid_till` and are removed by the periodic request cleanup job.
+Cancellation removes the pending row transactionally with its audit event.
+Submitting after expiry removes the existing expired row under lock before
+inserting the new request. The local cleanup worker uses a bounded expiry
+index scan with `FOR UPDATE SKIP LOCKED`. Submission receipts retain the
+reference only and cannot return the contents of deleted requests.
 
 ---
 

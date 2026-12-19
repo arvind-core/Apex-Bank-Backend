@@ -372,6 +372,14 @@ public class SecurityConfig {
                             "/api/v1/manager/**"
                     ).hasRole("MANAGER");
 
+                    String profileChanges = "/api/v1/customer-profile-change-requests";
+                    if (customerProfileHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, profileChanges).hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.GET, profileChanges + "/{requestId}").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.DELETE, profileChanges + "/{requestId}").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(profileChanges, profileChanges + "/**").denyAll();
+
                     if (!customerProfileHttpEnabled) {
                         auth.requestMatchers("/api/v1/customers/me", "/api/v1/customers/me/preferences").denyAll();
                     }

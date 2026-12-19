@@ -1483,6 +1483,17 @@ Both routes use the same profile switch and customer bearer token. The Telegram
 preference applies independently of account linkage. Critical notifications
 remain mandatory.
 
+### Reviewed profile changes
+
+With the customer profile routes enabled, submit a legal name or complete
+address change against an active owned account branch using
+`POST /api/v1/customer-profile-change-requests` and an `Idempotency-Key`.
+The Postman customer profile folder includes submit, read and cancel requests.
+The request remains pending until review and has an exclusive deadline.
+The direct local profile removes expired pending requests in bounded batches.
+The Admin configuration setting `profileChangeValidityPolicy` applies to new
+requests.
+
 ### Primary email change
 
 Set `CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED=true` with `JWT_ENABLED=true` and

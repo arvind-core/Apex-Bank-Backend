@@ -116,6 +116,10 @@ public class BankConfiguration {
     @Column(nullable = false, columnDefinition = "jsonb")
     private BranchFundingPolicy branchFundingPolicy;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(nullable = false, columnDefinition = "jsonb")
+    private ProfileChangeValidityPolicy profileChangeValidityPolicy;
+
     @Column(nullable = false)
     private long configurationVersion;
 
@@ -152,6 +156,11 @@ public class BankConfiguration {
 
     public void updateBranchFundingPolicy(BranchFundingPolicy policy, Instant now) {
         branchFundingPolicy = Objects.requireNonNull(policy);
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateProfileChangeValidityPolicy(ProfileChangeValidityPolicy policy, Instant now) {
+        profileChangeValidityPolicy = Objects.requireNonNull(policy);
         advanceConfigurationVersion(now);
     }
 

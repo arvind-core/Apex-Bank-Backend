@@ -2652,7 +2652,7 @@
           ]
         },
         {
-          "name": "Create Customer Profile Change Request [CONTRACT - UNIMPLEMENTED]",
+          "name": "Submit Profile Change Request",
           "event": [
             {
               "listen": "prerequest",
@@ -2673,20 +2673,13 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 201) {",
+                  "pm.test(\"Profile change submitted\", function () {",
+                  "    pm.expect(pm.response.code).to.eql(201);",
                   "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 201 Created: returns PENDING profile change request\", function () {",
-                  "        pm.expect(body).to.have.property(\"requestId\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"status\", \"PENDING\");",
-                  "        pm.expect(body).to.have.property(\"validTill\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"requestedChanges\").that.is.an(\"object\");",
-                  "    });",
-                  "    pm.environment.set(\"requestId\", body.requestId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Customer module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "    pm.expect(body).to.have.property(\"requestId\").that.is.a(\"string\");",
+                  "    pm.expect(body).to.have.property(\"validTill\").that.is.a(\"string\");",
+                  "    pm.environment.set(\"profileChangeRequestId\", body.requestId);",
+                  "});"
                 ]
               }
             }
@@ -2712,7 +2705,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"branchId\": \"{{branchId}}\",\n  \"changes\": {\n    \"fullName\": \"Arvind Kumar Dhakar\"\n  },\n  \"reason\": \"Legal name update\"\n}"
+              "raw": "{\n  \"branchId\": \"{{branchId}}\",\n  \"changes\": {\n    \"fullName\": \"Asha Example\"\n  },\n  \"reason\": \"Update my legal name\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/customer-profile-change-requests",
@@ -2723,7 +2716,109 @@
                 "customer-profile-change-requests"
               ]
             },
-            "description": "`docs/api.md` Section 33.3 — Creates a Manager-reviewed request for sensitive KYC/legal profile fields. Requires `Idempotency-Key`."
+            "description": "Select an active managed branch where the customer owns an active account. Set pinnedIdempotencyKey to retry the identical submission. Use a fresh key after cancellation or expiry.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Read Profile Change Request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Read Profile Change Request\", function () { pm.expect(pm.response.code).to.eql(200); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/customer-profile-change-requests/{{profileChangeRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "customer-profile-change-requests",
+                "{{profileChangeRequestId}}"
+              ]
+            },
+            "description": "Reads the customer’s own unexpired pending request or recorded decision."
+          },
+          "response": []
+        },
+        {
+          "name": "Cancel Pending Profile Change Request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Cancel Pending Profile Change Request\", function () { pm.expect(pm.response.code).to.eql(204); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/customer-profile-change-requests/{{profileChangeRequestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "customer-profile-change-requests",
+                "{{profileChangeRequestId}}"
+              ]
+            },
+            "description": "Removes the customer’s pending request before its deadline."
           },
           "response": []
         },

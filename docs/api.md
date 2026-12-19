@@ -2028,111 +2028,71 @@ neither OTP nor an idempotency key and leave the authentication revision intact.
 
 ## 33.3 Customer Profile Change Request
 
+These routes use the same direct `local` and `test` activation and customer
+bearer authentication as §33.1. Responses carry `Cache-Control: no-store`.
+
 ```http
 POST /api/v1/customer-profile-change-requests
+Idempotency-Key: <key>
+Content-Type: application/json
 ```
 
-Purpose:
-
-Create a Manager-reviewed request for a sensitive customer profile change.
-
-Authentication:
-
-Required.
-
-Authorization:
-
-`CUSTOMER` only.
-
-Idempotency:
-
-Required.
-
-The request is a workflow resource, not a direct profile update. The `branchId` identifies the branch whose Manager reviews the request and must match one of the customer's selected active account branches.
-
-Baseline request shape:
+Select a managed branch with an active account you own. Send `fullName`,
+`address` or both, and a nonblank reason of at most 500 UTF-16 code units.
 
 ```json
 {
   "branchId": "...",
   "changes": {
-    "fullName": "New Legal Name"
+    "fullName": "Asha Example",
+    "address": {
+      "line1": "Flat 1",
+      "line2": null,
+      "city": "Indore",
+      "state": "Madhya Pradesh",
+      "postalCode": "452002",
+      "country": "IN"
+    }
   },
-  "reason": "Legal name update"
+  "reason": "Update my name and address"
 }
 ```
 
-The exact sensitive-field list must follow the finalized profile/KYC rules. The API must reject fields that are not supported by this workflow.
+An address is a complete replacement. Only `line2` may be omitted or null.
+The name and address use the customer profile normalization and field limits.
+Extra or duplicate fields, malformed JSON, invalid types and a normalized
+no-op return `400 VALIDATION_FAILED`.
 
-Success:
+A successful submission returns `201 Created` with `requestId`, `status`,
+`branchId`, `createdAt`, `validTill`, `requestedChanges` and `reason`. The live
+profile stays unchanged. An eligible customer can hold one `PENDING` request
+across all branches. An ineligible branch or existing live request returns
+`409 REQUEST_NOT_ALLOWED_IN_CURRENT_STATE`.
 
-```http
-201 Created
-```
+Retry the same normalized submission with the same key. Changing the branch,
+reason or proposed values with a retained key returns `409 IDEMPOTENCY_CONFLICT`.
+After cancellation or expiry the old key returns `404 PROFILE_CHANGE_REQUEST_NOT_FOUND`.
+Submit a new request with a fresh key.
 
-Example response:
-
-```json
-{
-  "requestId": "...",
-  "status": "PENDING",
-  "createdAt": "...",
-  "validTill": "...",
-  "requestedChanges": {
-    "fullName": "New Legal Name"
-  }
-}
-```
-
-The request does not change the live customer profile until the required Manager workflow completes successfully.
-
-Possible errors:
-
-- `VALIDATION_FAILED`
-- `REQUEST_NOT_ALLOWED_IN_CURRENT_STATE`
-- `IDEMPOTENCY_CONFLICT`
-
-### Get customer profile-change request
+### Get and cancel
 
 ```http
 GET /api/v1/customer-profile-change-requests/{requestId}
-```
-
-Authentication:
-
-Required.
-
-Authorization:
-
-`CUSTOMER` only; the request must belong to the authenticated customer.
-
-The response includes the request status, requested changes, reason, review branch, `createdAt`, `validTill` where applicable and Manager decision information that is safe for the customer to view. The current customer profile is returned separately and is not changed by reading this request.
-
-Success:
-
-```http
-200 OK
-```
-
-Customer request cancellation follows the request lifecycle defined for sensitive profile changes. Approval/rejection remains a Manager operation.
-
----
-
-### Cancel customer profile-change request
-
-```http
 DELETE /api/v1/customer-profile-change-requests/{requestId}
 ```
 
-The authenticated customer can cancel only their own profile-change request while it remains `PENDING` and before a Manager decision. Cancellation removes the temporary request; it does not alter the current customer profile or delete audit records. The UI must ask the customer to confirm before sending this request.
+Only the owner can read or cancel the request. A read returns `200 OK` with
+the current request details and omits the original-value comparison. A
+successful cancellation returns `204 No Content` and removes the temporary
+request. The audit event is retained. An unknown request or one owned by
+another customer returns `404 PROFILE_CHANGE_REQUEST_NOT_FOUND`. An expired
+request is already ineligible for cancellation and returns
+`409 PROFILE_CHANGE_REQUEST_NOT_CANCELLABLE` until cleanup removes it.
 
-Success:
-
-```http
-204 No Content
-```
-
-Possible errors include `PROFILE_CHANGE_REQUEST_NOT_FOUND`, `PROFILE_CHANGE_REQUEST_NOT_CANCELLABLE` and `REQUEST_STATE_CONFLICT`.
+The deadline is exclusive and frozen from the version of
+`profileChangeValidityPolicy` at submission. The default is 14 days. Admins
+can update `validityDays` (1–90) through the existing configuration setting
+with `expectedVersion`, an idempotency key and a reason.
 
 ---
 
