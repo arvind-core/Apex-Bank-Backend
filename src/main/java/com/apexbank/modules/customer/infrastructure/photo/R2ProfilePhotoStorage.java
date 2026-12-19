@@ -123,7 +123,8 @@ final class R2ProfilePhotoStorage implements ProfilePhotoStorage, AutoCloseable 
         try {
             requireClient().deleteObject(request -> request.bucket(bucket).key(key(revision)));
         } catch (S3Exception failure) {
-            if (failure.statusCode() != 404) {
+            if (failure.statusCode() != 404 || failure.awsErrorDetails() == null
+                    || !"NoSuchKey".equals(failure.awsErrorDetails().errorCode())) {
                 throw new Unavailable();
             }
         } catch (SdkException failure) {

@@ -24,7 +24,7 @@ public class ProfilePhotoStore {
 
     private Optional<State> find(String column, UUID id) {
         return jdbc.sql("""
-                SELECT c.id, c.profile_photo_generation, c.profile_photo_object_key IS NOT NULL AS has_key,
+                SELECT c.id, c.user_account_id, c.profile_photo_generation, c.profile_photo_object_key IS NOT NULL AS has_key,
                        c.profile_photo_revision, c.profile_photo_size, c.profile_photo_updated_at,
                        o.sha256, s.destination_fingerprint
                 FROM customer c
@@ -38,8 +38,8 @@ public class ProfilePhotoStore {
             Photo photo = revision == null || updated == null || digest == null ? null
                     : new Photo(revision, rs.getInt("profile_photo_size"), updated.toInstant(),
                             digest, rs.getString("destination_fingerprint"));
-            return new State(rs.getObject("id", UUID.class), rs.getObject("profile_photo_generation", UUID.class),
-                    rs.getBoolean("has_key"), photo);
+            return new State(rs.getObject("id", UUID.class), rs.getObject("user_account_id", UUID.class),
+                    rs.getObject("profile_photo_generation", UUID.class), rs.getBoolean("has_key"), photo);
         }).optional();
     }
 
@@ -153,7 +153,7 @@ public class ProfilePhotoStore {
         }
     }
 
-    public record State(UUID customer, UUID generation, boolean hasKey, Photo photo) {}
+    public record State(UUID customer, UUID owner, UUID generation, boolean hasKey, Photo photo) {}
 
     public record Photo(UUID revision, int size, Instant updatedAt, String digest, String destination) {
         @Override

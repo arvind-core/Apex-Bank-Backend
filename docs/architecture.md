@@ -258,6 +258,11 @@ Primary uses:
 - Blocking rotated and revoked refresh token identifiers until each token expires.
 - Storing the 24-hour statement cooldown and Cloudflare R2 file address for generated statements.
 - Short-lived temporary data where appropriate.
+- Five-minute profile-photo grants indexed by the digest of an opaque token.
+  Grants bind the viewer, subject, revision and purpose. PHONE grants also
+  bind the resolved default UPI identity and eligible account. Redis stores
+  neither the image nor the storage location. View authorization is checked
+  against PostgreSQL on each request.
 
 Redis should not be used to store the authoritative account balance, transaction history, ledger state or other financial state.
 
@@ -282,6 +287,20 @@ R2 is used for binary object storage separated into dedicated folders/prefixes:
 - `statements/` for temporary generated account statement files (PDF/CSV), which are automatically deleted 24 hours after generation via R2 lifecycle rules or background cleanup.
 
 R2 failure should not make unrelated banking operations fail.
+
+Customer profile photos use a dedicated S3-compatible client and credentials,
+with a validated HTTPS account endpoint, signing region `auto`, path-style
+requests and bounded timeouts. It uses a single conditional PUT with
+`Content-MD5`, avoiding automatic optional checksum features unsupported by
+R2. The backend verifies downloaded bytes against the stored size and SHA-256
+digest before serving them. The browser uses authenticated backend routes.
+
+PostgreSQL records a pending object before upload and tracks inactive objects
+until cleanup succeeds. R2 calls run outside database transactions. Recovery
+claims known inactive objects in bounded batches and never enumerates a
+bucket. Recovery is opt-in for direct local runs. A future scheduler can call
+the same recovery use case after the deployment and operating schedule are
+approved.
 
 ---
 

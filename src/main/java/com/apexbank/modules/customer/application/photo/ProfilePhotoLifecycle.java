@@ -71,7 +71,19 @@ public class ProfilePhotoLifecycle {
         if (key != null) {
             IdempotencyService.digestKey(key);
         }
-        transactions.remove(actor, key);
+        UUID decision = UUID.randomUUID();
+        try {
+            transactions.remove(actor, key, decision);
+        } catch (DataAccessException | TransactionException failure) {
+            try {
+                if (transactions.confirmRemoval(actor, key, decision)) {
+                    return;
+                }
+            } catch (DataAccessException | TransactionException stillUnavailable) {
+                // A keyed retry can still recover the original committed receipt.
+            }
+            throw unavailable();
+        }
     }
 
     private void retire(UUID candidate) {

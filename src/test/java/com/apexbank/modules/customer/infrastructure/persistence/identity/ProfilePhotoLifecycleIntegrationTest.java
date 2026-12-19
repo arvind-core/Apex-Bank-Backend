@@ -166,17 +166,25 @@ class ProfilePhotoLifecycleIntegrationTest {
     void recoversACommitWhoseResponseWasLostWithoutRetiringTheWinner() throws Exception {
         Actor owner = actor();
         byte[] blue = png(Color.BLUE);
+        var lost = new AtomicInteger();
         doAnswer(invocation -> {
             invocation.callRealMethod();
+            lost.incrementAndGet();
             throw new TransactionSystemException("Synthetic lost commit response");
         }).when(manager).commit(argThat(status -> status instanceof DefaultTransactionStatus transaction
-                && "com.apexbank.modules.customer.application.photo.ProfilePhotoTransactions.complete"
-                        .equals(transaction.getTransactionName())));
+                && ("com.apexbank.modules.customer.application.photo.ProfilePhotoTransactions.complete"
+                        .equals(transaction.getTransactionName())
+                    || "com.apexbank.modules.customer.application.photo.ProfilePhotoTransactions.remove"
+                        .equals(transaction.getTransactionName()))));
         var result = write(owner, true, key(), blue);
+        assertThat(lost.get()).isEqualTo(1);
         assertThat(result.active()).isTrue();
         assertThat(current(owner)).isEqualTo(result.revision());
         cleanup.removeInactiveBatch();
         assertThat(objects).containsOnlyKeys(result.revision());
+        lifecycle.remove(owner, key());
+        assertThat(lost.get()).isEqualTo(2);
+        assertThat(photos.findByOwner(owner.userId()).orElseThrow().hasKey()).isFalse();
     }
 
     @Test

@@ -240,6 +240,8 @@ Rules:
 - Telegram is optional and can be unlinked later.
 - Profile picture can be removed and replaced with a default avatar.
 - Profile picture files must be JPEG, PNG or WEBP and must not exceed 2 MB (2,097,152 bytes). The frontend checks the size before upload, and the backend independently validates the actual uploaded file size, media content and supported format before storing it.
+- The backend accepts static images up to 8,192 pixels per side and 16 million total pixels. It applies orientation and stores a fresh JPEG with a white background for transparency and a maximum of 1,024 pixels on the longest side. The standard upload request envelope allows up to 2,359,296 bytes including multipart overhead.
+- Customers manage their own photo and view it through the backend. A verified phone recipient may share a five-minute, viewer-bound display link. The link is presentation data and grants no access to payments or authentication.
 - Nickname is only a display preference.
 
 Managers and Admins have no mobile-number field and no option to add one.

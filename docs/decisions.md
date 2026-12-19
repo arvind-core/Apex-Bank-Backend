@@ -590,6 +590,13 @@ credit limit. No additional reward percentage cap is defined in V1.
 
 Use dedicated adapters/clients for Redis, Cloudflare R2, Telegram, notification services, and other external integrations. Give them explicit configuration, timeouts, and appropriate failure handling; avoid coupling domain logic directly to provider-specific APIs.
 
+Profile photos use private immutable R2 objects and PostgreSQL revisions.
+Grant issuance and optional rendering failures are isolated from profile and
+payment verification transactions. Verify the R2 adapter against a local HTTP
+stub, the storage upgrade and lifecycle against PostgreSQL, and multipart
+behavior against embedded Tomcat. Separately verify the configured private
+bucket using synthetic customers and images before relying on a live setup.
+
 ### 10.26 — Scheduled work
 
 EventBridge Scheduler should directly invoke dedicated scheduled-job Lambda handler(s), which call the same application use cases as normal application operations. Do not copy business logic into scheduled jobs or require them to call the public HTTP endpoints. Every scheduled invocation must re-check authoritative database state and be safe against duplicate/delayed invocation. Whether scheduled handlers reuse the same built application artifact or a separate deployment unit is a packaging/deployment detail to verify later.

@@ -37,6 +37,13 @@ public class CurrentIdentityService implements CustomerProfileIdentity {
     }
 
     @Override
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public boolean isEligiblePhotoSubject(UUID userId) {
+        return accounts.findById(userId).filter(account -> account.getRole() == UserRole.CUSTOMER)
+                .filter(eligibility::isEligible).isPresent();
+    }
+
+    @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void lockEligibleCustomer(AuthenticatedIdentity identity) {
         requireCustomer(identity, true);

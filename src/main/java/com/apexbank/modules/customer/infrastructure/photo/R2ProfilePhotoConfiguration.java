@@ -4,18 +4,27 @@ import java.net.URI;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.env.Environment;
-import org.springframework.core.env.Profiles;
+import org.springframework.context.annotation.Profile;
 
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties(R2ProfilePhotoProperties.class)
 class R2ProfilePhotoConfiguration {
     @Bean
-    R2ProfilePhotoStorage profilePhotoStorage(R2ProfilePhotoProperties properties, Environment environment) {
-        if (!environment.acceptsProfiles(Profiles.of("local & !test & !prod")) || !properties.usable()) {
-            return new R2ProfilePhotoStorage(null, null, null);
+    @Profile("!local | test | prod")
+    R2ProfilePhotoStorage disabledProfilePhotoStorage() {
+        return new R2ProfilePhotoStorage(null, null, null);
+    }
+
+    @Profile("local & !test & !prod")
+    @Configuration(proxyBeanMethods = false)
+    @EnableConfigurationProperties(R2ProfilePhotoProperties.class)
+    static class Local {
+        @Bean
+        R2ProfilePhotoStorage localProfilePhotoStorage(R2ProfilePhotoProperties properties) {
+            if (!properties.usable()) {
+                return new R2ProfilePhotoStorage(null, null, null);
+            }
+            URI endpoint = URI.create("https://" + properties.accountId() + ".r2.cloudflarestorage.com");
+            return R2ProfilePhotoStorage.connect(properties, endpoint);
         }
-        URI endpoint = URI.create("https://" + properties.accountId() + ".r2.cloudflarestorage.com");
-        return R2ProfilePhotoStorage.connect(properties, endpoint);
     }
 }

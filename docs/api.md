@@ -1973,8 +1973,9 @@ Cache-Control: no-store
 is returned as JSON null. `telegram.linked` reflects the persisted association.
 
 `profilePhoto.available: false` means the client should use its default avatar.
-Custom photo storage and short-lived display URLs remain deferred. If a stored
-custom photo reference exists, the read returns a sanitized `500 INTERNAL_SERVER_ERROR`.
+For an available photo the response includes a short-lived relative display URL
+and `updatedAt`. Existing bare references without verified metadata return a
+sanitized `500 INTERNAL_SERVER_ERROR`. See §33.9 for uploading and viewing.
 
 The simulated mobile number is returned because it is part of the customer's UPI addressing information. It must not be reused by the frontend for login, authentication or security communication.
 
@@ -2502,6 +2503,20 @@ Profile photos are optional customer profile images. They are stored in Cloudfla
 
 The frontend never uploads directly to R2 and never receives R2 credentials.
 
+All photo routes require a current CUSTOMER bearer, `JWT_ENABLED=true`,
+`CUSTOMER_PROFILE_HTTP_ENABLED=true`, a direct connection with
+`server.forward-headers-strategy=none`, and the `local` or `test` profile.
+Activation is blocked when `prod` is active. Responses use
+`Cache-Control: no-store`.
+
+POST and PUT require exactly one `Idempotency-Key` header. DELETE accepts an
+optional key and clients should supply one when retrying a removal. The
+24-hour receipt is scoped to the authenticated user and operation. Upload
+retries must send the same validated file bytes. Reusing a key for different
+bytes returns `409 IDEMPOTENCY_CONFLICT`. The receipt preserves the original
+write time and result. A replay receives a fresh link only while the same
+photo revision is active. A keyed DELETE replay leaves any newer upload alone.
+
 ### 33.9.1 Upload profile photo
 
 ```http
@@ -2520,9 +2535,22 @@ Content-Type: multipart/form-data
 
 The customer uses this endpoint only when no current custom profile photo exists. The frontend rejects files larger than 2 MB (2,097,152 bytes) before upload.
 
-The backend independently enforces the same 2 MB file-size limit and validates the actual image content, not only the filename or declared MIME type. Only JPEG, PNG and WEBP are accepted. The server's multipart/request limit allows for multipart overhead but the image file itself must not exceed 2,097,152 bytes. The backend stores the binary object in R2 only after validation and records the active object reference/metadata in PostgreSQL.
+The request contains exactly one nonempty file part named `photo`. The file
+limit is 2,097,152 bytes inclusive and the total request limit is 2,359,296
+bytes, with up to 512 bytes for part headers. The backend inspects and
+decodes static JPEG, PNG and WebP data. A
+specific media declaration must agree with the detected format. An absent or
+generic binary declaration still requires full validation.
 
-If a custom profile photo already exists, the request is rejected and the customer uses the change endpoint instead.
+The backend bounds decoding to 8,192 pixels per side and 16 million total
+pixels. It applies EXIF orientation, scales down proportionally to at most
+1,024 pixels on the longest side without enlarging, composites transparency on
+white, and encodes a fresh JPEG at quality 0.90 without the source metadata.
+It reduces resolution if necessary to stay within the file limit. After
+validation, it stores the normalized object and commits the active reference
+and metadata in PostgreSQL.
+
+An existing photo returns `409 PROFILE_PHOTO_CONFLICT`.
 
 Success:
 
@@ -2530,7 +2558,8 @@ Success:
 201 Created
 ```
 
-The response returns the photo metadata and a short-lived display URL/reference where needed. Raw R2 object keys and credentials are never exposed.
+The response includes `updatedAt` and photo availability, with a relative
+display URL when a grant can be issued.
 
 ### 33.9.2 Change profile photo
 
@@ -2552,6 +2581,9 @@ The frontend and backend enforce the same 2 MB (2,097,152-byte) maximum and JPEG
 
 If old-object deletion fails, the profile must still reference only the new photo. The old object must not become an additional active profile image.
 
+A missing managed photo returns `404 PROFILE_PHOTO_NOT_FOUND`. A concurrent
+change that invalidates the upload snapshot returns `409 PROFILE_PHOTO_CONFLICT`.
+
 Success:
 
 ```text
@@ -2568,7 +2600,10 @@ Authentication:
 
 - CUSTOMER
 
-The backend removes the active photo reference from PostgreSQL and deletes the corresponding R2 object where possible. The customer profile then falls back to the default avatar.
+Send an empty body. The backend removes the active reference from PostgreSQL
+and records the managed object for retryable cleanup. Removal remains
+available during storage outages. An unsupported legacy reference can be
+cleared without deleting an unverified object.
 
 Success:
 
@@ -2598,7 +2633,9 @@ response includes a compact photo representation when a photo exists:
 }
 ```
 
-The API must not expose a permanent public R2 object URL or raw storage key.
+When a photo or display grant is unavailable, the profile contains exactly
+`{"available":false}`. The API keeps the storage key, bucket and provider URL
+private.
 
 ### 33.9.5 Profile photo in phone-recipient verification
 
@@ -2618,6 +2655,7 @@ Example response:
     "profilePhoto": {
       "available": true,
       "url": "<short-lived-view-url>",
+      "updatedAt": "2026-10-06T12:00:00Z",
       "expiresAt": "2026-10-06T12:05:00Z"
     }
   }
@@ -2628,7 +2666,36 @@ When the recipient has no profile photo, `available` is `false` and no URL is re
 
 The short-lived URL lets the customer view the photo when they choose to open it. The API does not create a permanent public customer-photo URL.
 
-R2 failure during optional photo retrieval must not make an otherwise valid recipient verification fail. In that situation the photo may be omitted or returned as unavailable while recipient verification continues normally.
+Recipient verification continues with `available: false` when it cannot issue
+a grant. If storage fails after a grant is issued, the view returns the same
+unavailable response as an expired grant.
+
+### 33.9.6 View a profile photo
+
+```http
+GET /api/v1/customer-profile-photos/view/{token}
+Authorization: Bearer <customer-access-token>
+Accept: image/jpeg
+```
+
+The server issues a viewer-bound grant for five minutes. It rechecks the
+viewer, subject and exact revision in PostgreSQL on every request. For a PHONE
+grant the same active default UPI identity and eligible account must still be
+mapped. Wrong-viewer, invalid, expired, stale and missing grants all return
+`404 PROFILE_PHOTO_NOT_FOUND`. Storage or Redis outages can produce the same
+unavailable view.
+
+Success returns `200 image/jpeg`, `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`. Fetch the relative URL with the normal bearer
+header and display the result as a local blob. Keep the bearer and grant out
+of persisted client state and logs.
+
+Upload errors use the standard JSON envelope with a trace ID. Invalid
+multipart or malformed supported image data returns `400 VALIDATION_FAILED`.
+Size excess returns `413 PROFILE_PHOTO_TOO_LARGE`. An unsupported format,
+request content type or contradictory image declaration returns
+`415 UNSUPPORTED_MEDIA_TYPE`. Storage write failures return
+`503 PROFILE_PHOTO_UNAVAILABLE`. The usual JSON `401` and `403` responses apply.
 
 # 34. Account Metadata APIs
 
@@ -3857,6 +3924,10 @@ account. A reserved, suspended, cooling, or absent destination returns
 
 The generated UPI address is an implementation detail of the flow and does not need to be shown as the user's payment input.
 
+The PHONE result includes `recipient.profilePhoto` from §33.9.5. Verification
+does not download photo bytes. A missing photo or grant leaves the
+verification response successful with `{"available":false}` in that field.
+
 Example response:
 
 ```json
@@ -3865,7 +3936,10 @@ Example response:
   "verified": true,
   "recipient": {
     "phoneNumber": "9876543210",
-    "accountHolderName": "Example Customer"
+    "accountHolderName": "Example Customer",
+    "profilePhoto": {
+      "available": false
+    }
   }
 }
 ```

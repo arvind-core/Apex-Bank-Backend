@@ -3,7 +3,7 @@ package com.apexbank.modules.customer.infrastructure.photo;
 import java.util.regex.Pattern;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-@ConfigurationProperties("apexbank.customer.profile.r2")
+@ConfigurationProperties(prefix = "apexbank.customer.profile.r2", ignoreInvalidFields = true)
 record R2ProfilePhotoProperties(boolean enabled, String accountId, String bucket,
                                 String accessKeyId, String secretAccessKey) {
     private static final Pattern ACCOUNT = Pattern.compile("[0-9a-f]{32}");

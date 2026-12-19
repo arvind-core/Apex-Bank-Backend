@@ -90,18 +90,27 @@ class ProfilePhotoTransactions {
     }
 
     @Transactional
-    public void remove(AuthenticatedIdentity actor, String key) {
+    public void remove(AuthenticatedIdentity actor, String key, UUID decision) {
         State current = lock(actor);
         if (key == null) {
-            clear(actor, current, UUID.randomUUID());
+            clear(actor, current, decision);
         } else {
-            var scope = Scope.authenticated(actor.userId(), "PROFILE_PHOTO_REMOVE");
-            idempotency.executeWithSnapshot(scope, key, REMOVE, RETENTION, () -> {
-                UUID decision = UUID.randomUUID();
+            idempotency.executeWithSnapshot(removeScope(actor), key, REMOVE, RETENTION, () -> {
                 clear(actor, current, decision);
                 return new Snapshot(decision, "removed");
             });
         }
+    }
+
+    @Transactional
+    public boolean confirmRemoval(AuthenticatedIdentity actor, String key, UUID decision) {
+        State current = lock(actor);
+        return key == null ? decision.equals(current.generation())
+                : idempotency.replaySnapshot(removeScope(actor), key, REMOVE).isPresent();
+    }
+
+    private static Scope removeScope(AuthenticatedIdentity actor) {
+        return Scope.authenticated(actor.userId(), "PROFILE_PHOTO_REMOVE");
     }
 
     private void clear(AuthenticatedIdentity actor, State current, UUID decision) {

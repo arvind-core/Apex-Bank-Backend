@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.mock.env.MockEnvironment;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -49,7 +49,14 @@ class R2ProfilePhotoStorageTest {
                     Thread.sleep(8_000);
                     return;
                 }
-                if ("GET".equals(exchange.getRequestMethod()) && mode >= 200 && mode < 300) {
+                if (mode == 404 || mode == 499) {
+                    String code = mode == 404 ? "NoSuchKey" : "NoSuchBucket";
+                    byte[] body = ("<Error><Code>" + code + "</Code></Error>")
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/xml");
+                    exchange.sendResponseHeaders(404, body.length);
+                    exchange.getResponseBody().write(body);
+                } else if ("GET".equals(exchange.getRequestMethod()) && mode >= 200 && mode < 300) {
                     exchange.getResponseHeaders().set("Content-Type", mode == 201 ? "image/png" : "image/jpeg");
                     if (mode == 206) {
                         exchange.sendResponseHeaders(200, 0);
@@ -107,6 +114,8 @@ class R2ProfilePhotoStorageTest {
         response.set(404);
         assertThat(storage.get(revision, CONTENT.length)).isEmpty();
         storage.delete(revision);
+        response.set(499);
+        assertThatThrownBy(() -> storage.delete(revision)).isInstanceOf(Unavailable.class);
         for (int code : List.of(201, 206, 500)) {
             response.set(code);
             assertThatThrownBy(() -> storage.get(revision, CONTENT.length)).isInstanceOf(Unavailable.class)
@@ -127,22 +136,26 @@ class R2ProfilePhotoStorageTest {
 
     @Test
     void invalidDisabledAndTestConfigurationsNeverConstructAUsableClient() {
-        var configuration = new R2ProfilePhotoConfiguration();
-        var local = new MockEnvironment();
-        local.setActiveProfiles("local");
+        var configuration = new R2ProfilePhotoConfiguration.Local();
         var invalid = new R2ProfilePhotoProperties(true, "https://untrusted.example", "test", "key", "secret");
         var disabled = new R2ProfilePhotoProperties(false, SYNTHETIC.accountId(), SYNTHETIC.bucket(),
                 SYNTHETIC.accessKeyId(), SYNTHETIC.secretAccessKey());
-        try (var missing = configuration.profilePhotoStorage(invalid, local);
-             var off = configuration.profilePhotoStorage(disabled, local)) {
+        try (var missing = configuration.localProfilePhotoStorage(invalid);
+             var off = configuration.localProfilePhotoStorage(disabled)) {
             assertThat(missing.destinationFingerprint()).isEmpty();
             assertThat(off.destinationFingerprint()).isEmpty();
             assertThatThrownBy(() -> missing.put(UUID.randomUUID(), CONTENT)).isInstanceOf(Unavailable.class);
         }
-        local.setActiveProfiles("local", "test", "prod");
-        try (var off = configuration.profilePhotoStorage(SYNTHETIC, local)) {
-            assertThat(off.destinationFingerprint()).isEmpty();
-        }
+        new ApplicationContextRunner().withUserConfiguration(R2ProfilePhotoConfiguration.class)
+                .withPropertyValues("spring.profiles.active=local,test,prod", "apexbank.customer.profile.r2.enabled=true")
+                .run(context -> {
+                    assertThat(context).doesNotHaveBean(R2ProfilePhotoProperties.class)
+                            .hasSingleBean(R2ProfilePhotoStorage.class);
+                    assertThat(context.getBean(R2ProfilePhotoStorage.class).destinationFingerprint()).isEmpty();
+                });
+        new ApplicationContextRunner().withUserConfiguration(R2ProfilePhotoConfiguration.class)
+                .withPropertyValues("spring.profiles.active=local", "apexbank.customer.profile.r2.enabled=invalid")
+                .run(context -> assertThat(context.getBean(R2ProfilePhotoStorage.class).destinationFingerprint()).isEmpty());
         assertThat(invalid.toString()).doesNotContain("untrusted", "secret");
     }
 

@@ -1130,6 +1130,49 @@ For early closure, request a quote at `GET /api/v1/loans/{loanId}/early-closure-
 Postman closure challenge, verification and settlement requests. A date or loan state change requires
 a new quote and verification. Verify the permanent payment history after settlement.
 
+## Private customer profile photos
+
+Run with Java 25, PostgreSQL 17, Redis, and the direct `local` profile. Start
+from `application-local.yml.example` and supply the existing local JWT and login
+configuration. Enable `JWT_ENABLED=true` and
+`CUSTOMER_PROFILE_HTTP_ENABLED=true`. Use
+`server.forward-headers-strategy=none`. PHONE verification also requires
+`CUSTOMER_ACCOUNT_HTTP_ENABLED=true` and a configured `UPI_BANK_SUFFIX`.
+
+| Route | Successful result |
+| --- | --- |
+| `GET /api/v1/customers/me` | `200` with photo metadata |
+| `POST /api/v1/customers/me/profile-photo` | `201` for a new photo |
+| `PUT /api/v1/customers/me/profile-photo` | `200` for a replacement |
+| `DELETE /api/v1/customers/me/profile-photo` | `204`, including when absent |
+| `GET /api/v1/customer-profile-photos/view/{token}` | `200 image/jpeg` |
+| `POST /api/v1/transfers/verify-recipient` with `PHONE` | `200` with recipient photo metadata |
+
+Use the **Private Profile Photos** Postman folder with a customer bearer and a
+synthetic JPEG, PNG or WebP. Select one file for the `photo` part. The file limit
+is 2,097,152 bytes. Use a new idempotency key for each logical upload,
+replacement or removal, and keep that key when retrying. Open a returned
+relative URL with the same bearer within five minutes. After replacing or
+removing the photo, the prior URL should return `404`. Verify PHONE with two
+synthetic customers and an eligible default UPI account.
+
+### Local R2 configuration
+
+`R2_ENABLED=false` by default. For a manual local smoke test, provide
+`R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` in
+the local process environment. Keep the bucket private and scope its
+credentials to that bucket with object read, write and delete access. Use a
+dedicated standard-jurisdiction bucket and no public endpoint. The app derives
+the endpoint from the account ID and performs no startup R2 probe. Keep all
+values outside the repository and out of shared logs and Postman exports.
+
+To run local object recovery, set `PROFILE_PHOTO_CLEANUP_ENABLED=true`. It
+uses persisted object records and retries after provider failures. Keep the
+same bucket configured while active or pending records exist. Photo HTTP and
+recovery are unavailable with the `prod` profile. Automated tests use local
+containers and an HTTP stub for S3 requests. A live provider smoke test must
+be performed separately. See [the API contract](docs/api.md#339-profile-photo-apis).
+
 ## Customer Registration
 
 The backend implements customer registration through four HTTP operations:

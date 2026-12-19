@@ -392,6 +392,16 @@ public class SecurityConfig {
                         auth.requestMatchers("/api/v1/customers/me", "/api/v1/customers/me/preferences").denyAll();
                     }
 
+                    String profilePhoto = "/api/v1/customers/me/profile-photo";
+                    String photoViews = "/api/v1/customer-profile-photos";
+                    if (customerProfileHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, profilePhoto).hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.PUT, profilePhoto).hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.DELETE, profilePhoto).hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.GET, photoViews + "/view/{token}").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(profilePhoto, profilePhoto + "/**", photoViews, photoViews + "/**").denyAll();
+
                     if (emailChangeHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST, "/api/v1/customers/me/email/change").hasRole("CUSTOMER");
                         auth.requestMatchers(HttpMethod.PUT, "/api/v1/customers/me/email").hasRole("CUSTOMER");

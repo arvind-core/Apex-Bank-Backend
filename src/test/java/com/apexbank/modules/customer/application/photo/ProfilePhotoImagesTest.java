@@ -42,7 +42,7 @@ class ProfilePhotoImagesTest {
     void countsActualBytesAtTheInclusiveLimitWithoutConsultingStreamLength() throws Exception {
         byte[] original = image("png", 2, 2, Color.BLUE);
         byte[] atLimit = insert(original, 33,
-                chunk("tEXt", new byte[ProfilePhotoStorage.MAX_BYTES - original.length - 12]));
+                chunk("npAd", new byte[ProfilePhotoStorage.MAX_BYTES - original.length - 12]));
         assertThat(atLimit).hasSize(2_097_152);
         assertThat(images.normalize(new ByteArrayInputStream(atLimit) {
             @Override public int available() { return 0; }
