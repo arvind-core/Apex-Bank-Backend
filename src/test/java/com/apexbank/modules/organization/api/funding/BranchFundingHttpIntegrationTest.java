@@ -265,6 +265,14 @@ class BranchFundingHttpIntegrationTest {
             assertThat(jdbc.sql(snapshot).query(String.class).single()).isEqualTo(request);
             assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".branch_funding_attempt").query(Long.class).single()).isZero();
             assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".branch_initial_funding").query(Long.class).single()).isOne();
+
+            var reserved = migrations.target("72").load();
+            assertThat(reserved.migrate().migrationsExecuted).isOne();
+            reserved.validate();
+            assertThat(jdbc.sql(snapshot).query(String.class).single()).isEqualTo(request);
+            assertThat(jdbc.sql(history).query(String.class).list()).isEqualTo(prior);
+            assertThat(jdbc.sql("SELECT count(*) FROM " + schema + ".branch_decommission_reservation")
+                    .query(Long.class).single()).isZero();
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }

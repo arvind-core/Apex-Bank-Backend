@@ -338,6 +338,8 @@ public class SecurityConfig {
                         auth.requestMatchers("/api/v1/admin/ledger/central/**").denyAll();
                     }
                     if (!organizationHttpEnabled) {
+                        auth.requestMatchers("/api/v1/admin/branches/{branchId}/decommission",
+                                "/api/v1/admin/branches/{branchId}/decommission/**").denyAll();
                         auth.requestMatchers("/api/v1/admin/configuration/**").denyAll();
                         auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/branches",
                                 "/api/v1/admin/branches/{branchId}/manager",

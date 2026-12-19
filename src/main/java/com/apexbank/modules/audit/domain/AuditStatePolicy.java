@@ -40,6 +40,7 @@ public final class AuditStatePolicy {
             "INSUFFICIENT_FUNDS",
             "MISSED_WINDOW",
             "PENDING",
+            "SCHEDULED",
             "APPROVED",
             "PENDING_REVIEW",
             "OFFER_PENDING",

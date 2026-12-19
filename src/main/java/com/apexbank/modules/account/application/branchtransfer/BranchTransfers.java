@@ -76,6 +76,8 @@ public class BranchTransfers {
             if (activeBranches.getFirst().managerId().equals(activeBranches.getLast().managerId())) {
                 throw conflict("BRANCH_TRANSFER_SHARED_MANAGER", "The two branches must have different Managers.");
             }
+            branches.requireAvailableForNewWork(observedSource);
+            branches.requireAvailableForNewWork(destination);
             accountExpiry.reconcile(account);
             if (account.getStatus() != Account.Status.ACTIVE) {
                 throw conflict("ACCOUNT_NOT_ELIGIBLE_FOR_BRANCH_TRANSFER", "Only an active account can move to another branch.");

@@ -43,6 +43,12 @@ public class BranchLifecycleStore {
                 .setParameter("status", Branch.Status.ACTIVE).setLockMode(LockModeType.PESSIMISTIC_READ).getResultList();
     }
 
+    public List<Branch> lockBranchesForChange(UUID first, UUID second) {
+        return entities.createQuery("select b from Branch b where b.id in (:first, :second) order by b.id", Branch.class)
+                .setParameter("first", first).setParameter("second", second)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
+    }
+
     public boolean lockActiveBranchForRead(UUID branchId) {
         return lockActiveBranch(branchId).isPresent();
     }

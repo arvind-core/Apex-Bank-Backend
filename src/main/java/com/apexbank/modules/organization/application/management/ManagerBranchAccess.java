@@ -3,6 +3,7 @@ package com.apexbank.modules.organization.application.management;
 import com.apexbank.modules.auth.application.identity.ManagerIdentityService;
 import com.apexbank.modules.organization.application.query.OrganizationViews.AssignedBranches;
 import com.apexbank.modules.organization.infrastructure.persistence.BranchLifecycleStore;
+import com.apexbank.modules.organization.infrastructure.persistence.BranchDecommissionStore;
 import com.apexbank.modules.organization.infrastructure.persistence.OrganizationReadStore;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
@@ -24,6 +25,7 @@ public class ManagerBranchAccess {
     private final ManagerIdentityService managers;
     private final BranchLifecycleStore branches;
     private final OrganizationReadStore reads;
+    private final BranchDecommissionStore decommission;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public AssignedBranches assignedBranches(AuthenticatedIdentity identity) {
@@ -88,6 +90,15 @@ public class ManagerBranchAccess {
     public List<ManagedBranch> lockActiveBranches(UUID source, UUID destination) {
         return branches.lockActiveBranches(source, destination).stream()
                 .map(branch -> new ManagedBranch(branch.getId(), branch.getCurrentManagerId(), branch.getName())).toList();
+    }
+
+    /** The caller holds the relevant branch locks. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void requireAvailableForNewWork(UUID branchId) {
+        if (decommission.reserved(branchId, true)) {
+            throw new ApexBankException("BRANCH_DECOMMISSION_CONFLICT", HttpStatus.CONFLICT,
+                    "This branch is scheduled for decommissioning.");
+        }
     }
 
     public record AuthorizedAssignment(UUID managerId, UUID assignmentId) {}
