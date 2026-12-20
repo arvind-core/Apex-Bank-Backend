@@ -6,6 +6,8 @@ import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard;
 import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard.Dates;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Status;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Type;
 import com.apexbank.modules.finance.application.central.DepositRelocationPosting.Consolidated;
 import com.apexbank.modules.organization.application.decommission.BranchDecommissioning;
 import com.apexbank.modules.organization.application.decommission.BranchDecommissionExecution;
@@ -111,6 +113,26 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
         assertThat(closed.activity().initialBranchAllocations().amount()).isEqualByComparingTo("5.00");
         assertThat(closed.activity().returnedFunds().count()).isOne();
         assertThat(closed.activity().returnedFunds().amount()).isEqualByComparingTo("5.00");
+        var returns = activity(allDates, Type.BRANCH_FUNDS_RETURN, source, Status.SUCCESS);
+        assertThat(returns.totalElements()).isEqualTo(closed.activity().returnedFunds().count());
+        assertThat(returns.items()).singleElement().satisfies(item -> {
+            assertThat(item.amount()).isEqualByComparingTo(closed.activity().returnedFunds().amount());
+            assertThat(item.decommissionOperationId()).isEqualTo(request.operationId());
+            assertThat(item.decommissionSourceBranchId()).isEqualTo(source);
+        });
+        var bankReturns = activity(allDates, Type.BRANCH_FUNDS_RETURN, null, Status.SUCCESS);
+        assertThat(bankReturns.totalElements()).isEqualTo(bankAfter.activity().returnedFunds().count());
+        assertThat(bankReturns.items().stream().map(item -> item.amount()).reduce(BigDecimal.ZERO, BigDecimal::add))
+                .isEqualByComparingTo(bankAfter.activity().returnedFunds().amount());
+        for (UUID branchId : List.of(source, destination)) {
+            var consolidations = activity(allDates, Type.BRANCH_DEPOSIT_CONSOLIDATION, branchId, Status.SUCCESS);
+            assertThat(consolidations.totalElements()).isOne();
+            assertThat(consolidations.items()).singleElement().satisfies(item -> {
+                assertThat(item.branchIds()).containsExactlyInAnyOrder(source, destination);
+                assertThat(item.amount()).isEqualByComparingTo("40.00");
+                assertThat(item.decommissionOperationId()).isEqualTo(request.operationId());
+            });
+        }
         assertThat(closed.movements()).filteredOn(m -> m.transactionType().name().equals("BRANCH_DEPOSIT_CONSOLIDATION"))
                 .singleElement().satisfies(m -> {
                     assertThat(m.direction().name()).isEqualTo("DECREASE");

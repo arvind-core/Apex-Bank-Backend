@@ -11,6 +11,10 @@ import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.customer.application.identity.CustomerIdentityService;
 import com.apexbank.modules.finance.application.central.InjectCentralFunds;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialActivity;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard.Dates;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Status;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Type;
 import com.apexbank.modules.organization.application.branch.CreateBranch;
 import com.apexbank.modules.upi.application.initialization.DefaultUpiReservationService;
 import com.apexbank.shared.security.AuthenticatedIdentity;
@@ -38,11 +42,17 @@ public abstract class DebitCardFixtures {
     @Autowired private RelocateAccount relocation;
     @Autowired private BranchTransfers transfers;
     @Autowired private BranchTransferExecution execution;
+    @Autowired private ReadFinancialActivity financialActivity;
 
     protected Actor admin;
     protected UUID branch;
     protected Actor branchManager;
     private long phone = 7_100_000_000L;
+
+    protected ReadFinancialActivity.Page activity(Dates dates, Type type, UUID branch, Status status) {
+        return financialActivity.list(admin, new ReadFinancialActivity.Query(dates, type, branch, status,
+                0, 100, ReadFinancialActivity.Sort.DESCENDING));
+    }
 
     @BeforeAll
     protected void prepareBank() {

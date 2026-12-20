@@ -24,6 +24,8 @@ import com.apexbank.modules.organization.application.decommission.BranchDecommis
 import com.apexbank.modules.organization.application.decommission.BranchDecommissioning;
 import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard;
 import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard.Dates;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Status;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Type;
 import java.math.BigDecimal;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -949,7 +951,18 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
                 """).param("user", customer.userId()).query(UUID.class).single();
         var card = activeCard(customer);
         String path = CARDS + "/" + card;
-        mvc.perform(authorized(customer, purchase(card, "10", false, "1234", key(), null))).andExpect(status().isOk());
+        var purchase = mvc.perform(authorized(customer, purchase(card, "10", false, "1234", key(), null)))
+                .andExpect(status().isOk()).andReturn();
+        var purchaseReference = body(purchase).path("transactionReference").asString();
+        var dates = new Dates(null, null);
+        assertThat(activity(dates, Type.CREDIT_CARD_PURCHASE, null, Status.SUCCESS).items())
+                .filteredOn(item -> item.transactionReference().equals(purchaseReference))
+                .singleElement().satisfies(item -> {
+                    assertThat(item.branchIds()).isEmpty();
+                    assertThat(item.branchAttribution().name()).isEqualTo("BANK_ONLY");
+                    assertThat(item.kind().name()).isEqualTo("CUSTOMER_ACTIVITY");
+                    assertThat(item.amount()).isEqualByComparingTo("10.00");
+                });
         mvc.perform(authorized(customer, withBody(post(path + "/rewards/redemptions"), Map.of("points", 20))
                 .header("Idempotency-Key", key()))).andExpect(status().isOk()).andExpect(jsonPath("$.creditBalance").value(19990));
         jdbc.sql("UPDATE credit_card SET expires_at = activated_at + interval '1 microsecond' WHERE id = :id").param("id", card).update();
@@ -988,6 +1001,18 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         assertThat(requests).extracting(result -> result.getResponse().getStatus()).containsExactly(200, 200);
         assertThat(body(requests.getFirst())).isEqualTo(body(requests.getLast()));
         var reference = body(requests.getFirst()).get("transactionReference").asString();
+        var settlement = financialDashboard.branch(admin, branch, dates).activity().creditCardCreditSettlements();
+        var settlements = activity(dates, Type.CREDIT_CARD_CREDIT_SETTLEMENT, branch, Status.SUCCESS);
+        assertThat(settlements.totalElements()).isEqualTo(settlement.count());
+        assertThat(settlements.items()).filteredOn(item -> item.transactionReference().equals(reference))
+                .singleElement().satisfies(item -> assertThat(item.amount()).isEqualByComparingTo("19990.00"));
+        assertThat(settlements.items().stream().map(item -> item.amount()).reduce(BigDecimal.ZERO, BigDecimal::add))
+                .isEqualByComparingTo(settlement.amount());
+        var bankSettlements = activity(dates, Type.CREDIT_CARD_CREDIT_SETTLEMENT, null, Status.SUCCESS);
+        var bankSettlement = financialDashboard.bank(admin, dates).activity().creditCardCreditSettlements();
+        assertThat(bankSettlements.totalElements()).isEqualTo(bankSettlement.count());
+        assertThat(bankSettlements.items().stream().map(item -> item.amount()).reduce(BigDecimal.ZERO, BigDecimal::add))
+                .isEqualByComparingTo(bankSettlement.amount());
         mvc.perform(authorized(admin, get("/api/v1/admin/ledger/central/movements").param("type", "CREDIT_CARD_CREDIT_SETTLEMENT")))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].transactionReference", org.hamcrest.Matchers.hasItem(reference)));
         assertThat(journal(reference)).containsExactlyInAnyOrder("CENTRAL_FUNDING:CREDIT:19990.00",
@@ -1628,6 +1653,14 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         assertThat(after.activity().creditCardPayments().count()).isEqualTo(before.activity().creditCardPayments().count() + 1);
         assertThat(after.activity().creditCardPayments().amount())
                 .isEqualByComparingTo(before.activity().creditCardPayments().amount().add(new BigDecimal("20.00")));
+        var activity = activity(dates, Type.CREDIT_CARD_PAYMENT, payingBranch, Status.SUCCESS);
+        assertThat(activity.totalElements()).isEqualTo(after.activity().creditCardPayments().count());
+        assertThat(activity.items().stream().map(item -> item.amount()).reduce(BigDecimal.ZERO, BigDecimal::add))
+                .isEqualByComparingTo(after.activity().creditCardPayments().amount());
+        var bankActivity = activity(dates, Type.CREDIT_CARD_PAYMENT, null, Status.SUCCESS);
+        assertThat(bankActivity.totalElements()).isEqualTo(bankAfter.count());
+        assertThat(bankActivity.items().stream().map(item -> item.amount()).reduce(BigDecimal.ZERO, BigDecimal::add))
+                .isEqualByComparingTo(bankAfter.amount());
         assertThat(after.positions().customerDepositPosition())
                 .isEqualByComparingTo(before.positions().customerDepositPosition().subtract(new BigDecimal("20.00")));
         assertThat(jdbc.sql("""

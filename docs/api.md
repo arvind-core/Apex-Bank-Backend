@@ -9994,13 +9994,13 @@ For both mutations, reuse the same key and request after a timeout. The committe
 
 # 135. Admin Financial Dashboard APIs
 
-The financial summary and branch financial reads require a current eligible
+The financial dashboard reads require a current eligible
 Admin bearer, both organization and Central Ledger HTTP opt-ins, and
 `server.forward-headers-strategy=none` under a direct `local` or `test` profile.
 Any active `prod` profile disables the routes. Same-origin browser rules apply
 and successful responses use `Cache-Control: no-store`.
 
-Both reads return one UTC `asOf` and one consistent database snapshot.
+All three reads return one UTC `asOf` and one consistent database snapshot.
 `currency` is `INR`. Current positions reflect the snapshot independently of
 the selected flow window. The optional `from` and `until` parameters must be
 supplied together as inclusive `YYYY-MM-DD` dates in Asia/Kolkata. With neither
@@ -10068,15 +10068,76 @@ Those endpoints retain their own authorization and query rules.
 
 ## 135.3 Bank-wide financial activity
 
-Planned API contract.
-
 ```http
 GET /api/v1/admin/dashboard/financial-activity
+GET /api/v1/admin/dashboard/financial-activity?from=2026-12-01&until=2026-12-20&transactionType=LOAN_PAYMENT&status=SUCCESS&sort=transactionAt,asc&page=0&pageSize=20
 ```
 
-Supports pagination and appropriate date/type filters.
+The response includes `asOf`, `window`, `items`, `page`, `pageSize`,
+`totalElements` and `totalPages`. Date validation and defaults match the
+financial summary. The optional `transactionType` and `status` are case-sensitive
+exact values. Status defaults to `SUCCESS`. Use `FAILED` for stored declines.
+A failed row's amount is the attempted amount recorded on the transaction.
+No posting or movement is implied by that amount. Each page contains unique
+transactions. `page` is 0–1000 (default 0) and `pageSize` is 1–100 (default 20).
+`sort` accepts `transactionAt,desc` (default) or `transactionAt,asc`. Equal
+timestamps use the immutable transaction UUID in the same direction. An empty
+scope returns zero totals and an empty page. A page beyond the last retains
+the scope's totals.
 
-This endpoint is an aggregated reporting view and does not become a second financial source of truth.
+Each item contains `transactionReference`, `transactionType`, UTC `transactionAt`,
+`currency`, `amount`, `status`, `kind`, `branchAttribution` and `branchIds`.
+`kind` distinguishes `CUSTOMER_ACTIVITY` from `ADMINISTRATIVE_ACCOUNTING`.
+The latter includes capital injection, initial branch allocation, funding
+approval, funds return, deposit consolidation and account branch relocation.
+The projection omits customer, account, card, party and authentication data
+and excludes transaction remarks and failure messages.
+
+Filter by an optional `branchId` UUID to include transactions with recorded
+participation by that branch, including closed branches. An unknown UUID
+returns `404 BRANCH_NOT_FOUND`. `BRANCH` attribution includes every verified
+participant exactly once in `branchIds`, including both sides of interbranch
+transfers, relocations and deposit consolidations. Successful same-branch
+transfers use the deposit liability journal. Failed transfers can use their
+recorded IFSC snapshots. Loan payments use their recorded source and
+servicing branches and include `servicingBranchId`. Funding and account
+opening attempts use their permanent request or opening record. Central
+injections and card-only purchases, assessments and rewards are `BANK_ONLY`.
+Transactions with insufficient event-time branch evidence, such as some
+failed card payments and pre-snapshot failed transfers, are `UNAVAILABLE`.
+Both return an empty `branchIds` and are excluded by a branch filter.
+
+All amounts are INR and come from the stored transaction amount.
+
+| `transactionType` | Meaning of `amount` |
+|---|---|
+| `CENTRAL_FUND_INJECTION` | Injected Central Ledger capital. |
+| `BRANCH_INITIAL_FUNDING`, `BRANCH_FUNDING_APPROVAL` | Initial allocation or additional approved funding. |
+| `BRANCH_FUNDS_RETURN` | Source Branch Funds returned to Central Ledger. |
+| `ACCOUNT_INITIAL_FUNDING` | Initial customer deposit funded from Central Ledger. |
+| `ACCOUNT_TRANSFER` | Transfer principal, exclusive of any transfer fee. |
+| `DEBIT_CARD_PURCHASE`, `CREDIT_CARD_PURCHASE` | Merchant purchase amount before fees or applied card credit. |
+| `CREDIT_CARD_PAYMENT` | Full amount debited from the paying deposit account, across all cycle allocations. |
+| `CREDIT_CARD_ASSESSMENT` | Posted cycle interest and late fee. |
+| `CREDIT_CARD_REWARD_EARN`, `CREDIT_CARD_REWARD_REDEEM`, `CREDIT_CARD_REWARD_EXPIRY` | INR liability value earned, redeemed or expired. |
+| `CREDIT_CARD_CREDIT_SETTLEMENT` | Credit balance paid out to a deposit account. |
+| `LOAN_DISBURSEMENT` | Contract principal before the processing fee. |
+| `LOAN_PAYMENT` | Full posted repayment including principal, interest and charges, across all installments or early closure. |
+| `ACCOUNT_BRANCH_RELOCATION` | Deposit balance carried by the relocated account. |
+| `BRANCH_DEPOSIT_CONSOLIDATION` | Aggregate deposit position moved during decommissioning. |
+
+For the same window, default `SUCCESS` counts and amounts by type reconcile
+with the bank summary's corresponding buckets, including
+`bankOnly.centralFundInjections`. Branch summary loan repayments are credited
+to the recorded servicing branch. A payer-branch activity filter also shows
+those payments, so use `servicingBranchId` when reconciling the branch bucket.
+Current balances, loan components, and gross position movements come from the
+summary reports. Transfers, relocations, account initial funding, purchases,
+assessments and rewards have no named transaction bucket in the summary.
+
+Use `transactionReference` to match Central Ledger history in §132.2.
+Funding attempts include `fundingRequestId` for §133.2. Decommission events
+include `decommissionSourceBranchId` and `decommissionOperationId` for §130.8.
 
 ---
 

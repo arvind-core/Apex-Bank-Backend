@@ -1,6 +1,7 @@
 package com.apexbank.modules.finance.api.dashboard;
 
 import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialActivity;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
@@ -22,6 +23,7 @@ class FinancialDashboardHttpActivationTest {
             boolean central, boolean jwt, boolean enabled) {
         new WebApplicationContextRunner()
                 .withBean(ReadFinancialDashboard.class, () -> mock(ReadFinancialDashboard.class))
+                .withBean(ReadFinancialActivity.class, () -> mock(ReadFinancialActivity.class))
                 .withUserConfiguration(FinancialDashboardController.class)
                 .withPropertyValues("spring.profiles.active=" + profiles, "server.forward-headers-strategy=" + forwarded,
                         "apexbank.organization.http-enabled=" + organization,

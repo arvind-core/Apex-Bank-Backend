@@ -2,6 +2,11 @@ package com.apexbank.modules.finance.api.dashboard;
 
 import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard;
 import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard.Dates;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialActivity;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialActivity.Query;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialActivity.Sort;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Status;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Type;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthBrowserOrigin;
 import com.apexbank.shared.security.AuthHttpActivation;
@@ -36,14 +41,19 @@ import org.springframework.web.bind.annotation.RestController;
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 @Conditional(FinancialDashboardController.HttpEnabled.class)
 class FinancialDashboardController {
-    private static final Set<String> PARAMETERS = Set.of("from", "until");
+    private static final Set<String> DATES = Set.of("from", "until");
+    private static final Set<String> ACTIVITY = Set.of("from", "until", "transactionType", "branchId", "status",
+            "sort", "page", "pageSize");
     private static final Pattern ISO_DATE = Pattern.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}");
+    private static final Pattern UNSIGNED = Pattern.compile("[0-9]{1,10}");
     private final ReadFinancialDashboard dashboard;
+    private final ReadFinancialActivity activity;
 
     @GetMapping("/financial-summary")
     ResponseEntity<ReadFinancialDashboard.BankSummary> bank(@AuthenticationPrincipal AuthenticatedIdentity actor,
             HttpServletRequest request, @RequestParam MultiValueMap<String, String> parameters) {
         AuthBrowserOrigin.requireSameOrigin(request);
+        validate(parameters, DATES);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(dashboard.bank(actor, dates(parameters)));
     }
 
@@ -51,8 +61,28 @@ class FinancialDashboardController {
     ResponseEntity<ReadFinancialDashboard.BranchSummary> branch(@AuthenticationPrincipal AuthenticatedIdentity actor,
             HttpServletRequest request, @PathVariable String branchId, @RequestParam MultiValueMap<String, String> parameters) {
         AuthBrowserOrigin.requireSameOrigin(request);
+        validate(parameters, DATES);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(dashboard.branch(actor, id(branchId), dates(parameters)));
+    }
+
+    @GetMapping("/financial-activity")
+    ResponseEntity<ReadFinancialActivity.Page> activity(@AuthenticationPrincipal AuthenticatedIdentity actor,
+            HttpServletRequest request, @RequestParam MultiValueMap<String, String> parameters) {
+        AuthBrowserOrigin.requireSameOrigin(request);
+        validate(parameters, ACTIVITY);
+        String branch = parameters.getFirst("branchId");
+        String sort = parameters.getFirst("sort");
+        var order = switch (sort == null ? "transactionAt,desc" : sort) {
+            case "transactionAt,asc" -> Sort.ASCENDING;
+            case "transactionAt,desc" -> Sort.DESCENDING;
+            default -> throw Query.invalid();
+        };
+        Status status = exact(Status.class, parameters.getFirst("status"));
+        var query = new Query(dates(parameters), exact(Type.class, parameters.getFirst("transactionType")),
+                branch == null ? null : id(branch), status == null ? Status.SUCCESS : status,
+                number(parameters.getFirst("page"), 0), number(parameters.getFirst("pageSize"), 20), order);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(activity.list(actor, query));
     }
 
     private static UUID id(String input) {
@@ -67,11 +97,39 @@ class FinancialDashboardController {
         throw new ApexBankException("VALIDATION_FAILED", HttpStatus.BAD_REQUEST, "Invalid branch identifier.");
     }
 
-    private static Dates dates(MultiValueMap<String, String> parameters) {
-        if (!PARAMETERS.containsAll(parameters.keySet()) || parameters.values().stream().anyMatch(v -> v.size() != 1)) {
-            throw Dates.invalid();
+    private static void validate(MultiValueMap<String, String> parameters, Set<String> allowed) {
+        if (!allowed.containsAll(parameters.keySet()) || parameters.values().stream().anyMatch(v -> v.size() != 1)) {
+            throw new ApexBankException("VALIDATION_FAILED", HttpStatus.BAD_REQUEST, "Invalid financial dashboard parameters.");
         }
+    }
+
+    private static Dates dates(MultiValueMap<String, String> parameters) {
         return new Dates(date(parameters.getFirst("from")), date(parameters.getFirst("until")));
+    }
+
+    private static <E extends Enum<E>> E exact(Class<E> type, String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Enum.valueOf(type, value);
+        } catch (IllegalArgumentException ignored) {
+            throw Query.invalid();
+        }
+    }
+
+    private static int number(String value, int defaultValue) {
+        if (value == null) {
+            return defaultValue;
+        }
+        if (!UNSIGNED.matcher(value).matches()) {
+            throw Query.invalid();
+        }
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException ignored) {
+            throw Query.invalid();
+        }
     }
 
     private static LocalDate date(String value) {

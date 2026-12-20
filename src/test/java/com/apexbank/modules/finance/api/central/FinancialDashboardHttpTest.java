@@ -6,6 +6,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -21,12 +24,17 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.JsonNode;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.mockingDetails;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -46,9 +54,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class FinancialDashboardHttpTest extends CentralLedgerHttpFixture {
     private static final String DASHBOARD = "/api/v1/admin/dashboard";
     private static final String BANK = DASHBOARD + "/financial-summary";
+    private static final String ACTIVITY = DASHBOARD + "/financial-activity";
     private static final Instant MIDNIGHT = Instant.parse("2099-01-30T18:30:00Z");
     @Autowired TestClock clock;
     @Autowired JsonMapper json;
+    @MockitoSpyBean JdbcClient observedJdbc;
 
     @Test
     void readsExactPositionsAndInclusiveIndiaWindowsAcrossAConcurrentCommit() throws Exception {
@@ -130,6 +140,43 @@ class FinancialDashboardHttpTest extends CentralLedgerHttpFixture {
                 .andExpect(jsonPath("$.movements[0].positionType").value("BRANCH_FUNDS"))
                 .andExpect(jsonPath("$.movements[0].direction").value("INCREASE"))
                 .andExpect(jsonPath("$.bankOnly").doesNotExist());
+
+        var summary = body(report(BANK, admin));
+        var defaults = body(report(ACTIVITY, admin));
+        assertThat(defaults.path("totalElements").asLong()).isEqualTo(4);
+        assertThat(defaults.path("pageSize").asInt()).isEqualTo(20);
+        assertThat(defaults.path("window")).isEqualTo(summary.path("window"));
+        assertThat(defaults.path("asOf")).isEqualTo(summary.path("asOf"));
+        String today = "?from=2099-01-31&until=2099-01-31";
+        String allocations = today + "&transactionType=BRANCH_INITIAL_FUNDING";
+        var ascending = references(admin, today, "asc");
+        var descending = references(admin, today, "desc");
+        assertThat(ascending).hasSize(3).doesNotHaveDuplicates().isSorted();
+        Collections.reverse(descending);
+        assertThat(descending).isEqualTo(ascending);
+        var initial = body(report(ACTIVITY + allocations, admin));
+        assertActivity(initial, summary.path("activity").path("initialBranchAllocations"));
+        var origin = body(report(ACTIVITY + allocations + "&branchId=" + first, admin));
+        assertThat(origin.path("totalElements").asLong()).isOne();
+        assertThat(origin.path("items").get(0).path("branchIds").get(0).asString()).isEqualTo(first.toString());
+        assertThat(origin.path("items").get(0).path("branchAttribution").asString()).isEqualTo("BRANCH");
+        assertThat(origin.path("items").get(0).path("transactionAt").asString()).isEqualTo(MIDNIGHT.toString());
+        var injections = body(report(ACTIVITY + "?transactionType=CENTRAL_FUND_INJECTION", admin));
+        assertActivity(injections, summary.path("bankOnly").path("centralFundInjections"));
+        assertThat(injections.path("items").get(0).path("branchAttribution").asString()).isEqualTo("BANK_ONLY");
+        assertThat(injections.path("items").get(0).path("branchIds").size()).isZero();
+        assertThat(body(report(ACTIVITY + "?from=2099-01-30&until=2099-01-30", admin)).path("totalElements").asLong()).isOne();
+        report(ACTIVITY + "?transactionType=CENTRAL_FUND_INJECTION&branchId=" + first, admin)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
+        for (int size : List.of(1, 100)) {
+            clearInvocations(observedJdbc);
+            report(ACTIVITY + today + "&pageSize=" + size, admin).andExpect(status().isOk());
+            assertThat(activityQueries()).isEqualTo(2);
+            clearInvocations(observedJdbc);
+            report(ACTIVITY + allocations + "&branchId=" + first + "&pageSize=" + size, admin).andExpect(status().isOk());
+            assertThat(activityQueries()).isEqualTo(3);
+        }
+        assertThat(body(report(BANK, admin))).isEqualTo(summary);
     }
 
     @Test
@@ -141,7 +188,13 @@ class FinancialDashboardHttpTest extends CentralLedgerHttpFixture {
         UUID actor = admin();
         String admin = bearer(actor, UserRole.ADMIN);
         http.perform(post(BANK).header(HttpHeaders.AUTHORIZATION, admin)).andExpect(status().isForbidden());
-        report(DASHBOARD + "/financial-activity", admin).andExpect(status().isForbidden());
+        http.perform(get(ACTIVITY)).andExpect(status().isUnauthorized());
+        http.perform(post(ACTIVITY).header(HttpHeaders.AUTHORIZATION, admin)).andExpect(status().isForbidden());
+        report(ACTIVITY, bearer(UUID.randomUUID(), UserRole.MANAGER)).andExpect(status().isForbidden());
+        http.perform(get(ACTIVITY).header(HttpHeaders.AUTHORIZATION, admin).header(HttpHeaders.ORIGIN, "https://other.example"))
+                .andExpect(status().isForbidden());
+        http.perform(get(ACTIVITY).header(HttpHeaders.AUTHORIZATION, admin).header(HttpHeaders.ORIGIN, "http://localhost"))
+                .andExpect(status().isOk()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"));
         http.perform(get(BANK).header(HttpHeaders.AUTHORIZATION, admin).header(HttpHeaders.ORIGIN, "https://other.example"))
                 .andExpect(status().isForbidden());
         http.perform(get(BANK).header(HttpHeaders.AUTHORIZATION, admin).header("Sec-Fetch-Site", "cross-site"))
@@ -159,6 +212,42 @@ class FinancialDashboardHttpTest extends CentralLedgerHttpFixture {
                 .andExpect(jsonPath("$.code").value("BRANCH_NOT_FOUND"));
         jdbc.sql("UPDATE employee SET status = 'INACTIVE' WHERE user_account_id = :id").param("id", actor).update();
         report(BANK, admin).andExpect(status().isUnauthorized());
+        report(ACTIVITY, admin).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void rejectsInvalidActivityFiltersAndRedactsStoredFailures() throws Exception {
+        String admin = bearer(admin(), UserRole.ADMIN);
+        for (String query : List.of("?transactionType=loan_payment", "?transactionType=TRANSFER",
+                "?status=PENDING", "?status=FAILED&status=SUCCESS", "?sort=amount,asc", "?page=1001", "?page=-1",
+                "?pageSize=0", "?pageSize=101", "?page=2147483648", "?page=0&page=1", "?type=LOAN_PAYMENT",
+                "?from=2099-02-29&until=2099-03-01", "?from=2099-01-01", "?branchId=1-1-1-1-1")) {
+            report(ACTIVITY + query, admin).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        }
+        report(ACTIVITY + "?branchId=" + UUID.randomUUID(), admin).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("BRANCH_NOT_FOUND"));
+        report(ACTIVITY + "?page=1000&pageSize=1&from=2080-01-01&until=2080-12-31", admin)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty())
+                .andExpect(jsonPath("$.totalPages").value(0));
+        jdbc.sql("""
+                INSERT INTO financial_transaction (id, transaction_reference, transaction_type, status, amount,
+                    transaction_at, created_at, remark, failure_reason)
+                VALUES (gen_random_uuid(), 'FT-TEST-DECLINE', 'CENTRAL_FUND_INJECTION', 'FAILED', 81.43,
+                        '2099-01-07 19:00:00+00', '2099-01-07 19:00:00+00', 'fixture remark', 'fixture failure')
+                """).update();
+        String window = "?from=2099-01-08&until=2099-01-08";
+        report(ACTIVITY + window, admin).andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
+        var failed = body(report(ACTIVITY + window + "&status=FAILED", admin));
+        assertThat(failed.path("totalElements").asLong()).isOne();
+        var item = failed.path("items").get(0);
+        assertThat(item.propertyNames()).containsExactlyInAnyOrder("transactionReference", "transactionType",
+                "transactionAt", "currency", "amount", "status", "kind", "branchAttribution", "branchIds");
+        assertThat(item.path("status").asString()).isEqualTo("FAILED");
+        assertThat(item.path("amount").decimalValue()).isEqualByComparingTo("81.43");
+        assertThat(item.path("kind").asString()).isEqualTo("ADMINISTRATIVE_ACCOUNTING");
+        assertThat(item.path("branchAttribution").asString()).isEqualTo("BANK_ONLY");
+        assertThat(item.toString()).doesNotContain("fixture remark", "fixture failure");
     }
 
     @Test
@@ -203,6 +292,37 @@ class FinancialDashboardHttpTest extends CentralLedgerHttpFixture {
 
     private ResultActions report(String uri, String token) throws Exception {
         return http.perform(get(uri).header(HttpHeaders.AUTHORIZATION, token));
+    }
+
+    private JsonNode body(ResultActions response) throws Exception {
+        return json.readTree(response.andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+    }
+
+    private long activityQueries() {
+        return mockingDetails(observedJdbc).getInvocations().stream().filter(i -> i.getMethod().getName().equals("sql"))
+                .map(i -> i.<String>getArgument(0))
+                .filter(sql -> sql.startsWith("WITH candidates AS") || sql.startsWith("SELECT EXISTS (SELECT 1 FROM branch "))
+                .count();
+    }
+
+    private List<String> references(String admin, String window, String order) throws Exception {
+        var references = new ArrayList<String>();
+        for (int page = 0; page < 3; page++) {
+            var response = body(report(ACTIVITY + window + "&sort=transactionAt," + order + "&pageSize=1&page=" + page, admin));
+            assertThat(response.path("totalPages").asInt()).isEqualTo(3);
+            assertThat(response.path("page").asInt()).isEqualTo(page);
+            references.add(response.path("items").get(0).path("transactionReference").asString());
+        }
+        return references;
+    }
+
+    private static void assertActivity(JsonNode page, JsonNode summary) {
+        assertThat(page.path("totalElements").asLong()).isEqualTo(summary.path("count").asLong());
+        var sum = java.math.BigDecimal.ZERO;
+        for (var item : page.path("items")) {
+            sum = sum.add(item.path("amount").decimalValue());
+        }
+        assertThat(sum).isEqualByComparingTo(summary.path("amount").decimalValue());
     }
 
     private void inject(String token, String amount) throws Exception {

@@ -398,6 +398,7 @@ public class SecurityConfig {
                     String adminDashboard = "/api/v1/admin/dashboard";
                     if (AuthHttpActivation.adminFinancialDashboard(environment)) {
                         auth.requestMatchers(HttpMethod.GET, adminDashboard + "/financial-summary",
+                                adminDashboard + "/financial-activity",
                                 adminDashboard + "/branches/{branchId}/financial").hasRole("ADMIN");
                     }
                     auth.requestMatchers(adminDashboard, adminDashboard + "/**").denyAll();

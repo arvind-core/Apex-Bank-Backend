@@ -12,6 +12,7 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.EnumMap;
@@ -160,8 +161,7 @@ public class ReadFinancialDashboard {
     }
 
     private JdbcClient.StatementSpec bind(String sql, Window window, UUID branch) {
-        var query = jdbc.sql(sql).param("start", window.from().atStartOfDay(INDIA).toOffsetDateTime())
-                .param("end", window.until().plusDays(1).atStartOfDay(INDIA).toOffsetDateTime());
+        var query = jdbc.sql(sql).param("start", window.start()).param("end", window.end());
         return branch == null ? query : query.param("branch", branch);
     }
 
@@ -211,7 +211,15 @@ public class ReadFinancialDashboard {
     private record BranchTotals(BranchCounts counts, Positions positions) {}
     private record BranchCurrent(String branchCode, String ifsc, String status, Positions positions) {}
 
-    public record Window(LocalDate from, LocalDate until) {}
+    public record Window(LocalDate from, LocalDate until) {
+        OffsetDateTime start() {
+            return from.atStartOfDay(INDIA).toOffsetDateTime();
+        }
+
+        OffsetDateTime end() {
+            return until.plusDays(1).atStartOfDay(INDIA).toOffsetDateTime();
+        }
+    }
     public record Positions(BigDecimal branchFunds, BigDecimal customerDepositPosition) {}
     public record BranchCounts(long total, long active, long inactive, long closed) {}
     public record Posted(long count, BigDecimal amount) {

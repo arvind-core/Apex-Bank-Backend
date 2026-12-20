@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **V1 HTTP contract:** `docs/api.md` documents the endpoint methods, paths, and activation.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning, credential lifecycle and recovery, Manager re-enrollment, current customer profile read, consolidated customer pending requests, nickname updates, customer preferences, primary email change, Admin financial summaries, Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, Manager branch selection, customer account metadata, funded customer account opening, and customer account reads. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **V1 HTTP contract:** `docs/api.md` documents the endpoint methods, paths, and activation.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning, credential lifecycle and recovery, Manager re-enrollment, current customer profile read, consolidated customer pending requests, nickname updates, customer preferences, primary email change, Admin financial summaries and activity, Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, Manager branch selection, customer account metadata, funded customer account opening, and customer account reads. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -16403,6 +16403,124 @@
               ]
             },
             "description": "An eligible Admin must provide both dates when selecting a window."
+          },
+          "response": []
+        },
+        {
+          "name": "List Bank Financial Activity",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Unique successful events with a redacted projection\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "    const activity = pm.response.json();",
+                  "    pm.expect(activity.page).to.eql(0);",
+                  "    pm.expect(activity.pageSize).to.eql(20);",
+                  "    pm.expect(activity.asOf).to.match(/Z$/);",
+                  "    pm.expect(activity.totalElements).to.be.at.least(activity.items.length);",
+                  "    pm.expect(new Set(activity.items.map(item => item.transactionReference)).size).to.eql(activity.items.length);",
+                  "    for (const item of activity.items) {",
+                  "        pm.expect(item).to.have.all.keys(\"transactionReference\", \"transactionType\", \"transactionAt\", \"currency\", \"amount\", \"status\", \"kind\", \"branchAttribution\", \"branchIds\");",
+                  "        pm.expect(item.transactionType).to.eql(\"BRANCH_INITIAL_FUNDING\");",
+                  "        pm.expect(item.status).to.eql(\"SUCCESS\");",
+                  "        pm.expect(item.currency).to.eql(\"INR\");",
+                  "        pm.expect(item.amount).to.be.a(\"number\");",
+                  "        pm.expect(item.branchIds).to.have.lengthOf(1);",
+                  "    }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/dashboard/financial-activity?transactionType=BRANCH_INITIAL_FUNDING&page=0&pageSize=20&sort=transactionAt,desc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "dashboard",
+                "financial-activity"
+              ],
+              "query": [
+                {
+                  "key": "transactionType",
+                  "value": "BRANCH_INITIAL_FUNDING"
+                },
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                },
+                {
+                  "key": "sort",
+                  "value": "transactionAt,desc"
+                }
+              ]
+            },
+            "description": "API §135.3. Uses the default last 30 India dates and successful entries. Filter by a branch UUID to include events with recorded participation."
+          },
+          "response": []
+        },
+        {
+          "name": "Reject Unsupported Financial Activity Status",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Unsupported status returns a sanitized validation error\", function () {",
+                  "    pm.response.to.have.status(400);",
+                  "    pm.expect(pm.response.json().code).to.eql(\"VALIDATION_FAILED\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/dashboard/financial-activity?status=PENDING",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "dashboard",
+                "financial-activity"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "PENDING"
+                }
+              ]
+            },
+            "description": "Only SUCCESS and FAILED are stored final statuses."
           },
           "response": []
         },

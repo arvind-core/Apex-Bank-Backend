@@ -10,6 +10,8 @@ import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.finance.application.central.InjectCentralFunds;
 import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard;
 import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard.Dates;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Status;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Type;
 import com.apexbank.modules.loan.api.LoanApplicationHttpIntegrationTest.LoanTestConfiguration;
 import com.apexbank.modules.loan.api.LoanApplicationHttpIntegrationTest.TestClock;
 import com.apexbank.modules.loan.application.LoanServicing;
@@ -192,6 +194,8 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
                 """).param("loan", shortLoan).query(Boolean.class).single()).isTrue();
         assertThat(financialDashboard.branch(admin, shortFixture.branch(), new Dates(null, null))
                 .activity().loanRepayments().count()).isZero();
+        assertThat(activity(new Dates(null, null), Type.LOAN_PAYMENT, shortFixture.branch(), Status.FAILED).items())
+                .singleElement().satisfies(item -> assertThat(item.amount()).isEqualByComparingTo("100.00"));
 
         var request = new Payment(source, Mode.DUE, null);
         String key = key();
@@ -204,6 +208,12 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         assertThat(branchFunds(fixture.branch())).isEqualByComparingTo("100.00");
         assertThat(financialDashboard.branch(admin, fixture.branch(), new Dates(null, null))
                 .activity().loanRepayments().amount()).isEqualByComparingTo("100.00");
+        assertThat(activity(new Dates(null, null), Type.LOAN_PAYMENT, sourceBranch, Status.SUCCESS).items())
+                .filteredOn(item -> item.transactionReference().equals(result.paymentReference()))
+                .singleElement().satisfies(item -> {
+                    assertThat(item.branchIds()).containsExactlyInAnyOrder(sourceBranch, fixture.branch());
+                    assertThat(item.servicingBranchId()).isEqualTo(fixture.branch());
+                });
         assertThat(financialDashboard.branch(admin, sourceBranch, new Dates(null, null)).movements())
                 .anySatisfy(m -> {
                     assertThat(m.transactionType().name()).isEqualTo("LOAN_PAYMENT");
@@ -331,6 +341,15 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         assertThat(disbursement.amount()).isEqualByComparingTo("1200.00");
         assertThat(disbursement.processingFees()).isEqualByComparingTo("30.00");
         assertThat(disbursement.creditedNetProceeds()).isEqualByComparingTo("1170.00");
+        var disbursements = activity(dates, Type.LOAN_DISBURSEMENT, fixture.branch(), Status.SUCCESS);
+        assertThat(disbursements.totalElements()).isEqualTo(disbursement.count());
+        assertThat(disbursements.items()).singleElement()
+                .satisfies(item -> assertThat(item.amount()).isEqualByComparingTo(disbursement.amount()));
+        var bankDisbursed = financialDashboard.bank(admin, dates).activity().loanDisbursements();
+        var bankDisbursements = activity(dates, Type.LOAN_DISBURSEMENT, null, Status.SUCCESS);
+        assertThat(bankDisbursements.totalElements()).isEqualTo(bankDisbursed.count());
+        assertThat(bankDisbursements.items().stream().map(item -> item.amount()).reduce(BigDecimal.ZERO, BigDecimal::add))
+                .isEqualByComparingTo(bankDisbursed.amount());
         assertThat(opening.positions().branchFunds()).isEqualByComparingTo("0.00");
         assertThat(opening.positions().customerDepositPosition()).isEqualByComparingTo("1190.00");
         var payment = new Payment(fixture.account(), Mode.ADVANCE, 2);
@@ -344,6 +363,15 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         assertThat(repayment.principal()).isEqualByComparingTo("200.00");
         assertThat(repayment.interest()).isEqualByComparingTo("0.00");
         assertThat(repayment.charges()).isEqualByComparingTo("0.00");
+        var repayments = activity(dates, Type.LOAN_PAYMENT, fixture.branch(), Status.SUCCESS);
+        assertThat(repayments.totalElements()).isEqualTo(repayment.count());
+        assertThat(repayments.items()).singleElement()
+                .satisfies(item -> assertThat(item.amount()).isEqualByComparingTo(repayment.amount()));
+        var bankRepaid = financialDashboard.bank(admin, dates).activity().loanRepayments();
+        var bankRepayments = activity(dates, Type.LOAN_PAYMENT, null, Status.SUCCESS);
+        assertThat(bankRepayments.totalElements()).isEqualTo(bankRepaid.count());
+        assertThat(bankRepayments.items().stream().map(item -> item.amount()).reduce(BigDecimal.ZERO, BigDecimal::add))
+                .isEqualByComparingTo(bankRepaid.amount());
         assertThat(repayment.earlyClosures().count()).isZero();
         assertThat(paid.positions().branchFunds()).isEqualByComparingTo("200.00");
         assertThat(paid.positions().customerDepositPosition()).isEqualByComparingTo("990.00");

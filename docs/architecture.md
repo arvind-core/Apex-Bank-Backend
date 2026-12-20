@@ -682,6 +682,11 @@ events. Separate transaction and movement aggregates preserve the difference
 between a financial event and its branch effects. The dedicated summary
 routes require both existing HTTP opt-ins.
 
+The financial activity feed shares that activation and snapshot policy.
+The count and page use the same transaction-ID scope, with branch evidence
+applied as a membership filter. Branch IDs and drill-down identifiers are
+projected in bulk after selecting the bounded page.
+
 ### Funded branch creation
 
 Organization owns this transaction. The use case locks the Admin account and

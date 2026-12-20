@@ -1929,6 +1929,11 @@ show current positions alongside an inclusive India calendar-date window of
 posted activity. Closed branches retain their historical activity and any
 persisted positions are included in the bank totals.
 
+The Admin activity feed shows individual finalized events and distinguishes
+customer activity from administrative accounting. Counts and amounts for
+successful events reconcile with the corresponding summary buckets for the
+same period. A branch filter uses recorded event-time participation.
+
 Individual customer Trust Scores are not shown in the Admin financial dashboard.
 
 ---

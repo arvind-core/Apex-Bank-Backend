@@ -7,6 +7,8 @@ import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard;
 import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard.Dates;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Status;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Type;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -64,6 +66,14 @@ class RelocateAccountIntegrationTest extends DebitCardFixtures {
         var incoming = dashboard.branch(admin, destination, dates);
         assertThat(outgoing.positions().customerDepositPosition()).isEqualByComparingTo("20.00");
         assertThat(incoming.positions().customerDepositPosition()).isEqualByComparingTo("20.00");
+        for (UUID branchId : List.of(source, destination)) {
+            var relocations = activity(dates, Type.ACCOUNT_BRANCH_RELOCATION, branchId, Status.SUCCESS);
+            assertThat(relocations.totalElements()).isOne();
+            assertThat(relocations.items()).singleElement().satisfies(item -> {
+                assertThat(item.branchIds()).containsExactlyInAnyOrder(source, destination);
+                assertThat(item.amount()).isEqualByComparingTo("20.00");
+            });
+        }
         assertThat(outgoing.movements()).filteredOn(m -> m.transactionType().name().equals("ACCOUNT_BRANCH_RELOCATION"))
                 .singleElement().satisfies(m -> {
                     assertThat(m.direction().name()).isEqualTo("DECREASE");
