@@ -260,7 +260,11 @@ catalog. Discovery reads the singleton in a repeatable-read transaction.
 History uses a parameterized key allowlist and the global version cursor.
 Workflow policy readers retain their own effective-value, fallback and
 snapshot rules. An unconfigured policy is visible independently of
-other policy reads.
+other policy reads. Updates share the same allowlist and apply grouped
+values through the singleton's domain methods. The write transaction
+locks the eligible Admin before idempotency resolution and locks the
+singleton before checking the shared version. It commits the requested
+columns, revision, sanitized audit and retained response together.
 
 If Redis or another supporting service disagrees with PostgreSQL, PostgreSQL wins.
 

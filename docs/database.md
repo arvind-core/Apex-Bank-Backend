@@ -1928,8 +1928,10 @@ version. Trust Score policy revisions and recorded decisions are immutable.
 The primary key is the global version. The Admin history query selects
 only catalog keys and uses version as the exclusive descending cursor.
 Migration activation rows keep their existing null actor and prior value.
-An Admin-authored revision requires its actor foreign key. The catalog
-increment uses the existing schema and adds no history rows.
+An Admin-authored revision requires its actor foreign key. Typed updates
+use the existing schema. A previous value can be null when an Admin sets an
+uninitialized policy, and earlier partial objects retain their stored
+fields. The active row, history, audit and retained response commit together.
 
 Configuration changes generally affect future operations and do not silently rewrite valid existing data.
 

@@ -16,6 +16,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.io.InputStream;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -39,6 +40,7 @@ import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.cfg.JsonNodeFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 @RestController
@@ -83,11 +85,19 @@ class DebitCardConfigurationController {
                                           InputStream input) {
         AuthBrowserOrigin.requireSameOrigin(request);
         var policyType = PolicyCatalog.writableType(settingKey);
+        var strictFields = PolicyCatalog.typedUpdateFields(settingKey);
+        var reader = json.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        if (!strictFields.isEmpty()) {
+            if (request.getQueryString() != null || Collections.list(request.getHeaders("Idempotency-Key")).size() > 1) {
+                throw invalidQuery();
+            }
+            reader = reader.without(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES);
+        }
         JsonNode payload;
         try {
-            payload = json.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-                    .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
-                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(input);
+            payload = reader.readTree(input);
         } catch (JacksonException malformed) {
             throw new ApexBankException("MALFORMED_REQUEST_BODY", HttpStatus.BAD_REQUEST,
                     "Request body is missing or malformed.");
@@ -99,6 +109,9 @@ class DebitCardConfigurationController {
         Update update;
         Object policy;
         try {
+            if (!strictFields.isEmpty()) {
+                requireTypedValue(payload, strictFields);
+            }
             update = json.readerFor(Update.class)
                     .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(payload);
             if ((policyType == TrustScorePolicy.class || policyType == LoanValidityPolicy.class
@@ -119,6 +132,28 @@ class DebitCardConfigurationController {
                     "Provide a complete policy with valid values.");
         }
         return configuration.update(actor, settingKey, policy, update.expectedVersion(), update.reason(), idempotencyKey);
+    }
+
+    private static void requireTypedValue(JsonNode payload, List<PolicyCatalog.FieldConstraint> fields) {
+        if (!payload.path("reason").isString() || !payload.path("expectedVersion").isIntegralNumber()
+                || !payload.path("expectedVersion").canConvertToLong()) {
+            throw new IllegalArgumentException("Reason and version have incorrect types");
+        }
+        var value = payload.path("value");
+        for (var field : fields) {
+            var node = "$".equals(field.path()) ? value : value.at("/" + field.path().replace('.', '/'));
+            if (node.isNull() && field.optional()) {
+                continue;
+            }
+            boolean valid = switch (field.inputType()) {
+                case "INTEGER" -> node.isIntegralNumber() && node.canConvertToInt();
+                case "DECIMAL" -> node.isNumber() && node.decimalValue().scale() <= field.fractionalDigits();
+                default -> false;
+            };
+            if (!valid) {
+                throw new IllegalArgumentException("Policy field has an incorrect type or precision");
+            }
+        }
     }
 
     @GetMapping("/history")

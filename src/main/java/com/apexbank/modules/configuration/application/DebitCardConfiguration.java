@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -192,8 +193,10 @@ public class DebitCardConfiguration {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public Setting update(UUID adminId, String key, Object policy, Long expectedVersion, String reason) {
-        var definition = PolicyCatalog.writable(key);
-        if (!definition.type().isInstance(policy) || expectedVersion == null || expectedVersion < 0 || reason == null
+        var definition = PolicyCatalog.require(key);
+        if (definition.strictUpdate()) {
+            policy = PolicyCatalog.normalizeTypedUpdate(key, policy, expectedVersion, reason);
+        } else if (!definition.type().isInstance(policy) || expectedVersion == null || expectedVersion < 0 || reason == null
                 || reason.isBlank() || reason.length() > 500 || reason.codePoints().anyMatch(Character::isISOControl)) {
             throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
                     "A valid policy, version and reason are required.");
@@ -205,6 +208,10 @@ public class DebitCardConfiguration {
                     "The configuration changed since it was read.");
         }
         var previous = definition.read().apply(configuration);
+        if (definition.strictUpdate() && Objects.equals(previous, policy)) {
+            throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
+                    "The submitted policy matches the current value.");
+        }
         var now = clock.instant();
         if (TRUST_SCORE_KEY.equals(key)) {
             var latest = jdbc.sql("""
@@ -215,20 +222,7 @@ public class DebitCardConfiguration {
                 throw trustScoreHistoryUnavailable();
             }
         }
-        switch (policy) {
-            case DebitCardPolicy debit when KEY.equals(key) -> configuration.updateDebitCardPolicy(debit, now);
-            case CreditCardPolicy credit when CREDIT_KEY.equals(key) -> configuration.updateCreditCardPolicy(credit, now);
-            case TrustScorePolicy trust when TRUST_SCORE_KEY.equals(key) -> configuration.updateTrustScorePolicy(trust, now);
-            case LoanValidityPolicy validity when LOAN_VALIDITY_KEY.equals(key) -> configuration.updateLoanValidityPolicy(validity, now);
-            case BranchTransferValidityPolicy validity when BRANCH_TRANSFER_KEY.equals(key) ->
-                    configuration.updateBranchTransferValidityPolicy(validity, now);
-            case ProfileChangeValidityPolicy validity when PROFILE_CHANGE_KEY.equals(key) ->
-                    configuration.updateProfileChangeValidityPolicy(validity, now);
-            case BranchFundingPolicy funding when BRANCH_FUNDING_KEY.equals(key) ->
-                    configuration.updateBranchFundingPolicy(funding, now);
-            default -> throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
-                    "The policy does not match the requested setting.");
-        }
+        definition.write(configuration, policy, now);
         long version = configuration.getConfigurationVersion();
 
         jdbc.sql("""
@@ -242,7 +236,7 @@ public class DebitCardConfiguration {
         audit.recordActorEvent(adminId, "ADMIN", null, "BANK_CONFIGURATION_UPDATED",
                 "BANK_CONFIGURATION", Long.toString(version));
         return new Setting(key, definition.displayName(), definition.description(), definition.inputType(),
-                definition.configurable(), definition.affectsFutureOperationsOnly(), version, definition.read().apply(configuration));
+                true, definition.affectsFutureOperationsOnly(), version, definition.read().apply(configuration));
     }
 
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)

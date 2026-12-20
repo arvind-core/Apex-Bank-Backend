@@ -17419,7 +17419,7 @@
         },
         {
           "name": "Admin Configuration Catalog",
-          "description": "Requires an eligible Admin and organization HTTP activation in direct local/test. See docs/api.md §136.",
+          "description": "Requires an eligible Admin and organization HTTP activation in direct local/test. Run the starting-score examples in order on a local simulation. See docs/api.md §136.",
           "item": [
             {
               "name": "List Accounts Configuration Settings",
@@ -17434,7 +17434,7 @@
                       "pm.test(\"Catalog has both account policies at the same version\", () => {",
                       "  pm.expect(settings.map(setting => setting.settingKey)).to.have.members([\"openingFundingPolicy\", \"accountClosurePolicy\"]);",
                       "  pm.expect(new Set(settings.map(setting => setting.version)).size).to.equal(1);",
-                      "  settings.forEach(setting => pm.expect(setting.configurable).to.equal(false));",
+                      "  settings.forEach(setting => pm.expect(setting.configurable).to.equal(true));",
                       "});",
                       "pm.test(\"Configuration reads are not cached\", () => pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"));"
                     ]
@@ -17487,7 +17487,7 @@
                       "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(200));",
                       "const setting = pm.response.json();",
                       "pm.test(\"Transfer policy exposes exact cent precision and a setup state\", () => {",
-                      "  pm.expect(setting.configurable).to.equal(false);",
+                      "  pm.expect(setting.configurable).to.equal(true);",
                       "  pm.expect(setting.state).to.be.oneOf([\"CONFIGURED\", \"UNCONFIGURED\", \"PARTIAL\", \"INVALID\"]);",
                       "  pm.expect(setting.fields.find(field => field.path === \"minimum\")).to.include({unit: \"INR\", fractionalDigits: 2});",
                       "});"
@@ -17525,6 +17525,285 @@
                       "type": "string"
                     }
                   ]
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Read Starting Trust Score",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Writable starting score\", () => {",
+                      "  pm.response.to.have.status(200);",
+                      "  const policy = pm.response.json();",
+                      "  pm.expect(policy.configurable).to.equal(true);",
+                      "  pm.collectionVariables.set(\"m39ScoreVersion\", policy.version);",
+                      "  pm.collectionVariables.set(\"m39ScoreValue\", policy.value === 57 ? 58 : 57);",
+                      "  pm.collectionVariables.unset(\"m39ScoreKey\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/settings/initialTrustScore",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "settings",
+                    "initialTrustScore"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Read the shared version and choose a different simulation score before running the PATCH examples."
+              },
+              "response": []
+            },
+            {
+              "name": "Update or Replay Starting Trust Score",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "if (!pm.collectionVariables.get(\"m39ScoreKey\")) {",
+                      "  pm.collectionVariables.set(\"m39ScoreKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Score updated at the next version\", () => {",
+                      "  pm.response.to.have.status(200);",
+                      "  const updated = pm.response.json();",
+                      "  pm.expect(updated.value).to.equal(Number(pm.collectionVariables.get(\"m39ScoreValue\")));",
+                      "  pm.expect(updated.version).to.equal(Number(pm.collectionVariables.get(\"m39ScoreVersion\")) + 1);",
+                      "  pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{m39ScoreKey}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/settings/initialTrustScore",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "settings",
+                    "initialTrustScore"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Read Starting Trust Score first. Send twice with the same key and body to verify retained replay.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"value\":{{m39ScoreValue}},\"expectedVersion\":{{m39ScoreVersion}},\"reason\":\"Set the local simulation starting score\"}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Stale Starting Trust Score Update",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Stale global version conflicts\", () => {",
+                      "  pm.response.to.have.status(409);",
+                      "  pm.expect(pm.response.json().code).to.equal(\"CONFIGURATION_VERSION_CONFLICT\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{$guid}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/settings/initialTrustScore",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "settings",
+                    "initialTrustScore"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Run after the accepted PATCH. Read the setting again before submitting a new update.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"value\":{{m39ScoreValue}},\"expectedVersion\":{{m39ScoreVersion}},\"reason\":\"Set the local simulation starting score\"}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Quoted Starting Trust Score",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"String values fail typed validation\", () => {",
+                      "  pm.response.to.have.status(422);",
+                      "  pm.expect(pm.response.json().code).to.equal(\"INVALID_CONFIGURATION_VALUE\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{$guid}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/settings/initialTrustScore",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "settings",
+                    "initialTrustScore"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Run after reading Starting Trust Score.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"value\":\"{{m39ScoreValue}}\",\"expectedVersion\":{{m39ScoreVersion}},\"reason\":\"Set the local simulation starting score\"}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
                 }
               },
               "response": []
@@ -17635,7 +17914,7 @@
               "response": []
             },
             {
-              "name": "Reject Read-Only Policy Update",
+              "name": "Reject Protected Employee Policy Update",
               "event": [
                 {
                   "listen": "test",
@@ -17663,7 +17942,7 @@
                   }
                 ],
                 "url": {
-                  "raw": "{{baseUrl}}/admin/configuration/settings/customerOtpPolicy",
+                  "raw": "{{baseUrl}}/admin/configuration/settings/employeeOtpPolicy",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -17671,7 +17950,7 @@
                     "admin",
                     "configuration",
                     "settings",
-                    "customerOtpPolicy"
+                    "employeeOtpPolicy"
                   ]
                 },
                 "auth": {

@@ -218,7 +218,10 @@ The backend catalog uses explicit policy types and field constraints.
 Several policies may share a category and each read uses the global
 configuration version. Discovery distinguishes configured, partial,
 unconfigured and invalid values. The Admin UI can use the configurable
-flag to decide whether to render an update control.
+flag to decide whether to render an update control. For scalar-backed
+policies, submit the complete typed value with the version and a fresh
+idempotency key. A conflict requires rereading and reviewing the current
+policy before resubmission.
 
 ### 8.23 — Audit & Exports
 

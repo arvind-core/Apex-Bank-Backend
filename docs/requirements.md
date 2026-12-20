@@ -1945,8 +1945,9 @@ Admin has a centralized configuration area for bank-wide policies.
 The live Admin catalog groups supported business policies by operation.
 See [the Admin configuration API](api.md#136-admin-configuration-center-apis)
 for the setting keys, availability and workflow effects. Existing writes
-retain their policy-specific contracts. Newly discovered setup policies
-are read-only.
+retain their policy-specific contracts. The eleven scalar-backed policies
+can be initialized and updated through complete, typed, versioned Admin
+requests with one-day idempotency.
 
 Every configurable setting should have:
 

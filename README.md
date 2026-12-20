@@ -655,8 +655,9 @@ The route is disabled by default. For a direct local or test run, configure JWT,
 set `ORGANIZATION_HTTP_ENABLED=true`, set
 `ORGANIZATION_BRANCH_CREATION_RETENTION` to an explicit positive duration, and
 use `server.forward-headers-strategy=none`. Configure
-`bank_configuration.initial_branch_funding` with the exact positive INR
-allocation for new branches and ensure Central Ledger can cover it.
+`initialBranchFunding` through [Admin bank configuration](#admin-bank-configuration)
+with the exact positive INR allocation for new branches and ensure Central
+Ledger can cover it.
 
 In Postman, use **Create Branch (With Manager & Initial Funding)** after the
 Manager accepts their invitation. Use the Admin bearer obtained through
@@ -670,7 +671,7 @@ The organization HTTP activation also enables Admin Manager replacement and
 deactivation scheduling. Assigning a new Manager preserves branch assignment
 history. If the outgoing Manager loses their final active branch, the same
 transaction applies the configured grace period. Configure
-`bank_configuration.manager_deactivation_grace_days` from 15 to 90 days.
+`managerDeactivationGraceDays` from 15 to 90 days.
 Repeated scheduling returns the original deadline.
 
 The internal due processor checks the stored schedule UUID and deadline before
@@ -743,10 +744,9 @@ Enable JWT and set `CUSTOMER_ACCOUNT_HTTP_ENABLED=true` for a direct local or
 test connection with forwarded headers disabled. Sign in as a customer, then use
 **List Available Account Types** and **List Active Branches for Account Opening**
 in Postman. Type availability depends on the customer's current accounts and the
-Savings and Current opening policies in `bank_configuration`. For local
-testing, use explicit positive values for `initial_savings_account_funding`
-and `initial_current_account_funding` and create a funded branch through the
-Admin API. See the [account metadata contract](docs/api.md#34-account-metadata-apis).
+Savings and Current amounts in `openingFundingPolicy`. For local testing,
+set explicit positive `savings` and `current` amounts and create a funded
+branch through the Admin API. See the [account metadata contract](docs/api.md#34-account-metadata-apis).
 
 ## Funded Customer Account Opening
 
@@ -772,12 +772,11 @@ See the [customer account read contracts](docs/api.md#35-customer-account-list).
 
 1. Start the local PostgreSQL, Redis and Mailpit services. Enable the direct
    local authentication, Central Ledger, Organization and Account HTTP switches
-   described above. Set the branch and account opening funding policies to
-   positive test amounts in `bank_configuration`, and set the retention
-   variables for the workflows under test.
+   described above and set the retention variables for the workflows under test.
 2. [Bootstrap the First Admin](#secure-first-admin-bootstrap). Sign in through
    **Start Employee Login** and **Verify Employee Login OTP** using Mailpit.
-   Inject simulated funds covering the branch allocation and both opening amounts.
+   Set positive test amounts for `initialBranchFunding` and `openingFundingPolicy`
+   and inject simulated funds covering the branch allocation and both openings.
 3. [Provision and onboard a Manager](#verify-manager-onboarding-and-branch-scope-locally).
    Have the Manager accept the invitation and sign in. Use the Admin bearer
    to create the funded branch with that Manager's employee UUID.
@@ -799,12 +798,9 @@ See the [customer account read contracts](docs/api.md#35-customer-account-list).
 Use the direct local activation above. Customer lifecycle verification also
 uses `OTP_CRYPTO_ENABLED=true`; Manager actions use
 `ORGANIZATION_HTTP_ENABLED=true` and the bearer for the Manager currently
-assigned to the account’s branch. Set an explicit closure request validity
-for the local bank configuration. Cooling defaults to 90 days.
-
-```sql
-UPDATE bank_configuration SET account_closure_request_validity_hours = 72 WHERE id = 1;
-```
+assigned to the account’s branch. Set `accountClosurePolicy` in the local Admin
+configuration, for example with `{"requestValidityHours":72,"coolingDays":90}`
+as its complete value.
 
 1. After genuine customer sign-in, set Postman’s `accountId` to the Savings
    account and `secondaryAccountId` to the Current account. In **Accounts,
@@ -843,15 +839,21 @@ scheduled-payment and branch-transfer obligations.
 ## Core Transfers and Beneficiaries
 
 Use the same direct local Account and OTP activation and a genuine customer
-bearer. Configure the transfer policy and beneficiary limit for your local
-fixtures. Amounts are INR and daily limits use midnight in Asia/Kolkata.
+bearer. Set `maxBeneficiaries` to 5 and `transferPolicy` to the
+following value for local fixtures. Amounts are INR and daily limits use
+midnight in Asia/Kolkata.
 
-```sql
-UPDATE bank_configuration
-SET transfer_minimum = 0.01, transfer_maximum = 100.00,
-    transfer_daily_maximum = 200.00, transfer_otp_threshold = 2.00,
-    account_ifsc_fee = 0.00, max_beneficiaries = 5
-WHERE id = 1;
+```json
+{
+  "minimum": 0.01,
+  "maximum": 100.00,
+  "dailyMaximum": 200.00,
+  "dailyCount": null,
+  "otpThreshold": 2.00,
+  "accountIfsc": {"maximum": null, "fee": 0.00},
+  "ownAccount": {"maximum": null, "fee": 0.00},
+  "upi": {"maximum": null, "fee": 0.00}
+}
 ```
 
 1. Open funded accounts and use the destination account details to populate
@@ -924,13 +926,9 @@ deferred.
 
 ## Money Requests
 
-Enable local Account HTTP and JWT as for the UPI management routes. Set the
-validity explicitly in the singleton bank configuration row. For a local
-24-hour request window, apply the following after database setup.
-
-```sql
-UPDATE bank_configuration SET money_request_validity_hours = 24 WHERE id = 1;
-```
+Enable local Account HTTP and JWT as for the UPI management routes. Set
+`moneyRequestValidityHours` to 24 in the Admin configuration for a local
+24-hour request window.
 
 Open accounts for two customers and verify the intended payer through the
 existing UPI or phone recipient verification request in Postman. From **List
@@ -1016,9 +1014,15 @@ with `server.forward-headers-strategy=none`.
   the latest revisions. Add `beforeVersion` with the last returned version
   to continue.
 
-Use `configurable` to identify the existing policies that accept PATCH.
-A partial or unconfigured policy preserves the existing setup
-requirements of the affected workflow. See the
+Use `configurable` to identify policies that accept PATCH. For example, GET
+`/api/v1/admin/configuration/settings/initialTrustScore`, then PATCH the
+same path with a fresh `Idempotency-Key` and
+`{"value":57,"expectedVersion":12,"reason":"Set the local simulation starting score"}`
+using the version you read. After a stale-version conflict, reread the
+setting and submit the reviewed value with the current version and a
+fresh key. Reuse the same key and equivalent request to replay an accepted
+update within one day. Complete PATCH values can initialize unset policies
+after singleton setup. See the
 [Admin configuration API](docs/api.md#136-admin-configuration-center-apis).
 
 ### Credit-card billing and scheduled jobs
@@ -1407,19 +1411,9 @@ WHERE id = 1;
 SQL
 ```
 
-The insert preserves any existing configuration. For a disposable local
-database with missing organization settings, fill only the unset values.
-
-```bash
-docker compose exec -T postgres \
-    psql -U apexbank -d apexbank -v ON_ERROR_STOP=1 <<'SQL'
-UPDATE bank_configuration
-SET manager_deactivation_grace_days = COALESCE(manager_deactivation_grace_days, 30),
-    initial_branch_funding = COALESCE(initial_branch_funding, 25.00),
-    updated_at = CURRENT_TIMESTAMP
-WHERE id = 1 AND (manager_deactivation_grace_days IS NULL OR initial_branch_funding IS NULL);
-SQL
-```
+The insert preserves any existing configuration. After local singleton
+setup, use [Admin bank configuration](#admin-bank-configuration) to fill
+unset settings or submit versioned changes.
 
 ### Run with registration enabled
 

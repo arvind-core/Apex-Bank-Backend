@@ -20,9 +20,18 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -35,6 +44,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -74,6 +84,20 @@ class BankConfigurationCatalogIntegrationTest {
                         otp_consumption_seconds, otp_resend_cooldown_seconds, created_at, updated_at)
                 VALUES (1, 6, 300, 5, 120, 30, now(), now()) ON CONFLICT (id) DO NOTHING
                 """).update();
+        jdbc.sql("""
+                UPDATE bank_configuration SET otp_length = 6, otp_validity_seconds = 300, otp_max_attempts = 5,
+                    otp_consumption_seconds = 120, otp_resend_cooldown_seconds = 30, initial_trust_score = NULL,
+                    initial_savings_account_funding = NULL, initial_current_account_funding = NULL,
+                    initial_branch_funding = NULL, manager_deactivation_grace_days = NULL,
+                    account_closure_request_validity_hours = NULL, account_closure_cooling_days = 90,
+                    money_request_validity_hours = NULL, scheduled_payment_min_lead_seconds = NULL,
+                    scheduled_payment_max_lead_seconds = NULL, scheduled_payment_max_amount = NULL,
+                    scheduled_payment_max_count = NULL, max_beneficiaries = NULL, max_custom_upis_per_account = 3,
+                    transfer_minimum = NULL, transfer_maximum = NULL, transfer_daily_maximum = NULL,
+                    transfer_daily_count = NULL, transfer_otp_threshold = NULL, upi_maximum = NULL,
+                    account_ifsc_maximum = NULL, own_account_maximum = NULL,
+                    account_ifsc_fee = 0, upi_fee = 0, own_account_fee = 0
+                """).update();
     }
 
     @Test
@@ -109,11 +133,7 @@ class BankConfigurationCatalogIntegrationTest {
                 assertThat(setting.get("description").asString()).isNotBlank();
                 assertThat(setting.get("effect").asString()).isNotBlank();
                 assertThat(setting.get("fields").size()).isPositive();
-                boolean established = !List.of("customerOtpPolicy", "initialTrustScore", "openingFundingPolicy",
-                        "initialBranchFunding", "managerDeactivationGraceDays", "accountClosurePolicy",
-                        "moneyRequestValidityHours", "scheduledPaymentPolicy", "maxBeneficiaries",
-                        "maxCustomUpisPerAccount", "transferPolicy").contains(setting.get("settingKey").asString());
-                assertThat(setting.get("configurable").asBoolean()).isEqualTo(established);
+                assertThat(setting.get("configurable").asBoolean()).isTrue();
                 assertThat(ok(admin, get(SETTINGS + setting.get("settingKey").asString()))).isEqualTo(setting);
             }
         }
@@ -190,6 +210,8 @@ class BankConfigurationCatalogIntegrationTest {
         read(admin, get(ROOT + "/categories/provider/settings")).andExpect(status().isNotFound());
         read(admin, get(HISTORY).param("settingKey", "otpPepper")).andExpect(status().isNotFound());
         read(admin, patch(SETTINGS + "customerOtpPolicy").contentType(MediaType.APPLICATION_JSON)
+                .content("{}")).andExpect(status().isUnprocessableContent());
+        read(admin, patch(SETTINGS + "employeeOtpPolicy").contentType(MediaType.APPLICATION_JSON)
                 .content("{}")).andExpect(status().isNotFound());
         read(admin, get(HISTORY).param("version", "1", "2")).andExpect(status().isBadRequest());
         read(admin, get(HISTORY).param("version", "9223372036854775808")).andExpect(status().isBadRequest());
@@ -247,6 +269,235 @@ class BankConfigurationCatalogIntegrationTest {
                 .andExpect(jsonPath("$[0].value.requirePurchaseOtp").value(true))
                 .andExpect(jsonPath("$[0].value.internationalPurchaseFeeRate").value(0));
         assertThat(ok(admin, get(HISTORY).param("version", "1140"))).isEmpty();
+    }
+
+    private static final String TRANSFER = """
+            {"minimum":5,"maximum":100,"dailyMaximum":250,"dailyCount":null,"otpThreshold":0,
+             "accountIfsc":{"maximum":null,"fee":1.25},"ownAccount":{"maximum":80,"fee":0},
+             "upi":{"maximum":50,"fee":0.25}}
+            """;
+
+    static Stream<Arguments> updates() {
+        return Stream.of(
+                Arguments.of("customerOtpPolicy",
+                        """
+                        {"length":8,"validitySeconds":180,"maxAttempts":3,"consumptionSeconds":60,"resendCooldownSeconds":20}
+                        """,
+                        """
+                        {"length":8,"validitySeconds":180,"maxAttempts":3,"consumptionSeconds":60,"resendCooldownSeconds":180}
+                        """),
+                Arguments.of("initialTrustScore", "55", "101"),
+                Arguments.of("openingFundingPolicy", """
+                        {"savings":12.34,"current":34.56}
+                        """, """
+                        {"savings":12.34,"current":null}
+                        """),
+                Arguments.of("initialBranchFunding", "99999999999999999.99", "100000000000000000.00"),
+                Arguments.of("managerDeactivationGraceDays", "42", "91"),
+                Arguments.of("accountClosurePolicy", """
+                        {"requestValidityHours":12,"coolingDays":30}
+                        """, """
+                        {"requestValidityHours":12,"coolingDays":0}
+                        """),
+                Arguments.of("moneyRequestValidityHours", "4", "0"),
+                Arguments.of("scheduledPaymentPolicy", """
+                        {"minimumLeadSeconds":5,"maximumLeadSeconds":60,"maximumAmount":10.25,"maximumCount":4}
+                        """, """
+                        {"minimumLeadSeconds":61,"maximumLeadSeconds":60,"maximumAmount":10.25,"maximumCount":4}
+                        """),
+                Arguments.of("maxBeneficiaries", "2", "0"),
+                Arguments.of("maxCustomUpisPerAccount", "4", "0"),
+                Arguments.of("transferPolicy", TRANSFER, TRANSFER.replace("\"maximum\":50", "\"maximum\":4")));
+    }
+
+    @ParameterizedTest
+    @MethodSource("updates")
+    void appliesOneCompletePolicyAndKeepsExactReplayAndHistory(String setting, String value, String invalid) throws Exception {
+        var admin = actor(UserRole.ADMIN);
+        long version = version();
+        var prior = ok(admin, get(SETTINGS + setting)).path("value");
+        var key = UUID.randomUUID().toString();
+        read(admin, change(setting, invalid, version, key)).andExpect(status().isUnprocessableContent());
+        assertThat(version()).isEqualTo(version);
+
+        var updated = ok(admin, change(setting, value, version, key)
+                .header(HttpHeaders.ORIGIN, "http://localhost"));
+        assertThat(updated.path("version").asLong()).isEqualTo(version + 1);
+        var current = ok(admin, get(SETTINGS + setting));
+        assertThat(current.path("value")).isEqualTo(updated.path("value"));
+        assertThat(current.path("state").asString()).isEqualTo("CONFIGURED");
+        var history = ok(admin, get(HISTORY).param("version", Long.toString(version + 1))).get(0);
+        assertThat(history.path("previousValue")).isEqualTo(prior);
+        assertThat(history.path("value")).isEqualTo(updated.path("value"));
+        assertThat(history.path("actorId").asString()).isEqualTo(admin.id().toString());
+        assertThat(history.path("reason").asString()).isEqualTo("Set synthetic policy");
+        assertThat(auditCount(version + 1)).isOne();
+        assertThat(ok(admin, change(setting, value, version, key))).isEqualTo(updated);
+
+        read(admin, change(setting, value, version + 1, key)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        read(admin, change(setting, value, version + 1, UUID.randomUUID().toString()))
+                .andExpect(status().isUnprocessableContent());
+        assertThat(version()).isEqualTo(version + 1);
+    }
+
+    @Test
+    void rejectsMalformedUnsafeUnauthorizedAndProtectedWrites() throws Exception {
+        var admin = actor(UserRole.ADMIN);
+        var key = UUID.randomUUID().toString();
+        long version = version();
+        var valid = payload("2", version);
+        var route = SETTINGS + "maxBeneficiaries";
+        for (var malformed : List.of(valid + " {}", valid.replace("\"value\":2", "\"value\":2,\"value\":3"),
+                payload(TRANSFER.replace("\"fee\":1.25", "\"fee\":1.25,\"fee\":0"), version))) {
+            read(admin, patch(route).contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", key).content(malformed))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("MALFORMED_REQUEST_BODY"));
+        }
+        for (var invalid : List.of(valid.replace("\"value\":2", "\"value\":\"2\""), payload("2.0", version),
+                payload("2147483648", version), payload("null", version),
+                valid.replace("\"expectedVersion\":" + version, "\"expectedVersion\":" + version + ".0"),
+                valid.replace("\"expectedVersion\":" + version, "\"expectedVersion\":9223372036854775808"),
+                valid.replace("\"expectedVersion\":" + version, "\"expectedVersion\":\"" + version + "\""),
+                valid.replace("\"reason\":", "\"units\":\"count\",\"reason\":"),
+                valid.replace("Set synthetic policy", "unsafe\\u202E"),
+                valid.replace("Set synthetic policy", "unsafe\\ntext"),
+                valid.replace("Set synthetic policy", "x".repeat(501)))) {
+            read(admin, patch(route).contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", key).content(invalid))
+                    .andExpect(status().isUnprocessableContent());
+        }
+        for (var invalid : List.of(TRANSFER.replace("1.25", "1.250"), TRANSFER.replace("1.25", "-1.25"),
+                TRANSFER.replace("\"otpThreshold\":0", "\"otpThreshold\":-1"),
+                TRANSFER.replace("\"dailyCount\":null", "\"dailyCount\":0"),
+                TRANSFER.replace("\"maximum\":null,", ""), TRANSFER.replace("\"fee\":1.25", "\"fee\":1.25,\"units\":\"INR\""))) {
+            read(admin, change("transferPolicy", invalid, version, key)).andExpect(status().isUnprocessableContent());
+        }
+        http.perform(change("maxBeneficiaries", "2", version, key)).andExpect(status().isUnauthorized());
+        read(actor(UserRole.MANAGER), change("maxBeneficiaries", "2", version, key)).andExpect(status().isForbidden());
+        read(actor(UserRole.CUSTOMER), change("maxBeneficiaries", "2", version, key)).andExpect(status().isForbidden());
+        read(admin, change("maxBeneficiaries", "2", version, key).header(HttpHeaders.ORIGIN, "https://other.example.test"))
+                .andExpect(status().isForbidden());
+        read(admin, change("maxBeneficiaries", "2", version, key).header("Sec-Fetch-Site", "cross-site"))
+                .andExpect(status().isForbidden());
+        read(admin, change("maxBeneficiaries", "2", version, key).header("Idempotency-Key", key))
+                .andExpect(status().isBadRequest());
+        read(admin, patch(route).contentType(MediaType.APPLICATION_JSON).content(valid)).andExpect(status().isBadRequest());
+        read(admin, change("employeeOtpPolicy", "2", version, key)).andExpect(status().isNotFound());
+        read(admin, change("unknown", "2", version, key)).andExpect(status().isNotFound());
+        assertThat(version()).isEqualTo(version);
+
+        read(admin, change("maxBeneficiaries", "2", version, key))
+                .andExpect(status().isOk()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, org.hamcrest.Matchers.containsString("no-store")));
+        jdbc.sql("UPDATE employee SET status = 'INACTIVE' WHERE user_account_id = :id").param("id", admin.id()).update();
+        read(admin, change("maxBeneficiaries", "2", version, key)).andExpect(status().isUnauthorized());
+        assertThat(version()).isEqualTo(version + 1);
+    }
+
+    @Test
+    void canonicalizesTypedMoneyAndKeepsRetainedKeysBoundToTheSettingAndActor() throws Exception {
+        var admin = actor(UserRole.ADMIN);
+        long version = version();
+        String key = UUID.randomUUID().toString();
+        var original = ok(admin, change("openingFundingPolicy", """
+                {"savings":10.00,"current":20}
+                """, version, key));
+        assertThat(ok(admin, change("openingFundingPolicy", """
+                {"current":20.0,"savings":10}
+                """, version, key))).isEqualTo(original);
+        read(admin, change("initialTrustScore", "55", version, key)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        read(actor(UserRole.ADMIN), change("initialTrustScore", "55", version + 1, key)).andExpect(status().isOk());
+    }
+
+    @Test
+    void repairsInvalidCombinedStoredTransferBoundsAndRetainsThePriorTypedValue() throws Exception {
+        var admin = actor(UserRole.ADMIN);
+        jdbc.sql("""
+                UPDATE bank_configuration SET transfer_minimum = 5, transfer_maximum = 10,
+                    transfer_daily_maximum = 50, transfer_otp_threshold = 2, upi_maximum = 1
+                """).update();
+        long version = version();
+        ok(admin, change("transferPolicy", TRANSFER, version, UUID.randomUUID().toString()));
+        read(admin, get(HISTORY).param("version", Long.toString(version + 1)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].previousValue.upi.maximum").value(1))
+                .andExpect(jsonPath("$[0].value.upi.maximum").value(50));
+    }
+
+    @Test
+    void serializesDifferentAdminEditsAndRetainsOneResultForIdenticalConcurrentRetries() throws Exception {
+        var first = actor(UserRole.ADMIN);
+        var second = actor(UserRole.ADMIN);
+        long version = version();
+        var distinct = race(
+                () -> read(first, change("initialTrustScore", "50", version, UUID.randomUUID().toString())).andReturn(),
+                () -> read(second, change("maxBeneficiaries", "4", version, UUID.randomUUID().toString())).andReturn());
+        assertThat(distinct.stream().map(result -> result.getResponse().getStatus())).containsExactlyInAnyOrder(200, 409);
+        assertThat(version()).isEqualTo(version + 1);
+        assertThat(auditCount(version + 1)).isOne();
+
+        String key = UUID.randomUUID().toString();
+        var identical = race(
+                () -> read(first, change("moneyRequestValidityHours", "6", version + 1, key)).andReturn(),
+                () -> read(first, change("moneyRequestValidityHours", "6", version + 1, key)).andReturn());
+        assertThat(identical.stream().map(result -> result.getResponse().getStatus())).containsExactly(200, 200);
+        assertThat(identical.get(0).getResponse().getContentAsString()).isEqualTo(identical.get(1).getResponse().getContentAsString());
+        assertThat(version()).isEqualTo(version + 2);
+        assertThat(auditCount(version + 2)).isOne();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"configuration_history", "audit_log"})
+    void rollsBackConfigurationHistoryAuditAndRetentionAfterRejectedInsert(String table) throws Exception {
+        var admin = actor(UserRole.ADMIN);
+        String key = UUID.randomUUID().toString();
+        long version = version();
+        String actorColumn = table.equals("audit_log") ? "user_account_id" : "actor_id";
+        jdbc.sql("ALTER TABLE " + table + " ADD CONSTRAINT test_reject_revision CHECK ("
+                + actorColumn + " <> '" + admin.id() + "'::uuid) NOT VALID").update();
+        try {
+            read(admin, change("initialTrustScore", "52", version, key))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.message", org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("test_reject_revision"))));
+            assertThat(version()).isEqualTo(version);
+            assertThat(auditCount(version + 1)).isZero();
+            assertThat(ok(admin, get(HISTORY).param("version", Long.toString(version + 1)))).isEmpty();
+            read(admin, get(SETTINGS + "initialTrustScore")).andExpect(jsonPath("$.state").value("UNCONFIGURED"));
+        } finally {
+            jdbc.sql("ALTER TABLE " + table + " DROP CONSTRAINT test_reject_revision").update();
+        }
+        // A different payload may use the same key because no request was retained by the failed transaction.
+        read(admin, change("initialTrustScore", "53", version, key)).andExpect(status().isOk());
+    }
+
+    private long version() {
+        return jdbc.sql("SELECT configuration_version FROM bank_configuration").query(Long.class).single();
+    }
+
+    private long auditCount(long version) {
+        return jdbc.sql("""
+                SELECT count(*) FROM audit_log WHERE action = 'BANK_CONFIGURATION_UPDATED'
+                    AND entity_id = :version AND old_state IS NULL AND new_state IS NULL AND reason IS NULL
+                """).param("version", Long.toString(version)).query(Long.class).single();
+    }
+
+    private static String payload(String value, long version) {
+        return "{\"value\":" + value + ",\"expectedVersion\":" + version + ",\"reason\":\"Set synthetic policy\"}";
+    }
+
+    private static MockHttpServletRequestBuilder change(String setting, String value, long version, String key) {
+        return patch(SETTINGS + setting).contentType(MediaType.APPLICATION_JSON)
+                .header("Idempotency-Key", key).content(payload(value, version));
+    }
+
+    private static List<MvcResult> race(Callable<MvcResult> first, Callable<MvcResult> second) throws Exception {
+        var ready = new CountDownLatch(2);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var tasks = Stream.of(first, second).map(task -> executor.submit(() -> {
+                ready.countDown();
+                assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+                return task.call();
+            })).toList();
+            return List.of(tasks.get(0).get(20, TimeUnit.SECONDS), tasks.get(1).get(20, TimeUnit.SECONDS));
+        }
     }
 
     private static MockHttpServletRequestBuilder filteredHistory(Actor actor) {

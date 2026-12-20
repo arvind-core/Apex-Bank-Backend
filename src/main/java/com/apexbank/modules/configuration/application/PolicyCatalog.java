@@ -3,6 +3,12 @@ package com.apexbank.modules.configuration.application;
 import static com.apexbank.modules.configuration.application.DebitCardConfiguration.*;
 
 import com.apexbank.modules.configuration.domain.BankConfiguration;
+import com.apexbank.modules.configuration.domain.BankPolicyValues.AccountClosurePolicy;
+import com.apexbank.modules.configuration.domain.BankPolicyValues.CustomerOtpPolicy;
+import com.apexbank.modules.configuration.domain.BankPolicyValues.OpeningFundingPolicy;
+import com.apexbank.modules.configuration.domain.BankPolicyValues.Rail;
+import com.apexbank.modules.configuration.domain.BankPolicyValues.ScheduledPaymentPolicy;
+import com.apexbank.modules.configuration.domain.BankPolicyValues.TransferPolicy;
 import com.apexbank.modules.configuration.domain.BranchFundingPolicy;
 import com.apexbank.modules.configuration.domain.BranchTransferValidityPolicy;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy;
@@ -13,6 +19,7 @@ import com.apexbank.modules.configuration.domain.TrustScorePolicy;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
@@ -49,85 +56,88 @@ public final class PolicyCatalog {
     private static final Category ACCOUNTS = new Category("accounts", "Accounts");
 
     private static final List<Definition<?>> POLICIES = List.of(
-            established(KEY, DEBIT, DebitCardPolicy.class, BankConfiguration::getDebitCardPolicy,
+            established(KEY, DEBIT, DebitCardPolicy.class, BankConfiguration::getDebitCardPolicy, BankConfiguration::updateDebitCardPolicy,
                     "Debit card policy", "Eligibility, issuance defaults, limit approval, PIN policy, purchase verification and fees.",
                     debitFields(), List.of("Each minimum ≤ defaultAmount ≤ maximum.",
                             "For each region the transaction default fits the monthly default and the transaction minimum fits the monthly maximum."),
                     "Applies to issuance and subsequent card actions. Stored expiry and limits are preserved."),
-            established(CREDIT_KEY, CREDIT, CreditCardPolicy.class, BankConfiguration::getCreditCardPolicy,
+            established(CREDIT_KEY, CREDIT, CreditCardPolicy.class, BankConfiguration::getCreditCardPolicy, BankConfiguration::updateCreditCardPolicy,
                     "Credit card policy", "Eligibility, issuance, credit limits, security, billing, purchase fees and rewards.",
                     creditFields(), List.of("Minimum age ≤ maximum age. Minimum credit limit ≤ initial credit limit ≤ maximum credit limit.",
                             "Reward category keys match [A-Z][A-Z0-9_]{0,39} and the rate map must be nonempty.",
                             "Reward rates and conversion must fit the supported points and INR ranges at the maximum credit limit."),
                     "Applies to new applications, card actions, eligible billing events and newly earned rewards."),
-            established(TRUST_SCORE_KEY, TRUST, TrustScorePolicy.class, BankConfiguration::getTrustScorePolicy,
+            established(TRUST_SCORE_KEY, TRUST, TrustScorePolicy.class, BankConfiguration::getTrustScorePolicy, BankConfiguration::updateTrustScorePolicy,
                     "Trust Score weights", "Weights for credit-card statement and future loan outcomes.",
                     List.of(at("statementPaidInFull", WEIGHT), at("statementMinimumMet", WEIGHT),
                             at("statementMinimumMissed", PENALTY), at("installmentPaidOnTime", WEIGHT),
                             at("installmentMissed", PENALTY), at("loanPaidOffCleanly", WEIGHT)), List.of(),
                     "Applies to card statements, loan installments and clean loan payoff by their effective cutoff. Previously recorded decisions are preserved."),
-            established(LOAN_VALIDITY_KEY, LOANS, LoanValidityPolicy.class, BankConfiguration::getLoanValidityPolicy,
+            established(LOAN_VALIDITY_KEY, LOANS, LoanValidityPolicy.class, BankConfiguration::getLoanValidityPolicy, BankConfiguration::updateLoanValidityPolicy,
                     "Loan validity periods", "Validity in days for new loan applications and revised offers.",
                     List.of(at("applicationValidityDays", VALIDITY_DAYS), at("revisedOfferValidityDays", VALIDITY_DAYS)),
                     List.of(), "Stored application and offer deadlines are preserved."),
-            established(BRANCH_TRANSFER_KEY, BRANCH_TRANSFERS, BranchTransferValidityPolicy.class, BankConfiguration::getBranchTransferValidityPolicy,
+            established(BRANCH_TRANSFER_KEY, BRANCH_TRANSFERS, BranchTransferValidityPolicy.class, BankConfiguration::getBranchTransferValidityPolicy, BankConfiguration::updateBranchTransferValidityPolicy,
                     "Branch transfer validity", "Validity in days for new account branch transfer requests.",
                     List.of(at("validityDays", VALIDITY_DAYS)), List.of(), "Stored transfer request deadlines are preserved."),
-            established(BRANCH_FUNDING_KEY, FUNDING, BranchFundingPolicy.class, BankConfiguration::getBranchFundingPolicy,
+            established(BRANCH_FUNDING_KEY, FUNDING, BranchFundingPolicy.class, BankConfiguration::getBranchFundingPolicy, BankConfiguration::updateBranchFundingPolicy,
                     "Branch funding limits", "Minimum and maximum INR amounts for additional branch funding requests and grants.",
                     List.of(at("minimum", INR), at("maximum", INR)), List.of("Minimum ≤ maximum."),
                     "Applies to new requests and grants. Posted principal and stored request terms are preserved."),
-            established(PROFILE_CHANGE_KEY, PROFILE, ProfileChangeValidityPolicy.class, BankConfiguration::getProfileChangeValidityPolicy,
+            established(PROFILE_CHANGE_KEY, PROFILE, ProfileChangeValidityPolicy.class, BankConfiguration::getProfileChangeValidityPolicy, BankConfiguration::updateProfileChangeValidityPolicy,
                     "Profile change validity", "Validity in days for new profile change requests.",
                     List.of(at("validityDays", VALIDITY_DAYS)), List.of(), "Stored request deadlines are preserved."),
             new Definition<>("customerOtpPolicy", new Category("authentication", "Authentication"), CustomerOtpPolicy.class,
                     row -> new CustomerOtpPolicy(row.getOtpLength(), row.getOtpValiditySeconds(), row.getOtpMaxAttempts(),
-                            row.getOtpConsumptionSeconds(), row.getOtpResendCooldownSeconds()), value -> true,
+                            row.getOtpConsumptionSeconds(), row.getOtpResendCooldownSeconds()), BankConfiguration::updateCustomerOtpPolicy, value -> true,
                     "Customer OTP policy", "Length, lifetime, attempts, consumption window and resend cooldown.",
-                    "OBJECT", false, false, "Applies to customer OTP issuance and checks that resolve the active policy.",
+                    "OBJECT", true, false, "Applies to customer OTP issuance and checks that resolve the active policy.",
                     List.of(at("length", integer("digits", 4, 8)), at("validitySeconds", integer("seconds", 30, 900)),
                             at("maxAttempts", ATTEMPTS), at("consumptionSeconds", integer("seconds", 30, 600)),
                             at("resendCooldownSeconds", integer("seconds", 1, 899))),
                     List.of("Resend cooldown must be shorter than validity.")),
-            scalar("initialTrustScore", TRUST, Integer.class, BankConfiguration::getInitialTrustScore,
+            scalar("initialTrustScore", TRUST, Integer.class, BankConfiguration::getInitialTrustScore, BankConfiguration::updateInitialTrustScore,
                     "Initial Trust Score", "Starting score assigned at registration.", "Existing customers keep their scores.",
                     integer("points", 1, 100)),
             new Definition<>("openingFundingPolicy", ACCOUNTS, OpeningFundingPolicy.class,
                     row -> row.getInitialSavingsAccountFunding() == null && row.getInitialCurrentAccountFunding() == null ? null
                             : new OpeningFundingPolicy(row.getInitialSavingsAccountFunding(), row.getInitialCurrentAccountFunding()),
-                    OpeningFundingPolicy::complete, "Account opening funding", "Initial INR funding for Savings and Current accounts.",
-                    "OBJECT", false, true, "Each account type can be opened only when its own amount is configured.",
-                    List.of(at("savings", INR.optional()), at("current", INR.optional())), List.of()),
-            scalar("initialBranchFunding", FUNDING, BigDecimal.class, BankConfiguration::getInitialBranchFunding,
+                    BankConfiguration::updateOpeningFundingPolicy, OpeningFundingPolicy::complete, "Account opening funding", "Initial INR funding for Savings and Current accounts.",
+                    "OBJECT", true, true, "Each account type can be opened only when its own amount is configured.",
+                    List.of(at("savings", INR), at("current", INR)), List.of()),
+            scalar("initialBranchFunding", FUNDING, BigDecimal.class, BankConfiguration::getInitialBranchFunding, BankConfiguration::updateInitialBranchFunding,
                     "Initial branch funding", "Initial INR allocation for a newly created branch.",
                     "Existing branch allocations are preserved.", INR),
             scalar("managerDeactivationGraceDays", new Category("branch-operations", "Branch Operations"), Integer.class,
-                    BankConfiguration::getManagerDeactivationGraceDays,
+                    BankConfiguration::getManagerDeactivationGraceDays, BankConfiguration::updateManagerDeactivationGraceDays,
                     "Manager deactivation grace period", "Grace in days when a Manager deactivation deadline is scheduled.",
                     "Existing deadlines are preserved.", integer("days", 15, 90)),
             new Definition<>("accountClosurePolicy", ACCOUNTS, AccountClosurePolicy.class,
                     row -> new AccountClosurePolicy(row.getAccountClosureRequestValidityHours(), row.getAccountClosureCoolingDays()),
-                    value -> value.requestValidityHours() != null, "Account closure policy", "Request validity and approval cooling period.",
-                    "OBJECT", false, true, "Applies at request creation or approval respectively. Stored deadlines are preserved.",
+                    BankConfiguration::updateAccountClosurePolicy, value -> value.requestValidityHours() != null, "Account closure policy", "Request validity and approval cooling period.",
+                    "OBJECT", true, true, "Applies at request creation or approval respectively. Stored deadlines are preserved.",
                     List.of(at("requestValidityHours", HOURS), at("coolingDays", DAYS)), List.of()),
             scalar("moneyRequestValidityHours", new Category("money-requests", "Money Requests"), Integer.class,
-                    BankConfiguration::getMoneyRequestValidityHours, "Money request validity", "Validity in hours for new money requests.",
+                    BankConfiguration::getMoneyRequestValidityHours, BankConfiguration::updateMoneyRequestValidityHours, "Money request validity", "Validity in hours for new money requests.",
                     "Stored request deadlines are preserved.", HOURS),
             new Definition<>("scheduledPaymentPolicy", new Category("scheduled-payments", "Scheduled Payments"), ScheduledPaymentPolicy.class,
-                    PolicyCatalog::scheduled, ScheduledPaymentPolicy::complete, "Scheduled payment policy",
-                    "Lead-time bounds, maximum amount and maximum outstanding schedules per customer.", "OBJECT", false, true,
+                    PolicyCatalog::scheduled, BankConfiguration::updateScheduledPaymentPolicy, ScheduledPaymentPolicy::complete, "Scheduled payment policy",
+                    "Lead-time bounds, maximum amount and maximum outstanding schedules per customer.", "OBJECT", true, true,
                     "Applies when scheduling new payments. Existing schedules retain their stored execution window.",
                     List.of(at("minimumLeadSeconds", SECONDS), at("maximumLeadSeconds", SECONDS), at("maximumAmount", INR),
                             at("maximumCount", COUNT)), List.of("Minimum lead time ≤ maximum lead time.")),
             scalar("maxBeneficiaries", new Category("beneficiaries", "Beneficiaries"), Integer.class,
-                    BankConfiguration::getMaxBeneficiaries, "Maximum beneficiaries", "Maximum beneficiaries per customer.",
+                    BankConfiguration::getMaxBeneficiaries, BankConfiguration::updateMaxBeneficiaries, "Maximum beneficiaries", "Maximum beneficiaries per customer.",
                     "Applies when adding a beneficiary. Existing beneficiaries are preserved.", COUNT),
             scalar("maxCustomUpisPerAccount", new Category("upi", "UPI"), Integer.class,
-                    BankConfiguration::getMaxCustomUpisPerAccount, "Maximum custom UPIs", "Maximum custom UPI identities per account.",
+                    BankConfiguration::getMaxCustomUpisPerAccount, BankConfiguration::updateMaxCustomUpisPerAccount, "Maximum custom UPIs", "Maximum custom UPI identities per account.",
                     "Applies when creating a custom UPI identity. Existing identities are preserved.", COUNT),
             new Definition<>("transferPolicy", new Category("transactions", "Transactions"), TransferPolicy.class,
-                    PolicyCatalog::transfer, TransferPolicy::complete, "Transfer policy",
-                    "Global and per-rail limits, daily caps, fees and OTP threshold.", "OBJECT", false, false,
+                    PolicyCatalog::transfer, BankConfiguration::updateTransferPolicy, value -> {
+                        value.validateBounds();
+                        return value.complete();
+                    }, "Transfer policy",
+                    "Global and per-rail limits, daily caps, fees and OTP threshold.", "OBJECT", true, false,
                     "Applies to transfer decisions, including scheduled execution within its authorized fee and OTP terms.",
                     transferFields(), List.of("Minimum ≤ global maximum, daily maximum and each explicit rail maximum.",
                             "A null rail maximum uses the global maximum. A null daily count means no count cap.",
@@ -157,15 +167,40 @@ public final class PolicyCatalog {
     }
 
     public static Class<?> writableType(String key) {
-        return writable(key).type();
+        return require(key).type();
     }
 
-    static Definition<?> writable(String key) {
+    public static List<FieldConstraint> typedUpdateFields(String key) {
         var policy = require(key);
-        if (!policy.configurable()) {
-            throw notFound();
+        return policy.strictUpdate() ? policy.fields() : List.of();
+    }
+
+    public static Object normalizeTypedUpdate(String key, Object value, Long version, String reason) {
+        var policy = require(key);
+        if (!policy.type().isInstance(value) || version == null || version < 0 || reason == null
+                || reason.codePointCount(0, reason.length()) > 500
+                || reason.codePoints().allMatch(character -> Character.isWhitespace(character) || Character.isSpaceChar(character))
+                || reason.codePoints().anyMatch(PolicyCatalog::unsafeReasonCharacter)) {
+            throw invalidValue();
         }
-        return policy;
+        try {
+            return policy.validate(value);
+        } catch (IllegalArgumentException invalid) {
+            throw invalidValue();
+        }
+    }
+
+    static ApexBankException invalidValue() {
+        return new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
+                "Provide a complete policy with valid values, an expected version and a reason.");
+    }
+
+    private static boolean unsafeReasonCharacter(int character) {
+        return switch (Character.getType(character)) {
+            case Character.CONTROL, Character.FORMAT, Character.SURROGATE,
+                    Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> true;
+            default -> false;
+        };
     }
 
     private static ApexBankException notFound() {
@@ -173,24 +208,17 @@ public final class PolicyCatalog {
     }
 
     private static <T> Definition<T> established(String key, Category category, Class<T> type, Function<BankConfiguration, T> read,
-                                                 String displayName, String description, List<FieldConstraint> fields,
+                                                 PolicyWriter<T> writer, String displayName, String description, List<FieldConstraint> fields,
                                                  List<String> rules, String effect) {
-        return new Definition<>(key, category, type, read, value -> true, displayName, description, "OBJECT", true, true,
+        return new Definition<>(key, category, type, read, writer, value -> true, displayName, description, "OBJECT", false, true,
                 effect, fields, rules);
     }
 
     private static <T extends Number> Definition<T> scalar(String key, Category category, Class<T> type,
-                                                            Function<BankConfiguration, T> read, String displayName,
-                                                            String description, String effect, Field field) {
-        return new Definition<>(key, category, type, row -> {
-            T value = read.apply(row);
-            if (value instanceof BigDecimal amount) {
-                Money.positive(amount);
-            } else if (value != null) {
-                range(value.intValue(), field.minimum().intValueExact(), field.maximum().intValueExact());
-            }
-            return value;
-        }, value -> true, displayName, description, field.inputType(), false, true, effect, List.of(at("$", field)), List.of());
+                                                            Function<BankConfiguration, T> read, PolicyWriter<T> writer,
+                                                            String displayName, String description, String effect, Field field) {
+        return new Definition<>(key, category, type, read, writer, value -> true, displayName, description,
+                field.inputType(), true, true, effect, List.of(at("$", field)), List.of());
     }
 
     private static List<FieldConstraint> debitFields() {
@@ -251,18 +279,6 @@ public final class PolicyCatalog {
         }
     }
 
-    private static <T extends Comparable<T>> void ordered(T first, T second) {
-        if (first != null && second != null && first.compareTo(second) > 0) {
-            throw new IllegalArgumentException("Policy bounds are out of order");
-        }
-    }
-
-    private static void positiveAmount(BigDecimal value) {
-        if (value != null) {
-            Money.positive(value);
-        }
-    }
-
     private static Field positiveInteger(String unit) {
         return integer(unit, 1, MAX_INT);
     }
@@ -284,21 +300,48 @@ public final class PolicyCatalog {
                 field.fractionalDigits(), field.optionalValue(), field.options());
     }
 
+    @FunctionalInterface
+    interface PolicyWriter<T> {
+        void write(BankConfiguration configuration, T policy, Instant now);
+    }
+
     record Definition<T>(String key, Category category, Class<T> type, Function<BankConfiguration, T> read,
-                         Predicate<T> complete, String displayName, String description, String inputType,
-                         boolean configurable, boolean affectsFutureOperationsOnly, String effect,
+                         PolicyWriter<T> writer, Predicate<T> complete, String displayName, String description, String inputType,
+                         boolean strictUpdate, boolean affectsFutureOperationsOnly, String effect,
                          List<FieldConstraint> fields, List<String> rules) {
+        Object validate(Object candidate) {
+            T value = type.cast(candidate);
+            if (!complete.test(value)) {
+                throw new IllegalArgumentException("Policy is incomplete");
+            }
+            if (value instanceof BigDecimal amount) {
+                return Money.positive(amount).value();
+            }
+            if (value instanceof Integer count) {
+                var constraint = fields.getFirst();
+                range(count, constraint.minimum().intValueExact(), constraint.maximum().intValueExact());
+            }
+            return value;
+        }
+
+        void write(BankConfiguration configuration, Object value, Instant now) {
+            writer.write(configuration, type.cast(value), now);
+        }
+
         PolicyView view(BankConfiguration row) {
             T value = null;
             State state;
             try {
                 value = read.apply(row);
+                if (value instanceof Number) {
+                    value = type.cast(validate(value));
+                }
                 state = value == null ? State.UNCONFIGURED : complete.test(value) ? State.CONFIGURED : State.PARTIAL;
             } catch (IllegalArgumentException invalid) {
                 value = null;
                 state = State.INVALID;
             }
-            return new PolicyView(key, category.slug(), displayName, description, inputType, configurable, affectsFutureOperationsOnly,
+            return new PolicyView(key, category.slug(), displayName, description, inputType, true, affectsFutureOperationsOnly,
                     row.getConfigurationVersion(), value, state, effect, fields, rules);
         }
     }
@@ -318,81 +361,4 @@ public final class PolicyCatalog {
                              boolean configurable, boolean affectsFutureOperationsOnly, long version, Object value,
                              State state, String effect, List<FieldConstraint> fields, List<String> rules) {}
 
-    public record CustomerOtpPolicy(int length, int validitySeconds, int maxAttempts, int consumptionSeconds, int resendCooldownSeconds) {
-        public CustomerOtpPolicy {
-            range(length, 4, 8);
-            range(validitySeconds, 30, 900);
-            range(maxAttempts, 1, 10);
-            range(consumptionSeconds, 30, 600);
-            range(resendCooldownSeconds, 1, validitySeconds - 1);
-        }
-    }
-
-    public record OpeningFundingPolicy(BigDecimal savings, BigDecimal current) {
-        public OpeningFundingPolicy {
-            positiveAmount(savings);
-            positiveAmount(current);
-        }
-
-        boolean complete() {
-            return savings != null && current != null;
-        }
-    }
-
-    public record AccountClosurePolicy(Integer requestValidityHours, int coolingDays) {
-        public AccountClosurePolicy {
-            range(requestValidityHours, 1, MAX_INT);
-            range(coolingDays, 1, MAX_INT);
-        }
-    }
-
-    public record ScheduledPaymentPolicy(Integer minimumLeadSeconds, Integer maximumLeadSeconds, BigDecimal maximumAmount,
-                                         Integer maximumCount) {
-        public ScheduledPaymentPolicy {
-            range(minimumLeadSeconds, 1, MAX_INT);
-            range(maximumLeadSeconds, 1, MAX_INT);
-            ordered(minimumLeadSeconds, maximumLeadSeconds);
-            positiveAmount(maximumAmount);
-            range(maximumCount, 1, MAX_INT);
-        }
-
-        boolean complete() {
-            return minimumLeadSeconds != null && maximumLeadSeconds != null && maximumAmount != null && maximumCount != null;
-        }
-    }
-
-    public record Rail(BigDecimal maximum, BigDecimal fee) {
-        public Rail {
-            positiveAmount(maximum);
-            if (fee == null) {
-                throw new IllegalArgumentException("A transfer fee is required");
-            }
-            Money.nonnegative(fee);
-        }
-    }
-
-    public record TransferPolicy(BigDecimal minimum, BigDecimal maximum, BigDecimal dailyMaximum, Integer dailyCount,
-                                 BigDecimal otpThreshold, Rail accountIfsc, Rail ownAccount, Rail upi) {
-        public TransferPolicy {
-            positiveAmount(minimum);
-            positiveAmount(maximum);
-            positiveAmount(dailyMaximum);
-            range(dailyCount, 1, MAX_INT);
-            if (otpThreshold != null) {
-                Money.nonnegative(otpThreshold);
-            }
-            if (accountIfsc == null || ownAccount == null || upi == null) {
-                throw new IllegalArgumentException("Transfer rails are required");
-            }
-            ordered(minimum, maximum);
-            ordered(minimum, dailyMaximum);
-            ordered(minimum, accountIfsc.maximum());
-            ordered(minimum, ownAccount.maximum());
-            ordered(minimum, upi.maximum());
-        }
-
-        boolean complete() {
-            return minimum != null && maximum != null && dailyMaximum != null && otpThreshold != null;
-        }
-    }
 }

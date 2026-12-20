@@ -10292,8 +10292,8 @@ decoding defaults.
 Missing amounts and security inputs retain their stored null values. Savings and
 Current opening amounts are independent at runtime. A null per-rail maximum
 uses the global transfer maximum. A null daily transfer count means no
-count cap. Existing setup procedures supply missing values for workflows
-that require them. Read-only settings use `configurable: false`.
+count cap. An eligible Admin can supply missing values with a complete
+PATCH after the bank configuration singleton has been initialized.
 
 ---
 
@@ -10313,35 +10313,67 @@ Returns the current active setting and its metadata.
 PATCH /api/v1/admin/configuration/settings/{settingKey}
 ```
 
-Only settings with `configurable: true` accept this operation.
-A PATCH for a read-only or unknown setting returns `404`. The seven
-writable settings are the existing debit-card, credit-card, Trust Score
-weights, loan validity, branch-transfer validity, branch-funding limits and
-profile-change validity policies. See their individual request contracts
-for the complete typed value and idempotency header requirements.
+The existing seven policy keys retain their individual value shapes
+and idempotency requirements. The eleven scalar-backed settings below
+require an `Idempotency-Key`, a complete typed `value`, the integral
+`expectedVersion` from GET, and a nonblank `reason` of at most 500 characters.
+Reasons must be single-line text without control or formatting characters.
+Use the units returned by discovery and JSON number literals for numeric
+values. Cent amounts accept at most two fractional digits.
 
-Rules:
+| Setting | Complete value and effect |
+|---|---|
+| `customerOtpPolicy` | Object with integer `length`, `validitySeconds`, `maxAttempts`, `consumptionSeconds` and `resendCooldownSeconds`. Resend cooldown must be shorter than validity. New customer OTP issuance and checks that already consult the current policy use the new settings. Existing challenges retain stored timestamps. Employee OTP uses its deployment policy. |
+| `initialTrustScore` | Integer 1–100 for registration. Previously assigned scores and their histories are preserved. |
+| `openingFundingPolicy` | Object with positive INR `savings` and `current`. Supply both together. Each amount applies when a new account of its type is opened. Existing deposits and openings are preserved. |
+| `initialBranchFunding` | Positive INR amount for the next branch creation, subject to available Central Ledger funds. Existing allocations are preserved. |
+| `managerDeactivationGraceDays` | Integer 15–90. Newly scheduled Manager deactivations use it, including applicable Manager reenrollment and branch lifecycle workflows. An already scheduled deadline is preserved. |
+| `accountClosurePolicy` | Object with positive integer `requestValidityHours` and `coolingDays`. New requests get the current validity. An approval uses the current cooling period and preserves the request's original validity. Previously established cooling deadlines are preserved. |
+| `moneyRequestValidityHours` | Positive integer hours for new requests. Existing requests keep their stored deadline. |
+| `scheduledPaymentPolicy` | Object with positive integer `minimumLeadSeconds`, `maximumLeadSeconds` and `maximumCount`, plus positive INR `maximumAmount`. Minimum lead must be at most maximum lead. Creation checks these values and the number of outstanding schedules. Existing schedules retain their stored timing and authorization. |
+| `maxBeneficiaries` | Positive integer per customer. Adding a new beneficiary checks the current cap. Existing beneficiaries and the fixed cooling period are preserved. |
+| `maxCustomUpisPerAccount` | Positive integer per account for custom identities. Creation checks the current cap. Existing identities and default UPI addresses are preserved. |
+| `transferPolicy` | Object with positive INR `minimum`, `maximum` and `dailyMaximum`, nonnegative INR `otpThreshold`, and `dailyCount` as a positive integer or explicit null. Include `accountIfsc`, `ownAccount` and `upi`, each with a nonnegative INR `fee` and positive INR `maximum` or explicit null. |
 
-- Backend validates the new value.
-- Cross-setting validation is performed where required.
-- Fixed product rules cannot be changed through this API.
-- Current valid data is not silently rewritten unless the product rule explicitly says otherwise.
-- A configuration history record is created.
-- The active configuration version changes atomically with the update.
-- The operation is audited.
-- `expectedVersion` is used to detect stale Admin updates and prevent lost changes.
+The transfer minimum must fit the global maximum, daily maximum and each
+explicit rail maximum. A null rail maximum uses the global maximum. A null
+daily count lifts the count cap while the daily amount cap still applies.
+The effective per-transfer cap is the lower of the global and rail maxima.
+Daily caps use successful outgoing activity on the Asia/Kolkata business
+date. Transfer decisions, including money-request payments, use the active
+policy. Scheduled execution rechecks current limits and honors the stored
+fee and OTP authorization. A higher fee than authorized or a newly required
+OTP the schedule lacks causes rejection under the existing execution rules.
 
-Recommended responses:
+For example, after reading the current version for `initialTrustScore`:
 
-```text
-200 OK
-409 Conflict
-422 Unprocessable Content
+```http
+PATCH /api/v1/admin/configuration/settings/initialTrustScore
+Content-Type: application/json
+Idempotency-Key: m39-local-score-1
 ```
 
-`409 Conflict` is appropriate when another Admin has changed the active configuration since the caller last read it.
+```json
+{
+  "value": 57,
+  "expectedVersion": 12,
+  "reason": "Set the starting score for new simulation customers"
+}
+```
 
-`422 Unprocessable Content` is appropriate when the supplied value is syntactically valid but violates a business validation rule.
+A successful PATCH returns `200` with the updated setting and incremented
+version. A retry by the same eligible Admin with the same key and equivalent
+typed request within one day returns the retained response, even after
+the active version has advanced. Different retained requests or a stale
+version return `409`. After a stale-version response, GET the setting again,
+review the current value and version, then submit the intended complete
+value with the new version and a fresh key.
+
+Unknown setting keys return `404`. Duplicate JSON members, trailing JSON
+and a missing or invalid idempotency header return `400`. Unknown fields,
+incomplete values, wrong scalar types, invalid ranges or relationships,
+and unchanged values return `422`. Each accepted change atomically advances
+the shared version, appends typed history and records an audit event.
 
 ---
 
@@ -10570,7 +10602,7 @@ Manager performs branch operation
 
 Admin changes configuration
         VS
-Another Admin changes the same setting
+Another Admin changes any setting
 
 Branch decommissioning
         VS

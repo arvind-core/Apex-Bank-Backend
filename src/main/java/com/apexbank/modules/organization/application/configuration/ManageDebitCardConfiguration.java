@@ -23,11 +23,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 @Service
 @RequiredArgsConstructor
 public class ManageDebitCardConfiguration {
+    private static final String UPDATE_BANK_POLICY = "UPDATE_BANK_POLICY";
     private static final String UPDATE_LOAN_VALIDITY_POLICY = "UPDATE_LOAN_VALIDITY_POLICY";
     private static final String UPDATE_TRUST_SCORE_POLICY = "UPDATE_TRUST_SCORE_POLICY";
     private static final Duration IDEMPOTENCY_RETENTION = Duration.ofDays(1);
@@ -65,7 +67,14 @@ public class ManageDebitCardConfiguration {
     public DebitCardConfiguration.Setting update(AuthenticatedIdentity identity, String key, Object policy,
                                                  Long expectedVersion, String reason, String idempotencyKey) {
         UUID admin = identities.lockEligibleAdmin(identity);
-        PolicyCatalog.writableType(key);
+        if (!PolicyCatalog.typedUpdateFields(key).isEmpty()) {
+            var normalized = PolicyCatalog.normalizeTypedUpdate(key, policy, expectedVersion, reason);
+            var fingerprint = RequestFingerprint.builder("BankPolicyUpdate")
+                    .uuid("actor", admin).text("settingKey", key).longValue("expectedVersion", expectedVersion)
+                    .text("reason", reason.strip()).text("value", json.writeValueAsString(normalized)).build();
+            return updateRetained(admin, key, normalized, expectedVersion, reason, idempotencyKey, fingerprint,
+                    UPDATE_BANK_POLICY);
+        }
         if (DebitCardConfiguration.PROFILE_CHANGE_KEY.equals(key)) {
             if (!(policy instanceof ProfileChangeValidityPolicy validity) || expectedVersion == null || expectedVersion < 1
                     || reason == null || reason.isBlank() || reason.length() > 500
@@ -149,7 +158,11 @@ public class ManageDebitCardConfiguration {
                     var updated = configuration.update(admin, key, policy, expectedVersion, reason);
                     return new Snapshot(UUID.randomUUID(), json.writeValueAsString(updated));
                 });
-        return json.readValue(result.payload(), DebitCardConfiguration.Setting.class);
+        var reader = json.readerFor(DebitCardConfiguration.Setting.class);
+        if (UPDATE_BANK_POLICY.equals(operation)) {
+            reader = reader.with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+        }
+        return reader.readValue(result.payload());
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
