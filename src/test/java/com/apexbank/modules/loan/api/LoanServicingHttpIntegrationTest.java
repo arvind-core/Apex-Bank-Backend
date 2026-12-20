@@ -264,6 +264,32 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
     }
 
     @Test
+    void pendingAccountClosureBlocksMandateWhenLoanClockIsAhead() throws Exception {
+        centralFunds.inject(admin, key(), new BigDecimal("1200.00"), "Fund the closure and mandate regression fixture");
+        var fixture = originate();
+        var owner = fixture.owner();
+        UUID source = zeroBalanceAccount(owner, AccountType.CURRENT);
+        Instant databaseTime = jdbc.sql("SELECT clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
+        Instant laterTime = databaseTime.isAfter(clock.instant()) ? databaseTime : clock.instant();
+        clock.set(laterTime.plus(Duration.ofDays(2)));
+        String mandate = "/api/v1/loans/" + fixture.loan() + "/emi-payment-account";
+        var selection = json.createObjectNode().put("accountId", source.toString());
+        String mandateKey = key();
+        UUID proof = proveChange(owner, mandate, selection, mandateKey);
+
+        var closure = mvc.perform(send(owner, "/api/v1/account-closure-requests", selection, key()))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        var validTill = Instant.parse(json.readTree(closure.getContentAsString()).path("validTill").asString());
+        assertThat(validTill).isBefore(clock.instant());
+
+        mvc.perform(change(owner, mandate, selection, mandateKey, proof)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INVALID_PAYMENT_ACCOUNT"));
+        assertThat(proofStatus(proof)).isEqualTo("VERIFIED");
+        assertThat(jdbc.sql("SELECT emi_payment_account_id FROM loan WHERE id = :loan")
+                .param("loan", fixture.loan()).query(UUID.class).single()).isEqualTo(fixture.account());
+    }
+
+    @Test
     void failedAuditRollsBackProofDebitAndAllocations() throws Exception {
         var fixture = originate();
         var owner = fixture.owner();

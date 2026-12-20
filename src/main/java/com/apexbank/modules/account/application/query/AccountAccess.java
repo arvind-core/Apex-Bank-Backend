@@ -169,9 +169,15 @@ public class AccountAccess {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public boolean canReplaceLoanMandate(PaymentSource source, Instant now) {
-        return source.active() && !closures.existsByAccountIdAndStatusAndValidTillAfter(
-                source.id(), AccountClosureRequest.Status.PENDING, now);
+    public boolean canReplaceLoanMandate(PaymentSource source, Instant servicedAt) {
+        if (!source.active()) {
+            return false;
+        }
+        // Closure deadlines use database time. The loan update guard also checks the servicing time.
+        Instant accountNow = expiry.now();
+        Instant closureCutoff = accountNow.isBefore(servicedAt) ? accountNow : servicedAt;
+        return !closures.existsByAccountIdAndStatusAndValidTillAfter(
+                source.id(), AccountClosureRequest.Status.PENDING, closureCutoff);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
