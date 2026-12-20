@@ -2535,21 +2535,85 @@ The Telegram flag is independent of the customer's Telegram linkage.
 GET /api/v1/customers/me/pending-requests
 ```
 
-Purpose:
+Returns active workflow requests visible to the authenticated, currently eligible
+CUSTOMER. Enable `JWT_ENABLED`, `CUSTOMER_PROFILE_HTTP_ENABLED` and
+`CUSTOMER_ACCOUNT_HTTP_ENABLED` for direct `local` or `test` HTTP with
+`server.forward-headers-strategy=none`. Activation is blocked when `prod` is
+active. Browser requests follow the customer account same-origin rule.
+Responses use `Cache-Control: no-store`.
 
-Return an aggregated, paginated view of the authenticated customer's active workflow requests for the Pending Requests section. It is a read model over the existing request resources (queried directly as a read-only Spring JDBC projection across the active request tables) and does not create a second source of truth.
+The optional query parameters are `requestType` (one exact value from the table),
+`page` (0–1000, default 0), `pageSize` (1–100, default 20) and `sort`
+(`createdAt,desc` by default or `createdAt,asc`). Equal timestamps sort by
+type and then request UUID, both ascending. Pagination is global across the
+selected types. Unknown, repeated or malformed parameters return
+`400 VALIDATION_FAILED`. Missing, invalid or revoked bearer credentials return
+`401`, and a valid bearer for another role returns `403`.
 
-The collection can include eligible active account-closure and branch-transfer requests, customer profile-change requests, loan applications and offers in any nonterminal review/customer-action state, credit-card applications and limit requests in any nonterminal state, money requests and scheduled payments. Each item identifies its `requestType` and `requestId`, displays the current status, `createdAt`, `validTill` where applicable, a concise summary and `cancellationAllowed`.
+For example, `GET /api/v1/customers/me/pending-requests?requestType=MONEY_REQUEST&pageSize=10`
+returns `200 OK` with `items`, `page`, `pageSize`, `totalElements` and
+`totalPages`. An empty result has an empty array and zero totals. A page
+beyond the last page has an empty array and preserves the collection totals.
 
-Only requests owned by the authenticated customer are returned. The detail view uses the existing type-specific GET endpoint, including the customer-owned profile-change request detail endpoint. Cancellation continues to use the existing type-specific endpoint; the frontend displays a confirmation dialog first and sends no cancellation request until the customer confirms. Requests in a non-cancellable state remain visible but do not display a cancel control.
+Each item includes `requestType`, the canonical `requestId` (a UUID),
+`status`, UTC `createdAt`, `validTill` when there is a current deadline,
+a short `summary`, and `cancellationAllowed`. `direction` applies to money
+requests and is relative to the viewer. `maskedHint` can identify an owned
+account or card by the final four digits. `navigation.detailPath` is a
+relative backend GET path. `navigation.cardId` applies to limit requests.
+Inapplicable fields may be absent or null. The existing detail APIs retain
+their authorization rules, including their scoped `404`.
 
-Success:
+| `requestType` | Owned pending states and deadline | Detail GET (relative to `/api/v1`) | Cancellation |
+| --- | --- | --- | --- |
+| `ACCOUNT_CLOSURE` | Account owner, `PENDING` before the exclusive deadline | `/account-closure-requests/{requestId}` | DELETE the detail path while listed |
+| `BRANCH_TRANSFER` | Account owner, either branch-approval stage before the exclusive deadline, plus `SCHEDULED` and `PROCESSING` after approval | `/branch-transfer-requests/{requestId}` | DELETE the detail path during either approval stage |
+| `PROFILE_CHANGE` | Submitting customer, `PENDING` before the exclusive deadline | `/customer-profile-change-requests/{requestId}` | DELETE the detail path while listed |
+| `LOAN_APPLICATION` | Applicant, `PENDING_REVIEW` before the application deadline or `OFFER_PENDING` or `ACCEPTED_AWAITING_FUNDS` before the exclusive offer deadline. Offers retain the application UUID. | `/loan-applications/{requestId}` | POST `/loan-applications/{requestId}/cancellation` during pending review. Offer decisions use the existing offer workflow. |
+| `CREDIT_CARD_APPLICATION` | Applicant, `APPLICATION` before the exclusive deadline | `/credit-card-applications/{requestId}` | Unavailable |
+| `DEBIT_CARD_LIMIT` | Request and linked account owner, `PENDING` before the exclusive deadline | `/debit-cards/{cardId}` (the customer can drill down to the card) | Unavailable |
+| `CREDIT_CARD_LIMIT` | Request and card owner, `PENDING` before the exclusive deadline | `/credit-cards/{cardId}/limit-requests/{requestId}` | Unavailable |
+| `MONEY_REQUEST` | Requester (`OUTGOING`) or payer (`INCOMING`), `PENDING` before the exclusive deadline | `/money-requests/{requestId}` | Requester only, POST `/money-requests/{requestId}/cancel` |
+| `SCHEDULED_PAYMENT` | Source customer, `SCHEDULED` through the inclusive execution deadline, plus any `PROCESSING` row | `/scheduled-payments/{requestId}` | DELETE the detail path in `SCHEDULED` through the execution deadline |
+
+Count, rows and action eligibility use one PostgreSQL read-only snapshot
+and one UTC instant. Eligibility describes that snapshot. Clients confirm
+cancellation and submit through the listed workflow, which revalidates state.
+The two POST cancellation routes require an `Idempotency-Key`.
+
+## 33.8.2 Customer Dashboard
 
 ```http
-200 OK
+GET /api/v1/customers/me/dashboard
+Authorization: Bearer <synthetic-customer-token>
 ```
 
-The response uses the common page-based pagination model. Supported filters include `requestType`, `page`, `pageSize` and `sort`.
+Returns a compact `200 OK` snapshot in INR for the authenticated, currently
+eligible CUSTOMER. Use the direct HTTP activation and same-origin rules
+in §33.8.1. The response uses `Cache-Control: no-store`. Missing, invalid or
+revoked credentials return `401`. An authenticated caller with another role,
+an unsupported method, or a cross-origin browser request receives `403`.
+The route takes no query parameters. A query parameter returns
+`400 VALIDATION_FAILED`. If a required read fails, the request returns a
+sanitized error.
+
+| Field | Source and absence |
+| --- | --- |
+| `asOf` | One UTC instant for effective state and deadline evaluation. Dues use its Asia/Kolkata business date. All reads share one PostgreSQL snapshot. |
+| `combinedActiveBalance`, `activeAccountCount` | Exact sum and count of effectively ACTIVE owned accounts. An empty active set returns zero and a count of zero. |
+| `savings`, `current` | Owned account type, status, masked number, primary flag, balance and account detail path. Suspended and closure-cooling accounts have a null balance. A suspension ending at or before `asOf` is effectively ACTIVE. A closed account or completed cooling period is omitted from the summary. A missing product returns null. The primary flag follows the active default phone UPI mapping even while its account is unavailable. |
+| `recentActivity` | Up to five unique events visible through customer transaction history, newest first by transaction instant and then event UUID descending. An own-account transfer is one item. Each item carries a reference, type, status, amount, UTC event instant and transaction detail path. |
+| `pendingRequests` | `totalElements` and the first three `items` in the default order from §33.8.1 at the same `asOf`. |
+| `upi` | Owning account ID for the mapped default phone UPI, whether that default is available, a count of active custom UPIs on effectively active accounts, and the UPI list path. An unmapped or effectively closed default has a null account ID and false availability. A mapped unavailable account keeps its ID and has false availability. |
+| `creditCards` | Non-closed cards with masked number, effective status, recorded outstanding amount and credit balance, separate overdue and non-overdue billed amounts, and the earliest unpaid billed cycle or null. Includes card and cycle detail paths. Remaining billed amount is principal plus charges after allocation. Unbilled activity is reflected in the card balance. |
+| `activeLoans` | Active loans with recorded outstanding principal, separate overdue and non-overdue unpaid installment amounts, and the first unpaid installment due today or later, or null. Includes loan and installment detail paths. Installment amounts include a contractual late fee only once its policy day is reached. |
+| `nearestDues` | Up to three unpaid billed card cycles or first unpaid installments per active loan, ordered by due date, product type, product UUID and obligation UUID, all ascending. Each due has its product and obligation IDs, date, remaining amount, overdue flag and detail path. Payment routes validate source, order and eligibility. |
+| `dueTotals` | Separate `creditCards` and `loans` totals across all their unpaid obligations. `overdueAmount` covers dates before the current business date and `nonOverdueAmount` covers today and later. Card totals describe unpaid billed amounts and can include a bill whose minimum has been met. The totals are breakdowns of obligations. Outstanding card balance and loan principal are separate views of the underlying debt. |
+
+Collection fields are empty arrays when they have no rows. Amount totals are
+zero for an empty set. The existing detail paths retain their authorization
+and scoped `404` behavior. Account and product history remains available
+through the existing APIs.
 
 ---
 

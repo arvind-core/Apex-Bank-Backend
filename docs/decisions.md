@@ -80,6 +80,11 @@ Show, in a clear hierarchy:
 - Pending requests.
 - Upcoming EMI/card dues and important alerts.
 
+The snapshot includes masked owned products, five recent financial events,
+three pending requests and up to three nearest unpaid obligations. It uses
+the existing detail and payment flows. Overdue amounts follow Asia/Kolkata
+dates. Availability and action hints come from the owning workflow's state.
+
 ### 8.5 — Accounts
 
 Use one Accounts page listing the customer's accounts, with a separate details page for each selected account.
@@ -126,6 +131,11 @@ Use one Loans & EMIs section for loan products, applications, loan details, EMI 
 ### 8.11 — Pending Requests
 
 Use one consolidated Pending Requests list with filters by request type and status, access to request details, and status/expiry/cancellation information where applicable. Only show cancellation controls when the backend permits cancellation, and confirm before sending the cancellation request.
+
+The customer API provides the request type filter documented in
+[API §33.8.1](api.md#3381-customer-pending-requests). It reports status for
+each row. The active state and the cancellation control follow the owning
+workflow.
 
 ### 8.12 — Notifications
 

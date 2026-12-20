@@ -3,6 +3,7 @@ package com.apexbank.modules.loan.api;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.account.domain.AccountType;
+import com.apexbank.modules.dashboard.application.PendingRequests;
 import com.apexbank.modules.organization.application.management.ReplaceBranchManager;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.finance.application.central.InjectCentralFunds;
@@ -125,6 +126,7 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
     private static final Instant NOW = Instant.parse("2028-01-01T20:00:00Z");
     private static final String CODE = "381446";
 
+    @Autowired private PendingRequests pending;
     @Autowired @Qualifier("loanMail") private GenericContainer<?> mail;
     @Autowired private MockMvc mvc;
     @Autowired private JsonMapper json;
@@ -899,6 +901,12 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
         var offer = parse(mvc.perform(send(branchManager, decisionPath(branch, revised.application()), changed, key()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.review.application.status").value("OFFER_PENDING"))
                 .andReturn().getResponse().getContentAsString()).path("review").path("application").path("review").path("offerId").asString();
+        assertThat(pending.latest(revised.owner(), NOW).items()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.requestId()).isEqualTo(revised.application());
+                    assertThat(item.status()).isEqualTo("OFFER_PENDING");
+                    assertThat(item.cancellationAllowed()).isFalse();
+                });
         postLoan(fundedApplication(branch, "0"), false);
         var ordinary = fundedApplication(branch, "0");
         var approve = json.createObjectNode().put("decision", "APPROVE");
@@ -915,6 +923,14 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
         var accept = consent.deepCopy().put("decision", "ACCEPT").put("verificationChallengeId", proof.toString());
         mvc.perform(send(owner, responsePath, accept, acceptanceKey)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ACCEPTED_AWAITING_FUNDS"));
+        var accepted = pending.latest(owner, NOW);
+        assertThat(accepted.totalElements()).isOne();
+        assertThat(accepted.items()).singleElement().satisfies(item -> {
+            assertThat(item.requestId()).isEqualTo(revised.application());
+            assertThat(item.status()).isEqualTo("ACCEPTED_AWAITING_FUNDS");
+            assertThat(item.cancellationAllowed()).isFalse();
+            assertThat(pending.latest(owner, item.validTill()).items()).isEmpty();
+        });
         assertThat(proofStatus(proof)).isEqualTo("CONSUMED");
         assertThat(originationCount(revised.application())).isZero();
         assertThat(originationCount(ordinary.application())).isZero();
@@ -959,6 +975,7 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
                 .andExpect(jsonPath("$.disbursementAccountId").value(substitute.toString()));
         recovery.recover(() -> 45_000);
         assertThat(originationCount(revised.application())).isOne();
+        assertThat(pending.latest(owner, NOW.plusSeconds(31)).items()).isEmpty();
         assertThat(branchFunds(branch)).isEqualByComparingTo("1200");
         mvc.perform(send(branchManager, decisionPath(branch, ordinary.application()), approve, key()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.review.application.status").value("DISBURSED"));

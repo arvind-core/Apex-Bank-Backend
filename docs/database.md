@@ -43,6 +43,26 @@ Both data-access technologies share the same PostgreSQL connection pool and tran
 
 Spring JDBC queries are read-only and map directly to DTOs, bypassing the Hibernate persistence context so large result sets do not retain managed entities in memory.
 
+Customer Pending Requests reads `account_closure_request`,
+`branch_transfer_request`, `customer_profile_change_request`, `loan_application`,
+`credit_card_application`, `card_limit_request`, `money_request` and
+`scheduled_payment`. Ownership comes from each workflow's stored participant
+or owner, with account and card joins for owned display hints and navigation.
+The same filtered union supplies the global count and ordered page inside a
+repeatable-read transaction. Read-time deadline predicates apply even before
+a cleanup job runs. The projection requires no schema changes.
+
+The customer dashboard reads `account` and `upi` for effective account state,
+active balances and default mapping, and reuses the unified transaction
+history ownership joins for recent activity and the request union for pending
+items. `credit_card.outstanding_amount` and `credit_balance` carry the recorded
+card balances. Billed obligations use `credit_card_billing_cycle` remaining
+principal and charges after payment allocations. Active loan principal comes
+from `loan`, and remaining dues use unpaid `loan_emi` amounts and the late fee
+and policy day stored with the contract. Collections use deterministic SQL
+limits for activity, pending rows and the nearest dues. No dashboard tables
+or migration are required.
+
 ---
 
 # 2. Main Table Groups

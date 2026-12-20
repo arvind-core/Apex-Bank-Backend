@@ -1569,6 +1569,29 @@ Both routes use the same profile switch and customer bearer token. The Telegram
 preference applies independently of account linkage. Critical notifications
 remain mandatory.
 
+### Consolidated customer pending requests
+
+Enable `JWT_ENABLED=true`, `CUSTOMER_PROFILE_HTTP_ENABLED=true` and
+`CUSTOMER_ACCOUNT_HTTP_ENABLED=true` in direct `local` with
+`server.forward-headers-strategy=none`. With a synthetic customer's bearer,
+use the Postman Customer & Profile folder to list pending requests and verify
+filter validation. For a filtered view, use
+`GET /api/v1/customers/me/pending-requests?requestType=MONEY_REQUEST&pageSize=10`.
+Use each row's `navigation.detailPath` for details. The owning workflow
+handles cancellation when `cancellationAllowed` is true.
+See [Customer Pending Requests](docs/api.md#3381-customer-pending-requests).
+
+### Customer dashboard
+
+With the same direct local activation, use a synthetic customer's bearer to
+send `GET /api/v1/customers/me/dashboard`. The Postman Customer & Profile
+folder includes the snapshot and negative authorization and query checks.
+The snapshot includes masked savings and current summaries, five recent
+activities, the pending count and preview, UPI availability, card balances
+and active loan obligations, with separate overdue totals. Follow the
+returned detail paths for payment and servicing context.
+See [Customer Dashboard](docs/api.md#3382-customer-dashboard).
+
 ### Reviewed profile changes
 
 With the customer profile routes enabled, submit a legal name or complete

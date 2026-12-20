@@ -101,6 +101,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.organization.branch-creation-retention=PT1H",
         "apexbank.organization.http-enabled=true",
         "apexbank.account.http-enabled=true",
+        "apexbank.customer.profile.http-enabled=true",
+        "server.forward-headers-strategy=none",
         "apexbank.account.opening-retention=PT1H",
         "apexbank.auth.jwt.enabled=true",
         "apexbank.auth.otp.enabled=true",
@@ -1145,6 +1147,56 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
                 Map.of("code", takeCode(customer))))).andExpect(status().isOk());
         return authorized(customer, withBody(post(account + "/suspend"), Map.of("durationHours", 24, "verificationChallengeId", challenge))
                 .header("Idempotency-Key", idempotency));
+    }
+
+    @Test
+    @Order(Integer.MAX_VALUE - 3)
+    void dashboardShowsOnlyUnpaidBilledBalancesAndOrdersSameDayDues() throws Exception {
+        var owner = customerInBranch(75);
+        var first = newCutoffCard(owner);
+        var second = newCutoffCard(owner);
+        var foreign = newCutoffCard();
+        assertThat(dashboard(owner).path("nearestDues").isEmpty()).isTrue();
+        var day = date(first.cycle(), "cycle_end_date");
+        var end = day.atStartOfDay(CreditCardBillingCycle.BUSINESS_ZONE).toInstant();
+        clock.freeze(end);
+        for (var fixture : List.of(first, second, foreign)) {
+            billing.closeElapsed(fixture.card());
+        }
+        payAt(first, "2.01", end.plusSeconds(1));
+        var partial = dashboard(owner);
+        assertThat(partial.path("creditCards").valueStream().map(card -> card.path("cardId").asString()).toList())
+                .containsExactlyInAnyOrder(first.card().toString(), second.card().toString());
+        assertThat(partial.path("dueTotals").path("creditCards").path("nonOverdueAmount").decimalValue())
+                .isEqualByComparingTo("17.99");
+        assertThat(partial.path("nearestDues").valueStream().map(due -> due.path("productId").asString()).toList())
+                .containsExactlyElementsOf(java.util.stream.Stream.of(first.card(), second.card()).map(UUID::toString).sorted().toList());
+        var firstDue = partial.path("nearestDues").valueStream()
+                .filter(due -> due.path("productId").asString().equals(first.card().toString())).findFirst().orElseThrow();
+        assertThat(firstDue.path("amount").decimalValue()).isEqualByComparingTo("7.99");
+        assertThat(firstDue.path("overdue").asBoolean()).isFalse();
+        String drillDown = firstDue.path("detailPath").asString();
+        mvc.perform(authorized(owner, get(drillDown))).andExpect(status().isOk());
+        mvc.perform(authorized(foreign.customer(), get(drillDown))).andExpect(status().isNotFound());
+
+        var cutoff = date(first.cycle(), "due_date").plusDays(1).atStartOfDay(CreditCardBillingCycle.BUSINESS_ZONE).toInstant();
+        clock.freeze(cutoff);
+        var overdue = dashboard(owner);
+        assertThat(overdue.path("dueTotals").path("creditCards").path("overdueAmount").decimalValue()).isEqualByComparingTo("17.99");
+        assertThat(overdue.path("dueTotals").path("creditCards").path("nonOverdueAmount").decimalValue()).isEqualByComparingTo("0.00");
+        payAt(first, "7.99", cutoff.plusSeconds(1));
+        var settled = dashboard(owner);
+        assertThat(settled.path("nearestDues").valueStream().map(due -> due.path("obligationId").asString()).toList())
+                .containsExactly(second.cycle().toString());
+        assertThat(settled.path("creditCards").valueStream()
+                .filter(card -> card.path("cardId").asString().equals(first.card().toString())).findFirst().orElseThrow()
+                .path("nextUnpaidBill").isNull()).isTrue();
+        clock.moveTo(cutoff.plusSeconds(2));
+    }
+
+    private JsonNode dashboard(Actor owner) throws Exception {
+        return body(mvc.perform(authorized(owner, get("/api/v1/customers/me/dashboard")))
+                .andExpect(status().isOk()).andReturn());
     }
 
     @Test
