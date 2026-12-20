@@ -329,6 +329,22 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(managerCardLimits, managerCardLimits + "/**").denyAll();
 
+                    for (String route : new String[]{"work-queue", "financial-position", "dashboard"}) {
+                        String path = "/api/v1/manager/branches/{branchId}/" + route;
+                        if (organizationHttpEnabled) {
+                            auth.requestMatchers(HttpMethod.GET, path).hasRole("MANAGER");
+                        }
+                        auth.requestMatchers(path, path + "/**").denyAll();
+                    }
+
+                    String managerCustomers = "/api/v1/manager/branches/{branchId}/customers";
+                    String customerActivity = "/api/v1/manager/branches/{branchId}/customer-activity";
+                    if (organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, customerActivity, managerCustomers, managerCustomers + "/{customerId}",
+                                managerCustomers + "/{customerId}/accounts").hasRole("MANAGER");
+                    }
+                    auth.requestMatchers(managerCustomers, managerCustomers + "/**", customerActivity, customerActivity + "/**").denyAll();
+
                     String managerFunding = "/api/v1/manager/branches/{branchId}/funding-requests";
                     String adminFunding = "/api/v1/admin/funding-requests";
                     String branchMovements = "/api/v1/manager/branches/{branchId}/financial-movements";

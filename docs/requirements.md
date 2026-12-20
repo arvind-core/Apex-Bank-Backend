@@ -1842,6 +1842,18 @@ For the selected branch, Manager can access as applicable:
 
 Manager does not have unrestricted bank-wide access.
 
+Customer discovery and account counts use only current deposit accounts in the
+selected branch. The customer detail includes masked local accounts and review
+references owned by this branch. Posted customer activity is scoped to the
+branch that recorded each account effect and remains attributed there after a
+move or account closure. Access to those effects still requires a current
+assignment to an active branch.
+
+The work queue lists current Manager decisions with branch-level counts and
+oldest work first. The branch dashboard shows the first three available items,
+separate Branch Funds and Customer Deposit Position balances, and the five most
+recent branch financial movements. Each preview links to its full list.
+
 Manager cannot use administrative authority to perform customer banking actions for themselves.
 
 Manager work belongs to the branch.

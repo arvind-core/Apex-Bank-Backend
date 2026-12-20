@@ -328,6 +328,19 @@ The ledger account uses code `BRANCH_FUNDS:<branch UUID>`. Its ownership is immu
 
 V25 adds indexes for branch status and code, branch and Manager assignment
 timelines, current Manager assignments, and Manager employee-status filtering.
+
+The Manager customer activity projection uses immutable `transaction_account_effect`,
+`transaction_party`, `ledger_entry`, and the identity of the branch's
+`CUSTOMER_DEPOSIT_LIABILITY` ledger account. Posting guards reconcile each
+supported effect to the liability entry of the same direction and amount. This
+preserves event-time scope without reconstructing branch ownership from today's
+account row. Account relocations carry separate evidence and movement records.
+
+The Manager queue projects the existing closure, branch-transfer, profile,
+loan and card review records. It uses current branch routing and stored
+review deadlines in a read-only snapshot. Queue and dashboard reads require no
+separate queue rows or balance copies.
+
 Branch read models use the branch-owned ledger asset for Branch Funds and
 `branch_financial_position.customer_deposit_position` for customer deposits.
 V31 validates a matching movement for each change in customer deposits. Its

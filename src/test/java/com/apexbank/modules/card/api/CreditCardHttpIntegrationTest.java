@@ -180,8 +180,13 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         mvc.perform(authorized(actor(UserRole.CUSTOMER), get(APPLICATIONS + "/" + id))).andExpect(status().isNotFound());
         mvc.perform(authorized(actor(UserRole.MANAGER), get(reviewPath(id)))).andExpect(status().isForbidden());
 
+        String workQueue = "/api/v1/manager/branches/" + branch + "/work-queue";
+        mvc.perform(authorized(branchManager, get(workQueue).param("type", "CREDIT_CARD_APPLICATION")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].requestId", org.hamcrest.Matchers.hasItem(id)));
         var decisions = race(authorized(branchManager, approve(id)), authorized(branchManager, approve(id)));
         assertThat(decisions).extracting(result -> result.getResponse().getStatus()).containsExactlyInAnyOrder(200, 409);
+        mvc.perform(authorized(branchManager, get(workQueue).param("type", "CREDIT_CARD_APPLICATION")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].requestId", org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(id))));
         UUID card = UUID.fromString(body(decisions.stream().filter(result -> result.getResponse().getStatus() == 200)
                 .findFirst().orElseThrow()).get("cardId").asString());
         mvc.perform(authorized(customer, get(CARDS + "/" + card)))
@@ -277,12 +282,18 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
                 .andExpect(status().isCreated()).andReturn();
         var request = body(submitted).at("/request/requestId").asString();
         String managerPath = "/api/v1/manager/branches/" + branch + "/card-limit-requests/" + request;
+        String workQueue = "/api/v1/manager/branches/" + branch + "/work-queue";
+        mvc.perform(authorized(branchManager, get(workQueue).param("type", "CREDIT_CARD_LIMIT")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[?(@.requestId == '%s')].detailPath", request)
+                        .value(org.hamcrest.Matchers.contains(managerPath)));
         mvc.perform(authorized(actor(UserRole.MANAGER), get(managerPath))).andExpect(status().isForbidden());
         var decisions = race(authorized(branchManager, withBody(post(managerPath + "/decision"),
                 Map.of("decision", "APPROVE", "approvedLimit", 150)).header("Idempotency-Key", key())),
                 authorized(branchManager, withBody(post(managerPath + "/decision"),
                 Map.of("decision", "APPROVE", "approvedLimit", 180)).header("Idempotency-Key", key())));
         assertThat(decisions).extracting(result -> result.getResponse().getStatus()).containsExactlyInAnyOrder(200, 409);
+        mvc.perform(authorized(branchManager, get(workQueue).param("type", "CREDIT_CARD_LIMIT")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].requestId", org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(request))));
         mvc.perform(authorized(customer, get(path + "/" + request))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("APPROVED"));
     }
@@ -318,12 +329,21 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
                     .isEqualTo("COMPLETED");
             mvc.perform(authorized(branchManager, get(sourceQueue))).andExpect(status().isOk());
             mvc.perform(authorized(incoming, get(destinationQueue))).andExpect(status().isNotFound());
+            String sourceWork = "/api/v1/manager/branches/" + branch + "/work-queue";
+            String destinationWork = "/api/v1/manager/branches/" + target + "/work-queue";
+            mvc.perform(authorized(branchManager, get(sourceWork).param("type", "CREDIT_CARD_LIMIT")))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].requestId", org.hamcrest.Matchers.hasItem(request.toString())));
             assertThat(moveApprovedAccount(customer, current, branch, target, incoming, clock::freeze).status().name())
                     .isEqualTo("COMPLETED");
             mvc.perform(authorized(branchManager, get(sourceQueue))).andExpect(status().isNotFound());
             mvc.perform(authorized(incoming, get(destinationQueue))).andExpect(status().isOk())
                     .andExpect(jsonPath("$.submittedBranchId").value(branch.toString()))
                     .andExpect(jsonPath("$.reviewBranchId").value(target.toString()));
+            mvc.perform(authorized(branchManager, get(sourceWork).param("type", "CREDIT_CARD_LIMIT")))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].requestId",
+                            org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(request.toString()))));
+            mvc.perform(authorized(incoming, get(destinationWork).param("type", "CREDIT_CARD_LIMIT")))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].detailPath").value(destinationQueue));
             mvc.perform(authorized(incoming, withBody(post(destinationQueue + "/decision"),
                     Map.of("decision", "APPROVE", "approvedLimit", 150)).header("Idempotency-Key", key())))
                     .andExpect(status().isOk());

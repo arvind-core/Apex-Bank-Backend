@@ -618,6 +618,9 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
         var application = create(owner, submission(product, branch), key());
         UUID id = UUID.fromString(application.path("applicationId").asString());
         String queue = "/api/v1/manager/branches/" + branch + "/loan-applications";
+        mvc.perform(get("/api/v1/manager/branches/" + branch + "/work-queue").with(as(branchManager))
+                        .param("type", "LOAN_APPLICATION"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].requestId", org.hamcrest.Matchers.hasItem(id.toString())));
         mvc.perform(get(queue + "/" + id).with(as(owner))).andExpect(status().isForbidden());
         mvc.perform(get(queue + "/" + id).with(as(admin))).andExpect(status().isForbidden());
         mvc.perform(get(queue + "/" + id).with(as(actor(UserRole.MANAGER)))).andExpect(status().isForbidden());
@@ -901,6 +904,9 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
         var offer = parse(mvc.perform(send(branchManager, decisionPath(branch, revised.application()), changed, key()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.review.application.status").value("OFFER_PENDING"))
                 .andReturn().getResponse().getContentAsString()).path("review").path("application").path("review").path("offerId").asString();
+        String workQueue = "/api/v1/manager/branches/" + branch + "/work-queue";
+        mvc.perform(get(workQueue).with(as(branchManager)).param("type", "LOAN_APPLICATION"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
         assertThat(pending.latest(revised.owner(), NOW).items()).singleElement()
                 .satisfies(item -> {
                     assertThat(item.requestId()).isEqualTo(revised.application());
@@ -923,6 +929,9 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
         var accept = consent.deepCopy().put("decision", "ACCEPT").put("verificationChallengeId", proof.toString());
         mvc.perform(send(owner, responsePath, accept, acceptanceKey)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ACCEPTED_AWAITING_FUNDS"));
+        mvc.perform(get(workQueue).with(as(branchManager)).param("type", "LOAN_APPLICATION"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].requestId",
+                        org.hamcrest.Matchers.contains(ordinary.application().toString())));
         var accepted = pending.latest(owner, NOW);
         assertThat(accepted.totalElements()).isOne();
         assertThat(accepted.items()).singleElement().satisfies(item -> {

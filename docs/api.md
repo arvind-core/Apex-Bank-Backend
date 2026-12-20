@@ -8156,23 +8156,24 @@ Managers need branch-scoped customer lookup for branch operations and request re
 GET /api/v1/manager/branches/{branchId}/customers
 ```
 
-Authentication:
+All three customer reads require direct organization HTTP activation and an
+eligible Manager bearer with a current assignment to this active branch. They
+use one read-only snapshot and return `Cache-Control: no-store`. An unavailable
+branch returns `403 ACCESS_DENIED`. A customer without a current account in the
+selected branch returns `404 CUSTOMER_NOT_FOUND` on either drill-down.
 
-- `MANAGER`
-- Manager must be assigned to `{branchId}`
+Search accepts optional `q` with up to 100 Unicode characters, with surrounding
+whitespace trimmed. Use a case-insensitive literal display-name prefix or the
+exact case-sensitive customer login ID. Blank values and control characters
+return `400 VALIDATION_FAILED`. `%`, `_`, and `!` are literal characters in a
+name prefix. The default order is `displayName,asc` by case-insensitive display
+name and customer ID. `displayName,desc` reverses both keys.
 
-Supported query parameters can include:
-
-```text
-q
-page
-pageSize
-sort
-```
-
-The search is limited to customers who have relevant banking relationships with the selected branch.
-
-The API should return only fields appropriate for the Manager role. It should not expose internal authentication data, secrets or unrelated bank-wide information.
+Use `page` (0–1000, default 0) and `pageSize` (1–100, default 20). Unknown,
+repeated, or malformed parameters return `400 VALIDATION_FAILED`. Each customer
+appears once and counts include only current accounts in this branch. An expired
+suspension counts as active, and closed accounts and elapsed closure-cooling
+accounts are excluded from discovery. `status` is the customer login account status.
 
 Example response:
 
@@ -8201,15 +8202,13 @@ Example response:
 GET /api/v1/manager/branches/{branchId}/customers/{customerId}
 ```
 
-The response may include, where relevant to Manager work:
-
-- Customer profile information permitted to Manager
-- Account summaries belonging to the selected branch
-- Pending requests requiring Manager action
-- Trust Score where the product permits it for loan/credit-card review
-- Relevant recent branch activity
-
-The API must not expose authentication secrets or unrelated bank-wide information.
+Returns `customer` with the search result fields, `accounts` with the same
+summaries as §110.3, and `pendingRequests` with the selected branch's current,
+unexpired review references. A reference contains `type`, `requestId`, `status`
+and `detailPath`. A branch transfer appears only on the branch owning its
+current approval stage, provided this customer also qualifies for discovery
+there. Review routes enforce their own rules, including access when discovery
+does not apply. Use §120 for posted activity.
 
 ## 110.3 Get customer accounts in branch
 
@@ -8217,9 +8216,9 @@ The API must not expose authentication secrets or unrelated bank-wide informatio
 GET /api/v1/manager/branches/{branchId}/customers/{customerId}/accounts
 ```
 
-Only accounts currently associated with the selected branch are returned.
-
-If the customer has accounts in other branches, those accounts are not silently included in the branch-scoped result.
+Returns an `accounts` array ordered by account ID. Each item contains
+`accountId`, `accountType`, effective `status` and `maskedAccountNumber` such
+as `****1234`. Both drill-downs reject query parameters.
 
 ---
 
@@ -8816,12 +8815,13 @@ Managers may view the financial information allowed for their selected branch.
 GET /api/v1/manager/branches/{branchId}/financial-position
 ```
 
-The response can contain separate values for:
-
-- Branch Funds
-- Branch Customer Deposit Position
-
-These must remain separate concepts in the API as they are in the database and accounting model.
+Requires the selected branch's current Manager bearer and direct organization
+HTTP activation. Returns `branchId`, `currency` (`INR`), `branchFunds`,
+`customerDepositPosition`, and UTC `financialPositionAt`. Branch Funds come
+from the branch's funding ledger asset. Customer deposits come from the
+branch's deposit position. `financialPositionAt` is the latest update time of
+those two positions. The endpoint accepts no query parameters and returns
+`Cache-Control: no-store`.
 
 ## 119.2 Branch financial movement history
 
@@ -8847,54 +8847,85 @@ transaction time. This history contains branch-level financial movements.
 
 # 120. Manager Branch Customer Activity APIs
 
-Managers may view branch-level customer activity required for branch operations.
-
 ```http
 GET /api/v1/manager/branches/{branchId}/customer-activity
 ```
 
-Supported filters can include:
+Requires the same direct organization HTTP activation and current branch scope
+as §110. Returns the same page envelope and cache policy. Optional filters are
+`customerId`, `accountId`, `activityType`, `from`, `until`, `page`, `pageSize`,
+and `sort`. Use the paging bounds from §110.1. `from` and `until` are inclusive
+Asia/Kolkata dates (`YYYY-MM-DD`). The default `transactionAt,desc` orders by
+transaction instant and effect ID, with `transactionAt,asc` reversing both
+keys. Unknown, repeated, or malformed parameters return `400 VALIDATION_FAILED`.
+Valid customer and account filters with no matching in-branch activity return
+an empty page.
 
-```text
-customerId
-accountId
-activityType
-from
-until
-page
-pageSize
-sort
-```
+Supported types are `ACCOUNT_INITIAL_FUNDING`, `ACCOUNT_TRANSFER`,
+`DEBIT_CARD_PURCHASE`, `CREDIT_CARD_PAYMENT`, `CREDIT_CARD_CREDIT_SETTLEMENT`,
+`LOAN_DISBURSEMENT`, and `LOAN_PAYMENT`. Each row is one posted deposit account
+effect with `activityId`, `transactionReference`, `activityType`, `customerId`,
+`accountId`, `maskedAccountNumber`, `direction` (`DEBIT` or `CREDIT`), exact
+`amount` in INR, and UTC `transactionAt`. Two local sides of a transfer appear
+as distinct rows. The view omits counterparties, remarks, raw account numbers,
+failed attempts, card-only events, and branch operations such as relocation.
 
-The API provides a branch-scoped operational view of existing records.
-
-It must not become a second source of financial truth or create a duplicate transaction-history model.
+An effect retains its posting branch after account relocation or closure. A
+currently assigned Manager can see the selected active branch's own historical
+effects even if the account no longer appears in customer discovery. A branch
+closure or Manager reassignment ends that branch access. Branch-level movement
+history remains available through §119.2 with its own scope and response.
 
 ---
 
 # 121. Manager Work Queue API
 
-The Manager dashboard needs one branch-scoped summary of work requiring attention.
+## 121.1 Work queue
 
 ```http
 GET /api/v1/manager/branches/{branchId}/work-queue
 ```
 
-The response may group counts or small summaries for:
+Requires direct organization HTTP activation and a current assignment to the
+selected active branch. The queue uses the live review records, routing and
+deadlines. It includes decisions still owned by the branch, even when specific
+approval checks can prevent approval. Profile-change and debit-limit decisions
+also require their current review eligibility. The response uses
+`Cache-Control: no-store`.
 
-- Account closure requests
-- Loan applications
-- Credit-card applications
-- Credit-card limit requests
-- Branch-transfer approvals
-- Profile-change requests
-- Other Manager-owned branch workflows
+Use optional `type`, `page` (0–1000, default 0), and `pageSize` (1–100, default
+20). The allowed types are `ACCOUNT_CLOSURE`, `BRANCH_TRANSFER`,
+`CREDIT_CARD_APPLICATION`, `CREDIT_CARD_LIMIT`, `DEBIT_CARD_LIMIT`,
+`LOAN_APPLICATION`, and `PROFILE_CHANGE`. The fixed order is oldest `createdAt`
+first, then type and request ID. Unknown, repeated, or malformed parameters
+return `400 VALIDATION_FAILED`.
 
-The work queue is a read model over the underlying request records.
+The page returns `items`, `page`, `pageSize`, `totalElements`, `totalPages`,
+`totalPending`, and `countsByType`. `totalElements` and `totalPages` reflect the
+filter. `totalPending` and `countsByType` always describe the selected branch's
+full queue and include zero counts. An item contains `type`, `requestId`,
+`branchId`, `customerId`, `status`, `createdAt`, `validTill`, and `detailPath`.
+The status distinguishes source and destination transfer approvals. The item
+and its link move to the branch owning the next decision after source approval.
+Use the existing review endpoints to open or resolve requests. Review links
+for account, loan and card workflows also require the existing account HTTP
+activation. Admin funding decisions, customer offer responses, scheduled
+execution and expired or settled work are excluded.
 
-It is not a separate source of truth and does not replace the individual request APIs.
+## 121.2 Branch dashboard
 
-Where possible, the response should provide identifiers that allow the frontend to navigate directly to the underlying request.
+```http
+GET /api/v1/manager/branches/{branchId}/dashboard
+```
+
+Uses the same activation, scope and cache policy and accepts no query
+parameters. `branch` identifies the selected branch. `asOf` is the UTC instant
+used for the read. `totalPending`, `countsByType`, and `workQueue` match the
+queue's branch totals and first three available rows. `financialPosition`
+matches §119.1. `recentMovements` contains up to five rows from §119.2, newest
+first. `workQueuePath` and `financialMovementsPath` link to the full lists.
+Empty previews use arrays and zero counts. All data in the response comes from
+one read-only database snapshot.
 
 ---
 
@@ -9074,6 +9105,7 @@ A Manager cannot modify or delete the audit record through normal business APIs.
 | Branch financial movements | `GET` | `/api/v1/manager/branches/{branchId}/financial-movements` | Selected branch | `200 OK` |
 | Branch customer activity | `GET` | `/api/v1/manager/branches/{branchId}/customer-activity` | Selected branch | `200 OK` |
 | Manager work queue | `GET` | `/api/v1/manager/branches/{branchId}/work-queue` | Selected branch | `200 OK` |
+| Manager dashboard | `GET` | `/api/v1/manager/branches/{branchId}/dashboard` | Selected branch | `200 OK` |
 
 ---
 

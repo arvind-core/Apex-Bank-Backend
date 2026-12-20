@@ -699,6 +699,44 @@ reconcile Central Ledger, System Capital, and Branch Funds against ledger
 entries. They also verify that the database rejects an unfunded active branch
 whether the branch is inserted as active or transitions to active.
 
+## Manager Branch Customers and Activity
+
+Use `JWT_ENABLED=true`, `ORGANIZATION_HTTP_ENABLED=true`, and
+`server.forward-headers-strategy=none` under the direct `local` or `test`
+profile. Use an eligible Manager bearer and an active branch ID returned by
+`GET /api/v1/manager/branches`. In the Manager Portal Postman folder, try the
+relative paths below the selected `/api/v1/manager/branches/{branchId}`.
+
+| Example | Result |
+| --- | --- |
+| `GET /customers?q=Example&pageSize=10` | Current local customers by literal name prefix |
+| `GET /customers/{customerId}` | Minimal profile, masked local accounts, and branch-owned pending review references |
+| `GET /customers/{customerId}/accounts` | Masked current accounts in this branch |
+| `GET /customer-activity?activityType=ACCOUNT_TRANSFER&pageSize=10` | Posted local deposit-account effects, newest first |
+
+Use synthetic customer and account IDs. With an assigned branch and a customer
+from another branch, both customer drill-downs return a scoped `404`. Activity
+remains with the posting branch after a move. See the
+[customer lookup](docs/api.md#110-manager-customer-search-and-details-apis) and
+[activity](docs/api.md#120-manager-branch-customer-activity-apis) contracts.
+
+## Manager Work Queue and Dashboard
+
+Use the same direct organization activation and an assigned branch ID. With
+synthetic requests, use these paths below `/api/v1/manager/branches/{branchId}`.
+Enable `CUSTOMER_ACCOUNT_HTTP_ENABLED=true` to follow account, loan and card
+review links in the direct local profile.
+
+| Example | Result |
+| --- | --- |
+| `GET /work-queue?type=BRANCH_TRANSFER&pageSize=10` | Filtered oldest-first page with full branch counts |
+| `GET /financial-position` | Separate Branch Funds and Customer Deposit Position in INR |
+| `GET /dashboard` | Up to three pending decisions and five recent financial movements with links to both lists |
+
+The Manager Portal Postman requests check paging, separate positions and
+preview limits. An unassigned branch returns `403`. See the
+[Manager queue and dashboard contract](docs/api.md#121-manager-work-queue-api).
+
 ## Customer Account Metadata
 
 Enable JWT and set `CUSTOMER_ACCOUNT_HTTP_ENABLED=true` for a direct local or

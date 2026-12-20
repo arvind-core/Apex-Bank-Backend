@@ -541,6 +541,12 @@ class AccountOpeningHttpIntegrationTest {
         var created = requestClosure(owner, account, key);
         assertThat(created.status()).isEqualTo(201);
         UUID request = closureId(created);
+        var queue = send(employee, get("/api/v1/manager/branches/" + branch + "/work-queue").param("type", "ACCOUNT_CLOSURE"));
+        assertThat(queue.status()).isEqualTo(200);
+        assertThat(queue.body().path("items")).anySatisfy(item -> {
+            assertThat(item.path("requestId").asString()).isEqualTo(request.toString());
+            assertThat(item.path("validTill")).isEqualTo(created.body().path("validTill"));
+        });
         assertThat(requestClosure(owner, account, key).body()).isEqualTo(created.body());
         assertThat(Duration.between(Instant.parse(created.body().path("createdAt").asString()),
                 Instant.parse(created.body().path("validTill").asString()))).isEqualTo(Duration.ofHours(72));
@@ -632,6 +638,10 @@ class AccountOpeningHttpIntegrationTest {
                     valid_till = clock_timestamp() - interval '1 day' WHERE id = :id
                 """).param("id", request).update();
 
+        var queue = send(employee, get("/api/v1/manager/branches/" + branch + "/work-queue").param("type", "ACCOUNT_CLOSURE"));
+        assertThat(queue.status()).isEqualTo(200);
+        assertThat(queue.body().path("items")).noneSatisfy(item ->
+                assertThat(item.path("requestId").asString()).isEqualTo(request.toString()));
         assertRejected(reviewClosure(request, "APPROVE", key()), 409, "REQUEST_ALREADY_EXPIRED");
         assertRejected(send(owner, get(CLOSURES + "/" + request)), 404, "CLOSURE_REQUEST_NOT_FOUND");
         var outcome = together(() -> reviewClosure(request, "APPROVE", key()).status(), closures::removeExpiredBatch);

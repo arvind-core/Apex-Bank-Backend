@@ -363,6 +363,9 @@ class ProfileChangeRequestHttpIntegrationTest extends DebitCardFixtures {
         var submitted = result(submit(owner, key(), body(branch, "{\"fullName\":\"Expired Name\"}")), 201);
         String id = submitted.get("requestId").asString();
         clock.instant.set(Instant.parse(submitted.get("validTill").asString()));
+        assertThat(exists(id)).isTrue();
+        mvc.perform(get("/api/v1/manager/branches/" + branch + "/work-queue").with(as(branchManager)).param("type", "PROFILE_CHANGE"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].requestId", org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(id))));
         mvc.perform(get(queue(branch) + "/" + id).with(as(branchManager))).andExpect(status().isNotFound());
         var barrier = new CyclicBarrier(2);
         try (var pool = Executors.newFixedThreadPool(2)) {
@@ -392,17 +395,30 @@ class ProfileChangeRequestHttpIntegrationTest extends DebitCardFixtures {
         UUID current = account(owner, AccountType.CURRENT);
         var submitted = result(submit(owner, key(), body(branch, "{\"fullName\":\"Routing Name\"}")), 201);
         String id = submitted.get("requestId").asString();
+        String localWork = "/api/v1/manager/branches/" + branch + "/work-queue";
+        String destinationWork = "/api/v1/manager/branches/" + destination + "/work-queue";
         var first = moveApprovedAccount(owner, savings, branch, destination, destinationManager, clock.instant::set);
         assertThat(first.status().name()).isEqualTo("COMPLETED");
         mvc.perform(get(queue(branch) + "/" + id).with(as(branchManager))).andExpect(status().isOk());
         mvc.perform(get(queue(destination) + "/" + id).with(as(destinationManager))).andExpect(status().isNotFound());
 
+        mvc.perform(get(localWork).with(as(branchManager)).param("type", "PROFILE_CHANGE"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].requestId", org.hamcrest.Matchers.hasItem(id)));
+        mvc.perform(get(destinationWork).with(as(destinationManager)).param("type", "PROFILE_CHANGE"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
         var second = moveApprovedAccount(owner, current, branch, destination, destinationManager, clock.instant::set);
         assertThat(second.status().name()).isEqualTo("COMPLETED");
         review(branchManager, branch, id, "APPROVE", null, key()).andExpect(status().isNotFound());
         mvc.perform(get(queue(destination) + "/" + id).with(as(destinationManager))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.validTill").value(submitted.get("validTill").asString()));
+        mvc.perform(get(localWork).with(as(branchManager)).param("type", "PROFILE_CHANGE"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].requestId", org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(id))));
+        mvc.perform(get(destinationWork).with(as(destinationManager)).param("type", "PROFILE_CHANGE"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].requestId").value(id))
+                .andExpect(jsonPath("$.items[0].validTill").value(submitted.get("validTill").asString()));
         review(destinationManager, destination, id, "APPROVE", null, key()).andExpect(status().isOk());
+        mvc.perform(get(destinationWork).with(as(destinationManager)).param("type", "PROFILE_CHANGE"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
     }
 
     @Test

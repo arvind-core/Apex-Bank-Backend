@@ -362,6 +362,12 @@ class BranchFundingHttpIntegrationTest {
         BigDecimal capital = balance("SYSTEM_CAPITAL");
         BigDecimal deposits = deposits(branch);
         UUID id = created(manager, branch, key(), REQUEST);
+        String branchPath = "/api/v1/manager/branches/" + branch;
+        http.perform(get(branchPath + "/work-queue").header(HttpHeaders.AUTHORIZATION, bearer(manager)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalPending").value(0));
+        http.perform(get(branchPath + "/financial-position").header(HttpHeaders.AUTHORIZATION, bearer(manager)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.branchFunds").value(funds.doubleValue()))
+                .andExpect(jsonPath("$.customerDepositPosition").value(deposits.doubleValue()));
         String receiptKey = key();
         var approved = decide(admin, id, receiptKey, approve("18.32")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("APPROVED")).andExpect(jsonPath("$.requestedAmount").value(30))
@@ -376,6 +382,9 @@ class BranchFundingHttpIntegrationTest {
         assertThat(balance("BRANCH_FUNDS:" + branch)).isEqualByComparingTo(funds.add(new BigDecimal("18.32")));
         assertThat(balance("SYSTEM_CAPITAL")).isEqualByComparingTo(capital);
         assertThat(deposits(branch)).isEqualByComparingTo(deposits);
+        http.perform(get(branchPath + "/financial-position").header(HttpHeaders.AUTHORIZATION, bearer(manager)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.branchFunds").value(funds.add(new BigDecimal("18.32")).doubleValue()))
+                .andExpect(jsonPath("$.customerDepositPosition").value(deposits.doubleValue()));
         assertThat(attemptCount(id, "SUCCESS")).isOne();
         assertThat(auditCount(id, "BRANCH_FUNDING_REQUEST_APPROVED")).isOne();
 

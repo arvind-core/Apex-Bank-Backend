@@ -616,6 +616,20 @@ reads Branch Funds from its own debit-normal ledger asset. The customer deposit
 position is stored separately. Opening rows start at zero, and the schema
 validates that all position and ownership rows exist before a branch commits.
 
+Organization serves Manager customer discovery and activity through JDBC
+projections. Each read checks identity and the selected branch assignment
+inside the same read-only repeatable-read transaction used for the projection
+and counts. Discovery follows current deposit accounts. Activity joins each
+posted account effect and its own participant to the reconciled branch deposit
+liability entry, which preserves the original branch after relocation. Transfer
+sides remain distinct even when the branch deposit position does not move.
+
+The Manager dashboard composes the branch position, the financial movement
+reader and the work-queue projection within that same kind of snapshot. Counts,
+queue pages, dashboard preview and customer-detail references use one pending
+work projection. Decision endpoints retain ownership of workflow validation and
+all writes.
+
 Corrections are performed using compensating/reversal financial events rather than editing finalized financial history.
 
 The initial ledger contains a debit-normal Central Ledger funding asset and a

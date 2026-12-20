@@ -13149,7 +13149,7 @@
     },
     {
       "name": "12 - Manager Portal (Branch-Scoped)",
-      "description": "**Domain Group:** Branch-Scoped Manager Operations & Review Queues (`docs/api.md` Sections 108–127)\n**Planning Group Total:** 34 endpoints.\n**Required Role:** `MANAGER` (uses `{{managerAccessToken}}`)\n\n### Documented V1 Endpoints (34)\n1. `GET /api/v1/manager/branches` (109.1)\n2. `GET /api/v1/manager/branches/{branchId}/customers` (110.1 — Paginated)\n3. `GET /api/v1/manager/branches/{branchId}/customers/{customerId}` (110.2)\n4. `GET /api/v1/manager/branches/{branchId}/customers/{customerId}/accounts` (110.3)\n5. `GET /api/v1/manager/branches/{branchId}/profile-change-requests` (111.1 — Paginated)\n6. `GET /api/v1/manager/branches/{branchId}/profile-change-requests/{requestId}` (111.2)\n7. `POST /api/v1/manager/branches/{branchId}/profile-change-requests/{requestId}/approval` (111.3 — `Idempotency-Key`)\n8. `POST /api/v1/manager/branches/{branchId}/accounts/{accountId}/suspension` (112.1 — `Idempotency-Key`)\n9. `POST /api/v1/manager/branches/{branchId}/accounts/{accountId}/reactivation` (112.2 — `Idempotency-Key`)\n10. `GET /api/v1/manager/branches/{branchId}/account-closure-requests` (113.1 — Paginated)\n11. `GET /api/v1/manager/branches/{branchId}/account-closure-requests/{requestId}` (113.2)\n12. `POST /api/v1/manager/branches/{branchId}/account-closure-requests/{requestId}/decision` (113.3 — `Idempotency-Key`)\n13. `GET /api/v1/manager/branches/{branchId}/loan-applications` (114.1 — Paginated)\n14. `GET /api/v1/manager/branches/{branchId}/loan-applications/{applicationId}` (114.2)\n15. `POST /api/v1/manager/branches/{branchId}/loan-applications/{applicationId}/decision` (114.3 — `Idempotency-Key`)\n16. `GET /api/v1/manager/branches/{branchId}/credit-card-applications` (115.1 — Paginated)\n17. `GET /api/v1/manager/branches/{branchId}/credit-card-applications/{applicationId}` (115.2)\n18. `POST /api/v1/manager/branches/{branchId}/credit-card-applications/{applicationId}/decision` (115.3 — `Idempotency-Key`)\n19. `GET /api/v1/manager/branches/{branchId}/debit-card-limit-requests` (116.1 — Paginated)\n20. `GET /api/v1/manager/branches/{branchId}/debit-card-limit-requests/{requestId}` (116.2)\n21. `POST /api/v1/manager/branches/{branchId}/debit-card-limit-requests/{requestId}/decision` (116.3 — `Idempotency-Key`)\n22. `GET /api/v1/manager/branches/{branchId}/card-limit-requests` (116.4 — Paginated)\n23. `GET /api/v1/manager/branches/{branchId}/card-limit-requests/{requestId}` (116.5)\n24. `POST /api/v1/manager/branches/{branchId}/card-limit-requests/{requestId}/decision` (116.6 — `Idempotency-Key`)\n25. `GET /api/v1/manager/branches/{branchId}/branch-transfer-requests` (117.1 — Paginated)\n26. `GET /api/v1/manager/branches/{branchId}/branch-transfer-requests/{requestId}` (117.2)\n27. `POST /api/v1/manager/branches/{branchId}/branch-transfer-requests/{requestId}/decision` (117.3 — `Idempotency-Key`)\n28. `POST /api/v1/manager/branches/{branchId}/funding-requests` (118.1 — `Idempotency-Key`)\n29. `GET /api/v1/manager/branches/{branchId}/funding-requests` (118.2 — Paginated)\n30. `GET /api/v1/manager/branches/{branchId}/funding-requests/{requestId}` (118.3)\n31. `GET /api/v1/manager/branches/{branchId}/financial-position` (119.1)\n32. `GET /api/v1/manager/branches/{branchId}/financial-movements` (119.2 — Paginated)\n33. `GET /api/v1/manager/branches/{branchId}/customer-activity` (120 — Paginated)\n34. `GET /api/v1/manager/branches/{branchId}/work-queue` (121)",
+      "description": "**Domain Group:** Branch-Scoped Manager Operations & Review Queues (`docs/api.md` Sections 108–127)\n**Planning Group Total:** 35 endpoints.\n**Required Role:** `MANAGER` (uses `{{managerAccessToken}}`)\n\n### Documented V1 Endpoints (35)\n1. `GET /api/v1/manager/branches` (109.1)\n2. `GET /api/v1/manager/branches/{branchId}/customers` (110.1 — Paginated)\n3. `GET /api/v1/manager/branches/{branchId}/customers/{customerId}` (110.2)\n4. `GET /api/v1/manager/branches/{branchId}/customers/{customerId}/accounts` (110.3)\n5. `GET /api/v1/manager/branches/{branchId}/profile-change-requests` (111.1 — Paginated)\n6. `GET /api/v1/manager/branches/{branchId}/profile-change-requests/{requestId}` (111.2)\n7. `POST /api/v1/manager/branches/{branchId}/profile-change-requests/{requestId}/approval` (111.3 — `Idempotency-Key`)\n8. `POST /api/v1/manager/branches/{branchId}/accounts/{accountId}/suspension` (112.1 — `Idempotency-Key`)\n9. `POST /api/v1/manager/branches/{branchId}/accounts/{accountId}/reactivation` (112.2 — `Idempotency-Key`)\n10. `GET /api/v1/manager/branches/{branchId}/account-closure-requests` (113.1 — Paginated)\n11. `GET /api/v1/manager/branches/{branchId}/account-closure-requests/{requestId}` (113.2)\n12. `POST /api/v1/manager/branches/{branchId}/account-closure-requests/{requestId}/decision` (113.3 — `Idempotency-Key`)\n13. `GET /api/v1/manager/branches/{branchId}/loan-applications` (114.1 — Paginated)\n14. `GET /api/v1/manager/branches/{branchId}/loan-applications/{applicationId}` (114.2)\n15. `POST /api/v1/manager/branches/{branchId}/loan-applications/{applicationId}/decision` (114.3 — `Idempotency-Key`)\n16. `GET /api/v1/manager/branches/{branchId}/credit-card-applications` (115.1 — Paginated)\n17. `GET /api/v1/manager/branches/{branchId}/credit-card-applications/{applicationId}` (115.2)\n18. `POST /api/v1/manager/branches/{branchId}/credit-card-applications/{applicationId}/decision` (115.3 — `Idempotency-Key`)\n19. `GET /api/v1/manager/branches/{branchId}/debit-card-limit-requests` (116.1 — Paginated)\n20. `GET /api/v1/manager/branches/{branchId}/debit-card-limit-requests/{requestId}` (116.2)\n21. `POST /api/v1/manager/branches/{branchId}/debit-card-limit-requests/{requestId}/decision` (116.3 — `Idempotency-Key`)\n22. `GET /api/v1/manager/branches/{branchId}/card-limit-requests` (116.4 — Paginated)\n23. `GET /api/v1/manager/branches/{branchId}/card-limit-requests/{requestId}` (116.5)\n24. `POST /api/v1/manager/branches/{branchId}/card-limit-requests/{requestId}/decision` (116.6 — `Idempotency-Key`)\n25. `GET /api/v1/manager/branches/{branchId}/branch-transfer-requests` (117.1 — Paginated)\n26. `GET /api/v1/manager/branches/{branchId}/branch-transfer-requests/{requestId}` (117.2)\n27. `POST /api/v1/manager/branches/{branchId}/branch-transfer-requests/{requestId}/decision` (117.3 — `Idempotency-Key`)\n28. `POST /api/v1/manager/branches/{branchId}/funding-requests` (118.1 — `Idempotency-Key`)\n29. `GET /api/v1/manager/branches/{branchId}/funding-requests` (118.2 — Paginated)\n30. `GET /api/v1/manager/branches/{branchId}/funding-requests/{requestId}` (118.3)\n31. `GET /api/v1/manager/branches/{branchId}/financial-position` (119.1)\n32. `GET /api/v1/manager/branches/{branchId}/financial-movements` (119.2 — Paginated)\n33. `GET /api/v1/manager/branches/{branchId}/customer-activity` (120 — Paginated)\n34. `GET /api/v1/manager/branches/{branchId}/work-queue` (121)\n35. `GET /api/v1/manager/branches/{branchId}/dashboard` (121.2)",
       "auth": {
         "type": "bearer",
         "bearer": [
@@ -13412,6 +13412,319 @@
             "description": "`docs/api.md` §109.1 — Returns selectable active branches for the eligible Manager bearer. Requires direct local/test organization activation."
           },
           "response": []
+        },
+        {
+          "name": "Branch Customers & Activity",
+          "description": "Requires a Manager bearer and direct local/test Organization HTTP activation. Select an assigned branch and use synthetic fixtures.",
+          "item": [
+            {
+              "name": "Search Branch Customers",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns a scoped customer page\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    const page = pm.response.json();",
+                      "    pm.expect(page.items).to.be.an(\"array\");",
+                      "    pm.expect(page.totalElements).to.be.at.least(page.items.length);",
+                      "    page.items.forEach(item => { pm.expect(item.activeAccountCount).to.be.at.most(item.accountCount); pm.expect(item).not.to.have.property(\"email\"); });",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/customers?q=Example&page=0&pageSize=20&sort=displayName,asc",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "customers"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "Example"
+                    },
+                    {
+                      "key": "page",
+                      "value": "0"
+                    },
+                    {
+                      "key": "pageSize",
+                      "value": "20"
+                    },
+                    {
+                      "key": "sort",
+                      "value": "displayName,asc"
+                    }
+                  ]
+                },
+                "description": "§110.1. Use a selected assigned branch and replace Example with a synthetic name prefix or an exact login ID."
+              },
+              "response": []
+            },
+            {
+              "name": "Get Branch Customer",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns a minimal profile and local review links\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    const detail = pm.response.json();",
+                      "    pm.expect(detail.customer.customerId).to.equal(pm.variables.get(\"customerId\"));",
+                      "    pm.expect(detail.customer).not.to.have.property(\"trustScore\");",
+                      "    detail.pendingRequests.forEach(ref => pm.expect(ref.detailPath).to.include(\"/manager/branches/\" + pm.variables.get(\"branchId\") + \"/\"));",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/customers/{{customerId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "customers",
+                    "{{customerId}}"
+                  ]
+                },
+                "description": "§110.2. Set customerId to a synthetic customer from this branch’s search results."
+              },
+              "response": []
+            },
+            {
+              "name": "List Branch Customer Accounts",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns masked current accounts\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    const accounts = pm.response.json().accounts;",
+                      "    pm.expect(accounts).to.be.an(\"array\").that.is.not.empty;",
+                      "    accounts.forEach(account => { pm.expect(account.maskedAccountNumber).to.match(/^\\*{4}\\d{4}$/); pm.expect(account).not.to.have.property(\"accountNumber\"); });",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/customers/{{customerId}}/accounts",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "customers",
+                    "{{customerId}}",
+                    "accounts"
+                  ]
+                },
+                "description": "§110.3. Uses a synthetic customer from the selected branch."
+              },
+              "response": []
+            },
+            {
+              "name": "List Branch Customer Activity",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns one masked row per local transfer effect\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    const page = pm.response.json();",
+                      "    pm.expect(page.totalElements).to.be.at.least(page.items.length);",
+                      "    pm.expect(new Set(page.items.map(item => item.activityId)).size).to.equal(page.items.length);",
+                      "    page.items.forEach(item => { pm.expect(item.activityType).to.equal(\"ACCOUNT_TRANSFER\"); pm.expect(item.maskedAccountNumber).to.match(/^\\*{4}\\d{4}$/); pm.expect(item).not.to.have.property(\"counterparty\"); });",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/customer-activity?activityType=ACCOUNT_TRANSFER&page=0&pageSize=20&sort=transactionAt,desc",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "customer-activity"
+                  ],
+                  "query": [
+                    {
+                      "key": "activityType",
+                      "value": "ACCOUNT_TRANSFER"
+                    },
+                    {
+                      "key": "page",
+                      "value": "0"
+                    },
+                    {
+                      "key": "pageSize",
+                      "value": "20"
+                    },
+                    {
+                      "key": "sort",
+                      "value": "transactionAt,desc"
+                    }
+                  ]
+                },
+                "description": "§120. Lists posted transfer effects. Account and customer filters use synthetic UUIDs. Dates use Asia/Kolkata."
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Customer from Another Branch",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the scoped customer error\", function () {",
+                      "    pm.response.to.have.status(404);",
+                      "    pm.expect(pm.response.json().code).to.equal(\"CUSTOMER_NOT_FOUND\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/customers/{{outOfBranchCustomerId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "customers",
+                    "{{outOfBranchCustomerId}}"
+                  ]
+                },
+                "description": "Set outOfBranchCustomerId to a synthetic customer with no current account in the selected branch."
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Unknown Activity Filter",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Rejects unsupported activity filters\", function () {",
+                      "    pm.response.to.have.status(400);",
+                      "    pm.expect(pm.response.json().code).to.equal(\"VALIDATION_FAILED\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/customer-activity?q=Example",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "customer-activity"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "Example"
+                    }
+                  ]
+                },
+                "description": "§120. Supplying an unsupported filter is a validation error."
+              },
+              "response": []
+            }
+          ]
         },
         {
           "name": "Suspend Account as Branch Manager",
@@ -14076,22 +14389,21 @@
           "response": []
         },
         {
-          "name": "Get Branch Work Queue Summary [CONTRACT - UNIMPLEMENTED]",
+          "name": "List Branch Work Queue",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    pm.test(\"Contract 200 OK: returns branch work queue summary\", function () {",
-                  "        pm.response.to.have.status(200);",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/403/404 until Manager module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.test(\"List Branch Work Queue\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const page = pm.response.json();",
+                  "    pm.expect(page.totalPending).to.be.at.least(page.totalElements);",
+                  "    pm.expect(page.totalElements).to.equal(page.countsByType.BRANCH_TRANSFER);",
+                  "    pm.expect(page.items.length).to.be.at.most(page.pageSize);",
+                  "    page.items.forEach(item => { pm.expect(item.branchId).to.equal(pm.variables.get(\"branchId\")); pm.expect(item.detailPath).to.include(\"/branch-transfer-requests/\"); });",
+                  "});"
                 ]
               }
             }
@@ -14106,7 +14418,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/work-queue",
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/work-queue?type=BRANCH_TRANSFER&page=0&pageSize=20",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -14115,9 +14427,162 @@
                 "branches",
                 "{{branchId}}",
                 "work-queue"
+              ],
+              "query": [
+                {
+                  "key": "type",
+                  "value": "BRANCH_TRANSFER"
+                },
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                }
               ]
             },
-            "description": "`docs/api.md` Section 121 — Branch-scoped read model over pending Manager review items."
+            "description": "§121.1. Filter a selected assigned branch’s queue. Use a synthetic branch with pending requests."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Branch Financial Position",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Get Branch Financial Position\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const position = pm.response.json();",
+                  "    pm.expect(position.branchId).to.equal(pm.variables.get(\"branchId\"));",
+                  "    pm.expect(position.currency).to.equal(\"INR\");",
+                  "    pm.expect(position.branchFunds).to.be.a(\"number\");",
+                  "    pm.expect(position.customerDepositPosition).to.be.a(\"number\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/financial-position",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "financial-position"
+              ]
+            },
+            "description": "§119.1. Read independent balances for a selected assigned branch."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Branch Dashboard",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Get Branch Dashboard\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const board = pm.response.json();",
+                  "    pm.expect(board.branch.branchId).to.equal(pm.variables.get(\"branchId\"));",
+                  "    pm.expect(board.workQueue.length).to.equal(Math.min(3, board.totalPending));",
+                  "    pm.expect(board.recentMovements.length).to.be.at.most(5);",
+                  "    pm.expect(board.workQueuePath).to.match(/\\/work-queue$/);",
+                  "    pm.expect(board.financialMovementsPath).to.match(/\\/financial-movements$/);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/dashboard",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "dashboard"
+              ]
+            },
+            "description": "§121.2. Read branch totals, pending work and recent movements in one snapshot."
+          },
+          "response": []
+        },
+        {
+          "name": "Reject Unsupported Work Queue Type",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Reject Unsupported Work Queue Type\", function () {",
+                  "    pm.response.to.have.status(400);",
+                  "    pm.expect(pm.response.json().code).to.equal(\"VALIDATION_FAILED\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/manager/branches/{{branchId}}/work-queue?type=ADMIN_FUNDING",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "manager",
+                "branches",
+                "{{branchId}}",
+                "work-queue"
+              ],
+              "query": [
+                {
+                  "key": "type",
+                  "value": "ADMIN_FUNDING"
+                }
+              ]
+            },
+            "description": "§121.1. Admin funding decisions are outside the Manager work queue."
           },
           "response": []
         },
