@@ -1,5 +1,11 @@
 package com.apexbank.modules.configuration.domain;
 
+import com.apexbank.modules.configuration.domain.BankPolicyValues.AccountClosurePolicy;
+import com.apexbank.modules.configuration.domain.BankPolicyValues.CustomerOtpPolicy;
+import com.apexbank.modules.configuration.domain.BankPolicyValues.OpeningFundingPolicy;
+import com.apexbank.modules.configuration.domain.BankPolicyValues.ScheduledPaymentPolicy;
+import com.apexbank.modules.configuration.domain.BankPolicyValues.TransferPolicy;
+import com.apexbank.shared.money.Money;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -162,6 +168,96 @@ public class BankConfiguration {
     public void updateProfileChangeValidityPolicy(ProfileChangeValidityPolicy policy, Instant now) {
         profileChangeValidityPolicy = Objects.requireNonNull(policy);
         advanceConfigurationVersion(now);
+    }
+
+    public void updateCustomerOtpPolicy(CustomerOtpPolicy policy, Instant now) {
+        otpLength = policy.length();
+        otpValiditySeconds = policy.validitySeconds();
+        otpMaxAttempts = policy.maxAttempts();
+        otpConsumptionSeconds = policy.consumptionSeconds();
+        otpResendCooldownSeconds = policy.resendCooldownSeconds();
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateInitialTrustScore(int score, Instant now) {
+        BankPolicyValues.range(score, 1, 100);
+        initialTrustScore = score;
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateOpeningFundingPolicy(OpeningFundingPolicy policy, Instant now) {
+        requireComplete(policy.complete());
+        initialSavingsAccountFunding = policy.savings();
+        initialCurrentAccountFunding = policy.current();
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateInitialBranchFunding(BigDecimal amount, Instant now) {
+        initialBranchFunding = Money.positive(amount).value();
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateManagerDeactivationGraceDays(int days, Instant now) {
+        BankPolicyValues.range(days, 15, 90);
+        managerDeactivationGraceDays = days;
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateAccountClosurePolicy(AccountClosurePolicy policy, Instant now) {
+        requireComplete(policy.requestValidityHours() != null);
+        accountClosureRequestValidityHours = policy.requestValidityHours();
+        accountClosureCoolingDays = policy.coolingDays();
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateMoneyRequestValidityHours(int hours, Instant now) {
+        BankPolicyValues.range(hours, 1, Integer.MAX_VALUE);
+        moneyRequestValidityHours = hours;
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateScheduledPaymentPolicy(ScheduledPaymentPolicy policy, Instant now) {
+        requireComplete(policy.complete());
+        scheduledPaymentMinLeadSeconds = policy.minimumLeadSeconds();
+        scheduledPaymentMaxLeadSeconds = policy.maximumLeadSeconds();
+        scheduledPaymentMaxAmount = policy.maximumAmount();
+        scheduledPaymentMaxCount = policy.maximumCount();
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateMaxBeneficiaries(int count, Instant now) {
+        BankPolicyValues.range(count, 1, Integer.MAX_VALUE);
+        maxBeneficiaries = count;
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateMaxCustomUpisPerAccount(int count, Instant now) {
+        BankPolicyValues.range(count, 1, Integer.MAX_VALUE);
+        maxCustomUpisPerAccount = count;
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateTransferPolicy(TransferPolicy policy, Instant now) {
+        requireComplete(policy.complete());
+        policy.validateBounds();
+        transferMinimum = policy.minimum();
+        transferMaximum = policy.maximum();
+        transferDailyMaximum = policy.dailyMaximum();
+        transferDailyCount = policy.dailyCount();
+        transferOtpThreshold = policy.otpThreshold();
+        accountIfscMaximum = policy.accountIfsc().maximum();
+        accountIfscFee = policy.accountIfsc().fee();
+        ownAccountMaximum = policy.ownAccount().maximum();
+        ownAccountFee = policy.ownAccount().fee();
+        upiMaximum = policy.upi().maximum();
+        upiFee = policy.upi().fee();
+        advanceConfigurationVersion(now);
+    }
+
+    private static void requireComplete(boolean complete) {
+        if (!complete) {
+            throw new IllegalArgumentException("Policy is incomplete");
+        }
     }
 
     private void advanceConfigurationVersion(Instant now) {

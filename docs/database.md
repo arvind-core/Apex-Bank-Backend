@@ -1868,22 +1868,12 @@ Audit logs and application logs are separate concerns.
 
 Purpose: current global Admin configuration.
 
-There is conceptually one active global configuration record containing grouped settings for areas such as:
-
-- OTP
-- transfers
-- UPI
-- accounts
-- loans
-- cards
-- requests
-- notifications
-- statements
-- branches
-- trust scoring
-- cleanup schedules
-
-Fixed rules remain fixed and are not exposed as Admin-configurable settings.
+The singleton stores typed card and workflow policies plus scalar rules
+for OTP, transfers, UPI, accounts, requests, branches and registration
+scoring. The Admin catalog projects these sources into typed API values.
+Nullable required inputs remain unset until authorized setup. Optional
+per-rail transfer maximums use the global maximum and the daily transfer
+count may be null for no count cap.
 
 V20 adds two nullable organization policies to the existing singleton.
 
@@ -1934,6 +1924,14 @@ actual activation time. It carries a configuration version and a migration
 reason with a null Admin actor. Later revisions identify the authorized
 Admin. The cutoff lookup orders by effective timestamp and configuration
 version. Trust Score policy revisions and recorded decisions are immutable.
+
+The primary key is the global version. The Admin history query selects
+only catalog keys and uses version as the exclusive descending cursor.
+Migration activation rows keep their existing null actor and prior value.
+An Admin-authored revision requires its actor foreign key. Typed updates
+use the existing schema. A previous value can be null when an Admin sets an
+uninitialized policy, and earlier partial objects retain their stored
+fields. The active row, history, audit and retained response commit together.
 
 Configuration changes generally affect future operations and do not silently rewrite valid existing data.
 

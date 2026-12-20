@@ -18,6 +18,8 @@ import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.customer.application.identity.CustomerIdentityService;
 import com.apexbank.modules.finance.application.central.InjectCentralFunds;
 import com.apexbank.modules.organization.application.branch.CreateBranch;
+import com.apexbank.modules.organization.application.management.ManagerDeactivation;
+import com.apexbank.modules.trustscore.application.initialization.TrustScoreInitializationService;
 import com.apexbank.modules.upi.application.initialization.DefaultUpiReservationService;
 import com.apexbank.shared.email.EmailSender;
 import com.apexbank.shared.security.AuthenticatedIdentity;
@@ -82,6 +84,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -89,6 +92,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = {
         "apexbank.account.http-enabled=true", "apexbank.account.opening-retention=PT1H",
+        "apexbank.organization.http-enabled=true",
         "apexbank.auth.jwt.enabled=true", "server.forward-headers-strategy=none",
         "apexbank.finance.central-ledger.injection-retention=PT1H",
         "apexbank.organization.branch-creation-retention=PT1H", "apexbank.upi.bank-suffix=money-requests.test",
@@ -108,7 +112,7 @@ class MoneyRequestsIntegrationTest {
     private static final String PIN_PATH = "/api/v1/upis/pin";
     private static final String PIN = "064751";
     private static final String NEXT_PIN = "807429";
-    private static final Pattern OTP_CODE = Pattern.compile("verification code is: ([0-9]{6})");
+    private static final Pattern OTP_CODE = Pattern.compile("verification code is: ([0-9]{4,8})");
     @Autowired private MockMvc mvc;
     @Autowired private JdbcClient jdbc;
     @Autowired private DataSource dataSource;
@@ -127,6 +131,8 @@ class MoneyRequestsIntegrationTest {
     @Autowired private RelocateAccount relocation;
     @Autowired private AccountLifecycle accountLifecycle;
     @Autowired private AccountClosures accountClosures;
+    @Autowired private ManagerDeactivation deactivation;
+    @Autowired private TrustScoreInitializationService trustScores;
     @MockitoBean private EmailSender email;
     private final Map<String, String> codes = new ConcurrentHashMap<>();
 
@@ -169,7 +175,12 @@ class MoneyRequestsIntegrationTest {
                     transfer_otp_threshold = 100, upi_maximum = 100, upi_fee = .25,
                     scheduled_payment_min_lead_seconds = 1, scheduled_payment_max_lead_seconds = 7200,
                     scheduled_payment_max_amount = 100, scheduled_payment_max_count = 10,
-                    account_closure_request_validity_hours = 24
+                    account_closure_request_validity_hours = 24, account_closure_cooling_days = 90,
+                    initial_savings_account_funding = 20, initial_current_account_funding = 20,
+                    initial_branch_funding = 5, manager_deactivation_grace_days = 30, initial_trust_score = 50,
+                    otp_length = 6, otp_validity_seconds = 300, otp_max_attempts = 5,
+                    otp_consumption_seconds = 120, otp_resend_cooldown_seconds = 30,
+                    max_beneficiaries = 3, max_custom_upis_per_account = 3
                 """).update();
         codes.clear();
         doAnswer(invocation -> {
@@ -180,6 +191,188 @@ class MoneyRequestsIntegrationTest {
             }
             return null;
         }).when(email).send(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void updatedFundingAndScoreApplyOnlyToNewOpeningsAndInitializations() throws Exception {
+        var old = openedCustomer();
+        initializeTrustScore(old.actor());
+        changePolicy("initialTrustScore", "72");
+        changePolicy("initialBranchFunding", "12.34");
+        changePolicy("openingFundingPolicy", """
+                {"savings":23.45,"current":34.56}
+                """);
+
+        UUID newBranch = createBranch.create(admin, key(), "POLICY-BRANCH", "Policy Branch", "Fixture Address",
+                actor(UserRole.MANAGER).employeeId()).branchId();
+        assertThat(initialBranchPrincipal(newBranch)).isEqualByComparingTo("12.34");
+        assertThat(initialBranchPrincipal(branch)).isEqualByComparingTo("5.00");
+        var fresh = openedCustomer(newBranch);
+        initializeTrustScore(fresh.actor());
+        assertThat(score(old.actor())).isEqualTo(50);
+        assertThat(score(fresh.actor())).isEqualTo(72);
+        assertThat(balance(old.account())).isEqualByComparingTo("20.00");
+        assertThat(balance(fresh.account())).isEqualByComparingTo("23.45");
+        assertThat(balance(open(fresh.actor(), "CURRENT", newBranch))).isEqualByComparingTo("34.56");
+    }
+
+    @Test
+    void newGraceAndValidityPeriodsPreserveStoredDeadlines() throws Exception {
+        var oldManager = actor(UserRole.MANAGER);
+        deactivation.schedule(admin, oldManager.employeeId(), "Fixture deactivation");
+        var originalDeadline = deactivation.schedule(admin, oldManager.employeeId(), "Fixture deactivation").deactivationDeadline();
+        changePolicy("managerDeactivationGraceDays", "15");
+        var preSchedule = Instant.now();
+        var fresh = deactivation.schedule(admin, actor(UserRole.MANAGER).employeeId(), "Fixture deactivation");
+        assertThat(fresh.deactivationDeadline()).isBetween(preSchedule.plus(Duration.ofDays(15)),
+                Instant.now().plus(Duration.ofDays(15)));
+        assertThat(deactivation.schedule(admin, oldManager.employeeId(), "Fixture deactivation").deactivationDeadline())
+                .isEqualTo(originalDeadline);
+
+        var first = openedCustomer();
+        var second = openedCustomer();
+        UUID originalRequest = newRequest(first, second, "1.00");
+        changePolicy("moneyRequestValidityHours", "7");
+        UUID freshRequest = newRequest(first, second, "1.00");
+        assertThat(requestValidityHours(originalRequest)).isEqualTo(24);
+        assertThat(requestValidityHours(freshRequest)).isEqualTo(7);
+
+        for (var person : List.of(first, second)) {
+            UUID current = open(person.actor(), "CURRENT");
+            ownTransfer(person, person.account(), current, "20.00").andExpect(status().isCreated());
+        }
+        var originalClosure = accountClosures.create(first.actor(), first.account(), "Fixture closure", key());
+        changePolicy("accountClosurePolicy", """
+                {"requestValidityHours":12,"coolingDays":25}
+                """);
+        var newClosure = accountClosures.create(second.actor(), second.account(), "Fixture closure", key());
+        assertThat(Duration.between(newClosure.createdAt(), newClosure.validTill())).isEqualTo(Duration.ofHours(12));
+        assertThat(accountClosures.customerDetails(first.actor(), originalClosure.requestId()).validTill())
+                .isEqualTo(originalClosure.validTill());
+        var approved = accountClosures.decide(manager, branch, originalClosure.requestId(),
+                AccountClosures.Decision.APPROVE, null, key());
+        assertThat(jdbc.sql("SELECT closure_cooling_ends_at FROM account WHERE id = :id")
+                .param("id", first.account()).query(java.time.OffsetDateTime.class).single().toInstant())
+                .isEqualTo(approved.reviewedAt().plus(Duration.ofDays(25)));
+    }
+
+    @Test
+    void policyCapsApplyToNewUpisBeneficiariesAndSchedules() throws Exception {
+        var sender = openedCustomer();
+        var receiver = openedCustomer();
+        var other = openedCustomer();
+        UUID custom = customUpi(sender.actor(), sender.account());
+        changePolicy("maxCustomUpisPerAccount", "1");
+        request(sender.actor(), jsonPost("/api/v1/accounts/" + sender.account() + "/upis", Map.of("prefix", "another-policy-upi"))
+                .header("Idempotency-Key", key())).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CUSTOM_UPI_LIMIT_REACHED"));
+        assertThat(upiAddress(custom)).isNotBlank();
+        customUpi(receiver.actor(), receiver.account());
+
+        String beneficiaryPath = "/api/v1/beneficiaries";
+        var saved = body(saveBeneficiary(sender, receiver).andExpect(status().isCreated()));
+        changePolicy("maxBeneficiaries", "1");
+        saveBeneficiary(sender, other).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("BENEFICIARY_LIMIT_EXCEEDED"));
+        request(sender.actor(), get(beneficiaryPath + "/" + saved.path("beneficiaryId").asString())).andExpect(status().isOk());
+
+        setPin(sender.actor());
+        var late = Instant.now().plusSeconds(3600);
+        UUID existing = scheduledId(sender, schedulePayload(sender, sender.address(), receiver.address(), late));
+        var deadlineBefore = jdbc.sql("SELECT execution_deadline FROM scheduled_payment WHERE id = :id")
+                .param("id", existing).query(java.time.OffsetDateTime.class).single();
+        changePolicy("scheduledPaymentPolicy", """
+                {"minimumLeadSeconds":10,"maximumLeadSeconds":600,"maximumAmount":6,"maximumCount":1}
+                """);
+        schedule(sender, schedulePayload(sender, sender.address(), receiver.address(), late), key())
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("SCHEDULE_TIME_INVALID"));
+        schedule(sender, schedulePayload(sender, sender.address(), receiver.address(), Instant.now().plusSeconds(300)), key())
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SCHEDULE_LIMIT_EXCEEDED"));
+        schedule(sender, schedulePayload(sender, sender.address(), receiver.address(), Instant.now().plusSeconds(300))
+                .put("amount", new BigDecimal("7.00")), key())
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SCHEDULE_LIMIT_EXCEEDED"));
+        assertThat(jdbc.sql("SELECT execution_deadline FROM scheduled_payment WHERE id = :id")
+                .param("id", existing).query(java.time.OffsetDateTime.class).single()).isEqualTo(deadlineBefore);
+        request(sender.actor(), get(SCHEDULES + "/" + existing)).andExpect(status().isOk());
+    }
+
+    @Test
+    void transferAndOtpWritesReachCurrentDecisionsAndPreserveIssuedChallengeExpiry() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        setPin(payer.actor());
+        var request = newRequest(receiver, payer, "5.00");
+        setOtpThreshold("1");
+        UUID outstanding = openAcceptanceChallenge(payer, request, key());
+        var expiryBefore = otpDeadline(outstanding);
+        changePolicy("customerOtpPolicy", """
+                {"length":7,"validitySeconds":150,"maxAttempts":3,"consumptionSeconds":75,"resendCooldownSeconds":15}
+                """);
+        var newPayer = openedCustomer();
+        setPin(newPayer.actor());
+        UUID later = openAcceptanceChallenge(newPayer, newRequest(receiver, newPayer, "5.00"), key());
+        assertThat(latestCode(newPayer.actor()).length()).isEqualTo(7);
+        assertThat(otpDeadline(later)).isBefore(expiryBefore);
+        assertThat(otpDeadline(outstanding)).isEqualTo(expiryBefore);
+
+        changePolicy("transferPolicy", """
+                {"minimum":1,"maximum":10,"dailyMaximum":10,"dailyCount":1,"otpThreshold":10,
+                 "accountIfsc":{"maximum":null,"fee":0},"ownAccount":{"maximum":null,"fee":0},
+                 "upi":{"maximum":6,"fee":1.50}}
+                """);
+        directUpi(payer, receiver, "7.00", key(), null).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("TRANSFER_LIMIT_EXCEEDED"));
+        directUpi(payer, receiver, "5.00", key(), null).andExpect(status().isCreated());
+        assertThat(balance(payer.account())).isEqualByComparingTo("13.50");
+        assertThat(balance(receiver.account())).isEqualByComparingTo("25.00");
+        directUpi(payer, receiver, "2.00", key(), null).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("TRANSFER_LIMIT_EXCEEDED"));
+    }
+
+    private void changePolicy(String setting, String value) throws Exception {
+        String path = "/api/v1/admin/configuration/settings/" + setting;
+        long version = body(request(admin, get(path)).andExpect(status().isOk())).path("version").asLong();
+        var payload = json.createObjectNode().put("expectedVersion", version).put("reason", "Test future workflow terms");
+        payload.set("value", json.readTree(value));
+        request(admin, patch(path).contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", key())
+                .content(json.writeValueAsBytes(payload))).andExpect(status().isOk());
+    }
+
+    private BigDecimal initialBranchPrincipal(UUID branchId) {
+        return jdbc.sql("SELECT f.amount FROM branch_initial_funding b JOIN financial_transaction f ON f.id = b.financial_transaction_id WHERE b.branch_id = :id")
+                .param("id", branchId).query(BigDecimal.class).single();
+    }
+
+    private void initializeTrustScore(Fixture customer) {
+        new TransactionTemplate(transactions).executeWithoutResult(tx -> trustScores.initialize(customer.customerId()));
+    }
+
+    private int score(Fixture customer) {
+        return jdbc.sql("SELECT current_score FROM trust_score WHERE customer_id = :id")
+                .param("id", customer.customerId()).query(Integer.class).single();
+    }
+
+    private long requestValidityHours(UUID id) {
+        return jdbc.sql("SELECT (extract(epoch FROM valid_till - created_at) / 3600)::bigint FROM money_request WHERE id = :id")
+                .param("id", id).query(Long.class).single();
+    }
+
+    private Instant otpDeadline(UUID challengeId) {
+        return jdbc.sql("SELECT expires_at FROM otp_challenge WHERE challenge_reference = :id")
+                .param("id", challengeId).query(java.time.OffsetDateTime.class).single().toInstant();
+    }
+
+    private ResultActions saveBeneficiary(Participant owner, Participant recipient) throws Exception {
+        String path = "/api/v1/beneficiaries";
+        var target = jdbc.sql("""
+                SELECT a.account_number, b.ifsc FROM account a JOIN branch b ON a.branch_id = b.id WHERE a.id = :id
+                """).param("id", recipient.account()).query((row, index) ->
+                    Map.of("accountNumber", row.getString("account_number"), "ifsc", row.getString("ifsc"))).single();
+        var verified = body(request(owner.actor(), jsonPost(path + "/verify-recipient", target)).andExpect(status().isOk()));
+        var challengeId = UUID.fromString(verified.path("challengeId").asString());
+        verifyOtp(owner.actor(), path, challengeId, latestCode(owner.actor())).andExpect(status().isOk());
+        return request(owner.actor(), jsonPost(path, Map.of("verificationId", verified.path("verificationId").asString(),
+                "verificationChallengeId", challengeId.toString())));
     }
 
     @Test

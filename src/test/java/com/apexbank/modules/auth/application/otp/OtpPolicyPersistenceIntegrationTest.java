@@ -2,9 +2,15 @@ package com.apexbank.modules.auth.application.otp;
 
 import static com.apexbank.modules.configuration.support.BankConfigurationOtpTestSupport.insertConfiguration;
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.auth.domain.identity.Employee;
+import com.apexbank.modules.auth.domain.identity.UserAccount;
+import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.domain.otp.OtpPolicy;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
+import com.apexbank.modules.configuration.domain.BankPolicyValues.CustomerOtpPolicy;
+import com.apexbank.modules.organization.application.configuration.ManageDebitCardConfiguration;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,6 +23,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -35,6 +43,9 @@ class OtpPolicyPersistenceIntegrationTest {
 
     @Autowired
     private EntityManager entityManager;
+
+    @Autowired
+    private ManageDebitCardConfiguration updates;
 
     private OtpPolicyResolver resolver;
 
@@ -77,25 +88,41 @@ class OtpPolicyPersistenceIntegrationTest {
     }
 
     @Test
-    void readsUpdatedPolicy() {
-
+    void customerUpdateChangesTheResolvedLoginPolicyWhileEmployeePolicyStaysIsolated() {
         insertConfiguration(jdbcClient, 1, 6, 300, 5, 120, 30);
+        var now = Instant.now();
+        var admin = UserAccount.create("fixture-admin", "fixture-hash", UserRole.ADMIN, now);
+        entityManager.persist(admin);
+        entityManager.persist(Employee.create(admin, "fixture-admin", "Fixture Admin", "admin@example.test", now));
+        entityManager.flush();
+        var identity = new AdminIdentity(admin.getId());
+        var employee = new EmployeeLoginOtpProperties(true, 8, Duration.ofSeconds(180), 3,
+                Duration.ofSeconds(60), Duration.ofSeconds(60));
+        var login = new LoginOtpPolicyResolver(resolver, employee);
+        var before = login.resolve(UserRole.ADMIN);
+        assertThat(login.resolve(UserRole.CUSTOMER).maxAttempts()).isEqualTo(5);
 
-        assertThat(resolver.resolve().maxAttempts())
-                .isEqualTo(5);
-
-        jdbcClient.sql("""
-                UPDATE bank_configuration
-                SET otp_max_attempts = 3,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = 1
-                """)
-                .update();
-
+        long version = jdbcClient.sql("SELECT configuration_version FROM bank_configuration").query(Long.class).single();
+        updates.update(identity, "customerOtpPolicy", new CustomerOtpPolicy(7, 150, 4, 70, 20),
+                version, "Update fixture customer policy", UUID.randomUUID().toString());
+        entityManager.flush();
         entityManager.clear();
 
-        assertThat(resolver.resolve().maxAttempts())
-                .isEqualTo(3);
+        assertThat(login.resolve(UserRole.CUSTOMER))
+                .isEqualTo(new OtpPolicy(7, Duration.ofSeconds(150), 4, Duration.ofSeconds(70), Duration.ofSeconds(20)));
+        assertThat(login.resolve(UserRole.ADMIN)).isEqualTo(before);
+        assertThat(login.resolve(UserRole.MANAGER)).isEqualTo(before);
     }
 
+    private record AdminIdentity(UUID userId) implements AuthenticatedIdentity {
+        @Override
+        public String getName() {
+            return userId.toString();
+        }
+
+        @Override
+        public String role() {
+            return "ADMIN";
+        }
+    }
 }

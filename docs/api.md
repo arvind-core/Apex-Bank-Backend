@@ -10214,9 +10214,9 @@ by GET as `expectedVersion`.
 
 Payment, minimum-met and payoff weights accept integers from 0 through
 100. Missed-payment weights accept integers from −100 through 0. Zero
-disables the adjustment for that outcome. The installment and payoff
-weights are reserved for future loan integration. The initial registration
-score is independent. The existing local/test organization HTTP activation
+disables the adjustment for that outcome. Installment and clean payoff
+events use the weights effective at their decision cutoffs. The initial
+registration score is independent. The existing local/test organization HTTP activation
 applies to these paths.
 
 Resend the same key and body within one day to recover the committed
@@ -10234,30 +10234,33 @@ The `loans` category exposes `loanValidityPolicy`. Update it through `PATCH /api
 GET /api/v1/admin/configuration/categories
 ```
 
-Returns only supported configuration categories.
+Returns an array of `category` and `displayName` pairs. The catalog contains
+the following live policies.
 
-Current categories include:
+| Category | Setting keys |
+|---|---|
+| `debit-cards` | `debitCardPolicy` |
+| `credit-cards` | `creditCardPolicy` |
+| `trust-score` | `trustScorePolicy`, `initialTrustScore` |
+| `loans` | `loanValidityPolicy` |
+| `branch-transfers` | `branchTransferValidityPolicy` |
+| `branch-funding` | `branchFundingPolicy`, `initialBranchFunding` |
+| `profile-changes` | `profileChangeValidityPolicy` |
+| `authentication` | `customerOtpPolicy` |
+| `accounts` | `openingFundingPolicy`, `accountClosurePolicy` |
+| `branch-operations` | `managerDeactivationGraceDays` |
+| `money-requests` | `moneyRequestValidityHours` |
+| `scheduled-payments` | `scheduledPaymentPolicy` |
+| `beneficiaries` | `maxBeneficiaries` |
+| `upi` | `maxCustomUpisPerAccount` |
+| `transactions` | `transferPolicy` |
 
-- Bank/support
-- Authentication/OTP
-- Transactions
-- Accounts
-- UPI
-- Beneficiaries
-- Money Requests
-- Debit Cards
-- Credit Cards
-- Loans
-- EMI
-- Trust Score
-- Rewards
-- Notifications
-- Statements
-- Branch Operations
-- Financial/Lending Policies
-- Scheduled Job Cleanup
-
-The API should expose only useful settings.
+All routes in §136 require an eligible Admin bearer and
+`apexbank.organization.http-enabled=true` and `apexbank.auth.jwt.enabled=true`
+under direct `local` or `test` with `server.forward-headers-strategy=none`.
+An active `prod` profile disables the routes. Browser requests must meet
+the same-origin rule. Responses use `Cache-Control: no-store`. Unknown
+categories and setting keys return a scoped `404`.
 
 ---
 
@@ -10267,20 +10270,30 @@ The API should expose only useful settings.
 GET /api/v1/admin/configuration/categories/{category}/settings
 ```
 
-Each setting should expose enough information for the Admin UI to understand and validate the change, including:
+Returns an array with one or more settings and a shared `version`. Each
+item includes `settingKey`, `category`, `displayName`, `description`, `value`,
+`inputType`, `configurable`, `affectsFutureOperationsOnly`, `state`,
+`effect`, `fields` and `rules`. Field paths use dots for nested objects,
+`*` for dynamic reward category keys, and `$` for a scalar setting's value.
+Ranges are inclusive. Field constraints identify the unit, exact decimal
+precision, optionality and enum options where applicable. Represent INR
+with exact cent precision, and parse high-value constraints as decimals.
+The `rules` array describes relationships between fields and fallback
+behavior. Optional fields in older card values retain their established
+decoding defaults.
 
-- Setting key
-- Display name
-- Description
-- Current value
-- Input/control type
-- Allowed range/options where applicable
-- Unit where applicable
-- Whether the setting is configurable
-- Whether it affects future operations only
-- Current configuration version
+| State | Meaning |
+|---|---|
+| `CONFIGURED` | The policy contains all required values and passes catalog validation. |
+| `UNCONFIGURED` | The setting has no stored value. |
+| `PARTIAL` | Some values are configured. Missing values remain null. |
+| `INVALID` | The persisted policy violates a catalog invariant. The returned value is null. |
 
-Sensitive implementation details are not exposed.
+Missing amounts and security inputs retain their stored null values. Savings and
+Current opening amounts are independent at runtime. A null per-rail maximum
+uses the global transfer maximum. A null daily transfer count means no
+count cap. An eligible Admin can supply missing values with a complete
+PATCH after the bank configuration singleton has been initialized.
 
 ---
 
@@ -10300,38 +10313,67 @@ Returns the current active setting and its metadata.
 PATCH /api/v1/admin/configuration/settings/{settingKey}
 ```
 
-Example request:
+The existing seven policy keys retain their individual value shapes
+and idempotency requirements. The eleven scalar-backed settings below
+require an `Idempotency-Key`, a complete typed `value`, the integral
+`expectedVersion` from GET, and a nonblank `reason` of at most 500 characters.
+Reasons must be single-line text without control or formatting characters.
+Use the units returned by discovery and JSON number literals for numeric
+values. Cent amounts accept at most two fractional digits.
+
+| Setting | Complete value and effect |
+|---|---|
+| `customerOtpPolicy` | Object with integer `length`, `validitySeconds`, `maxAttempts`, `consumptionSeconds` and `resendCooldownSeconds`. Resend cooldown must be shorter than validity. New customer OTP issuance and checks that already consult the current policy use the new settings. Existing challenges retain stored timestamps. Employee OTP uses its deployment policy. |
+| `initialTrustScore` | Integer 1–100 for registration. Previously assigned scores and their histories are preserved. |
+| `openingFundingPolicy` | Object with positive INR `savings` and `current`. Supply both together. Each amount applies when a new account of its type is opened. Existing deposits and openings are preserved. |
+| `initialBranchFunding` | Positive INR amount for the next branch creation, subject to available Central Ledger funds. Existing allocations are preserved. |
+| `managerDeactivationGraceDays` | Integer 15–90. Newly scheduled Manager deactivations use it, including applicable Manager reenrollment and branch lifecycle workflows. An already scheduled deadline is preserved. |
+| `accountClosurePolicy` | Object with positive integer `requestValidityHours` and `coolingDays`. New requests get the current validity. An approval uses the current cooling period and preserves the request's original validity. Previously established cooling deadlines are preserved. |
+| `moneyRequestValidityHours` | Positive integer hours for new requests. Existing requests keep their stored deadline. |
+| `scheduledPaymentPolicy` | Object with positive integer `minimumLeadSeconds`, `maximumLeadSeconds` and `maximumCount`, plus positive INR `maximumAmount`. Minimum lead must be at most maximum lead. Creation checks these values and the number of outstanding schedules. Existing schedules retain their stored timing and authorization. |
+| `maxBeneficiaries` | Positive integer per customer. Adding a new beneficiary checks the current cap. Existing beneficiaries and the fixed cooling period are preserved. |
+| `maxCustomUpisPerAccount` | Positive integer per account for custom identities. Creation checks the current cap. Existing identities and default UPI addresses are preserved. |
+| `transferPolicy` | Object with positive INR `minimum`, `maximum` and `dailyMaximum`, nonnegative INR `otpThreshold`, and `dailyCount` as a positive integer or explicit null. Include `accountIfsc`, `ownAccount` and `upi`, each with a nonnegative INR `fee` and positive INR `maximum` or explicit null. |
+
+The transfer minimum must fit the global maximum, daily maximum and each
+explicit rail maximum. A null rail maximum uses the global maximum. A null
+daily count lifts the count cap while the daily amount cap still applies.
+The effective per-transfer cap is the lower of the global and rail maxima.
+Daily caps use successful outgoing activity on the Asia/Kolkata business
+date. Transfer decisions, including money-request payments, use the active
+policy. Scheduled execution rechecks current limits and honors the stored
+fee and OTP authorization. A higher fee than authorized or a newly required
+OTP the schedule lacks causes rejection under the existing execution rules.
+
+For example, after reading the current version for `initialTrustScore`:
+
+```http
+PATCH /api/v1/admin/configuration/settings/initialTrustScore
+Content-Type: application/json
+Idempotency-Key: m39-local-score-1
+```
 
 ```json
 {
-  "value": 50000,
+  "value": 57,
   "expectedVersion": 12,
-  "reason": "Increase daily transfer limit"
+  "reason": "Set the starting score for new simulation customers"
 }
 ```
 
-Rules:
+A successful PATCH returns `200` with the updated setting and incremented
+version. A retry by the same eligible Admin with the same key and equivalent
+typed request within one day returns the retained response, even after
+the active version has advanced. Different retained requests or a stale
+version return `409`. After a stale-version response, GET the setting again,
+review the current value and version, then submit the intended complete
+value with the new version and a fresh key.
 
-- Backend validates the new value.
-- Cross-setting validation is performed where required.
-- Fixed product rules cannot be changed through this API.
-- Current valid data is not silently rewritten unless the product rule explicitly says otherwise.
-- A configuration history record is created.
-- The active configuration version changes atomically with the update.
-- The operation is audited.
-- `expectedVersion` is used to detect stale Admin updates and prevent lost changes.
-
-Recommended responses:
-
-```text
-200 OK
-409 Conflict
-422 Unprocessable Content
-```
-
-`409 Conflict` is appropriate when another Admin has changed the active configuration since the caller last read it.
-
-`422 Unprocessable Content` is appropriate when the supplied value is syntactically valid but violates a business validation rule.
+Unknown setting keys return `404`. Duplicate JSON members, trailing JSON
+and a missing or invalid idempotency header return `400`. Unknown fields,
+incomplete values, wrong scalar types, invalid ranges or relationships,
+and unchanged values return `422`. Each accepted change atomically advances
+the shared version, appends typed history and records an audit event.
 
 ---
 
@@ -10341,14 +10383,23 @@ Recommended responses:
 GET /api/v1/admin/configuration/history
 ```
 
-Supports filtering by:
+Returns an array of up to 100 revisions in descending global `version`
+order. Each revision has `settingKey`, typed `previousValue` and `value`,
+`actorId`, `reason`, UTC `changedAt` and `version`. Initial values and
+migration actors can be null.
 
-- Setting key/category
-- Actor
-- Date range
-- Configuration version
+Combine exact `settingKey`, `category`, `actorId` (UUID) and `version`
+filters with `from` (inclusive) and `to` (exclusive) instants with offsets.
+A recognized key outside the selected category yields an empty array.
+Pass the last returned version as the exclusive `beforeVersion` cursor
+with the same filters. Repeated, unknown or malformed parameters return
+`400`.
 
-History is append-oriented and exists separately from application logs.
+```http
+GET /api/v1/admin/configuration/history?category=trust-score&beforeVersion=120
+```
+
+History is retained separately from application logs.
 
 ---
 
@@ -10443,7 +10494,7 @@ Examples of fixed rules include:
 
 These values should not appear as ordinary writable configuration settings.
 
-Admin-configurable examples include:
+Examples of policies in the product requirements include:
 
 - Transfer limits and fees
 - OTP policy values
@@ -10472,6 +10523,12 @@ PATCH /api/v1/admin/configuration
 ```
 
 with an unrestricted JSON object that allows arbitrary keys.
+
+The live catalog in §136.1 is the source of HTTP availability. Loan
+products use their dedicated endpoints. Support contacts, notification and
+statement retention, cleanup schedules, capital ratios and branch lending
+limits have no control in this catalog. Deployment and employee security
+settings are outside Admin configuration.
 
 Settings must be individually recognized by the backend so that type checking, allowed ranges and cross-setting validation are enforceable.
 
@@ -10545,7 +10602,7 @@ Manager performs branch operation
 
 Admin changes configuration
         VS
-Another Admin changes the same setting
+Another Admin changes any setting
 
 Branch decommissioning
         VS
