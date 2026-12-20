@@ -896,8 +896,9 @@ revision. Stateless access credentials can remain valid until expiry.
 
 Approved for explicit opt-in in direct `local` and `test` environments. JWT,
 OTP, login, session enforcement and the protected employee policy are required
-for employee HTTP activation. Production HTTP activation, employee recovery and
-reactivation of previously inactive employees are separate decisions.
+for employee HTTP activation. Production HTTP activation and reactivation of
+previously inactive employees are separate decisions. The local/test employee
+recovery policy is recorded below.
 
 An eligible authenticated Admin can create a Manager or another Admin or
 reissue a pending invitation. Each action requires current Admin password
@@ -989,6 +990,24 @@ independent. The supported local verification path starts with the approved
 First Admin bootstrap and real employee password and Mailpit OTP verification.
 Production activation still requires a verified ingress chain, trusted
 client-IP extraction, and HTTP framing and request-size validation.
+
+### Employee recovery policy (Milestone 35, Part A)
+
+Employee ID and password recovery have a separate default-off direct local/test
+opt-in on top of employee login and its mandatory dependencies. Employees with
+established credentials must pass current employee eligibility checks at every
+stage. Recovery uses distinct OTP purposes and the approved eight-digit,
+three-attempt, 180-second policy with 60-second resend and consumption windows.
+The existing protected issue, verify, resend, and submission settings supply
+the same ceilings. Deployment may choose stricter admission limits.
+
+Ineligible and unknown identifiers use expiring decoys. Both real and decoy
+requests require global and protected admission. ID recovery consumes proof
+and creates a bounded delivery intent transactionally. The login ID goes only
+to the verified stored address. Password recovery consumes its proof with the
+password update, authentication revision advance, and audit. Recovery requires
+ordinary employee login for a new session and preserves the documented lifetime
+and current eligibility checks for existing access tokens.
 
 ## Customer account opening policy (Increment 17A)
 

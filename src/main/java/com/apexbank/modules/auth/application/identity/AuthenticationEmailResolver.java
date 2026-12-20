@@ -2,9 +2,11 @@ package com.apexbank.modules.auth.application.identity;
 
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.EmployeeRepository;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.PendingEmployeeProvisioningStore;
 import com.apexbank.modules.customer.application.identity.CustomerIdentityService;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.Email;
+import java.time.Instant;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
@@ -21,6 +23,7 @@ public class AuthenticationEmailResolver {
     private final IdentityEligibilityService eligibilityService;
     private final CustomerIdentityService customerIdentityService;
     private final EmployeeRepository employeeRepository;
+    private final PendingEmployeeProvisioningStore pending;
     private final Validator validator;
 
     /**
@@ -50,6 +53,26 @@ public class AuthenticationEmailResolver {
 
     public record Destination(String email, UUID employeeId) {
         @Override public String toString() { return "AuthenticationDestination[REDACTED]"; }
+    }
+
+    /** The account lock protects the employee binding and pending state. */
+    @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
+    public Optional<RecoveryDestination> resolveEmployeeRecovery(UserAccount account) {
+        if (account == null || !account.getRole().isEmployee() || !eligibilityService.isEligible(account)) {
+            return Optional.empty();
+        }
+        return employeeRepository.findByUserAccountId(account.getId())
+                .filter(employee -> !pending.exists(employee.getId()))
+                .flatMap(employee -> validateDestination(employee.getEmail()).map(email ->
+                        new RecoveryDestination(email, employee.getId(), employee.getDeactivationScheduledAt())));
+    }
+
+    public record RecoveryDestination(String email, UUID employeeId, Instant deactivationDeadline) {
+        public boolean isCurrentAt(Instant now) {
+            return deactivationDeadline == null || now.isBefore(deactivationDeadline);
+        }
+
+        @Override public String toString() { return "EmployeeRecoveryDestination[REDACTED]"; }
     }
 
     private Optional<String> validateDestination(String email) {

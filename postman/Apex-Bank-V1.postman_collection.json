@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **Total Documented V1 Endpoints in `docs/api.md`:** 228 distinct HTTP method/path combinations.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning and credential lifecycle, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, Manager branch selection, customer account metadata, funded customer account opening, and customer account reads. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **V1 HTTP contract:** `docs/api.md` documents the endpoint methods, paths, and activation.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning, credential lifecycle and recovery, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, Manager branch selection, customer account metadata, funded customer account opening, and customer account reads. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -1342,6 +1342,461 @@
                   ]
                 },
                 "description": "Submit the same passwords and the verified employee password-change challenge. Sign in again to obtain a new session."
+              },
+              "response": []
+            }
+          ]
+        },
+        {
+          "name": "Employee Recovery",
+          "description": "Requires the separate employee recovery opt-in in a direct local or test environment. Use synthetic employee credentials and Mailpit.",
+          "item": [
+            {
+              "name": "Start Employee User ID Recovery",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const body = { email: pm.environment.get(\"employeeRecoveryEmail\") || \"\" };",
+                      "pm.variables.set(\"employeeRecoveryRequest\", JSON.stringify(body));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "if (pm.response.code === 200) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Only neutral challenge metadata is returned\", function () {",
+                      "        pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                      "        pm.expect(body.status).to.equal(\"VERIFICATION_REQUIRED\");",
+                      "        pm.expect(body.challengeId).to.match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);",
+                      "        pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
+                      "    });",
+                      "}",
+                      "if (pm.response.code === 200) {",
+                      "    pm.environment.set(\"employeeRecoveryChallengeId\", pm.response.json().challengeId);",
+                      "    pm.environment.set(\"employeeRecoveryOtpCode\", \"\");",
+                      "}",
+                      "pm.test(\"No session is issued and the response is not cached\", function () {",
+                      "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.equal(\"no-store\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{employeeRecoveryRequest}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/forgot-user-id",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "forgot-user-id"
+                  ]
+                },
+                "description": "Enter the synthetic employee email. Verify the OTP from Mailpit to queue the login ID email."
+              },
+              "response": []
+            },
+            {
+              "name": "Start Employee Password Recovery",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const body = { loginId: pm.environment.get(\"employeeLoginId\") || \"\" };",
+                      "pm.variables.set(\"employeeRecoveryRequest\", JSON.stringify(body));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "if (pm.response.code === 200) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Only neutral challenge metadata is returned\", function () {",
+                      "        pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                      "        pm.expect(body.status).to.equal(\"VERIFICATION_REQUIRED\");",
+                      "        pm.expect(body.challengeId).to.match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);",
+                      "        pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
+                      "    });",
+                      "}",
+                      "if (pm.response.code === 200) {",
+                      "    pm.environment.set(\"employeeRecoveryChallengeId\", pm.response.json().challengeId);",
+                      "    pm.environment.set(\"employeeRecoveryOtpCode\", \"\");",
+                      "}",
+                      "pm.test(\"No session is issued and the response is not cached\", function () {",
+                      "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.equal(\"no-store\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{employeeRecoveryRequest}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/forgot-password",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "forgot-password"
+                  ]
+                },
+                "description": "Enter the synthetic employee login ID. Verify the OTP from Mailpit before requesting reset."
+              },
+              "response": []
+            },
+            {
+              "name": "Resend Employee Recovery OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "if (pm.response.code === 200) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Only neutral challenge metadata is returned\", function () {",
+                      "        pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                      "        pm.expect(body.status).to.equal(\"VERIFICATION_REQUIRED\");",
+                      "        pm.expect(body.challengeId).to.match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);",
+                      "        pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
+                      "    });",
+                      "}",
+                      "pm.test(\"The pending reference is retained\", function () {",
+                      "    pm.expect(pm.response.json().challengeId).to.equal(pm.environment.get(\"employeeRecoveryChallengeId\"));",
+                      "});",
+                      "pm.test(\"No session is issued and the response is not cached\", function () {",
+                      "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.equal(\"no-store\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/recovery/challenges/{{employeeRecoveryChallengeId}}/resend",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "recovery",
+                    "challenges",
+                    "{{employeeRecoveryChallengeId}}",
+                    "resend"
+                  ]
+                },
+                "description": "A pending challenge retains its reference and expiry. Mail is sent only when an eligible challenge rotates after cooldown."
+              },
+              "response": []
+            },
+            {
+              "name": "Verify Employee Recovery OTP",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const body = { challengeId: pm.environment.get(\"employeeRecoveryChallengeId\") || \"\", code: pm.environment.get(\"employeeRecoveryOtpCode\") || \"\" };",
+                      "pm.variables.set(\"employeeRecoveryRequest\", JSON.stringify(body));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 204 and empty response\", function () {",
+                      "    pm.response.to.have.status(204);",
+                      "    pm.expect(pm.response.text()).to.equal(\"\");",
+                      "});",
+                      "pm.test(\"No session is issued and the response is not cached\", function () {",
+                      "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.equal(\"no-store\");",
+                      "});",
+                      "if (pm.response.code === 204) pm.environment.set(\"employeeRecoveryOtpCode\", \"\");"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{employeeRecoveryRequest}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/recovery/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "recovery",
+                    "verify"
+                  ]
+                },
+                "description": "Use the eight-digit string from Mailpit. ID recovery queues an email. Password recovery grants a 60-second reset proof."
+              },
+              "response": []
+            },
+            {
+              "name": "Reset Employee Password",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const body = { challengeId: pm.environment.get(\"employeeRecoveryChallengeId\") || \"\", newPassword: pm.environment.get(\"employeeRecoveryNewPassword\") || \"\" };",
+                      "pm.variables.set(\"employeeRecoveryRequest\", JSON.stringify(body));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 204 and empty response\", function () {",
+                      "    pm.response.to.have.status(204);",
+                      "    pm.expect(pm.response.text()).to.equal(\"\");",
+                      "});",
+                      "pm.test(\"No session is issued and the response is not cached\", function () {",
+                      "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.equal(\"no-store\");",
+                      "});",
+                      "if (pm.response.code === 204) pm.environment.set(\"employeeRecoveryNewPassword\", \"\");"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{employeeRecoveryRequest}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/reset-password",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "reset-password"
+                  ]
+                },
+                "description": "Complete only after password recovery verification. Enter a synthetic new password and sign in normally afterward."
+              },
+              "response": []
+            },
+            {
+              "name": "Start Employee Recovery for Unknown Email",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const body = { email: pm.variables.replaceIn(\"{{$guid}}\") + \"@example.test\" };",
+                      "pm.variables.set(\"employeeRecoveryRequest\", JSON.stringify(body));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
+                      "if (pm.response.code === 200) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Only neutral challenge metadata is returned\", function () {",
+                      "        pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                      "        pm.expect(body.status).to.equal(\"VERIFICATION_REQUIRED\");",
+                      "        pm.expect(body.challengeId).to.match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);",
+                      "        pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
+                      "    });",
+                      "}",
+                      "pm.test(\"No session is issued and the response is not cached\", function () {",
+                      "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.equal(\"no-store\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{employeeRecoveryRequest}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/forgot-user-id",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "forgot-user-id"
+                  ]
+                },
+                "description": "Sends a generated unknown address and leaves the current recovery reference available in the environment."
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Unknown Employee Recovery Proof",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const body = { challengeId: pm.variables.replaceIn(\"{{$guid}}\"), code: \"00000000\" };",
+                      "pm.variables.set(\"employeeRecoveryRequest\", JSON.stringify(body));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Unknown proof is rejected uniformly\", function () {",
+                      "    pm.response.to.have.status(400);",
+                      "    pm.expect(pm.response.json().code).to.equal(\"INVALID_CHALLENGE\");",
+                      "});",
+                      "pm.test(\"No session is issued and the response is not cached\", function () {",
+                      "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.equal(\"no-store\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "noauth"
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{employeeRecoveryRequest}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/employee/recovery/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "employee",
+                    "recovery",
+                    "verify"
+                  ]
+                },
+                "description": "A generated unknown reference is rejected using the uniform invalid challenge error."
               },
               "response": []
             }

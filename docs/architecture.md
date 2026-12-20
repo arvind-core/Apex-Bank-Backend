@@ -1773,6 +1773,31 @@ cause duplicate submission. An identity change after the final database check
 can race with SMTP acceptance. The local/test worker polls only when recovery
 HTTP is activated. Future scheduled jobs can invoke `RecoveredLoginIdDelivery.processBatch()`.
 
+### Employee recovery
+
+The separate default-off employee recovery opt-in uses the employee HTTP
+activation predicate. Initiation charges global and protected client and
+identifier counters before resolving an account, then charges the protected
+account counter when the account is known. Resend and verification charge
+global and protected IP and reference budgets before loading the challenge.
+Reset uses the global recovery limits and protected submission budgets.
+Normalized identity counters apply to persisted decoys and real challenges.
+
+Employee recovery purposes have versioned bindings to the employee, owning
+account, current role, stored destination and authentication revision.
+Issuance, rotation and verification serialize on the recovery identity, then
+lock the account and challenge. The account lock follows the existing protocol
+for employee mutations. The current Manager deactivation deadline is exclusive.
+OTP email submission rechecks eligibility and the code generation after
+commit. Password reset hashes outside the transaction between two locked
+checks and consumes the proof, writes the credential, advances the revision,
+and records audit atomically.
+
+The existing bounded login-ID worker handles employee intents when employee
+recovery is active. It checks the consumed purpose, employee, account, role,
+stored destination, revision, and deadline before SMTP. The same lease, retry,
+SMTP race, and cleanup semantics apply as for customer delivery.
+
 ### Expired authentication data
 
 `AuthenticationDataCleanup.runBatch` uses one UTC cutoff and one READ COMMITTED

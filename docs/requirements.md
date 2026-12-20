@@ -145,8 +145,20 @@ requires the current password and a dedicated OTP bound to the exact new
 password. Completion invalidates earlier refresh credentials and requires
 ordinary login to obtain a new session.
 
+Eligible employees with established credentials may recover their login ID or
+reset their password through separate public employee endpoints. Recovery
+requires its own direct local or test opt-in and the protected employee
+security policy. Only the current authoritative employee email receives an
+OTP. A successful ID verification queues delivery of the login ID to that
+address. Password verification grants a short-lived, single-use proof.
+Reset consumes that proof, changes the password and durable authentication
+revision, and records an audit event in one transaction. Ordinary employee
+password and OTP login is required to obtain a new session. Pending, inactive,
+locked, mixed, and expired identities are excluded.
+
 New employee credentials and password changes require a nonblank valid Unicode
-password of 16–128 code points, preserved exactly. First Admin bootstrap
+password of 16–128 code points, preserved exactly. Recovery uses the same
+password policy. First Admin bootstrap
 continues to use its bootstrap policy. Protected employee OTP and mandatory
 abuse limits are set by the deployment, including the additional admission
 layer before any employee credential lookup. Login, OTP completion, resend,

@@ -4,6 +4,8 @@ public enum OtpPurpose {
     REGISTER_CUSTOMER,
     FORGOT_USER_ID,
     FORGOT_PASSWORD,
+    EMPLOYEE_FORGOT_USER_ID,
+    EMPLOYEE_FORGOT_PASSWORD,
     LOGIN,
     CHANGE_PASSWORD,
     CUSTOMER_PHONE_NUMBER_CHANGE,
@@ -65,5 +67,9 @@ public enum OtpPurpose {
 
     public boolean isProvisioningStepUp() {
         return this == ADMIN_CREATE_MANAGER || this == ADMIN_CREATE_ADMIN || this == ADMIN_REISSUE_INVITATION;
+    }
+
+    public boolean isEmployeeRecovery() {
+        return this == EMPLOYEE_FORGOT_USER_ID || this == EMPLOYEE_FORGOT_PASSWORD;
     }
 }

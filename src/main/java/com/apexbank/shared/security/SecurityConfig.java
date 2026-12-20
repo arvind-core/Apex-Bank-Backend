@@ -464,6 +464,12 @@ public class SecurityConfig {
                             auth.requestMatchers(HttpMethod.GET, "/api/v1/auth/me").hasAnyRole("MANAGER", "ADMIN");
                         }
                     }
+                    if (AuthHttpActivation.employeeRecovery(environment)) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/auth/employee/forgot-user-id",
+                                "/api/v1/auth/employee/forgot-password",
+                                "/api/v1/auth/employee/recovery/challenges/{challengeId}/resend",
+                                "/api/v1/auth/employee/recovery/verify", "/api/v1/auth/employee/reset-password").permitAll();
+                    }
                     auth.requestMatchers("/api/v1/auth/employee/**").denyAll();
                     if (recoveryHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST, "/api/v1/auth/forgot-user-id",

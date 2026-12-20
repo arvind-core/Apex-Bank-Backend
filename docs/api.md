@@ -1780,6 +1780,47 @@ tokens can remain valid until their five-minute expiry, subject to current
 identity eligibility. Complete a fresh employee login to obtain new credentials.
 All employee credential lifecycle responses use `Cache-Control: no-store`.
 
+## 28.17 Employee ID and password recovery
+
+Enable `apexbank.auth.employee-recovery.http-enabled` explicitly alongside
+all employee authentication prerequisites in §28.13, in a direct `local` or
+`test` servlet environment with `server.forward-headers-strategy=none`. The
+switch defaults to off. An active `prod` profile disables recovery, including
+in mixed profiles. These routes use the same browser origin and request
+framing rules as employee login. Responses use `Cache-Control: no-store`.
+
+| Method and path | Request | Success |
+|---|---|---|
+| `POST /api/v1/auth/employee/forgot-user-id` | JSON string `email` | `200 VERIFICATION_REQUIRED` with `challengeId` and `expiresAt` |
+| `POST /api/v1/auth/employee/forgot-password` | JSON string `loginId` | `200 VERIFICATION_REQUIRED` with `challengeId` and `expiresAt` |
+| `POST /api/v1/auth/employee/recovery/challenges/{challengeId}/resend` | Empty body | `200 VERIFICATION_REQUIRED` with the same reference and expiry for a pending challenge |
+| `POST /api/v1/auth/employee/recovery/verify` | JSON strings `challengeId` and `code` | `204 No Content` |
+| `POST /api/v1/auth/employee/reset-password` | JSON strings `challengeId` and `newPassword` | `204 No Content` |
+
+The initiation response has the same fields for eligible, unknown, and
+ineligible identifiers. The server selects the employee identity, purpose,
+and stored email address. The OTP has eight digits and three attempts, lasts
+180 seconds, and can be resent after 60 seconds. A resend within cooldown
+returns the retained metadata. Rotation preserves the original deadline
+and attempt count. Pending decoys and stale bindings send no email.
+
+Enter the code as a string to preserve leading zeroes. A successful User ID
+verification consumes its challenge and queues an email containing the login
+ID for delivery to the verified stored address. Password verification grants
+a single-use proof for 60 seconds. Password reset uses the policy in §28.15
+and preserves the supplied string exactly. Both completion responses have
+empty bodies and issue no session. Password reset invalidates previous refresh
+credentials and authentication proofs. Existing access tokens keep their
+five-minute lifetime and are subject to current role and eligibility checks.
+Sign in with the new password and ordinary employee OTP to obtain a session.
+
+A syntactically valid request with an incorrect, stale, expired, consumed,
+or wrong-purpose proof returns `400 INVALID_CHALLENGE` when admitted.
+Malformed inputs and passwords outside policy return sanitized validation
+errors. Global and protected rate limits apply to real and decoy requests.
+Reached limits return `429 RATE_LIMIT_EXCEEDED`. Unavailable mandatory Redis
+enforcement returns `503 OTP_RATE_LIMIT_UNAVAILABLE`.
+
 # 29. Authentication Authorization Rules
 
 Authentication identifies the caller. Authorization applies additional checks.

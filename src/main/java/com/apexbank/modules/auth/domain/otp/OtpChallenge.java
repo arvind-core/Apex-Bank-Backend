@@ -360,7 +360,7 @@ public class OtpChallenge {
 
     private static boolean isRecoveryPurpose(OtpPurpose purpose) {
         return purpose == OtpPurpose.FORGOT_USER_ID
-                || purpose == OtpPurpose.FORGOT_PASSWORD;
+                || purpose == OtpPurpose.FORGOT_PASSWORD || purpose.isEmployeeRecovery();
     }
 
     private static void validateUserContext(
@@ -381,6 +381,9 @@ public class OtpChallenge {
             throw new IllegalArgumentException(
                     "User account is required for this OTP purpose"
             );
+        }
+        if (userAccount != null && purpose.isEmployeeRecovery() && !userAccount.getRole().isEmployee()) {
+            throw new IllegalArgumentException("Employee recovery requires an employee account");
         }
     }
 

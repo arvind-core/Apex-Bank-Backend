@@ -7,11 +7,13 @@ import com.apexbank.modules.auth.infrastructure.persistence.recovery.RecoveredLo
 import com.apexbank.modules.auth.infrastructure.persistence.recovery.RecoveredLoginIdDeliveryRepository.Claim;
 import com.apexbank.shared.email.EmailDeliveryException;
 import com.apexbank.shared.email.EmailSender;
+import com.apexbank.shared.security.AuthHttpActivation;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -31,16 +33,18 @@ public class RecoveredLoginIdDelivery {
     private final AuthenticationEmailResolver emails;
     private final EmailSender sender;
     private final Clock clock;
+    private final Environment environment;
     private final TransactionTemplate transaction;
 
     RecoveredLoginIdDelivery(RecoveredLoginIdDeliveryRepository intents, UserAccountRepository accounts,
-                             AuthenticationEmailResolver emails, EmailSender sender, Clock clock,
+                             AuthenticationEmailResolver emails, EmailSender sender, Clock clock, Environment environment,
                              PlatformTransactionManager transactions) {
         this.intents = intents;
         this.accounts = accounts;
         this.emails = emails;
         this.sender = sender;
         this.clock = clock;
+        this.environment = environment;
         this.transaction = new TransactionTemplate(transactions);
     }
 
@@ -50,6 +54,10 @@ public class RecoveredLoginIdDelivery {
     }
 
     public int processBatch() {
+        return processBatch(true, AuthHttpActivation.employeeRecovery(environment));
+    }
+
+    int processBatch(boolean customer, boolean employee) {
         if (TransactionSynchronizationManager.isActualTransactionActive()
                 || TransactionSynchronizationManager.isSynchronizationActive()) {
             throw new IllegalTransactionStateException("Recovery email processing requires a standalone invocation");
@@ -57,7 +65,7 @@ public class RecoveredLoginIdDelivery {
         int processed = 0;
         while (processed < BATCH_SIZE) {
             Instant now = clock.instant();
-            var claimed = transaction.execute(status -> intents.claim(now, now.plus(LEASE)));
+            var claimed = transaction.execute(status -> intents.claim(now, now.plus(LEASE), customer, employee));
             if (claimed.isEmpty()) {
                 break;
             }
@@ -73,10 +81,13 @@ public class RecoveredLoginIdDelivery {
         // time between the final authority check and SMTP submission short.
         Instant retryAt = null;
         String outcome = "SUPPRESSED";
-        if (message != null) {
+        Instant checkedAt = clock.instant();
+        if (message != null && (!claim.employee() || (AuthHttpActivation.employeeRecovery(environment)
+                && checkedAt.isBefore(claim.expiresAt()) && (message.deactivationDeadline() == null
+                || checkedAt.isBefore(message.deactivationDeadline()))))) {
             try {
                 sender.send(message.recipient(), "Recover your Apex Bank User ID",
-                        "Your Apex Bank User ID is: " + message.loginId());
+                        claim.employee() ? message.loginId() : "Your Apex Bank User ID is: " + message.loginId());
                 outcome = "SUBMITTED";
             } catch (EmailDeliveryException unavailable) {
                 retryAt = clock.instant().plus(RETRY_DELAY);
@@ -94,15 +105,28 @@ public class RecoveredLoginIdDelivery {
 
     private Message prepare(Claim claim) {
         var owner = accounts.findByIdForUpdate(claim.ownerId()).orElse(null);
-        if (owner == null || owner.getRole() != UserRole.CUSTOMER || owner.getAuthRevision() != claim.revision()) {
+        if (owner == null || owner.getAuthRevision() != claim.revision()) {
+            return null;
+        }
+        if (claim.employee()) {
+            var destination = emails.resolveEmployeeRecovery(owner).orElse(null);
+            Instant now = clock.instant();
+            if (destination == null || !destination.isCurrentAt(now) || !intents.isCurrent(claim, now)
+                    || !intents.matchesEmployeeChallenge(claim, destination.employeeId(), owner.getRole().name(),
+                            destination.email(), now)) {
+                return null;
+            }
+            return new Message(destination.email(), owner.getLoginId(), destination.deactivationDeadline());
+        }
+        if (owner.getRole() != UserRole.CUSTOMER) {
             return null;
         }
         String email = emails.resolve(owner).orElse(null);
         return email != null && intents.isCurrent(claim, clock.instant())
-                ? new Message(email, owner.getLoginId()) : null;
+                ? new Message(email, owner.getLoginId(), null) : null;
     }
 
-    private record Message(String recipient, String loginId) {
+    private record Message(String recipient, String loginId, Instant deactivationDeadline) {
         @Override public String toString() { return "RecoveryEmail[REDACTED]"; }
     }
 }

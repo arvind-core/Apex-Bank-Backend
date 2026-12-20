@@ -38,6 +38,9 @@ public interface EmployeeRepository extends JpaRepository<Employee, UUID> {
 
     Optional<Employee> findByEmailIgnoreCase(String email);
 
+    @Query("SELECT e.userAccount.id FROM Employee e WHERE lower(e.email) = :email")
+    Optional<UUID> findAccountIdByNormalizedEmail(@Param("email") String email);
+
     boolean existsByEmployeeNumber(String employeeNumber);
 
     boolean existsByEmailIgnoreCase(String email);

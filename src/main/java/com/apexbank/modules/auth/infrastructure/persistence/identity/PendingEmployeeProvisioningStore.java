@@ -29,6 +29,11 @@ public class PendingEmployeeProvisioningStore {
                 .param("employeeId", employeeId).query(UUID.class).optional();
     }
 
+    public boolean exists(UUID employeeId) {
+        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM pending_employee_provisioning WHERE employee_id = :id)")
+                .param("id", employeeId).query(Boolean.class).single();
+    }
+
     /** The caller must hold the target account lock before locking pending provisioning. */
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<Pending> lockPending(UUID employeeId) {

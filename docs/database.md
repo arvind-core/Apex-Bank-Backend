@@ -1686,6 +1686,22 @@ also includes authoritative email, account and challenge reference. Consumption
 clears the context. The account hash, consumed challenge and actor audit commit
 together, and V11 invalidates prior refresh credentials by revision.
 
+### Employee recovery
+
+V79 adds `EMPLOYEE_FORGOT_USER_ID` and `EMPLOYEE_FORGOT_PASSWORD` to
+`otp_challenge`. An owned challenge requires an email and a versioned context
+containing the employee UUID, role, positive account authentication revision,
+and recovery identity digests. A synthetic employee challenge has no owner
+or destination, holds the recovery digests, and stays `PENDING`. The existing
+recovery identity index serves lookups by purpose, digest, and expiry. Rotation
+retains the challenge reference, deadline, and attempts.
+
+Verified employee ID recovery uses the existing `recovered_login_id_delivery`
+table. The worker reads the persisted challenge purpose to select the audience.
+For employee delivery it checks the consumed challenge binding against the
+eligible employee and current revision. Cleanup uses the same bounded expiry
+batches for employee challenges and delivery intents.
+
 ---
 
 ## 14.2 `telegram_link_challenge`

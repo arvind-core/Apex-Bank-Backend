@@ -112,6 +112,38 @@ class OtpAbuseProtection {
         limiter.enforceEmployee(List.of(new Counter(Scope.RESEND_IDENTITY, accountIdentity(ownerId))));
     }
 
+    void admitEmployeeRecoveryIssue(OtpRecoveryIdentity identity, OtpRequestContext context) {
+        limiter.enforce(List.of(new Counter(Scope.PUBLIC_RECOVERY_IP, clientIp(context)),
+                new Counter(Scope.PUBLIC_RECOVERY_IDENTITY, recoveryIdentity(identity))));
+        limiter.enforceEmployee(List.of(new Counter(Scope.ISSUE_IP, clientIp(context)),
+                new Counter(Scope.ISSUE_IDENTITY, recoveryIdentity(identity))));
+    }
+
+    void admitEmployeeRecoveryResend(UUID reference, OtpRequestContext context) {
+        admitRecoveryIp(context);
+        admitEmployeeResend(reference, context);
+    }
+
+    void admitEmployeeRecoveryVerification(UUID reference, OtpRequestContext context) {
+        admitRecoveryIp(context);
+        admitEmployeeVerification(reference, context);
+    }
+
+    void admitEmployeeRecoveryReset(UUID reference, OtpRequestContext context) {
+        admitPasswordReset(reference, context);
+        limiter.enforceEmployee(List.of(new Counter(Scope.PROTECTED_SUBMISSION_IP, clientIp(context))));
+    }
+
+    void employeeRecoveryIdentity(Scope scope, OtpRecoveryIdentity identity, UUID ownerId) {
+        String submittedIdentity = recoveryIdentity(identity);
+        limiter.enforce(List.of(new Counter(Scope.PUBLIC_RECOVERY_IDENTITY, submittedIdentity)));
+        var counters = new ArrayList<>(List.of(new Counter(scope, submittedIdentity)));
+        if (ownerId != null) {
+            counters.add(new Counter(scope, accountIdentity(ownerId)));
+        }
+        limiter.enforceEmployee(counters);
+    }
+
     void admitRecoveryIp(OtpRequestContext context) {
         admitIp(Scope.PUBLIC_RECOVERY_IP, context);
     }

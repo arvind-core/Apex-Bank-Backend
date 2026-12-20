@@ -1492,14 +1492,32 @@ and new passwords and verified challenge. A successful `204` requires a fresh
 employee login to obtain a new session. An existing access token can remain
 valid until its five-minute expiry, subject to current identity eligibility.
 
+### Employee ID and password recovery
+
+With the employee login prerequisites enabled for direct loopback, set
+`EMPLOYEE_RECOVERY_HTTP_ENABLED=true` for your local run. The separate flag
+defaults to off. Use synthetic Manager or Admin credentials and local Mailpit.
+
+Use the **Employee Recovery** Postman folder. Run **Start Employee User ID
+Recovery** with the employee email or **Start Employee Password Recovery** with
+the login ID. Both return challenge metadata. Read the code in Mailpit and run
+**Verify Employee Recovery OTP**. For ID recovery, read the login ID in the
+subsequent Mailpit message. For password recovery, set a synthetic 16–128
+code-point password and run **Reset Employee Password** within 60 seconds of
+verification. Both completion responses are empty. Sign in with the ordinary
+employee password and OTP flow to obtain a session.
+
+**Start Employee Recovery for Unknown Email** exercises the neutral response
+with a generated address. **Reject Unknown Employee Recovery Proof** checks the
+uniform rejection. See [API §28.17](docs/api.md#2817-employee-id-and-password-recovery).
+
 ### Customer login
 
 Use `POST /api/v1/auth/login` with the registered customer credentials, retrieve
 the code from Mailpit, and submit it to `POST /api/v1/auth/verify-second-factor`.
 Send the returned bearer token to `GET /api/v1/auth/me`. The refresh credential
 is issued in a Secure session cookie. Browser cookie behavior on HTTP loopback
-depends on the client. Public employee login and production HTTP activation
-remain disabled. In the Postman local environment, set `currentPassword` to
+depends on the client. In the Postman local environment, set `currentPassword` to
 the customer's synthetic password and update `otpCode` for each challenge.
 Registration uses its own `registrationPassword` variable.
 
