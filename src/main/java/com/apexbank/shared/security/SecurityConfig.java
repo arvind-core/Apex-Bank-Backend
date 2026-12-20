@@ -386,10 +386,11 @@ public class SecurityConfig {
                     ).hasRole("MANAGER");
 
                     String pendingRequests = "/api/v1/customers/me/pending-requests";
-                    if (AuthHttpActivation.customerPendingRequests(environment)) {
-                        auth.requestMatchers(HttpMethod.GET, pendingRequests).hasRole("CUSTOMER");
+                    String dashboard = "/api/v1/customers/me/dashboard";
+                    if (AuthHttpActivation.customerDashboard(environment)) {
+                        auth.requestMatchers(HttpMethod.GET, pendingRequests, dashboard).hasRole("CUSTOMER");
                     }
-                    auth.requestMatchers(pendingRequests, pendingRequests + "/**").denyAll();
+                    auth.requestMatchers(pendingRequests, pendingRequests + "/**", dashboard, dashboard + "/**").denyAll();
 
                     String profileChanges = "/api/v1/customer-profile-change-requests";
                     if (customerProfileHttpEnabled) {

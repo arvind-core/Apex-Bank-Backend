@@ -52,6 +52,17 @@ The same filtered union supplies the global count and ordered page inside a
 repeatable-read transaction. Read-time deadline predicates apply even before
 a cleanup job runs. The projection requires no schema changes.
 
+The customer dashboard reads `account` and `upi` for effective account state,
+active balances and default mapping, and reuses the unified transaction
+history ownership joins for recent activity and the request union for pending
+items. `credit_card.outstanding_amount` and `credit_balance` carry the recorded
+card balances. Billed obligations use `credit_card_billing_cycle` remaining
+principal and charges after payment allocations. Active loan principal comes
+from `loan`, and remaining dues use unpaid `loan_emi` amounts and the late fee
+and policy day stored with the contract. Collections use deterministic SQL
+limits for activity, pending rows and the nearest dues. No dashboard tables
+or migration are required.
+
 ---
 
 # 2. Main Table Groups

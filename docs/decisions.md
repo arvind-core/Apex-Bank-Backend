@@ -80,6 +80,11 @@ Show, in a clear hierarchy:
 - Pending requests.
 - Upcoming EMI/card dues and important alerts.
 
+The snapshot includes masked owned products, five recent financial events,
+three pending requests and up to three nearest unpaid obligations. It uses
+the existing detail and payment flows. Overdue amounts follow Asia/Kolkata
+dates. Availability and action hints come from the owning workflow's state.
+
 ### 8.5 — Accounts
 
 Use one Accounts page listing the customer's accounts, with a separate details page for each selected account.

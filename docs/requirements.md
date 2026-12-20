@@ -572,6 +572,13 @@ Customer can view:
 
 Unified activity is a combined view of existing records, not a second financial source of truth.
 
+The customer dashboard reads an eligible customer's accounts, five recent
+unified events, the pending request count and preview, UPI availability, credit
+card balances and active loan principal in one read-only snapshot. It shows
+up to three nearest payable obligations and distinguishes overdue totals from
+amounts due today or later. Account summaries preserve the primary mapping
+while an account is temporarily unavailable.
+
 Customers can open a consolidated Pending Requests list with active requests
 visible to them, each workflow's current status and deadline, and a link to
 the corresponding detail. The list reports cancellation eligibility and

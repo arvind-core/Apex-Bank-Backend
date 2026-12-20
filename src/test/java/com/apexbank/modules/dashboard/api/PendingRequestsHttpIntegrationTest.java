@@ -3,7 +3,9 @@ package com.apexbank.modules.dashboard.api;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.branchtransfer.BranchTransfers;
 import com.apexbank.modules.account.application.closure.AccountClosures;
+import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.scheduled.ScheduledPayments;
+import com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.account.domain.ScheduledPayment;
 import com.apexbank.modules.auth.application.token.TokenOperations;
@@ -16,7 +18,10 @@ import com.apexbank.modules.card.domain.Limits;
 import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.customer.application.profile.CustomerProfileChanges;
 import com.apexbank.modules.customer.domain.profile.ProfileChanges;
+import com.apexbank.modules.dashboard.application.CustomerDashboard;
 import com.apexbank.modules.dashboard.application.PendingRequests;
+import com.apexbank.modules.dashboard.infrastructure.CustomerDashboardReadStore;
+import com.apexbank.modules.finance.application.central.TransferFunds.Method;
 import com.apexbank.modules.loan.application.LoanApplications;
 import com.apexbank.modules.loan.application.LoanProducts;
 import com.apexbank.modules.loan.domain.LoanApplication;
@@ -30,7 +35,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -46,10 +53,14 @@ import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -58,8 +69,16 @@ import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -78,6 +97,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
     private static final String PATH = "/api/v1/customers/me/pending-requests";
+    private static final String DASHBOARD = "/api/v1/customers/me/dashboard";
     private static final Instant START = Instant.parse("2030-01-02T00:00:00Z");
     private static final Money LIMIT = Money.positive(BigDecimal.TEN);
     private static final Money INCREASE = Money.positive(BigDecimal.valueOf(20));
@@ -88,6 +108,8 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private TokenOperations tokens;
     @Autowired private EntityManager entities;
     @Autowired private PendingRequests pending;
+    @Autowired private CustomerDashboard dashboard;
+    @Autowired private ExecuteAccountTransfer payments;
     @Autowired private AccountClosures closures;
     @Autowired private BranchTransfers transfers;
     @Autowired private CustomerProfileChanges profiles;
@@ -95,6 +117,9 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private LoanApplications loans;
     @Autowired private LoanProducts products;
     @Autowired private MutableClock clock;
+    @MockitoSpyBean private JdbcClient dashboardJdbc;
+    @MockitoSpyBean private CustomerDashboardReadStore dashboardReads;
+    @MockitoSpyBean private AccountExpiry accountExpiry;
 
     @DynamicPropertySource
     static void signingKeys(DynamicPropertyRegistry registry) {
@@ -107,7 +132,11 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
     @BeforeEach
     void resetClock() {
         clock.instant = START;
-        jdbc.sql("UPDATE bank_configuration SET account_closure_request_validity_hours = 24 WHERE id = 1").update();
+        jdbc.sql("""
+                UPDATE bank_configuration SET account_closure_request_validity_hours = 24, transfer_minimum = .01,
+                    transfer_maximum = 100, transfer_daily_maximum = 100, transfer_otp_threshold = 100,
+                    account_ifsc_fee = 0, upi_fee = 0 WHERE id = 1
+                """).update();
     }
 
     @Test
@@ -151,6 +180,10 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
         assertThat(preview.totalElements()).isEqualTo(10);
         assertThat(preview.items()).extracting(item -> item.requestId().toString())
                 .containsExactlyElementsOf(all.path("items").valueStream().limit(3).map(row -> row.path("requestId").asString()).toList());
+        var dashboardPreview = dashboardPage(owner).path("pendingRequests");
+        assertThat(dashboardPreview.path("totalElements")).isEqualTo(all.path("totalElements"));
+        assertThat(dashboardPreview.path("items").valueStream().toList())
+                .containsExactlyElementsOf(all.path("items").valueStream().limit(3).toList());
 
         var creditLimit = type(all, "CREDIT_CARD_LIMIT");
         var debitLimit = type(all, "DEBIT_CARD_LIMIT");
@@ -273,6 +306,171 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
                 .andExpect(status().isForbidden());
         jdbc.sql("UPDATE user_account SET status = 'LOCKED' WHERE id = :id").param("id", owner.userId()).update();
         mvc.perform(get(PATH).header(HttpHeaders.AUTHORIZATION, bearer)).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void dashboardScopesBalancesAndKeepsTheDefaultMappingWhileAnAccountIsUnavailable() throws Exception {
+        Actor owner = actor(UserRole.CUSTOMER);
+        Actor other = actor(UserRole.CUSTOMER);
+        UUID foreignAccount = account(other, AccountType.SAVINGS);
+        Actor historicalOwner = actor(UserRole.CUSTOMER);
+        UUID historical = zeroBalanceAccount(historicalOwner, AccountType.SAVINGS);
+        jdbc.sql("UPDATE account SET status = 'CLOSED', closed_at = updated_at WHERE id = :id").param("id", historical).update();
+        var empty = dashboardPage(owner);
+        assertThat(empty.path("asOf").asString()).isEqualTo(START.toString());
+        assertThat(empty.path("combinedActiveBalance").decimalValue()).isEqualByComparingTo("0.00");
+        assertThat(empty.path("activeAccountCount").asInt()).isZero();
+        assertThat(empty.path("savings").isNull()).isTrue();
+        assertThat(empty.path("current").isNull()).isTrue();
+        for (String array : List.of("recentActivity", "creditCards", "activeLoans", "nearestDues")) {
+            assertThat(empty.path(array).isArray()).isTrue();
+            assertThat(empty.path(array).isEmpty()).isTrue();
+        }
+        assertThat(empty.path("upi").path("defaultAvailable").asBoolean()).isFalse();
+        assertThat(empty.path("upi").path("defaultAccountId").isNull()).isTrue();
+        assertThat(empty.toString()).doesNotContain(foreignAccount.toString());
+        assertThat(dashboardPage(historicalOwner).path("savings").isNull()).isTrue();
+        mvc.perform(get("/api/v1/accounts/" + historical).header(HttpHeaders.AUTHORIZATION, bearer(historicalOwner)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CLOSED"));
+
+        UUID savings = account(owner, AccountType.SAVINGS);
+        var single = dashboardPage(owner);
+        assertThat(single.path("combinedActiveBalance").decimalValue()).isEqualByComparingTo("20.00");
+        assertThat(single.path("savings").path("primary").asBoolean()).isTrue();
+        assertThat(single.path("savings").path("maskedAccountNumber").asString()).matches("\\*{4}[0-9]{4}");
+        mvc.perform(get(single.path("savings").path("detailPath").asString())
+                .header(HttpHeaders.AUTHORIZATION, bearer(other))).andExpect(status().isNotFound());
+
+        UUID current = zeroBalanceAccount(owner, AccountType.CURRENT);
+        assertThat(dashboardPage(owner).path("current").path("balance").decimalValue()).isEqualByComparingTo("0.00");
+        var receipt = payments.execute(owner, savings, current, Method.OWN_ACCOUNT, new BigDecimal("1.23"),
+                "Private fixture remark", key());
+        var moved = dashboardPage(owner);
+        assertThat(moved.path("activeAccountCount").asInt()).isEqualTo(2);
+        assertThat(moved.path("combinedActiveBalance").decimalValue()).isEqualByComparingTo("20.00");
+        assertThat(moved.path("savings").path("balance").decimalValue()).isEqualByComparingTo("18.77");
+        assertThat(moved.path("current").path("balance").decimalValue()).isEqualByComparingTo("1.23");
+        assertThat(moved.path("recentActivity").valueStream()
+                .map(activity -> activity.path("transactionReference").asString()).toList()).containsOnlyOnce(receipt.transactionReference());
+        assertThat(moved.toString()).doesNotContain("Private fixture remark", "example.test", foreignAccount.toString());
+        payments.execute(owner, current, savings, Method.OWN_ACCOUNT, new BigDecimal("1.23"), null, key());
+
+        mvc.perform(patch("/api/v1/customers/me/default-upi").header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                .contentType(MediaType.APPLICATION_JSON).content(json.createObjectNode().put("accountId", current.toString()).toString()))
+                .andExpect(status().isOk());
+        var customPrefix = "dashboard-" + key().substring(0, 12);
+        mvc.perform(post("/api/v1/accounts/" + current + "/upis").header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                .header("Idempotency-Key", key()).contentType(MediaType.APPLICATION_JSON)
+                .content(json.createObjectNode().put("prefix", customPrefix).toString()))
+                .andExpect(status().isCreated());
+        var mapped = dashboardPage(owner);
+        assertThat(mapped.path("upi").path("availableCustomCount").asInt()).isOne();
+        assertThat(mapped.toString()).doesNotContain(customPrefix);
+        jdbc.sql("""
+                UPDATE account SET status = 'SUSPENDED', suspended_until = :at WHERE id = :account
+                """).param("at", START.plusSeconds(1).atOffset(ZoneOffset.UTC)).param("account", current).update();
+        var suspended = dashboardPage(owner);
+        assertThat(suspended.path("current").path("status").asString()).isEqualTo("SUSPENDED");
+        assertThat(suspended.path("current").path("primary").asBoolean()).isTrue();
+        assertThat(suspended.path("current").path("balance").isNull()).isTrue();
+        assertThat(suspended.path("upi").path("defaultAccountId").asString()).isEqualTo(current.toString());
+        assertThat(suspended.path("upi").path("defaultAvailable").asBoolean()).isFalse();
+        assertThat(suspended.path("upi").path("availableCustomCount").asInt()).isZero();
+        clock.instant = START.plusSeconds(1);
+        assertThat(dashboardPage(owner).path("current").path("status").asString()).isEqualTo("ACTIVE");
+        assertThat(dashboardPage(owner).path("upi").path("defaultAvailable").asBoolean()).isTrue();
+
+        jdbc.sql("""
+                UPDATE account SET status = 'CLOSURE_COOLING', suspended_until = NULL, closure_cooling_ends_at = :at
+                WHERE id = :account
+                """).param("at", START.plusSeconds(2).atOffset(ZoneOffset.UTC)).param("account", current).update();
+        long audit = auditCount();
+        assertThat(dashboardPage(owner).path("current").path("status").asString()).isEqualTo("CLOSURE_COOLING");
+        clock.instant = START.plusSeconds(2);
+        var closed = dashboardPage(owner);
+        assertThat(closed.path("current").isNull()).isTrue();
+        assertThat(closed.path("upi").path("defaultAccountId").isNull()).isTrue();
+        assertThat(jdbc.sql("SELECT status FROM account WHERE id = :id").param("id", current).query(String.class).single())
+                .isEqualTo("CLOSURE_COOLING");
+        assertThat(auditCount()).isEqualTo(audit);
+    }
+
+    @Test
+    void dashboardUsesOneSnapshotAndBoundsProjectionQueriesAsHistoryGrows() {
+        Actor owner = actor(UserRole.CUSTOMER);
+        UUID savings = account(owner, AccountType.SAVINGS);
+        UUID current = zeroBalanceAccount(owner, AccountType.CURRENT);
+        profiles.submit(owner, branch, new ProfileChanges("Fixture change", null), "Fixture reason", key());
+        clearInvocations(dashboardJdbc);
+        var small = dashboard.get(owner);
+        verify(dashboardJdbc, times(8)).sql(anyString());
+        var snapshot = new TransactionTemplate(transactions);
+        snapshot.setReadOnly(true);
+        snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        try (var writer = Executors.newSingleThreadExecutor()) {
+            snapshot.executeWithoutResult(tx -> {
+                var before = dashboard.get(owner);
+                var transfer = writer.submit(() -> payments.execute(owner, savings, current, Method.OWN_ACCOUNT,
+                        new BigDecimal("1.23"), null, key()));
+                assertDoesNotThrow(() -> transfer.get(10, TimeUnit.SECONDS));
+                assertThat(dashboard.get(owner)).isEqualTo(before);
+            });
+        }
+        assertThat(dashboard.get(owner).current().balance()).isEqualByComparingTo("1.23");
+        assertThat(dashboard.get(owner).recentActivity()).hasSize(small.recentActivity().size() + 1);
+        for (int index = 0; index < 64; index++) {
+            payments.execute(owner, savings, current, Method.OWN_ACCOUNT, new BigDecimal("0.01"), null, key());
+        }
+        var tiedAt = START.plusSeconds(1);
+        clock.instant = tiedAt;
+        doReturn(tiedAt).when(accountExpiry).now();
+        var tiedReferences = new ArrayList<String>();
+        for (int index = 0; index < 6; index++) {
+            var failed = payments.execute(owner, savings, current, Method.OWN_ACCOUNT, new BigDecimal("30.00"), null, key());
+            assertThat(failed.status()).isEqualTo("FAILED");
+            tiedReferences.add(failed.transactionReference());
+        }
+        clearInvocations(dashboardJdbc);
+        var large = dashboard.get(owner);
+        verify(dashboardJdbc, times(8)).sql(anyString());
+        assertThat(large.recentActivity()).hasSize(5).doesNotHaveDuplicates();
+        assertThat(large.recentActivity()).allMatch(activity -> activity.transactionAt().equals(tiedAt));
+        assertThat(large.recentActivity().stream().map(activity -> activity.transactionReference()).toList())
+                .containsExactlyElementsOf(tiedReferences.stream().sorted(Comparator.reverseOrder()).limit(5).toList());
+        assertThat(dashboard.get(owner).recentActivity()).isEqualTo(large.recentActivity());
+    }
+
+    @Test
+    void dashboardAppliesSecurityAndSanitizesRequiredQueryFailure() throws Exception {
+        Actor owner = actor(UserRole.CUSTOMER);
+        String bearer = bearer(owner);
+        mvc.perform(get(DASHBOARD)).andExpect(status().isUnauthorized());
+        mvc.perform(get(DASHBOARD).header(HttpHeaders.AUTHORIZATION, "Bearer invalid")).andExpect(status().isUnauthorized());
+        for (Actor employee : List.of(admin, branchManager)) {
+            mvc.perform(get(DASHBOARD).header(HttpHeaders.AUTHORIZATION, bearer(employee))).andExpect(status().isForbidden());
+        }
+        mvc.perform(post(DASHBOARD).header(HttpHeaders.AUTHORIZATION, bearer)).andExpect(status().isForbidden());
+        mvc.perform(get(DASHBOARD + "/extra").header(HttpHeaders.AUTHORIZATION, bearer)).andExpect(status().isForbidden());
+        mvc.perform(get(DASHBOARD).header(HttpHeaders.AUTHORIZATION, bearer).header(HttpHeaders.ORIGIN, "http://localhost"))
+                .andExpect(status().isOk());
+        mvc.perform(get(DASHBOARD).header(HttpHeaders.AUTHORIZATION, bearer).header(HttpHeaders.ORIGIN, "https://foreign.test"))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(DASHBOARD + "?owner=x&owner=y").header(HttpHeaders.AUTHORIZATION, bearer))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+
+        doThrow(new DataAccessResourceFailureException("Private test diagnostic")).when(dashboardReads).accounts(any(), any());
+        mvc.perform(get(DASHBOARD).header(HttpHeaders.AUTHORIZATION, bearer)).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("INTERNAL_SERVER_ERROR"))
+                .andExpect(jsonPath("$.combinedActiveBalance").doesNotExist())
+                .andExpect(header().string("Cache-Control", "no-store"));
+        jdbc.sql("UPDATE user_account SET status = 'LOCKED' WHERE id = :id").param("id", owner.userId()).update();
+        mvc.perform(get(DASHBOARD).header(HttpHeaders.AUTHORIZATION, bearer)).andExpect(status().isUnauthorized());
+    }
+
+    private JsonNode dashboardPage(Actor owner) throws Exception {
+        return json.readTree(mvc.perform(get(DASHBOARD).header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn().getResponse().getContentAsString());
     }
 
     private JsonNode page(Actor owner, String query) throws Exception {

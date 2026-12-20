@@ -217,6 +217,13 @@ tables over JDBC. Identity checks, global count and bounded page reads share a
 read-only repeatable-read transaction. The projection has no workflow writes
 or provider calls. Type-specific APIs own all transitions.
 
+The customer dashboard uses the same combined profile and account activation
+gate. It authorizes the eligible customer through the account access boundary
+and composes minimal JDBC projections, transaction history ownership and the
+Pending Requests preview inside one repeatable-read, read-only transaction.
+The request captures one UTC instant for state and deadline rules. Query
+round trips are bounded independently of account and transaction history.
+
 ---
 
 # 4. Data Stores and Ownership

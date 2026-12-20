@@ -77,7 +77,7 @@ public final class AuthHttpActivation {
                 && "true".equalsIgnoreCase(environment.getProperty("apexbank.account.http-enabled"));
     }
 
-    public static boolean customerPendingRequests(Environment environment) {
+    public static boolean customerDashboard(Environment environment) {
         return customerProfile(environment) && customerAccounts(environment);
     }
 

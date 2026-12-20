@@ -28,7 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
 public class TransactionHistory {
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Kolkata");
-    private static final String FROM = """
+    private static final String SOURCES = """
             FROM financial_transaction f
             LEFT JOIN transaction_party s ON s.financial_transaction_id = f.id AND s.transfer_role = 'SOURCE'
             LEFT JOIN transaction_party d ON d.financial_transaction_id = f.id AND d.transfer_role = 'DESTINATION'
@@ -36,17 +36,22 @@ public class TransactionHistory {
             LEFT JOIN loan_payment repayment ON repayment.financial_transaction_id = f.id
             LEFT JOIN account purchase_account ON purchase_account.id = coalesce(f.purchase_account_id,
                 f.credit_card_payment_source_id, repayment.source_account_id)
-            LEFT JOIN transaction_party purchase_source ON purchase_source.financial_transaction_id = f.id
-                AND purchase_source.party_type = 'ACCOUNT' AND purchase_source.party_reference = purchase_account.id::text
             LEFT JOIN loan_origination loan ON loan.financial_transaction_id = f.id
             LEFT JOIN account settlement_account ON settlement_account.id = coalesce(f.credit_card_settlement_account_id, loan.destination_account_id)
+            """;
+    private static final String OWNED = """
+            WHERE (s.customer_id = :customer OR (d.customer_id = :customer AND f.status = 'SUCCESS')
+                OR o.customer_id = :customer OR purchase_account.customer_id = :customer OR settlement_account.customer_id = :customer)
+            """;
+    private static final String FROM = SOURCES + """
+            LEFT JOIN transaction_party purchase_source ON purchase_source.financial_transaction_id = f.id
+                AND purchase_source.party_type = 'ACCOUNT' AND purchase_source.party_reference = purchase_account.id::text
             LEFT JOIN transaction_party settlement_destination ON settlement_destination.financial_transaction_id = f.id
                 AND settlement_destination.party_type = 'ACCOUNT' AND settlement_destination.party_reference = settlement_account.id::text
             LEFT JOIN transaction_party created ON created.financial_transaction_id = f.id
                 AND created.party_type = 'ACCOUNT' AND created.party_reference = o.account_id::text
-            WHERE (s.customer_id = :customer OR (d.customer_id = :customer AND f.status = 'SUCCESS')
-                OR o.customer_id = :customer OR purchase_account.customer_id = :customer OR settlement_account.customer_id = :customer)
-            """;
+            """ + OWNED;
+    private static final String RECENT_FIRST = " ORDER BY f.transaction_at DESC, f.id DESC";
     private static final String SELECT = """
             SELECT f.id, f.transaction_reference, f.transaction_type, f.status, f.payment_method, f.amount,
                    f.fee_amount, f.transaction_at, f.remark, f.failure_reason, coalesce(loan.loan_id, repayment.loan_id) AS loan_id,
@@ -60,6 +65,20 @@ public class TransactionHistory {
                    d.account_ifsc_snapshot AS destination_ifsc, d.account_holder_snapshot AS destination_name
             """;
     private final JdbcClient jdbc;
+
+    /** Compact, customer-wide preview of the same events used by transaction history. */
+    public List<Activity> recent(UUID customer) {
+        return jdbc.sql("""
+                SELECT f.transaction_reference, f.transaction_type, f.status, f.amount, f.transaction_at
+                """ + SOURCES + OWNED + RECENT_FIRST + " LIMIT 5")
+                .param("customer", customer)
+                .query((row, index) -> {
+                    var reference = row.getString("transaction_reference");
+                    return new Activity(reference, row.getString("transaction_type"), row.getString("status"),
+                            row.getBigDecimal("amount"), row.getObject("transaction_at", OffsetDateTime.class).toInstant(),
+                            "/api/v1/transactions/" + reference);
+                }).list();
+    }
 
     public Page list(UUID customer, Query query) {
         var params = new MapSqlParameterSource("customer", customer);
@@ -102,7 +121,7 @@ public class TransactionHistory {
         }
         long total = jdbc.sql("SELECT count(*) " + from).paramSource(params).query(Long.class).single();
         params.addValue("limit", query.pageSize()).addValue("offset", (long) query.page() * query.pageSize());
-        var rows = jdbc.sql(SELECT + from + " ORDER BY f.transaction_at DESC, f.id DESC LIMIT :limit OFFSET :offset")
+        var rows = jdbc.sql(SELECT + from + RECENT_FIRST + " LIMIT :limit OFFSET :offset")
                 .paramSource(params).query((row, i) -> stored(row, customer)).list();
         return new Page(withEffects(rows, customer, query.accountId()), query.page(), query.pageSize(), total,
                 (total + query.pageSize() - 1) / query.pageSize());
@@ -180,6 +199,8 @@ public class TransactionHistory {
                           BigDecimal amount, BigDecimal fees, Instant transactionAt, String remark, String failureReason,
                           UUID loanId, Participant sourceAccount, Participant destination, List<Effect> accountEffects) {}
     public record Page(List<Details> items, int page, int pageSize, long totalElements, long totalPages) {}
+    public record Activity(String transactionReference, String transactionType, String status, BigDecimal amount,
+                           Instant transactionAt, String detailPath) {}
 
     private record StoredEffect(UUID eventId, Effect effect) {}
     private record Stored(UUID id, String reference, String type, String status, String method, BigDecimal amount,

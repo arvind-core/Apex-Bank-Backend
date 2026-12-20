@@ -1581,6 +1581,17 @@ Use each row's `navigation.detailPath` for details. The owning workflow
 handles cancellation when `cancellationAllowed` is true.
 See [Customer Pending Requests](docs/api.md#3381-customer-pending-requests).
 
+### Customer dashboard
+
+With the same direct local activation, use a synthetic customer's bearer to
+send `GET /api/v1/customers/me/dashboard`. The Postman Customer & Profile
+folder includes the snapshot and negative authorization and query checks.
+The snapshot includes masked savings and current summaries, five recent
+activities, the pending count and preview, UPI availability, card balances
+and active loan obligations, with separate overdue totals. Follow the
+returned detail paths for payment and servicing context.
+See [Customer Dashboard](docs/api.md#3382-customer-dashboard).
+
 ### Reviewed profile changes
 
 With the customer profile routes enabled, submit a legal name or complete

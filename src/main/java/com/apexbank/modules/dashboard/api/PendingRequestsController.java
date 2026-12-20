@@ -6,16 +6,12 @@ import com.apexbank.modules.dashboard.application.PendingRequests.Page;
 import com.apexbank.modules.dashboard.application.PendingRequests.Type;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthBrowserOrigin;
-import com.apexbank.shared.security.AuthHttpActivation;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
-import org.springframework.context.annotation.Condition;
-import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
-import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -29,7 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequiredArgsConstructor
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-@Conditional(PendingRequestsController.HttpEnabled.class)
+@Conditional(CustomerDashboardHttpEnabled.class)
 class PendingRequestsController {
     private static final Set<String> PARAMETERS = Set.of("requestType", "page", "pageSize", "sort");
     private final PendingRequests requests;
@@ -74,10 +70,4 @@ class PendingRequestsController {
         return new ApexBankException("VALIDATION_FAILED", HttpStatus.BAD_REQUEST, "Invalid pending requests query.");
     }
 
-    static class HttpEnabled implements Condition {
-        @Override
-        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
-            return AuthHttpActivation.customerPendingRequests(context.getEnvironment());
-        }
-    }
 }

@@ -71,6 +71,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.organization.branch-creation-retention=PT1H",
         "apexbank.organization.http-enabled=true",
         "apexbank.account.http-enabled=true",
+        "apexbank.customer.profile.http-enabled=true",
+        "server.forward-headers-strategy=none",
         "apexbank.account.opening-retention=PT1H",
         "apexbank.auth.jwt.enabled=true",
         "apexbank.auth.otp.enabled=true",
@@ -118,6 +120,48 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         jdbc.sql("UPDATE bank_configuration SET initial_trust_score = 50, account_closure_request_validity_hours = 24 WHERE id = 1")
                 .update();
         doReturn(CODE).when(generator).generate(6);
+    }
+
+    @Test
+    void dashboardShowsTheIndiaDateBoundaryAndDropsASettledInstallment() throws Exception {
+        var fixture = originateWithOverdueFee(7);
+        var due = firstDueDate(fixture.loan());
+        moveTo(due, 23, 59);
+        var before = dashboard(fixture.owner());
+        var loan = before.path("activeLoans").get(0);
+        var first = loan.path("nextInstallment");
+        String emiPath = first.path("detailPath").asString();
+        assertThat(first.path("dueDate").asString()).isEqualTo(due.toString());
+        assertThat(first.path("amount").decimalValue()).isEqualByComparingTo("100.00");
+        assertThat(loan.path("outstandingPrincipal").decimalValue()).isEqualByComparingTo("1200.00");
+        assertThat(loan.path("due").path("overdueAmount").decimalValue()).isEqualByComparingTo("0.00");
+        assertThat(before.path("nearestDues").get(0)).isEqualTo(first);
+        mvc.perform(get(emiPath).with(as(fixture.owner()))).andExpect(status().isOk());
+        mvc.perform(get(emiPath).with(as(customer()))).andExpect(status().isNotFound());
+
+        moveTo(due.plusDays(1), 0, 0);
+        var after = dashboard(fixture.owner());
+        var overdue = after.path("nearestDues").get(0);
+        assertThat(overdue.path("detailPath").asString()).isEqualTo(emiPath);
+        assertThat(overdue.path("overdue").asBoolean()).isTrue();
+        assertThat(overdue.path("amount").decimalValue()).isEqualByComparingTo("107.00");
+        assertThat(after.path("dueTotals").path("loans").path("overdueAmount").decimalValue()).isEqualByComparingTo("107.00");
+        assertThat(after.path("dueTotals").path("loans").path("nonOverdueAmount").decimalValue()).isEqualByComparingTo("1100.00");
+        assertThat(after.path("activeLoans").get(0).path("nextInstallment").path("detailPath").asString()).isNotEqualTo(emiPath);
+
+        var payment = new Payment(fixture.account(), Mode.DUE, null);
+        String key = key();
+        var proof = provePayment(fixture.owner(), fixture.loan(), payment, key);
+        assertThat(servicing.pay(fixture.owner(), fixture.loan(), payment, key, proof).totalPaid()).isEqualByComparingTo("107.00");
+        var settled = dashboard(fixture.owner());
+        assertThat(settled.path("activeLoans").get(0).path("outstandingPrincipal").decimalValue()).isEqualByComparingTo("1100.00");
+        assertThat(settled.path("dueTotals").path("loans").path("overdueAmount").decimalValue()).isEqualByComparingTo("0.00");
+        assertThat(settled.path("nearestDues").get(0).path("detailPath").asString()).isNotEqualTo(emiPath);
+    }
+
+    private tools.jackson.databind.JsonNode dashboard(Actor owner) throws Exception {
+        return json.readTree(mvc.perform(get("/api/v1/customers/me/dashboard").with(as(owner)))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
     }
 
     @Test

@@ -2581,6 +2581,40 @@ and one UTC instant. Eligibility describes that snapshot. Clients confirm
 cancellation and submit through the listed workflow, which revalidates state.
 The two POST cancellation routes require an `Idempotency-Key`.
 
+## 33.8.2 Customer Dashboard
+
+```http
+GET /api/v1/customers/me/dashboard
+Authorization: Bearer <synthetic-customer-token>
+```
+
+Returns a compact `200 OK` snapshot in INR for the authenticated, currently
+eligible CUSTOMER. Use the direct HTTP activation and same-origin rules
+in §33.8.1. The response uses `Cache-Control: no-store`. Missing, invalid or
+revoked credentials return `401`. An authenticated caller with another role,
+an unsupported method, or a cross-origin browser request receives `403`.
+The route takes no query parameters. A query parameter returns
+`400 VALIDATION_FAILED`. If a required read fails, the request returns a
+sanitized error.
+
+| Field | Source and absence |
+| --- | --- |
+| `asOf` | One UTC instant for effective state and deadline evaluation. Dues use its Asia/Kolkata business date. All reads share one PostgreSQL snapshot. |
+| `combinedActiveBalance`, `activeAccountCount` | Exact sum and count of effectively ACTIVE owned accounts. An empty active set returns zero and a count of zero. |
+| `savings`, `current` | Owned account type, status, masked number, primary flag, balance and account detail path. Suspended and closure-cooling accounts have a null balance. A suspension ending at or before `asOf` is effectively ACTIVE. A closed account or completed cooling period is omitted from the summary. A missing product returns null. The primary flag follows the active default phone UPI mapping even while its account is unavailable. |
+| `recentActivity` | Up to five unique events visible through customer transaction history, newest first by transaction instant and then event UUID descending. An own-account transfer is one item. Each item carries a reference, type, status, amount, UTC event instant and transaction detail path. |
+| `pendingRequests` | `totalElements` and the first three `items` in the default order from §33.8.1 at the same `asOf`. |
+| `upi` | Owning account ID for the mapped default phone UPI, whether that default is available, a count of active custom UPIs on effectively active accounts, and the UPI list path. An unmapped or effectively closed default has a null account ID and false availability. A mapped unavailable account keeps its ID and has false availability. |
+| `creditCards` | Non-closed cards with masked number, effective status, recorded outstanding amount and credit balance, separate overdue and non-overdue billed amounts, and the earliest unpaid billed cycle or null. Includes card and cycle detail paths. Remaining billed amount is principal plus charges after allocation. Unbilled activity is reflected in the card balance. |
+| `activeLoans` | Active loans with recorded outstanding principal, separate overdue and non-overdue unpaid installment amounts, and the first unpaid installment due today or later, or null. Includes loan and installment detail paths. Installment amounts include a contractual late fee only once its policy day is reached. |
+| `nearestDues` | Up to three unpaid billed card cycles or first unpaid installments per active loan, ordered by due date, product type, product UUID and obligation UUID, all ascending. Each due has its product and obligation IDs, date, remaining amount, overdue flag and detail path. Payment routes validate source, order and eligibility. |
+| `dueTotals` | Separate `creditCards` and `loans` totals across all their unpaid obligations. `overdueAmount` covers dates before the current business date and `nonOverdueAmount` covers today and later. Card totals describe unpaid billed amounts and can include a bill whose minimum has been met. The totals are breakdowns of obligations. Outstanding card balance and loan principal are separate views of the underlying debt. |
+
+Collection fields are empty arrays when they have no rows. Amount totals are
+zero for an empty set. The existing detail paths retain their authorization
+and scoped `404` behavior. Account and product history remains available
+through the existing APIs.
+
 ---
 
 ## 33.9 Profile Photo APIs
