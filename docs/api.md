@@ -9994,9 +9994,20 @@ For both mutations, reuse the same key and request after a timeout. The committe
 
 # 135. Admin Financial Dashboard APIs
 
-The financial dashboard is read-only from an API perspective.
+The financial summary and branch financial reads require a current eligible
+Admin bearer, both organization and Central Ledger HTTP opt-ins, and
+`server.forward-headers-strategy=none` under a direct `local` or `test` profile.
+Any active `prod` profile disables the routes. Same-origin browser rules apply
+and successful responses use `Cache-Control: no-store`.
 
-Admin must never update financial balances through dashboard endpoints.
+Both reads return one UTC `asOf` and one consistent database snapshot.
+`currency` is `INR`. Current positions reflect the snapshot independently of
+the selected flow window. The optional `from` and `until` parameters must be
+supplied together as inclusive `YYYY-MM-DD` dates in Asia/Kolkata. With neither
+parameter, the window includes today and the preceding 29 India calendar days.
+The maximum span is 366 inclusive days. Invalid, reversed, repeated, one-sided
+or unknown parameters return `400 VALIDATION_FAILED`. The response echoes the
+applied dates in `window`.
 
 ## 135.1 Bank-wide financial summary
 
@@ -10004,20 +10015,12 @@ Admin must never update financial balances through dashboard endpoints.
 GET /api/v1/admin/dashboard/financial-summary
 ```
 
-Returns the combined administrative view of relevant bank-wide financial information.
-
-Possible summary areas include:
-
-- Central Ledger position
-- Total Branch Funds
-- Branch Customer Deposit Position totals
-- Loan disbursement activity
-- Loan repayment activity
-- Credit-card payment activity
-- Branch funding received
-- Other defined bank-level financial activity
-
-Individual customer Trust Scores are not part of this dashboard.
+The result includes `centralLedgerBalance`, `branchCounts` (`total`, `active`,
+`inactive`, `closed`), and `branchTotals` (`branchFunds` and
+`customerDepositPosition`). The totals include the actual persisted positions
+of every branch status. `bankOnly.centralFundInjections` reports posted central
+injections and has no branch allocation. The shared `activity` and `movements`
+fields are described below. Historical flows include closed branches.
 
 ---
 
@@ -10027,21 +10030,45 @@ Individual customer Trust Scores are not part of this dashboard.
 GET /api/v1/admin/dashboard/branches/{branchId}/financial
 ```
 
-Returns the selected branch's administrative financial view, including where applicable:
+The result includes `branchId`, `branchCode`, `ifsc`, current `status` and
+`positions` (`branchFunds` and `customerDepositPosition`). A well-formed
+unknown branch UUID returns `404 BRANCH_NOT_FOUND`. Missing required financial
+state returns `503 FINANCIAL_OPERATION_FAILED` for either route. An empty
+aggregate returns zero.
 
-- Branch Funds
-- Branch Customer Deposit Position
-- Relevant movement summaries
-- Loan disbursement activity
-- Loan repayment activity
-- Credit-card payment activity
-- Funding history
+Each `activity` bucket has a `count` of successful financial events and an
+`amount` from their posted transaction amounts. Pending requests, failed
+events, and zero-value settlement phases without a financial event contribute
+no activity.
 
-The branch financial data remains read-only through dashboard APIs.
+| Activity field | Posted amount and branch attribution |
+|---|---|
+| `loanDisbursements` | Contract principal at the recorded lending branch. `processingFees` is the withheld fee and `creditedNetProceeds` is principal less that fee. |
+| `loanRepayments` | Total account debit at the recorded servicing branch. `principal`, `interest`, and `charges` show its components. `earlyClosures` is the included early-settlement subset with its own count and amount. A single payment can settle multiple installments. |
+| `creditCardPayments` | Total account debit at the branch that posted the deposit decrease. A single payment can cover multiple billing cycles. |
+| `creditCardCreditSettlements` | Total credit-card credit balance paid to a deposit account at the branch that posted the deposit increase. |
+| `initialBranchAllocations` | Initial Branch Funds credit on branch creation. |
+| `approvedAdditionalFunding` | Posted approved amount credited to Branch Funds. |
+| `returnedFunds` | Branch Funds returned to Central Ledger at decommissioning, attributed to the source branch. |
+
+`movements` groups posted branch effects by `transactionType`, `positionType`
+and `direction`. Its count is the number of movements and its amount is the
+sum of their positive magnitudes. Subtract decreases from increases to find
+the net change for a position type in the window. Transfers, account
+relocations, and deposit consolidations show both branches in the bank report
+when both have effects. A cross-branch loan repayment can show a deposit
+decrease at the payer branch and a Branch Funds increase at the servicing
+branch. The activity bucket counts the payment once. All branch relationships
+come from event-time records.
+
+Use §132.2 for Central Ledger movements and §133 for funding request details.
+Those endpoints retain their own authorization and query rules.
 
 ---
 
 ## 135.3 Bank-wide financial activity
+
+Planned API contract.
 
 ```http
 GET /api/v1/admin/dashboard/financial-activity

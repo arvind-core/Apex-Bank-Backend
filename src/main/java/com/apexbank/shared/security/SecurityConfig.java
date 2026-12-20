@@ -395,6 +395,12 @@ public class SecurityConfig {
                         auth.requestMatchers(HttpMethod.POST, managerActivation).hasRole("ADMIN");
                     }
                     auth.requestMatchers(managerActivation, managerActivation + "/**").denyAll();
+                    String adminDashboard = "/api/v1/admin/dashboard";
+                    if (AuthHttpActivation.adminFinancialDashboard(environment)) {
+                        auth.requestMatchers(HttpMethod.GET, adminDashboard + "/financial-summary",
+                                adminDashboard + "/branches/{branchId}/financial").hasRole("ADMIN");
+                    }
+                    auth.requestMatchers(adminDashboard, adminDashboard + "/**").denyAll();
                     auth.requestMatchers("/api/v1/admin/**").hasRole("ADMIN");
 
                     auth.requestMatchers(

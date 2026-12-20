@@ -5,6 +5,8 @@ import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.account.infrastructure.persistence.AccountReadStore;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.card.support.DebitCardFixtures;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard.Dates;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -30,6 +32,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class RelocateAccountIntegrationTest extends DebitCardFixtures {
     @Autowired private AccountReadStore accounts;
+    @Autowired private ReadFinancialDashboard dashboard;
 
     @Test
     void movesOnlyTheSelectedAccountsDepositsAndKeepsTheOriginalOpeningAndRoutingHistory() {
@@ -56,6 +59,21 @@ class RelocateAccountIntegrationTest extends DebitCardFixtures {
         assertThat(deposits(destination)).isEqualByComparingTo("20.00");
         assertThat(ledger("CENTRAL_FUNDING")).isEqualByComparingTo(centralBefore);
         assertThat(ledger("BRANCH_FUNDS:" + source)).isEqualByComparingTo(fundsBefore);
+        var dates = new Dates(null, null);
+        var outgoing = dashboard.branch(admin, source, dates);
+        var incoming = dashboard.branch(admin, destination, dates);
+        assertThat(outgoing.positions().customerDepositPosition()).isEqualByComparingTo("20.00");
+        assertThat(incoming.positions().customerDepositPosition()).isEqualByComparingTo("20.00");
+        assertThat(outgoing.movements()).filteredOn(m -> m.transactionType().name().equals("ACCOUNT_BRANCH_RELOCATION"))
+                .singleElement().satisfies(m -> {
+                    assertThat(m.direction().name()).isEqualTo("DECREASE");
+                    assertThat(m.amount()).isEqualByComparingTo("20.00");
+                });
+        assertThat(incoming.movements()).filteredOn(m -> m.transactionType().name().equals("ACCOUNT_BRANCH_RELOCATION"))
+                .singleElement().satisfies(m -> {
+                    assertThat(m.direction().name()).isEqualTo("INCREASE");
+                    assertThat(m.amount()).isEqualByComparingTo("20.00");
+                });
         assertThat(jdbc.sql("""
                 SELECT a.account_code || ' ' || e.entry_type || ' ' || e.amount FROM ledger_entry e
                 JOIN ledger_account a ON a.id = e.ledger_account_id WHERE e.financial_transaction_id = :event

@@ -1785,6 +1785,27 @@ Verify Redis durability, eviction and failover before activating session
 endpoints in production. Production SMTP and scheduled
 cleanup infrastructure require separate deployment.
 
+### Verify Admin financial summaries locally
+
+Use a current eligible Admin token with `JWT_ENABLED=true`,
+`ORGANIZATION_HTTP_ENABLED=true`, `CENTRAL_LEDGER_HTTP_ENABLED=true`, and
+`server.forward-headers-strategy=none` under the direct `local` profile.
+The Admin Portal Postman folder includes bank and branch reports and an
+invalid-window request. Use a synthetic branch and set the existing
+`branchId` variable to its UUID.
+
+```http
+GET /api/v1/admin/dashboard/financial-summary
+GET /api/v1/admin/dashboard/branches/{branchId}/financial?from=2026-12-01&until=2026-12-20
+```
+
+The date window covers posted activity in Asia/Kolkata. The reports show
+current balances as of the response snapshot. See the [financial dashboard API](docs/api.md#135-admin-financial-dashboard-apis).
+
+```sh
+./mvnw -B -Dtest=FinancialDashboardHttpTest,FinancialDashboardHttpActivationTest test
+```
+
 ### Verify branch funding requests locally
 
 Enable JWT and `ORGANIZATION_HTTP_ENABLED` under the direct local profile.

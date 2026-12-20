@@ -4,6 +4,8 @@ import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.card.support.DebitCardFixtures;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard.Dates;
 import com.apexbank.modules.finance.application.central.DepositRelocationPosting.Consolidated;
 import com.apexbank.modules.organization.application.decommission.BranchDecommissioning;
 import com.apexbank.modules.organization.application.decommission.BranchDecommissionExecution;
@@ -56,6 +58,7 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
     @Autowired private ManagerBranchAccess branches;
     @Autowired private ReadManagerCustomers customerReads;
     @Autowired private ReplaceBranchManager replacements;
+    @Autowired private ReadFinancialDashboard dashboard;
 
     @BeforeEach
     void configureGracePeriod() {
@@ -78,6 +81,8 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
         BigDecimal before = balance("CENTRAL_FUNDING");
         BigDecimal receivables = balance("LOAN_RECEIVABLES");
         BigDecimal capital = balance("SYSTEM_CAPITAL");
+        var allDates = new Dates(null, null);
+        var bankBefore = dashboard.bank(admin, allDates);
 
         var request = schedule(source, destination);
         var result = new TransactionTemplate(transactions).execute(tx -> move(request));
@@ -92,6 +97,31 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
         assertThat(balance("CUSTOMER_DEPOSIT_LIABILITY:" + source)).isEqualByComparingTo("0.00");
         assertThat(balance("CUSTOMER_DEPOSIT_BACKING:" + destination)).isEqualByComparingTo("60.00");
         assertThat(balance("CUSTOMER_DEPOSIT_LIABILITY:" + destination)).isEqualByComparingTo("60.00");
+        var bankAfter = dashboard.bank(admin, allDates);
+        assertThat(bankAfter.centralLedgerBalance()).isEqualByComparingTo(before.add(new BigDecimal("5.00")));
+        assertThat(bankAfter.branchCounts().closed()).isEqualTo(bankBefore.branchCounts().closed() + 1);
+        assertThat(bankAfter.branchTotals().branchFunds())
+                .isEqualByComparingTo(bankBefore.branchTotals().branchFunds().subtract(new BigDecimal("5.00")));
+        assertThat(bankAfter.branchTotals().customerDepositPosition())
+                .isEqualByComparingTo(bankBefore.branchTotals().customerDepositPosition());
+        var closed = dashboard.branch(admin, source, allDates);
+        assertThat(closed.status()).isEqualTo("CLOSED");
+        assertThat(closed.positions().branchFunds()).isEqualByComparingTo("0.00");
+        assertThat(closed.positions().customerDepositPosition()).isEqualByComparingTo("0.00");
+        assertThat(closed.activity().initialBranchAllocations().amount()).isEqualByComparingTo("5.00");
+        assertThat(closed.activity().returnedFunds().count()).isOne();
+        assertThat(closed.activity().returnedFunds().amount()).isEqualByComparingTo("5.00");
+        assertThat(closed.movements()).filteredOn(m -> m.transactionType().name().equals("BRANCH_DEPOSIT_CONSOLIDATION"))
+                .singleElement().satisfies(m -> {
+                    assertThat(m.direction().name()).isEqualTo("DECREASE");
+                    assertThat(m.amount()).isEqualByComparingTo("40.00");
+                });
+        assertThat(dashboard.branch(admin, destination, allDates).movements())
+                .filteredOn(m -> m.transactionType().name().equals("BRANCH_DEPOSIT_CONSOLIDATION"))
+                .singleElement().satisfies(m -> {
+                    assertThat(m.direction().name()).isEqualTo("INCREASE");
+                    assertThat(m.amount()).isEqualByComparingTo("40.00");
+                });
         assertThat(snapshot(active)).isEqualTo(activeState);
         assertThat(snapshot(suspended)).isEqualTo(suspendedState);
         assertThat(currentBranch(active)).isEqualTo(destination);
@@ -121,6 +151,8 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
         assertThat(result.accountCount()).isOne();
         assertThat(result.fundsEventId()).isNotNull();
         assertThat(result.depositsEventId()).isNull();
+        assertThat(dashboard.branch(admin, source, new Dates(null, null)).movements())
+                .noneMatch(m -> m.transactionType().name().equals("BRANCH_DEPOSIT_CONSOLIDATION"));
         assertThat(currentBranch(account)).isEqualTo(destination);
         assertThat(jdbc.sql("""
                 SELECT balance FROM branch_decommission_account WHERE operation_id = :id AND account_id = :account

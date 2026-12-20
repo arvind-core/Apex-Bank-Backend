@@ -11,6 +11,9 @@ import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
@@ -433,6 +436,14 @@ class BranchFundingHttpIntegrationTest {
         assertThat(balance("BRANCH_FUNDS:" + branch)).isEqualByComparingTo(originalFunds);
         assertThat(attemptCount(id, "FAILED")).isOne();
         assertThat(attemptCount(id, "SUCCESS")).isZero();
+        // Posting time honors the seeded ledger timestamp even when the test clock is earlier.
+        var postingDay = LocalDate.ofInstant(jdbc.sql("SELECT updated_at FROM ledger_account WHERE account_code = 'CENTRAL_FUNDING'")
+                .query(OffsetDateTime.class).single().toInstant(), ZoneId.of("Asia/Kolkata"));
+        String dashboard = "/api/v1/admin/dashboard/branches/" + branch + "/financial?from=" + postingDay + "&until=" + postingDay;
+        http.perform(get(dashboard).header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.activity.approvedAdditionalFunding.count").value(0))
+                .andExpect(jsonPath("$.activity.approvedAdditionalFunding.amount").value(0));
         http.perform(get(ADMIN + "/" + id).header(HttpHeaders.AUTHORIZATION, bearer(admin)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PENDING"));
 
@@ -448,6 +459,11 @@ class BranchFundingHttpIntegrationTest {
         assertThat(balance("BRANCH_FUNDS:" + branch)).isEqualByComparingTo(originalFunds.add(attempted));
         assertThat(attemptCount(id, "FAILED")).isOne();
         assertThat(attemptCount(id, "SUCCESS")).isOne();
+        http.perform(get(dashboard).header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.activity.approvedAdditionalFunding.count").value(1))
+                .andExpect(jsonPath("$.activity.approvedAdditionalFunding.amount").value(attempted.doubleValue()))
+                .andExpect(jsonPath("$.positions.branchFunds").value(originalFunds.add(attempted).doubleValue()));
     }
 
     @Test

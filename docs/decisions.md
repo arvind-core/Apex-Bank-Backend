@@ -203,6 +203,10 @@ Group Branches, Manager Accounts & Assignments, and Assignment History under Org
 
 Group the bank-wide financial dashboard, Central Ledger, branch funding, and branch financial activity under Finance. Keep Central Ledger visibly distinct from branch financial positions.
 
+The financial summary and branch report show separate current balances and
+posted flows. Branch attribution follows the immutable posting records.
+Central capital injections are bank-only.
+
 ### 8.22 — Bank Configuration
 
 Organize settings into practical categories/subsections, with descriptions, current values, valid ranges/validation where applicable, clear explanations of what settings affect, and setting-change history. Avoid controls that do not represent genuine supported configuration.

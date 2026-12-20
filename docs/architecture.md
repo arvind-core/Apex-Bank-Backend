@@ -674,6 +674,14 @@ history uses a parameterized JDBC join, a stable UUID tie-break and a single
 repeatable-read snapshot for authorization, total count and page data. The
 asset balance is read without rebuilding the history.
 
+The Admin financial summary and branch report use parameterized JDBC queries
+inside one read-only repeatable-read transaction covering the Admin
+eligibility check, current positions and flow aggregates. The injected clock
+provides one UTC `asOf` per response. The date window applies only to posted
+events. Separate transaction and movement aggregates preserve the difference
+between a financial event and its branch effects. The dedicated summary
+routes require both existing HTTP opt-ins.
+
 ### Funded branch creation
 
 Organization owns this transaction. The use case locks the Admin account and
