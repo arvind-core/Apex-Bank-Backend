@@ -105,6 +105,22 @@ delivery, rollback under contention and post-closure Manager access. Durable
 audit records retain the operation and settlement references. External
 notification delivery remains unintegrated.
 
+## Verify critical write isolation locally
+
+Run the focused tests with local Docker and synthetic fixtures. They exercise
+both closure and transfer lock orders, scheduled credit after closure,
+relocation versus posting, and settlement versus destination opening, funding
+approval and individual relocation.
+
+```sh
+./mvnw -B -Dtest=AccountTransferIntegrationTest,BranchTransferHttpIntegrationTest,BranchSettlementIntegrationTest test
+```
+
+The tests check committed reads during contention, the existing business
+errors, and reconciliation after a retry. The loan servicing integration
+tests cover collection that waits on an account lock past its scheduled
+cutoff.
+
 ## Email Infrastructure
 
 The backend provides a reusable, provider-independent `EmailSender`

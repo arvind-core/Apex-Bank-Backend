@@ -2142,6 +2142,16 @@ The general rule is:
 
 Do not rely on a value read earlier in the request if another transaction could have changed it.
 
+The account and ordered branch locks used for closure, relocation and
+decommission settlement protect the rows until commit or rollback. The
+recording-transaction checks and deferred journal and settlement constraints
+verify matching account effects, routing, branch positions and balanced
+ledger entries. A final closure requires zero balance. Decommission manifest
+rows record the moved accounts and preserve their pre-move balance and
+lifecycle state. A rollback discards the associated postings and audit
+events. A decommission claim can outlive its rolled-back settlement
+transaction and be recovered after its lease expires.
+
 ---
 
 # 21. Indexing Strategy

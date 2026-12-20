@@ -4944,6 +4944,15 @@ The final mechanism may use database locking, optimistic version checks, conditi
 
 The important observable rule is that the customer must never receive two successful effects from one idempotent operation and the account must never become financially inconsistent because of a race.
 
+After waiting for the account locks, immediate transfers resolve current
+eligibility and routing. A source in closure cooling or already closed
+returns `SOURCE_ACCOUNT_NOT_ELIGIBLE`. An unavailable destination or stale destination
+IFSC returns `DESTINATION_ACCOUNT_NOT_FOUND` for an account-and-IFSC transfer.
+A rejected request that rolls back leaves its idempotency key available for a
+corrected submission. Scheduled transfers recheck the stored receiving
+mapping and cutoff before posting and retain the existing terminal outcome
+when the account or mapping becomes unavailable.
+
 ---
 
 # 70. Transfer Idempotency Rules
@@ -9466,10 +9475,14 @@ The operation ID is scoped to its source branch and the response is
 non-cacheable. A missing or mismatched operation returns 404.
 
 A branch can participate in only one outstanding consolidation. New
-account openings, funding requests and individual transfers at the source
-are unavailable while the reservation is held. Invalid input gives 400,
-an ineligible destination Manager gives 422, and branch state, pending work,
-reservation and position conflicts give 409.
+account openings, funding requests and individual transfers involving the
+source are unavailable while the reservation is held. An opening at a
+reserved or closed source returns `409 BRANCH_NOT_AVAILABLE`. Otherwise
+eligible destination operations can proceed until settlement locks the
+shared branch rows. A competing writer then rechecks eligibility after
+waiting, or the worker retries or defers under its operation window.
+Invalid input gives 400, an ineligible destination Manager gives 422,
+and branch state, pending work, reservation and position conflicts give 409.
 
 ---
 

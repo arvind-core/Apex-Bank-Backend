@@ -1126,6 +1126,37 @@ Concurrency protection is therefore implemented through a combination of:
 
 The database is the final consistency boundary.
 
+### Critical financial writes
+
+- **Final account closure.** The expiry processor locks the account and
+  rechecks the stored status, deadline and lifecycle generation. The transition,
+  UPI and card consequences, and audit event commit together. Immediate and
+  scheduled transfers and account-backed card and loan writes obtain the account
+  lock before checking eligibility. A late worker can finalize an expired
+  cooling account without permitting any posting while it was in cooling.
+- **Individual branch relocation.** The due worker locks both active branches
+  in ID order, then the owner, account cohort and transfer request. A posting
+  committed first contributes its final balance to the move. A posting that
+  waits behind the move uses current account routing after acquiring its locks.
+  A transfer to an old IFSC returns the normal destination-unavailable error.
+  The worker checks the stored 02:00–04:00 Asia/Kolkata window before and after
+  applying the move. A rollback leaves the request recoverable for the current
+  or next permitted window.
+- **Branch decommission and settlement.** The worker establishes a durable
+  claim and locks the recorded Admin, relevant Managers, branch pair, active
+  source assignment, affected owners and source accounts before settlement and
+  servicing updates. Opening, funding approval, individual relocation and
+  Manager reassignment lock the same branch rows and recheck their own
+  preconditions. Before closing the source, decommissioning reconciles the
+  settlement and rechecks assignments and the execution window. On contention the worker can retry after
+  lease expiry, or defer to the next permitted window. Account moves, deposit
+  consolidation, funds return, servicing and source closure commit together.
+
+A scheduled decommission reserves the branch pair for consolidation and
+protects its source from new openings, funding requests and individual
+relocations. The destination remains eligible for otherwise valid work.
+Reads use the committed view while write transactions hold resource locks.
+
 ---
 
 # 12. Scheduled Job Architecture

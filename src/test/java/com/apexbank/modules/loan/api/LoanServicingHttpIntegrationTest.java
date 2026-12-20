@@ -35,16 +35,20 @@ import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.postgresql.ds.PGSimpleDataSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -53,6 +57,7 @@ import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -97,6 +102,7 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private TestClock clock;
     @Autowired private LoanServicing servicing;
     @Autowired private LoanCollection collection;
+    @Autowired private PostgreSQLContainer postgres;
     @Autowired private BranchDecommissioning decommission;
     @Autowired private BranchDecommissionExecution decommissioning;
     @Autowired private InjectCentralFunds centralFunds;
@@ -447,6 +453,71 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         assertThat(score(fixture.owner())).isEqualTo(51);
         assertThat(accountBalance(fixture.account())).isEqualByComparingTo("1120");
         assertLoanBalances(fixture.loan());
+    }
+
+    @Test
+    void collectionWaitingForTheAccountRechecksItsDeadlineAndOnlyPaysInTheNextSlot() throws Exception {
+        var fixture = originate();
+        var slots = jdbc.sql("""
+                SELECT s.opens_at, s.closes_at FROM loan_collection_slot s
+                JOIN loan_emi e ON e.id = s.installment_id
+                WHERE s.loan_id = :id AND e.installment_number = 1 ORDER BY s.slot
+                """).param("id", fixture.loan()).query((row, index) -> new CollectionWindow(
+                        row.getObject("opens_at", OffsetDateTime.class).toInstant(),
+                        row.getObject("closes_at", OffsetDateTime.class).toInstant())).list();
+        assertThat(slots).hasSize(3);
+        BigDecimal before = accountBalance(fixture.account());
+        clock.set(slots.getFirst().opens());
+        var lockerData = new PGSimpleDataSource();
+        lockerData.setUrl(postgres.getJdbcUrl());
+        lockerData.setUser(postgres.getUsername());
+        lockerData.setPassword(postgres.getPassword());
+
+        try (var connection = lockerData.getConnection(); var pool = Executors.newSingleThreadExecutor()) {
+            connection.setAutoCommit(false);
+            var locker = JdbcClient.create(new SingleConnectionDataSource(connection, true));
+            locker.sql("SELECT id FROM account WHERE id = :id FOR NO KEY UPDATE")
+                    .param("id", fixture.account()).query(UUID.class).single();
+            var waiting = pool.submit(this::runCollection);
+            try {
+                awaitCollectionLock(locker);
+                clock.set(slots.getFirst().closes());
+            } finally {
+                connection.rollback();
+            }
+            waiting.get(8, TimeUnit.SECONDS);
+        }
+
+        assertThat(slotOutcomes(fixture.loan())).containsExactly("MISSED_WINDOW", "PENDING", "PENDING");
+        assertThat(accountBalance(fixture.account())).isEqualByComparingTo(before);
+        assertThat(loanPaymentCount(fixture.loan())).isZero();
+        clock.set(slots.get(1).opens());
+        runCollection();
+        runCollection();
+        assertThat(slotOutcomes(fixture.loan())).containsExactly("MISSED_WINDOW", "PAID", "SATISFIED");
+        assertThat(loanPaymentCount(fixture.loan())).isOne();
+        assertThat(accountBalance(fixture.account())).isEqualByComparingTo(before.subtract(new BigDecimal("100.00")));
+        assertLoanBalances(fixture.loan());
+    }
+
+    private static void awaitCollectionLock(JdbcClient locker) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500);
+        while (System.nanoTime() < deadline) {
+            if (locker.sql("""
+                    SELECT EXISTS (
+                        SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                    )
+                    """).query(Boolean.class).single()) {
+                return;
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(15));
+        }
+        throw new AssertionError("PostgreSQL did not report collection waiting for the payment account");
+    }
+
+    private long loanPaymentCount(UUID loan) {
+        return jdbc.sql("SELECT count(*) FROM loan_payment WHERE loan_id = :id")
+                .param("id", loan).query(Long.class).single();
     }
 
     @Test
@@ -904,6 +975,8 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         return put(path).with(as(owner)).contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", key)
                 .content(payload.toString());
     }
+
+    private record CollectionWindow(Instant opens, Instant closes) {}
 
     private record Fixture(Actor owner, UUID branch, UUID account, UUID loan) {}
 }
