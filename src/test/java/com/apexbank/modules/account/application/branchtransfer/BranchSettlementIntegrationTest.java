@@ -10,6 +10,9 @@ import com.apexbank.modules.organization.application.decommission.BranchDecommis
 import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
 import com.apexbank.modules.organization.application.management.ReplaceBranchManager;
 import com.apexbank.modules.organization.application.decommission.BranchDecommissioning.Accepted;
+import com.apexbank.modules.organization.application.query.OrganizationQueries.PageRequest;
+import com.apexbank.modules.organization.application.query.ReadManagerCustomers;
+import com.apexbank.modules.organization.application.query.ReadManagerCustomers.ActivityQuery;
 import com.apexbank.shared.exception.ApexBankException;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -51,6 +54,7 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
     @Autowired private MutableClock clock;
     @Autowired private BranchDecommissionExecution execution;
     @Autowired private ManagerBranchAccess branches;
+    @Autowired private ReadManagerCustomers customerReads;
     @Autowired private ReplaceBranchManager replacements;
 
     @BeforeEach
@@ -213,6 +217,9 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
                 """).param("id", cooling).update();
         jdbc.sql("UPDATE account SET status = 'CLOSED', closed_at = updated_at WHERE id = :id")
                 .param("id", closed).update();
+        var page = new PageRequest(0, 20, false);
+        var activity = new ActivityQuery(null, account, null, null, null, page);
+        assertThat(customerReads.activity(branchManager, source, activity).totalElements()).isOne();
         String coolingBefore = snapshot(cooling);
         var request = schedule(source, destination);
         clock.now = request.scheduledAt().plus(Duration.ofHours(2));
@@ -242,6 +249,9 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
                 .param("id", source).query(String.class).single()).isEqualTo("ENDED");
         assertThat(branches.assignedBranches(branchManager).branches().stream().map(branch -> branch.branchId()))
                 .contains(destination).doesNotContain(source);
+        assertThatThrownBy(() -> customerReads.activity(branchManager, source, activity))
+                .isInstanceOfSatisfying(ApexBankException.class, ex -> assertThat(ex.getErrorCode()).isEqualTo("ACCESS_DENIED"));
+        assertThat(customerReads.activity(branchManager, destination, activity).totalElements()).isZero();
     }
 
     @Test

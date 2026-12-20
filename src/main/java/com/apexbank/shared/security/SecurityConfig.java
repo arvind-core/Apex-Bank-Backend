@@ -329,6 +329,14 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(managerCardLimits, managerCardLimits + "/**").denyAll();
 
+                    String managerCustomers = "/api/v1/manager/branches/{branchId}/customers";
+                    String customerActivity = "/api/v1/manager/branches/{branchId}/customer-activity";
+                    if (organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, customerActivity, managerCustomers, managerCustomers + "/{customerId}",
+                                managerCustomers + "/{customerId}/accounts").hasRole("MANAGER");
+                    }
+                    auth.requestMatchers(managerCustomers, managerCustomers + "/**", customerActivity, customerActivity + "/**").denyAll();
+
                     String managerFunding = "/api/v1/manager/branches/{branchId}/funding-requests";
                     String adminFunding = "/api/v1/admin/funding-requests";
                     String branchMovements = "/api/v1/manager/branches/{branchId}/financial-movements";

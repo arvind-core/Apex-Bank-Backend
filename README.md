@@ -699,6 +699,27 @@ reconcile Central Ledger, System Capital, and Branch Funds against ledger
 entries. They also verify that the database rejects an unfunded active branch
 whether the branch is inserted as active or transitions to active.
 
+## Manager Branch Customers and Activity
+
+Use `JWT_ENABLED=true`, `ORGANIZATION_HTTP_ENABLED=true`, and
+`server.forward-headers-strategy=none` under the direct `local` or `test`
+profile. Use an eligible Manager bearer and an active branch ID returned by
+`GET /api/v1/manager/branches`. In the Manager Portal Postman folder, try the
+relative paths below the selected `/api/v1/manager/branches/{branchId}`.
+
+| Example | Result |
+| --- | --- |
+| `GET /customers?q=Example&pageSize=10` | Current local customers by literal name prefix |
+| `GET /customers/{customerId}` | Minimal profile, masked local accounts, and branch-owned pending review references |
+| `GET /customers/{customerId}/accounts` | Masked current accounts in this branch |
+| `GET /customer-activity?activityType=ACCOUNT_TRANSFER&pageSize=10` | Posted local deposit-account effects, newest first |
+
+Use synthetic customer and account IDs. With an assigned branch and a customer
+from another branch, both customer drill-downs return a scoped `404`. Activity
+remains with the posting branch after a move. See the
+[customer lookup](docs/api.md#110-manager-customer-search-and-details-apis) and
+[activity](docs/api.md#120-manager-branch-customer-activity-apis) contracts.
+
 ## Customer Account Metadata
 
 Enable JWT and set `CUSTOMER_ACCOUNT_HTTP_ENABLED=true` for a direct local or

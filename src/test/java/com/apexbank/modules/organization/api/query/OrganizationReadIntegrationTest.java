@@ -6,6 +6,8 @@ import com.apexbank.modules.auth.domain.identity.Employee;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
+import com.apexbank.modules.organization.application.query.OrganizationQueries.PageRequest;
+import com.apexbank.modules.organization.application.query.ReadManagerCustomers;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
@@ -70,6 +72,7 @@ class OrganizationReadIntegrationTest {
     @Autowired private TokenOperations tokens;
     @Autowired private JsonMapper json;
     @Autowired private ManagerBranchAccess access;
+    @Autowired private ReadManagerCustomers customerReads;
 
     @DynamicPropertySource
     static void keys(DynamicPropertyRegistry registry) {
@@ -296,7 +299,8 @@ class OrganizationReadIntegrationTest {
                 access.requireAuthorizedBranch(old.principal(), branch);
                 checked.countDown();
                 await(committed);
-                access.requireAuthorizedBranch(old.principal(), branch);
+                assertThat(customerReads.list(old.principal(), branch, null, new PageRequest(0, 20, true))
+                        .totalElements()).isZero();
             }));
             try {
                 await(checked);

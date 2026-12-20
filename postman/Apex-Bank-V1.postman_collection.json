@@ -13414,6 +13414,319 @@
           "response": []
         },
         {
+          "name": "Branch Customers & Activity",
+          "description": "Requires a Manager bearer and direct local/test Organization HTTP activation. Select an assigned branch and use synthetic fixtures.",
+          "item": [
+            {
+              "name": "Search Branch Customers",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns a scoped customer page\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    const page = pm.response.json();",
+                      "    pm.expect(page.items).to.be.an(\"array\");",
+                      "    pm.expect(page.totalElements).to.be.at.least(page.items.length);",
+                      "    page.items.forEach(item => { pm.expect(item.activeAccountCount).to.be.at.most(item.accountCount); pm.expect(item).not.to.have.property(\"email\"); });",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/customers?q=Example&page=0&pageSize=20&sort=displayName,asc",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "customers"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "Example"
+                    },
+                    {
+                      "key": "page",
+                      "value": "0"
+                    },
+                    {
+                      "key": "pageSize",
+                      "value": "20"
+                    },
+                    {
+                      "key": "sort",
+                      "value": "displayName,asc"
+                    }
+                  ]
+                },
+                "description": "§110.1. Use a selected assigned branch and replace Example with a synthetic name prefix or an exact login ID."
+              },
+              "response": []
+            },
+            {
+              "name": "Get Branch Customer",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns a minimal profile and local review links\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    const detail = pm.response.json();",
+                      "    pm.expect(detail.customer.customerId).to.equal(pm.variables.get(\"customerId\"));",
+                      "    pm.expect(detail.customer).not.to.have.property(\"trustScore\");",
+                      "    detail.pendingRequests.forEach(ref => pm.expect(ref.detailPath).to.include(\"/manager/branches/\" + pm.variables.get(\"branchId\") + \"/\"));",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/customers/{{customerId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "customers",
+                    "{{customerId}}"
+                  ]
+                },
+                "description": "§110.2. Set customerId to a synthetic customer from this branch’s search results."
+              },
+              "response": []
+            },
+            {
+              "name": "List Branch Customer Accounts",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns masked current accounts\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    const accounts = pm.response.json().accounts;",
+                      "    pm.expect(accounts).to.be.an(\"array\").that.is.not.empty;",
+                      "    accounts.forEach(account => { pm.expect(account.maskedAccountNumber).to.match(/^\\*{4}\\d{4}$/); pm.expect(account).not.to.have.property(\"accountNumber\"); });",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/customers/{{customerId}}/accounts",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "customers",
+                    "{{customerId}}",
+                    "accounts"
+                  ]
+                },
+                "description": "§110.3. Uses a synthetic customer from the selected branch."
+              },
+              "response": []
+            },
+            {
+              "name": "List Branch Customer Activity",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns one masked row per local transfer effect\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    const page = pm.response.json();",
+                      "    pm.expect(page.totalElements).to.be.at.least(page.items.length);",
+                      "    pm.expect(new Set(page.items.map(item => item.activityId)).size).to.equal(page.items.length);",
+                      "    page.items.forEach(item => { pm.expect(item.activityType).to.equal(\"ACCOUNT_TRANSFER\"); pm.expect(item.maskedAccountNumber).to.match(/^\\*{4}\\d{4}$/); pm.expect(item).not.to.have.property(\"counterparty\"); });",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/customer-activity?activityType=ACCOUNT_TRANSFER&page=0&pageSize=20&sort=transactionAt,desc",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "customer-activity"
+                  ],
+                  "query": [
+                    {
+                      "key": "activityType",
+                      "value": "ACCOUNT_TRANSFER"
+                    },
+                    {
+                      "key": "page",
+                      "value": "0"
+                    },
+                    {
+                      "key": "pageSize",
+                      "value": "20"
+                    },
+                    {
+                      "key": "sort",
+                      "value": "transactionAt,desc"
+                    }
+                  ]
+                },
+                "description": "§120. Lists posted transfer effects. Account and customer filters use synthetic UUIDs. Dates use Asia/Kolkata."
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Customer from Another Branch",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the scoped customer error\", function () {",
+                      "    pm.response.to.have.status(404);",
+                      "    pm.expect(pm.response.json().code).to.equal(\"CUSTOMER_NOT_FOUND\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/customers/{{outOfBranchCustomerId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "customers",
+                    "{{outOfBranchCustomerId}}"
+                  ]
+                },
+                "description": "Set outOfBranchCustomerId to a synthetic customer with no current account in the selected branch."
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Unknown Activity Filter",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Rejects unsupported activity filters\", function () {",
+                      "    pm.response.to.have.status(400);",
+                      "    pm.expect(pm.response.json().code).to.equal(\"VALIDATION_FAILED\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/manager/branches/{{branchId}}/customer-activity?q=Example",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "manager",
+                    "branches",
+                    "{{branchId}}",
+                    "customer-activity"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "Example"
+                    }
+                  ]
+                },
+                "description": "§120. Supplying an unsupported filter is a validation error."
+              },
+              "response": []
+            }
+          ]
+        },
+        {
           "name": "Suspend Account as Branch Manager",
           "event": [
             {
