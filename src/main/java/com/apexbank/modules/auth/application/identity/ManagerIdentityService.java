@@ -1,14 +1,18 @@
 package com.apexbank.modules.auth.application.identity;
 
+import com.apexbank.modules.auth.domain.identity.AuthenticationPasswordHash;
 import com.apexbank.modules.auth.domain.identity.Employee;
 import com.apexbank.modules.auth.domain.identity.EmployeeStatus;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserAccountStatus;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.EmployeeRepository;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.ManagerReactivationStore;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.PendingEmployeeProvisioningStore;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -27,6 +31,9 @@ public class ManagerIdentityService {
     private final UserAccountRepository accounts;
     private final EmployeeRepository employees;
     private final IdentityEligibilityService eligibility;
+    private final PendingEmployeeProvisioningStore pending;
+    private final ManagerReactivationStore reactivation;
+    private final EntityManager entityManager;
     private final Clock clock;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -54,12 +61,12 @@ public class ManagerIdentityService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public UUID lockEligibleCurrentManager(AuthenticatedIdentity identity) {
-        return requireEligibleManager(requireManagerUserId(identity).flatMap(this::lockManagerAccount));
+        return requireEligibleManager(identity, requireManagerUserId(identity).flatMap(this::lockManagerAccount));
     }
 
     @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
     public UUID requireEligibleCurrentManager(AuthenticatedIdentity identity) {
-        return requireEligibleManager(requireManagerUserId(identity).flatMap(accounts::findById)
+        return requireEligibleManager(identity, requireManagerUserId(identity).flatMap(accounts::findById)
                 .filter(account -> account.getRole() == UserRole.MANAGER)
                 .flatMap(account -> employees.findByUserAccountId(account.getId())
                         .filter(employee -> employee.getUserAccountRole() == UserRole.MANAGER)
@@ -77,8 +84,9 @@ public class ManagerIdentityService {
         return Optional.ofNullable(identity.userId());
     }
 
-    private UUID requireEligibleManager(Optional<ManagerIdentity> identity) {
+    private UUID requireEligibleManager(AuthenticatedIdentity actor, Optional<ManagerIdentity> identity) {
         return identity
+                .filter(manager -> manager.account().matchesManagerAccessGeneration(actor.managerAccessGeneration()))
                 .filter(manager -> eligibility.isEligibleManager(manager.account(), manager.employee(), clock.instant()))
                 .map(manager -> manager.employee().getId())
                 .orElseThrow(() -> new ApexBankException("AUTHENTICATION_FAILED", HttpStatus.UNAUTHORIZED,
@@ -137,9 +145,17 @@ public class ManagerIdentityService {
         if (now.isBefore(expectedDeadline)) {
             return false;
         }
+        boolean active = manager.account().getStatus() == UserAccountStatus.ACTIVE;
+        boolean established = active && eligibility.hasNoCustomerIdentity(manager.account().getId())
+                && !pending.exists(employeeId) && AuthenticationPasswordHash.supports(manager.account().getPasswordHash());
         manager.employee().deactivate(now);
-        if (manager.account().getStatus() == UserAccountStatus.ACTIVE) {
+        if (active) {
             manager.account().deactivate(now);
+        }
+        if (established) {
+            entityManager.flush();
+            entityManager.refresh(manager.account());
+            reactivation.record(employeeId, scheduleId, manager.account().getAuthRevision());
         }
         return true;
     }

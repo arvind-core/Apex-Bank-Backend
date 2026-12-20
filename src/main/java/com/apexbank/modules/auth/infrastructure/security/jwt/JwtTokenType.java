@@ -38,6 +38,7 @@ enum JwtTokenType {
     );
 
     static final String ISSUER = "apexbank";
+    static final String MANAGER_ACCESS_GENERATION = "managerAccessGeneration";
 
     private final String purpose;
     private final String audience;

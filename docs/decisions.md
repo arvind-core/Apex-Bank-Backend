@@ -896,9 +896,8 @@ revision. Stateless access credentials can remain valid until expiry.
 
 Approved for explicit opt-in in direct `local` and `test` environments. JWT,
 OTP, login, session enforcement and the protected employee policy are required
-for employee HTTP activation. Production HTTP activation and reactivation of
-previously inactive employees are separate decisions. The local/test employee
-recovery policy is recorded below.
+for employee HTTP activation. Production HTTP activation is a separate decision.
+The local/test employee recovery and Manager re-enrollment policies are recorded below.
 
 An eligible authenticated Admin can create a Manager or another Admin or
 reissue a pending invitation. Each action requires current Admin password
@@ -1008,6 +1007,23 @@ to the verified stored address. Password recovery consumes its proof with the
 password update, authentication revision advance, and audit. Recovery requires
 ordinary employee login for a new session and preserves the documented lifetime
 and current eligibility checks for existing access tokens.
+
+### Manager re-enrollment policy (Milestone 35, Part B)
+
+Manager reactivation requires a separate direct local/test opt-in, employee
+authentication, and Organization HTTP. An eligible Admin authorizes a fresh
+invitation with current password, employee OTP, a reason, and an idempotency key.
+The completed due deactivation records provenance for established Managers
+whose accounts were active and whose assignments had ended. A current marker
+must match the inactive identity and durable revision. Historical inactive
+identities without reliable provenance require a separate decision.
+
+The activation request removes that provenance marker, invalidates old
+credentials, and issues a pending invitation while preserving permanent IDs.
+Acceptance sets a new password and completes reactivation. A separate Manager
+access generation invalidates earlier access credentials across re-enrollment
+while leaving the ordinary password reset lifetime policy in place. The current
+15–90 day grace period begins at acceptance.
 
 ## Customer account opening policy (Increment 17A)
 

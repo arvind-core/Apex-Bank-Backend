@@ -342,6 +342,10 @@ class ArchitectureTest {
         assertExclusiveCaller(management + "ManagerDeactivation", "schedule", controller);
         assertExclusiveCaller(AUTH + "application.identity.ManagerIdentityService",
                 "deactivateDueManager", management + "ProcessManagerDeactivation");
+        assertExclusiveCaller(AUTH + "infrastructure.persistence.identity.ManagerReactivationStore",
+                "record", AUTH + "application.identity.ManagerIdentityService");
+        assertExclusiveCaller(AUTH + "application.provisioning.EmployeeProvisioning",
+                "reactivateManager", AUTH + "api.provisioning.ManagerReactivationController");
     }
 
     @Test

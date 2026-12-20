@@ -51,7 +51,7 @@ class EmployeeRecoveryMigrationIntegrationTest {
     @Test
     void appliesV79OnPristinePostgres17() {
         var fresh = Flyway.configure().dataSource(dataSource("employee_recovery_pristine"))
-                .defaultSchema("employee_recovery_pristine").load();
+                .defaultSchema("employee_recovery_pristine").target("79").load();
         assertThat(fresh.migrate().migrationsExecuted).isEqualTo(79);
         fresh.validate();
     }

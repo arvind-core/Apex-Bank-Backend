@@ -75,7 +75,9 @@ final class LoginCompletionService {
             accounts.saveAndFlush(account);
             auditRecorder.recordActorEvent(identity.userId(), identity.role().name(), null,
                     "LOGIN_SUCCEEDED", "USER_ACCOUNT", identity.userId().toString());
-            var access = Objects.requireNonNull(tokens.issueAccessToken(identity.userId(), identity.role()));
+            UUID generation = account.getManagerAccessGeneration();
+            var access = Objects.requireNonNull(generation == null ? tokens.issueAccessToken(identity.userId(), identity.role())
+                    : tokens.issueManagerAccessToken(identity.userId(), generation));
             var refresh = Objects.requireNonNull(tokens.issueRefreshToken(
                     identity.userId(), account.getAuthRevision()));
             return new Result("AUTHENTICATED", requireToken(access.tokenValue()), "Bearer",

@@ -374,6 +374,11 @@ public class SecurityConfig {
                         auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/managers", "/api/v1/admin/admins",
                                 "/api/v1/admin/employees/{employeeId}/invitation/reissue").denyAll();
                     }
+                    String managerActivation = "/api/v1/admin/managers/{managerId}/activation";
+                    if (AuthHttpActivation.managerReactivation(environment)) {
+                        auth.requestMatchers(HttpMethod.POST, managerActivation).hasRole("ADMIN");
+                    }
+                    auth.requestMatchers(managerActivation, managerActivation + "/**").denyAll();
                     auth.requestMatchers("/api/v1/admin/**").hasRole("ADMIN");
 
                     auth.requestMatchers(

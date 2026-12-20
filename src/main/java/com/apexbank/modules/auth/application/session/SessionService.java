@@ -142,7 +142,9 @@ public class SessionService {
                 || !token.expiresAt().isAfter(clock.instant()) || !eligibility.isEligible(account)) {
             throw rejected();
         }
-        var access = tokens.issueAccessToken(account.getId(), account.getRole());
+        UUID generation = account.getManagerAccessGeneration();
+        var access = generation == null ? tokens.issueAccessToken(account.getId(), account.getRole())
+                : tokens.issueManagerAccessToken(account.getId(), generation);
         var refresh = tokens.issueRefreshToken(account.getId(), account.getAuthRevision());
         return new Rotation(requireCredential(access.tokenValue()), Objects.requireNonNull(access.expiresAt()),
                 requireCredential(refresh.tokenValue()));

@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **V1 HTTP contract:** `docs/api.md` documents the endpoint methods, paths, and activation.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning, credential lifecycle and recovery, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, Manager branch selection, customer account metadata, funded customer account opening, and customer account reads. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **V1 HTTP contract:** `docs/api.md` documents the endpoint methods, paths, and activation.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning, credential lifecycle and recovery, Manager re-enrollment, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, Manager branch selection, customer account metadata, funded customer account opening, and customer account reads. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -1147,7 +1147,7 @@
                     "accept-invitation"
                   ]
                 },
-                "description": "Use the credential from the employee Mailpit message. Sign in normally after acceptance."
+                "description": "Use the credential from the employee Mailpit message. For Manager re-enrollment, this completes reactivation and starts a new grace period. Sign in normally after acceptance."
               },
               "response": []
             },
@@ -14246,7 +14246,7 @@
     },
     {
       "name": "13 - Admin Portal (Bank-Wide)",
-      "description": "**Domain Group:** Bank-Wide Administration: Branches, Managers, Central Ledger, Funding Decisions, Loan Products, Dashboards, Configuration & Audit (`docs/api.md` Sections 128–143)\n**Planning Group Total:** 37 endpoints.\n**Required Role:** `ADMIN` (uses `{{adminAccessToken}}`)\n\n[CONTRACT - UNIMPLEMENTED] Branch decommissioning and standalone Manager reactivation.\n\n### Documented V1 Endpoints (37)\n1. `GET /api/v1/admin/branches` (130.1 — Paginated)\n2. `GET /api/v1/admin/branches/{branchId}` (130.2)\n3. `POST /api/v1/admin/branches` (130.3 — `Idempotency-Key` required)\n4. `PATCH /api/v1/admin/branches/{branchId}` (130.4)\n5. `GET /api/v1/admin/branches/{branchId}/manager` (130.5)\n6. `POST /api/v1/admin/branches/{branchId}/manager` (130.6)\n7. `GET /api/v1/admin/branches/{branchId}/manager-assignments` (130.7 — Paginated)\n8. `POST /api/v1/admin/branches/{branchId}/decommission` (130.8 — returns `202 Accepted`)\n9. `GET /api/v1/admin/managers` (131.1 — Paginated)\n10. `GET /api/v1/admin/managers/{managerId}` (131.2)\n11. `POST /api/v1/admin/managers` (131.3 — `Idempotency-Key` required)\n12. `GET /api/v1/admin/managers/{managerId}/branches` (131.4)\n13. `POST /api/v1/admin/managers/{managerId}/deactivation` (131.5)\n14. `POST /api/v1/admin/managers/{managerId}/activation` (131.6)\n15. `POST /api/v1/admin/admins` (131.7 — `Idempotency-Key` required)\n16. `GET /api/v1/admin/ledger/central/position` (132.1)\n17. `GET /api/v1/admin/ledger/central/movements` (132.2 — Paginated)\n18. `POST /api/v1/admin/ledger/central/injections` (132.3 — `Idempotency-Key` required)\n19. `GET /api/v1/admin/funding-requests` (133.1 — Paginated)\n20. `GET /api/v1/admin/funding-requests/{requestId}` (133.2)\n21. `POST /api/v1/admin/funding-requests/{requestId}/decision` (133.3 — `Idempotency-Key` required)\n22. `GET /api/v1/admin/loan-products` (134.1)\n23. `GET /api/v1/admin/loan-products/{productId}` (134.2)\n24. `POST /api/v1/admin/loan-products` (134.3 — `Idempotency-Key` required)\n25. `PATCH /api/v1/admin/loan-products/{productId}` (134.4)\n26. `GET /api/v1/admin/dashboard/financial-summary` (135.1)\n27. `GET /api/v1/admin/dashboard/branches/{branchId}/financial` (135.2)\n28. `GET /api/v1/admin/dashboard/financial-activity` (135.3 — Paginated)\n29. `GET /api/v1/admin/configuration/categories` (136.1)\n30. `GET /api/v1/admin/configuration/categories/{category}/settings` (136.2)\n31. `GET /api/v1/admin/configuration/settings/{settingKey}` (136.3)\n32. `PATCH /api/v1/admin/configuration/settings/{settingKey}` (136.4 — optimistic `expectedVersion`)\n33. `GET /api/v1/admin/configuration/history` (136.5 — Paginated)\n34. `GET /api/v1/admin/audit-logs` (137.1 — Paginated)\n35. `GET /api/v1/admin/audit-logs/{auditLogId}` (137.2)\n36. `POST /api/v1/admin/audit-logs/export` (137.3 — returns `202 Accepted`)\n37. `POST /api/v1/admin/employees/{employeeId}/invitation/reissue` (131.8 — `Idempotency-Key` required)",
+      "description": "**Domain Group:** Bank-Wide Administration: Branches, Managers, Central Ledger, Funding Decisions, Loan Products, Dashboards, Configuration & Audit (`docs/api.md` Sections 128–143)\n**Planning Group Total:** 37 endpoints.\n**Required Role:** `ADMIN` (uses `{{adminAccessToken}}`)\n\nManager re-enrollment uses the Admin Provisioning Step-Up folder and requires its own direct local/test switch.\n\n### Documented V1 Endpoints (37)\n1. `GET /api/v1/admin/branches` (130.1 — Paginated)\n2. `GET /api/v1/admin/branches/{branchId}` (130.2)\n3. `POST /api/v1/admin/branches` (130.3 — `Idempotency-Key` required)\n4. `PATCH /api/v1/admin/branches/{branchId}` (130.4)\n5. `GET /api/v1/admin/branches/{branchId}/manager` (130.5)\n6. `POST /api/v1/admin/branches/{branchId}/manager` (130.6)\n7. `GET /api/v1/admin/branches/{branchId}/manager-assignments` (130.7 — Paginated)\n8. `POST /api/v1/admin/branches/{branchId}/decommission` (130.8 — returns `202 Accepted`)\n9. `GET /api/v1/admin/managers` (131.1 — Paginated)\n10. `GET /api/v1/admin/managers/{managerId}` (131.2)\n11. `POST /api/v1/admin/managers` (131.3 — `Idempotency-Key` required)\n12. `GET /api/v1/admin/managers/{managerId}/branches` (131.4)\n13. `POST /api/v1/admin/managers/{managerId}/deactivation` (131.5)\n14. `POST /api/v1/admin/managers/{managerId}/activation` (131.6)\n15. `POST /api/v1/admin/admins` (131.7 — `Idempotency-Key` required)\n16. `GET /api/v1/admin/ledger/central/position` (132.1)\n17. `GET /api/v1/admin/ledger/central/movements` (132.2 — Paginated)\n18. `POST /api/v1/admin/ledger/central/injections` (132.3 — `Idempotency-Key` required)\n19. `GET /api/v1/admin/funding-requests` (133.1 — Paginated)\n20. `GET /api/v1/admin/funding-requests/{requestId}` (133.2)\n21. `POST /api/v1/admin/funding-requests/{requestId}/decision` (133.3 — `Idempotency-Key` required)\n22. `GET /api/v1/admin/loan-products` (134.1)\n23. `GET /api/v1/admin/loan-products/{productId}` (134.2)\n24. `POST /api/v1/admin/loan-products` (134.3 — `Idempotency-Key` required)\n25. `PATCH /api/v1/admin/loan-products/{productId}` (134.4)\n26. `GET /api/v1/admin/dashboard/financial-summary` (135.1)\n27. `GET /api/v1/admin/dashboard/branches/{branchId}/financial` (135.2)\n28. `GET /api/v1/admin/dashboard/financial-activity` (135.3 — Paginated)\n29. `GET /api/v1/admin/configuration/categories` (136.1)\n30. `GET /api/v1/admin/configuration/categories/{category}/settings` (136.2)\n31. `GET /api/v1/admin/configuration/settings/{settingKey}` (136.3)\n32. `PATCH /api/v1/admin/configuration/settings/{settingKey}` (136.4 — optimistic `expectedVersion`)\n33. `GET /api/v1/admin/configuration/history` (136.5 — Paginated)\n34. `GET /api/v1/admin/audit-logs` (137.1 — Paginated)\n35. `GET /api/v1/admin/audit-logs/{auditLogId}` (137.2)\n36. `POST /api/v1/admin/audit-logs/export` (137.3 — returns `202 Accepted`)\n37. `POST /api/v1/admin/employees/{employeeId}/invitation/reissue` (131.8 — `Idempotency-Key` required)",
       "auth": {
         "type": "bearer",
         "bearer": [
@@ -14758,6 +14758,83 @@
               "response": []
             },
             {
+              "name": "Start Manager Reactivation Step-Up",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.variables.set(\"provisioningStartBody\", JSON.stringify({",
+                      "    operation: \"REACTIVATE_MANAGER\",",
+                      "    currentPassword: pm.environment.get(\"employeePassword\") || \"\",",
+                      "    employeeId: pm.environment.get(\"provisioningEmployeeId\") || \"\",",
+                      "    reason: pm.environment.get(\"managerReactivationReason\") || \"\",",
+                      "}));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 202\", function () { pm.response.to.have.status(202); });",
+                      "if (pm.response.code === 202) {",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body.status).to.be.oneOf([\"SECOND_FACTOR_REQUIRED\", \"VERIFIED\"]);",
+                      "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                      "    pm.environment.set(\"provisioningChallengeId\", body.challengeId);",
+                      "}",
+                      "pm.test(\"No session is issued\", function () { pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false); });"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{provisioningIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{provisioningStartBody}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/employee-provisioning/step-up",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "employee-provisioning",
+                    "step-up"
+                  ]
+                },
+                "description": "Use the eligible inactive Manager employee UUID, the current Admin password, a reason and a fresh key. Retrieve the Admin OTP in Mailpit and verify it before requesting activation."
+              },
+              "response": []
+            },
+            {
               "name": "Verify Admin Provisioning OTP",
               "event": [
                 {
@@ -15018,6 +15095,158 @@
                   ]
                 },
                 "description": "Use the exact target, key and verified Create Admin challenge. A 201 confirms the pending employee identity. The employee invitation is submitted after commit. Keep the same key and target for a matching retained retry."
+              },
+              "response": []
+            },
+            {
+              "name": "Request Manager Reactivation",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const body = { reason: pm.environment.get(\"managerReactivationReason\") || \"\" };",
+                      "const proof = pm.environment.get(\"provisioningChallengeId\");",
+                      "if (proof) body.verificationChallengeId = proof;",
+                      "pm.variables.set(\"managerActivationBody\", JSON.stringify(body));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"The existing Manager is pending credentials\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(body).to.have.all.keys(\"employeeId\", \"userId\", \"role\", \"status\");",
+                      "    pm.expect(body.employeeId).to.equal(pm.environment.get(\"provisioningEmployeeId\"));",
+                      "    pm.expect(body.role).to.equal(\"MANAGER\");",
+                      "    pm.expect(body.status).to.equal(\"PENDING_CREDENTIALS\");",
+                      "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.equal(\"no-store\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{provisioningIdempotencyKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{managerActivationBody}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/managers/{{provisioningEmployeeId}}/activation",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "managers",
+                    "{{provisioningEmployeeId}}",
+                    "activation"
+                  ]
+                },
+                "description": "Submit the same Manager, normalized reason, key and verified reactivation challenge. A 200 records the pending request. Complete reactivation through Accept Employee Invitation using the new Mailpit invitation."
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Unknown Manager Reactivation Proof",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.variables.set(\"managerActivationNegativeKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                      "pm.variables.set(\"managerActivationBody\", JSON.stringify({",
+                      "    reason: pm.environment.get(\"managerReactivationReason\") || \"\",",
+                      "    verificationChallengeId: pm.variables.replaceIn(\"{{$guid}}\"),",
+                      "}));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Unknown proof is rejected\", function () {",
+                      "    pm.response.to.have.status(400);",
+                      "    pm.expect(pm.response.json().code).to.equal(\"INVALID_CHALLENGE\");",
+                      "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{managerActivationNegativeKey}}",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{managerActivationBody}}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/admin/managers/{{provisioningEmployeeId}}/activation",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "managers",
+                    "{{provisioningEmployeeId}}",
+                    "activation"
+                  ]
+                },
+                "description": "Before requesting activation for an eligible inactive Manager, use this request to check that a fresh key with an unknown proof cannot create an invitation."
               },
               "response": []
             },

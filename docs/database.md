@@ -1702,6 +1702,26 @@ For employee delivery it checks the consumed challenge binding against the
 eligible employee and current revision. Cleanup uses the same bounded expiry
 batches for employee challenges and delivery intents.
 
+### Manager re-enrollment
+
+V80 adds `ADMIN_REACTIVATE_MANAGER` to the OTP purposes. Its provisioning
+binding extends the existing Admin, target, and idempotency binding with the
+target authentication revision and completed deactivation generation. The
+normalized reason is part of the bound request fingerprint.
+
+`manager_reactivation_eligibility` holds one current employee reference,
+deactivation schedule UUID, and post-transition authentication revision.
+Only due processing of an established, unlocked, unassigned Manager writes
+this marker. V80 leaves historical inactive rows without provenance. A
+successful re-enrollment request consumes the marker and sets the Manager
+access generation on the account. The generation persists after acceptance
+and is independent of ordinary password changes.
+
+`pending_employee_provisioning.reenrollment_generation` identifies the new
+workflow and matches the owning account's Manager access generation. Initial
+provisioning keeps that field null. The existing invitation records keep
+their generation, revision bindings, expiry, and bounded cleanup.
+
 ---
 
 ## 14.2 `telegram_link_challenge`

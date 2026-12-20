@@ -43,6 +43,9 @@ public class UserAccount {
     @Column(name = "status", nullable = false, length = 32)
     private UserAccountStatus status;
 
+    @Column(name = "manager_access_generation")
+    private UUID managerAccessGeneration;
+
     // PostgreSQL owns the revision, including increments from related identities.
     @Generated(event = {EventType.INSERT, EventType.UPDATE})
     @Column(name = "auth_revision", nullable = false, insertable = false, updatable = false)
@@ -117,6 +120,19 @@ public class UserAccount {
         }
         this.passwordHash = encodedPassword;
         this.updatedAt = Objects.requireNonNull(now, "now must not be null");
+    }
+
+    public void beginManagerReenrollment(UUID generation, String placeholderHash, Instant now) {
+        if (role != UserRole.MANAGER || status != UserAccountStatus.INACTIVE || generation == null
+                || generation.equals(managerAccessGeneration)) {
+            throw new IllegalStateException("Manager cannot begin re-enrollment");
+        }
+        replaceEmployeePasswordHash(placeholderHash, now);
+        managerAccessGeneration = generation;
+    }
+
+    public boolean matchesManagerAccessGeneration(UUID generation) {
+        return role != UserRole.MANAGER || Objects.equals(managerAccessGeneration, generation);
     }
 
     public void recordLogin(Instant loginAt) {

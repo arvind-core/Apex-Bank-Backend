@@ -93,13 +93,14 @@ public class PasswordChangeOperations {
 
     public Optional<Challenge> change(UUID ownerId, String currentPassword, String newPassword, UUID reference,
                                       String trustedIp) {
-        return change(ownerId, UserRole.CUSTOMER, currentPassword, newPassword, reference, trustedIp);
+        return change(ownerId, UserRole.CUSTOMER, currentPassword, newPassword, reference, trustedIp, null);
     }
 
     public Optional<Challenge> changeEmployee(AuthenticatedIdentity actor, String currentPassword, String newPassword,
                                               UUID reference, String trustedIp) {
         UserRole role = employeeRole(actor);
-        return change(actor.userId(), role, currentPassword, newPassword, reference, trustedIp);
+        return change(actor.userId(), role, currentPassword, newPassword, reference, trustedIp,
+                actor.managerAccessGeneration());
     }
 
     public Challenge verifyEmployee(AuthenticatedIdentity actor, UUID reference, String code, String trustedIp) {
@@ -117,6 +118,7 @@ public class PasswordChangeOperations {
             var cached = cache.evaluate(reference, OtpPurpose.EMPLOYEE_CHANGE_PASSWORD, code);
             var result = transaction.execute(status -> {
                 var locked = lockEligible(owner, role);
+                requireAccessGeneration(locked, actor.managerAccessGeneration());
                 var challenge = challenges.findByChallengeReferenceForUpdate(reference)
                         .filter(row -> matches(row, locked) && row.getStatus() == OtpChallengeStatus.PENDING)
                         .orElseThrow(PasswordChangeOperations::invalidChallenge);
@@ -133,14 +135,15 @@ public class PasswordChangeOperations {
     }
 
     private Optional<Challenge> change(UUID ownerId, UserRole role, String currentPassword, String newPassword,
-                                       UUID reference, String trustedIp) {
+                                       UUID reference, String trustedIp, UUID generation) {
         OtpChallengeIssuer.requireStandaloneTransaction();
         if (ownerId == null) {
             throw denied();
         }
         var context = OtpChallengeApplicationService.requestContext(trustedIp);
         try {
-            CredentialEvidence evidence = checkPassword(ownerId, role, currentPassword, newPassword, reference, context, trustedIp);
+            CredentialEvidence evidence = checkPassword(ownerId, role, currentPassword, newPassword, reference, context,
+                    trustedIp, generation);
             if (reference == null) {
                 return Optional.of(issue(ownerId, role, evidence, newPassword, context));
             }
@@ -172,11 +175,15 @@ public class PasswordChangeOperations {
     }
 
     private CredentialEvidence checkPassword(UUID ownerId, UserRole role, String currentPassword, String newPassword,
-                                            UUID reference, OtpRequestContext context, String trustedIp) {
+                                            UUID reference, OtpRequestContext context, String trustedIp, UUID generation) {
         if (role.isEmployee()) {
             abuse.admitEmployeeSubmission(ownerId, context);
             EmployeePasswordValidator.requireValid(newPassword);
-            var snapshot = transaction.execute(status -> evidence(lockEligible(ownerId, role)));
+            var snapshot = transaction.execute(status -> {
+                var locked = lockEligible(ownerId, role);
+                requireAccessGeneration(locked, generation);
+                return evidence(locked);
+            });
             Evidence verified = employeePasswords.getObject().reverify(ownerId, role, snapshot.loginId(),
                     currentPassword, trustedIp);
             return snapshot.withEmployeeProof(verified);
@@ -305,6 +312,12 @@ public class PasswordChangeOperations {
                 .orElseThrow(PasswordChangeOperations::denied);
         var destination = emails.resolveDestination(owner).orElseThrow(PasswordChangeOperations::denied);
         return new LockedIdentity(owner, destination);
+    }
+
+    private static void requireAccessGeneration(LockedIdentity locked, UUID generation) {
+        if (!locked.owner().matchesManagerAccessGeneration(generation)) {
+            throw denied();
+        }
     }
 
     private LockedIdentity lockEligible(UUID ownerId, UserRole role, CredentialEvidence evidence) {

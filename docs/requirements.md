@@ -138,8 +138,8 @@ employee establishes their own password by accepting a single-use email
 invitation. Pending employees are ineligible for login and assignment.
 Invitation acceptance requires subsequent ordinary login. An eligible
 unassigned Manager then has the configured 15–90-day grace period to receive
-an assignment. An eligible Admin can reissue an invitation only while initial
-credential establishment is pending. Reissue advances the pending generation
+an assignment. An eligible Admin can reissue an invitation while credential
+establishment is pending. Reissue advances the pending generation
 and invalidates the previous invitation. Changing an active employee password
 requires the current password and a dedicated OTP bound to the exact new
 password. Completion invalidates earlier refresh credentials and requires
@@ -155,6 +155,16 @@ Reset consumes that proof, changes the password and durable authentication
 revision, and records an audit event in one transaction. Ordinary employee
 password and OTP login is required to obtain a new session. Pending, inactive,
 locked, mixed, and expired identities are excluded.
+
+An eligible Admin can request re-enrollment for a previously provisioned Manager
+after the completed unassigned-Manager deactivation process. The request requires
+current-password step-up, an operation-specific employee OTP, a reason, and an
+idempotency key. The permanent employee and account identities are retained.
+The request creates an inactive pending credential state and a fresh invitation.
+Only acceptance of a current invitation with a new password completes
+reactivation. Acceptance restarts the unassigned-Manager grace schedule. Login
+and assignment remain unavailable until acceptance, and old access tokens
+remain invalid after reactivation.
 
 New employee credentials and password changes require a nonblank valid Unicode
 password of 16–128 code points, preserved exactly. Recovery uses the same

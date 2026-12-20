@@ -84,11 +84,7 @@ final class JwtTokenValidator
                 .getPayload()
                 .toJSONObject();
 
-        if (claims == null
-                || !claims.keySet().equals(
-                tokenType.requiredClaims()
-        )) {
-
+        if (claims == null || !hasExpectedClaimNames(claims)) {
             return false;
         }
 
@@ -126,6 +122,17 @@ final class JwtTokenValidator
                     userId
             );
         };
+    }
+
+    private boolean hasExpectedClaimNames(Map<String, Object> claims) {
+        var required = tokenType.requiredClaims();
+        if (claims.keySet().equals(required)) {
+            return true;
+        }
+        String generation = JwtTokenType.MANAGER_ACCESS_GENERATION;
+        return tokenType == JwtTokenType.ACCESS && UserRole.MANAGER.name().equals(claims.get("role"))
+                && claims.size() == required.size() + 1 && claims.keySet().containsAll(required)
+                && claims.containsKey(generation) && isValidUserId(parseCanonicalUuid(claims.get(generation)));
     }
 
     private boolean hasExpectedAudience(Object audience) {

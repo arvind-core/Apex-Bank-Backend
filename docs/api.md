@@ -1669,6 +1669,8 @@ the current eligible identity. Use the role-specific bearer on the corresponding
 portal routes. An eligible Manager sees only their active assignments in
 §109.1. Admins can use Central Ledger and branch creation when their respective
 direct local/test switches are enabled (§§130.3 and 132).
+Manager re-enrollment starts a new access generation. A bearer from a prior
+generation cannot authorize requests after credential establishment.
 
 ## 28.14 Admin provisioning step-up
 
@@ -1701,8 +1703,17 @@ sets the target role. Login ID, employee number and name are trimmed and
 bounded. Email is trimmed, lowercased and validated. For reissue use only
 `operation: "REISSUE_INVITATION"`, `currentPassword` and `employeeId` as a
 canonical UUID. Reissue requires a still-inactive identity with a durable
-pending provisioning instance. The HTTP request supplies neither an employee
-role nor the pending generation.
+pending provisioning instance. Reissue for Manager re-enrollment also requires
+the activation settings in §131.6. The server selects the role and pending
+generation.
+
+For Manager re-enrollment, use `operation: "REACTIVATE_MANAGER"`,
+`currentPassword`, `employeeId` containing the Manager employee UUID, and
+`reason`. The reason is trimmed, nonblank, and at most 500 characters.
+This operation requires the activation settings in §131.6. The authorization
+binds the eligible Admin identity and revision to the Manager's authoritative
+identity, current revision, completed deactivation generation, reason, and
+idempotency key. Only the activation request in §131.6 can consume this proof.
 
 A start normally returns `SECOND_FACTOR_REQUIRED`. A matching retained
 verified challenge returns `VERIFIED` until its consumption deadline. Starting
@@ -1753,6 +1764,10 @@ Wrong, expired, revoked, consumed or stale credentials return
 `400 INVALID_EMPLOYEE_INVITATION`. A password outside policy returns
 `400 PASSWORD_POLICY_VIOLATION`. Mandatory IP and invitation-reference
 limits can return `429`, and Redis unavailability returns `503`.
+
+For a Manager re-enrollment invitation, acceptance also requires the activation
+settings in §131.6. It records completed reactivation and starts a new
+unassigned-Manager grace period. Sign in normally to receive fresh credentials.
 
 ## 28.16 Change Employee Password
 
@@ -9508,17 +9523,44 @@ integration remains pending.
 
 ## 131.6 Manager activation/reactivation
 
-Planned endpoint.
+Use direct `local` or `test` with employee HTTP authentication (§28.13),
+Organization HTTP, and the default-off
+`apexbank.auth.manager-reactivation.http-enabled` switch. An active `prod`
+profile blocks the operation. An eligible Admin uses the current password and
+completes `REACTIVATE_MANAGER` step-up (§28.14) with the same Manager employee
+UUID, reason, and `Idempotency-Key`.
 
 ```http
 POST /api/v1/admin/managers/{managerId}/activation
+Idempotency-Key: <key used for step-up>
 ```
 
-The exact allowed reactivation scenarios follow employee lifecycle policy.
+Send JSON strings `reason` and `verificationChallengeId`. The server requires
+an inactive Manager identity and account with current provenance from a
+completed, unassigned deactivation. An active assignment, pending setup,
+security lock, or inconsistent identity prevents re-enrollment.
 
-The backend must verify that the Manager is eligible to become active before changing the employee state.
+Returns `200 OK` with `Cache-Control: no-store`, the original `employeeId`
+and `userId`, `role: "MANAGER"`, and `status: "PENDING_CREDENTIALS"`. This
+records the activation request. The Manager remains ineligible for login
+and assignment while awaiting credential establishment. The server submits a
+fresh invitation to the stored employee email after commit. Acceptance (§28.15)
+records completed reactivation, starts the current grace period, and requires
+ordinary employee login with the new password and OTP.
 
-The operation is audited.
+A matching authorized retry during the 24-hour retention window returns the
+same result and may omit `verificationChallengeId`. Changed payloads conflict.
+The server keeps the original outcome even after acceptance.
+
+| Status | Meaning |
+| --- | --- |
+| 400 | Malformed request or `INVALID_CHALLENGE` |
+| 401 | Missing or invalid Admin authentication |
+| 403 | Wrong role or browser origin |
+| 404 | `MANAGER_NOT_FOUND` |
+| 409 | `MANAGER_REACTIVATION_INELIGIBLE`, expired proof, or idempotency conflict |
+| 429 | `RATE_LIMIT_EXCEEDED` |
+| 503 | Mandatory enforcement or provisioning unavailable |
 
 ---
 
@@ -9547,8 +9589,9 @@ Idempotency-Key: <key used for step-up>
 
 Requires an eligible Admin bearer and `REISSUE_INVITATION` authorization from
 §28.14 for this exact employee UUID and key. Send a JSON object with
-`verificationChallengeId`. The existing employee must still be pending initial
-credential establishment. The backend uses the authoritative current email.
+`verificationChallengeId`. The existing employee must still be pending credential
+establishment, either through initial provisioning or Manager re-enrollment.
+The backend uses the authoritative current email.
 
 `204 No Content` confirms that the previous invitation was revoked and a
 replacement committed. The replacement is submitted by email after commit.

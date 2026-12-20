@@ -15,8 +15,13 @@ import org.springframework.security.oauth2.core.OAuth2AuthenticatedPrincipal;
 
 record JwtAuthenticatedIdentity(
         UUID userId,
-        UserRole userRole
+        UserRole userRole,
+        UUID managerAccessGeneration
 ) implements AuthenticatedIdentity, OAuth2AuthenticatedPrincipal {
+
+    JwtAuthenticatedIdentity(UUID userId, UserRole role) {
+        this(userId, role, null);
+    }
 
     JwtAuthenticatedIdentity {
 

@@ -38,6 +38,16 @@ class JwtTokenServiceTest {
     private final TokenOperations service =
             tokenOperations(NOW);
 
+    @Test
+    void issuesManagerAccessForTheSpecifiedReenrollmentGeneration() {
+        UUID generation = UUID.randomUUID();
+        var issued = service.issueManagerAccessToken(USER_ID, generation);
+        var decoded = accessDecoder(NOW).decode(issued.tokenValue());
+        assertThat(decoded.getClaimAsString("managerAccessGeneration")).isEqualTo(generation.toString());
+        assertThat(decoded.getClaimAsString("role")).isEqualTo("MANAGER");
+        assertThat(decoded.getExpiresAt()).isEqualTo(NOW.plusSeconds(300));
+    }
+
     @ParameterizedTest
     @EnumSource(UserRole.class)
     void issuesValidAccessTokenForEveryRole(UserRole role)

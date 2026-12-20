@@ -54,6 +54,15 @@ final class JwtTokenService implements TokenOperations {
             UUID userId,
             UserRole role
     ) {
+        return issueAccessToken(userId, role, null);
+    }
+
+    @Override
+    public IssuedToken issueManagerAccessToken(UUID userId, UUID generation) {
+        return issueAccessToken(userId, UserRole.MANAGER, Objects.requireNonNull(generation));
+    }
+
+    private IssuedToken issueAccessToken(UUID userId, UserRole role, UUID generation) {
 
         requireUserId(userId);
 
@@ -64,17 +73,19 @@ final class JwtTokenService implements TokenOperations {
 
         Instant issuedAt = issuanceTime();
 
-        JwtClaimsSet claims = baseClaims(
+        var claims = baseClaims(
                 userId,
                 issuedAt,
                 JwtTokenType.ACCESS
         )
-                .claim("role", role.name())
-                .build();
+                .claim("role", role.name());
+        if (generation != null) {
+            claims.claim(JwtTokenType.MANAGER_ACCESS_GENERATION, generation.toString());
+        }
 
         return encode(
                 accessEncoder,
-                claims,
+                claims.build(),
                 JwtTokenType.ACCESS
         );
     }

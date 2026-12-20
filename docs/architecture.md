@@ -1798,6 +1798,32 @@ recovery is active. It checks the consumed purpose, employee, account, role,
 stored destination, revision, and deadline before SMTP. The same lease, retry,
 SMTP race, and cleanup semantics apply as for customer delivery.
 
+### Manager re-enrollment
+
+The completed due transition records provenance in the deactivation transaction
+after flushing the employee and account changes. The marker carries the
+completed schedule UUID and resulting authentication revision. The activation
+workflow locks the Admin account before the Manager account and employee.
+Assignment writers acquire the same Manager locks, which serialize the
+no-current-assignment check with assignment and due deactivation. The
+Manager eligibility query also checks current identity and pending state.
+
+The Admin step-up fingerprint includes the normalized reason. Its binding
+includes the Admin's current employee identity and revision plus the Manager's
+identity, revision, and deactivation generation. Successful activation consumes
+the verified proof and provenance, rotates the credential and access generation,
+and commits the pending instance, invitation digest, outcome, and audit.
+Matching authorized replays return the stored result without issuing mail again.
+
+Re-enrollment invitations use the existing post-commit mail transport.
+The sender rechecks the pending and invitation generations before submission.
+Acceptance against that same pending generation starts the current grace
+deadline and records completed reactivation. Reissue advances the invitation
+generation under the same account and pending locks. After re-enrollment,
+Manager access claims carry the current access generation and authorization
+checks it with the live account state. The generation check is independent
+of JWT timestamps and ordinary password changes.
+
 ### Expired authentication data
 
 `AuthenticationDataCleanup.runBatch` uses one UTC cutoff and one READ COMMITTED

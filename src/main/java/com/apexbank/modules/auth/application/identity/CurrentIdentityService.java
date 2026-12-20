@@ -102,7 +102,8 @@ public class CurrentIdentityService implements CustomerProfileIdentity {
         }
         var account = (lock ? accounts.findByIdForUpdate(identity.userId()) : accounts.findById(identity.userId()))
                 .orElseThrow(CurrentIdentityService::rejected);
-        if (!account.getRole().name().equals(identity.role())) {
+        if (!account.getRole().name().equals(identity.role())
+                || !account.matchesManagerAccessGeneration(identity.managerAccessGeneration())) {
             throw rejected();
         }
         boolean eligible = lockEmployee ? eligibility.isEligibleWithEmployeeLock(account) : eligibility.isEligible(account);

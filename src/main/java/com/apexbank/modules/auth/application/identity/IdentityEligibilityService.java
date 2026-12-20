@@ -49,7 +49,11 @@ public class IdentityEligibilityService {
         return account.getRole() == UserRole.MANAGER
                 && account.getStatus() == UserAccountStatus.ACTIVE
                 && isEmployeeEligible(employee, UserRole.MANAGER, now)
-                && customerIdentityService.findCustomerIdByUserAccountId(account.getId()).isEmpty();
+                && hasNoCustomerIdentity(account.getId());
+    }
+
+    boolean hasNoCustomerIdentity(UUID accountId) {
+        return customerIdentityService.findCustomerIdByUserAccountId(accountId).isEmpty();
     }
 
     private boolean eligible(UserAccount account, boolean lockEmployee) {
