@@ -40,6 +40,14 @@ public final class AuthHttpActivation {
                 && enabled(environment, "employee-security.enabled") && enabled(environment, "employee-security.http-enabled");
     }
 
+    public static boolean employeeRecovery(Environment environment) {
+        return employee(environment) && enabled(environment, "employee-recovery.http-enabled");
+    }
+
+    public static boolean managerReactivation(Environment environment) {
+        return employee(environment) && organization(environment) && enabled(environment, "manager-reactivation.http-enabled");
+    }
+
     public static boolean session(Environment environment) {
         return directConnection(environment) && enabled(environment, "jwt.enabled")
                 && enabled(environment, "session.enabled") && enabled(environment, "session.http-enabled");

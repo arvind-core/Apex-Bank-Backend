@@ -50,12 +50,28 @@ class ProvisioningStepUpController {
             @RequestHeader(name = "Idempotency-Key", required = false) String key,
             @RequestBody StartRequest body, HttpServletRequest request) {
         AuthBrowserOrigin.requireSameOrigin(request);
+        Operation operation = operation(body.operation());
+        if (operation == Operation.REACTIVATE_MANAGER && request.getQueryString() != null) {
+            throw invalid();
+        }
         String employeeId = optionalString(body.employeeId());
-        var target = intents.normalize(operation(body.operation()), optionalString(body.loginId()),
-                optionalString(body.employeeNumber()), optionalString(body.fullName()), optionalString(body.email()),
-                employeeId == null ? null : reference(employeeId));
+        var target = target(operation, employeeId == null ? null : reference(employeeId), body);
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore())
                 .body(authorization.start(actor, requiredString(body.currentPassword()), target, key, clientIp.resolve(request)));
+    }
+
+    private ProvisioningIntent.Target target(Operation operation, UUID employeeId, StartRequest body) {
+        if (operation == Operation.REACTIVATE_MANAGER) {
+            if (body.loginId() != null || body.employeeNumber() != null || body.fullName() != null || body.email() != null) {
+                throw invalid();
+            }
+            return intents.reactivateManager(employeeId, requiredString(body.reason()));
+        }
+        if (body.reason() != null) {
+            throw invalid();
+        }
+        return intents.normalize(operation, optionalString(body.loginId()), optionalString(body.employeeNumber()),
+                optionalString(body.fullName()), optionalString(body.email()), employeeId);
     }
 
     @PostMapping(path = "/{challengeId}/verify", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -104,7 +120,7 @@ class ProvisioningStepUpController {
     }
 
     record StartRequest(JsonNode operation, JsonNode currentPassword, JsonNode loginId, JsonNode employeeNumber,
-                        JsonNode fullName, JsonNode email, JsonNode employeeId) {
+                        JsonNode fullName, JsonNode email, JsonNode employeeId, JsonNode reason) {
         @JsonAnySetter void rejectUnknown(String name, JsonNode value) { throw invalid(); }
         @Override public String toString() { return "ProvisioningStepUpRequest[REDACTED]"; }
     }

@@ -25,7 +25,7 @@ public class ProvisioningIntent {
 
     public Target normalize(Operation operation, String loginId, String employeeNumber,
                             String fullName, String email, UUID employeeId) {
-        if (operation == null) {
+        if (operation == null || operation == Operation.REACTIVATE_MANAGER) {
             throw invalid();
         }
         var fingerprint = RequestFingerprint.builder(operation.purpose().name());
@@ -33,7 +33,7 @@ public class ProvisioningIntent {
             if (employeeId == null || loginId != null || employeeNumber != null || fullName != null || email != null) {
                 throw invalid();
             }
-            return new Target(operation, null, null, null, null, employeeId,
+            return new Target(operation, null, null, null, null, employeeId, null,
                     fingerprint.uuid("employeeId", employeeId).build());
         }
         if (employeeId != null) {
@@ -47,9 +47,23 @@ public class ProvisioningIntent {
                 || !validator.validate(new EmailAddress(address)).isEmpty() || !EmailAddressValidator.isValid(address)) {
             throw invalid();
         }
-        return new Target(operation, login, number, name, address, null, fingerprint
+        return new Target(operation, login, number, name, address, null, null, fingerprint
                 .text("role", operation.creationRole().name()).text("loginId", login)
                 .text("employeeNumber", number).text("fullName", name).text("email", address).build());
+    }
+
+    public Target reactivateManager(UUID employeeId, String reason) {
+        if (employeeId == null || reason == null || reason.length() > 4096) {
+            throw invalid();
+        }
+        String normalized = required(reason.strip(), 500);
+        if (normalized.codePoints().allMatch(Character::isSpaceChar)) {
+            throw invalid();
+        }
+        var operation = Operation.REACTIVATE_MANAGER;
+        var fingerprint = RequestFingerprint.builder(operation.purpose().name())
+                .uuid("employeeId", employeeId).text("reason", normalized).build();
+        return new Target(operation, null, null, null, null, employeeId, normalized, fingerprint);
     }
 
     private static String required(String value, int maximum) {
@@ -73,7 +87,8 @@ public class ProvisioningIntent {
     public enum Operation {
         CREATE_MANAGER(OtpPurpose.ADMIN_CREATE_MANAGER, UserRole.MANAGER),
         CREATE_ADMIN(OtpPurpose.ADMIN_CREATE_ADMIN, UserRole.ADMIN),
-        REISSUE_INVITATION(OtpPurpose.ADMIN_REISSUE_INVITATION, null);
+        REISSUE_INVITATION(OtpPurpose.ADMIN_REISSUE_INVITATION, null),
+        REACTIVATE_MANAGER(OtpPurpose.ADMIN_REACTIVATE_MANAGER, null);
 
         private final OtpPurpose purpose;
         private final UserRole creationRole;
@@ -94,16 +109,18 @@ public class ProvisioningIntent {
         private final String fullName;
         private final String email;
         private final UUID employeeId;
+        private final String reason;
         private final RequestFingerprint fingerprint;
 
         private Target(Operation operation, String loginId, String employeeNumber, String fullName,
-                       String email, UUID employeeId, RequestFingerprint fingerprint) {
+                       String email, UUID employeeId, String reason, RequestFingerprint fingerprint) {
             this.operation = operation;
             this.loginId = loginId;
             this.employeeNumber = employeeNumber;
             this.fullName = fullName;
             this.email = email;
             this.employeeId = employeeId;
+            this.reason = reason;
             this.fingerprint = fingerprint;
         }
 
@@ -113,6 +130,7 @@ public class ProvisioningIntent {
         public String fullName() { return fullName; }
         public String email() { return email; }
         public UUID employeeId() { return employeeId; }
+        public String reason() { return reason; }
         public RequestFingerprint fingerprint() { return fingerprint; }
 
         @Override public String toString() { return "ProvisioningTarget[REDACTED]"; }

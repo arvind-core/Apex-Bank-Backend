@@ -1686,6 +1686,42 @@ also includes authoritative email, account and challenge reference. Consumption
 clears the context. The account hash, consumed challenge and actor audit commit
 together, and V11 invalidates prior refresh credentials by revision.
 
+### Employee recovery
+
+V79 adds `EMPLOYEE_FORGOT_USER_ID` and `EMPLOYEE_FORGOT_PASSWORD` to
+`otp_challenge`. An owned challenge requires an email and a versioned context
+containing the employee UUID, role, positive account authentication revision,
+and recovery identity digests. A synthetic employee challenge has no owner
+or destination, holds the recovery digests, and stays `PENDING`. The existing
+recovery identity index serves lookups by purpose, digest, and expiry. Rotation
+retains the challenge reference, deadline, and attempts.
+
+Verified employee ID recovery uses the existing `recovered_login_id_delivery`
+table. The worker reads the persisted challenge purpose to select the audience.
+For employee delivery it checks the consumed challenge binding against the
+eligible employee and current revision. Cleanup uses the same bounded expiry
+batches for employee challenges and delivery intents.
+
+### Manager re-enrollment
+
+V80 adds `ADMIN_REACTIVATE_MANAGER` to the OTP purposes. Its provisioning
+binding extends the existing Admin, target, and idempotency binding with the
+target authentication revision and completed deactivation generation. The
+normalized reason is part of the bound request fingerprint.
+
+`manager_reactivation_eligibility` holds one current employee reference,
+deactivation schedule UUID, and post-transition authentication revision.
+Only due processing of an established, unlocked, unassigned Manager writes
+this marker. V80 leaves historical inactive rows without provenance. A
+successful re-enrollment request consumes the marker and sets the Manager
+access generation on the account. The generation persists after acceptance
+and is independent of ordinary password changes.
+
+`pending_employee_provisioning.reenrollment_generation` identifies the new
+workflow and matches the owning account's Manager access generation. Initial
+provisioning keeps that field null. The existing invitation records keep
+their generation, revision bindings, expiry, and bounded cleanup.
+
 ---
 
 ## 14.2 `telegram_link_challenge`

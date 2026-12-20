@@ -162,6 +162,18 @@ class EmployeeProvisioningIntegrationTest extends LoginCompletionFixture {
     }
 
     @Test
+    void managerActivationRequiresItsSeparateOptIn() throws Exception {
+        var actor = create(UserRole.ADMIN);
+        mvc.perform(post(MANAGERS + "/" + UUID.randomUUID() + "/activation").contentType(MediaType.APPLICATION_JSON)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokens.issueAccessToken(actor.id(), actor.role()).tokenValue())
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .content("""
+                                {"reason":"Synthetic activation"}
+                                """))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
     void enforcesTheExactVerifiedPurposeAndCurrentAdminEligibility() throws Exception {
         var actor = create(UserRole.ADMIN);
         var fields = data();

@@ -8,4 +8,8 @@ public interface AuthenticatedIdentity extends Principal {
     UUID userId();
 
     String role();
+
+    default UUID managerAccessGeneration() {
+        return null;
+    }
 }

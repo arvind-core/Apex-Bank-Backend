@@ -6,6 +6,7 @@ import com.apexbank.modules.auth.domain.identity.EmployeeStatus;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserAccountStatus;
 import com.apexbank.modules.auth.domain.identity.UserRole;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.ManagerReactivationStore;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Duration;
@@ -19,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,6 +35,8 @@ class ManagerIdentityServiceIntegrationTest {
     @Autowired private EntityManager entityManager;
     @Autowired private JdbcClient jdbc;
     @Autowired private Clock clock;
+    @Autowired private PasswordEncoder encoder;
+    @Autowired private ManagerReactivationStore reactivation;
 
     @Test
     void readsOnlyManagerIdentityAndReturnsAConfidentialitySafeSummary() {
@@ -127,6 +131,34 @@ class ManagerIdentityServiceIntegrationTest {
         assertThat(inactive.accountStatus()).isEqualTo(status == UserAccountStatus.LOCKED
                 ? UserAccountStatus.LOCKED : UserAccountStatus.INACTIVE);
         assertThat(managers.lockAssignmentEligibleManager(employeeId)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = UserAccountStatus.class, names = {"ACTIVE", "LOCKED"})
+    void recordsCurrentProvenanceOnlyForAnEstablishedUnlockedManager(UserAccountStatus status) {
+        Employee manager = createEmployee(UserRole.MANAGER);
+        var account = manager.getUserAccount();
+        var now = clock.instant();
+        var due = now.minusSeconds(1).truncatedTo(ChronoUnit.MICROS);
+        account.replaceEmployeePasswordHash(encoder.encode("Synthetic manager password"), now);
+        manager.scheduleDeactivation(due, now);
+        setAccountStatus(manager, status);
+        UUID employeeId = manager.getId();
+        UUID schedule = managers.lockManager(employeeId).orElseThrow().deactivationScheduleId();
+        assertThat(reactivation.findEligible(employeeId)).isEmpty();
+        assertThat(managers.deactivateDueManager(employeeId, schedule, due)).isTrue();
+        var eligible = reactivation.findEligible(employeeId);
+        if (status == UserAccountStatus.ACTIVE) {
+            assertThat(eligible).isPresent().hasValueSatisfying(record -> {
+                assertThat(record.generation()).isEqualTo(schedule);
+                assertThat(record.revision()).isEqualTo(revision(manager));
+            });
+            jdbc.sql("UPDATE user_account SET auth_revision = auth_revision + 1 WHERE id = :id")
+                    .param("id", account.getId()).update();
+            assertThat(reactivation.findEligible(employeeId)).isEmpty();
+        } else {
+            assertThat(eligible).isEmpty();
+        }
     }
 
     private Employee createEmployee(UserRole role) {

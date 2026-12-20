@@ -176,6 +176,10 @@ apexbank:
         block-duration: ${LOGIN_RL_BLOCK_DURATION:}
     employee-security:
       http-enabled: ${EMPLOYEE_AUTH_HTTP_ENABLED:false}
+    employee-recovery:
+      http-enabled: ${EMPLOYEE_RECOVERY_HTTP_ENABLED:false}
+    manager-reactivation:
+      http-enabled: ${MANAGER_REACTIVATION_HTTP_ENABLED:false}
     session:
       enabled: ${SESSION_ENABLED:false}
       http-enabled: ${SESSION_HTTP_ENABLED:false}

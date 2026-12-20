@@ -36,8 +36,8 @@ record OtpRecoveryIdentity(String digest, String rateLimitDigest) {
             String submittedIdentifier
     ) {
 
-        if (purpose != OtpPurpose.FORGOT_USER_ID
-                && purpose != OtpPurpose.FORGOT_PASSWORD) {
+        if (purpose != OtpPurpose.FORGOT_USER_ID && purpose != OtpPurpose.FORGOT_PASSWORD
+                && !purpose.isEmployeeRecovery()) {
 
             throw new IllegalArgumentException(
                     "Unsupported OTP recovery purpose"
@@ -51,15 +51,13 @@ record OtpRecoveryIdentity(String digest, String rateLimitDigest) {
             throw invalidIdentifier();
         }
 
+        boolean email = purpose == OtpPurpose.FORGOT_USER_ID || purpose == OtpPurpose.EMPLOYEE_FORGOT_USER_ID;
         String normalized = submittedIdentifier.trim();
-        if (purpose == OtpPurpose.FORGOT_USER_ID) {
+        if (email) {
             normalized = normalized.toLowerCase(Locale.ROOT);
         }
 
-        int maximumLength =
-                purpose == OtpPurpose.FORGOT_USER_ID
-                        ? 254
-                        : 64;
+        int maximumLength = email ? 254 : 64;
 
         if (normalized.isBlank()
                 || normalized.length() > maximumLength) {
@@ -67,10 +65,10 @@ record OtpRecoveryIdentity(String digest, String rateLimitDigest) {
             throw invalidIdentifier();
         }
 
-        String namespace =
-                purpose == OtpPurpose.FORGOT_USER_ID
-                        ? "email:"
-                        : "login:";
+        String namespace = email ? "email:" : "login:";
+        if (purpose.isEmployeeRecovery()) {
+            namespace = "employee:" + namespace;
+        }
 
         return namespace + normalized;
     }

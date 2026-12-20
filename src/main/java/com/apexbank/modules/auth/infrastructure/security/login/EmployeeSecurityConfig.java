@@ -2,8 +2,11 @@ package com.apexbank.modules.auth.infrastructure.security.login;
 
 import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.EmployeeRules;
 import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.Scope;
+import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimitProperties.Rule;
 import com.apexbank.modules.auth.infrastructure.security.invitation.EmployeeInvitationSecrets;
+import com.apexbank.shared.security.AuthHttpActivation;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Map;
@@ -37,6 +40,40 @@ class EmployeeSecurityConfig {
                 .anyMatch(properties.invitationHmacKey()::equals);
         if (reusedKey) {
             throw new IllegalArgumentException("Employee invitation HMAC key must be dedicated");
+        }
+        if (AuthHttpActivation.employeeRecovery(environment) || AuthHttpActivation.managerReactivation(environment)) {
+            requireRecoveryCeiling(properties.otpIssue().ip(), 10, 5);
+            requireRecoveryCeiling(properties.otpIssue().identity(), 3, 15);
+            requireRecoveryCeiling(properties.otpVerify().ip(), 20, 5);
+            requireRecoveryCeiling(properties.otpVerify().identity(), 6, 15);
+            requireRecoveryCeiling(properties.otpVerify().reference(), 3, 3);
+            requireRecoveryCeiling(properties.otpResend().ip(), 5, 5);
+            requireRecoveryCeiling(properties.otpResend().identity(), 3, 15);
+            requireRecoveryCeiling(properties.otpResend().reference(), 3, 3);
+            requireRecoveryCeiling(properties.protectedSubmission().ip(), 10, 5);
+            requireRecoveryCeiling(properties.protectedSubmission().identity(), 5, 15);
+        }
+        if (AuthHttpActivation.managerReactivation(environment)) {
+            var login = properties.login();
+            requireCurrentPasswordCeiling(login.requestIp(), 10, 5);
+            requireCurrentPasswordCeiling(login.requestIdentity(), 5, 15);
+            requireCurrentPasswordCeiling(login.failureIp(), 10, 15);
+            requireCurrentPasswordCeiling(login.failureIdentity(), 3, 15);
+            if (login.blockDuration().compareTo(Duration.ofMinutes(15)) < 0) {
+                throw new IllegalArgumentException("Manager reactivation requires the approved password failure block");
+            }
+        }
+    }
+
+    private static void requireRecoveryCeiling(Rule rule, int limit, int minutes) {
+        if (rule.maxRequests() > limit || rule.window().compareTo(Duration.ofMinutes(minutes)) < 0) {
+            throw new IllegalArgumentException("Employee recovery and reactivation require the approved protected admission ceilings");
+        }
+    }
+
+    private static void requireCurrentPasswordCeiling(LoginRateLimitProperties.Rule rule, int limit, int minutes) {
+        if (rule.maxAttempts() > limit || rule.window().compareTo(Duration.ofMinutes(minutes)) < 0) {
+            throw new IllegalArgumentException("Manager reactivation requires the approved current-password admission ceilings");
         }
     }
 

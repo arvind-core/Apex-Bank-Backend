@@ -5,6 +5,7 @@ import com.apexbank.modules.auth.application.otp.LoginOtpOperations;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.ManagerReactivationStore;
 import com.apexbank.shared.exception.ApexBankException;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.time.Clock;
@@ -30,14 +31,17 @@ final class LoginCompletionService {
     private final TokenOperations tokens;
     private final AuditRecorder auditRecorder;
     private final Clock clock;
+    private final ManagerReactivationStore reactivation;
 
     LoginCompletionService(LoginOtpOperations otp, UserAccountRepository accounts,
-                           TokenOperations tokens, AuditRecorder auditRecorder, Clock clock) {
+                           TokenOperations tokens, AuditRecorder auditRecorder, Clock clock,
+                           ManagerReactivationStore reactivation) {
         this.otp = otp;
         this.accounts = accounts;
         this.tokens = tokens;
         this.auditRecorder = auditRecorder;
         this.clock = clock;
+        this.reactivation = reactivation;
     }
 
     Result completeCustomer(UUID challengeId, String code, String trustedClientIp) {
@@ -75,7 +79,9 @@ final class LoginCompletionService {
             accounts.saveAndFlush(account);
             auditRecorder.recordActorEvent(identity.userId(), identity.role().name(), null,
                     "LOGIN_SUCCEEDED", "USER_ACCOUNT", identity.userId().toString());
-            var access = Objects.requireNonNull(tokens.issueAccessToken(identity.userId(), identity.role()));
+            UUID generation = reactivation.accessGeneration(account);
+            var access = Objects.requireNonNull(generation == null ? tokens.issueAccessToken(identity.userId(), identity.role())
+                    : tokens.issueManagerAccessToken(identity.userId(), generation));
             var refresh = Objects.requireNonNull(tokens.issueRefreshToken(
                     identity.userId(), account.getAuthRevision()));
             return new Result("AUTHENTICATED", requireToken(access.tokenValue()), "Bearer",

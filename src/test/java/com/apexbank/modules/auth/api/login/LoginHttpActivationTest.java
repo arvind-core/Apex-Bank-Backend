@@ -63,6 +63,55 @@ class LoginHttpActivationTest {
         assertThat(AuthHttpActivation.session(environment)).isFalse();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"otp.enabled", "jwt.enabled", "login.enabled", "session.enabled",
+            "login.employee-otp.enabled", "employee-security.enabled", "employee-security.http-enabled",
+            "employee-recovery.http-enabled"})
+    void employeeRecoveryRequiresItsOwnOptInAndEveryEmployeeDependency(String property) {
+        var environment = employeeConfigured("test");
+        assertThat(AuthHttpActivation.employeeRecovery(environment)).isFalse();
+        environment.setProperty("apexbank.auth.employee-recovery.http-enabled", "true");
+        assertThat(AuthHttpActivation.employeeRecovery(environment)).isTrue();
+        environment.setProperty("apexbank.auth." + property, "false");
+        assertThat(AuthHttpActivation.employeeRecovery(environment)).isFalse();
+    }
+
+    @Test
+    void employeeRecoveryRequiresDirectNonProductionEnvironment() {
+        String flag = "apexbank.auth.employee-recovery.http-enabled";
+        assertThat(AuthHttpActivation.employeeRecovery(employeeConfigured("local").withProperty(flag, "true"))).isTrue();
+        assertThat(AuthHttpActivation.employeeRecovery(employeeConfigured("test", "prod")
+                .withProperty(flag, "true"))).isFalse();
+        assertThat(AuthHttpActivation.employeeRecovery(employeeConfigured("local").withProperty(flag, "true")
+                .withProperty("server.forward-headers-strategy", "framework"))).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"apexbank.auth.otp.enabled", "apexbank.auth.jwt.enabled", "apexbank.auth.login.enabled",
+            "apexbank.auth.session.enabled", "apexbank.auth.login.employee-otp.enabled",
+            "apexbank.auth.employee-security.enabled", "apexbank.auth.employee-security.http-enabled",
+            "apexbank.auth.manager-reactivation.http-enabled", "apexbank.organization.http-enabled"})
+    void managerReactivationRequiresItsOwnOptInAndEmployeeAndOrganizationDependencies(String property) {
+        var environment = employeeConfigured("test").withProperty("apexbank.organization.http-enabled", "true");
+        assertThat(AuthHttpActivation.managerReactivation(environment)).isFalse();
+        environment.setProperty("apexbank.auth.manager-reactivation.http-enabled", "true");
+        assertThat(AuthHttpActivation.managerReactivation(environment)).isTrue();
+        environment.setProperty(property, "false");
+        assertThat(AuthHttpActivation.managerReactivation(environment)).isFalse();
+    }
+
+    @Test
+    void managerReactivationDisallowsMixedProductionAndForwarding() {
+        String flag = "apexbank.auth.manager-reactivation.http-enabled";
+        String organization = "apexbank.organization.http-enabled";
+        assertThat(AuthHttpActivation.managerReactivation(employeeConfigured("local").withProperty(flag, "true")
+                .withProperty(organization, "true"))).isTrue();
+        assertThat(AuthHttpActivation.managerReactivation(employeeConfigured("test", "prod").withProperty(flag, "true")
+                .withProperty(organization, "true"))).isFalse();
+        assertThat(AuthHttpActivation.managerReactivation(employeeConfigured("test").withProperty(flag, "true")
+                .withProperty(organization, "true").withProperty("server.forward-headers-strategy", "framework"))).isFalse();
+    }
+
     private static MockEnvironment employeeConfigured(String... profiles) {
         return configured(profiles)
                 .withProperty("apexbank.auth.session.enabled", "true")

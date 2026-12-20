@@ -342,6 +342,10 @@ class ArchitectureTest {
         assertExclusiveCaller(management + "ManagerDeactivation", "schedule", controller);
         assertExclusiveCaller(AUTH + "application.identity.ManagerIdentityService",
                 "deactivateDueManager", management + "ProcessManagerDeactivation");
+        assertExclusiveCaller(AUTH + "infrastructure.persistence.identity.ManagerReactivationStore",
+                "record", AUTH + "application.identity.ManagerIdentityService");
+        assertExclusiveCaller(AUTH + "application.provisioning.EmployeeProvisioning",
+                "reactivateManager", AUTH + "api.provisioning.ManagerReactivationController");
     }
 
     @Test
@@ -699,6 +703,7 @@ class ArchitectureTest {
 		assertOwnedType(OTP_APPLICATION, "RegistrationOtpOperations", true);
 		assertOwnedType(OTP_APPLICATION, "LoginOtpOperations", true);
 		assertOwnedType(OTP_APPLICATION, "RecoveryOtpIssuer", true);
+		assertOwnedType(OTP_APPLICATION, "EmployeeRecovery", true);
 		assertOwnedType(OTP_APPLICATION, "PasswordChangeOperations", true);
 		assertOwnedType(OTP_APPLICATION, "ProvisioningStepUpOperations", true);
 		assertOwnedType(OTP_APPLICATION, "CustomerAccountOtp", true);
@@ -715,6 +720,8 @@ class ArchitectureTest {
 				OTP_APPLICATION + ".LoginOtpOperations$CompletionIdentity",
 				OTP_APPLICATION + ".RecoveryOtpIssuer",
 				OTP_APPLICATION + ".RecoveryOtpIssuer$Challenge",
+				OTP_APPLICATION + ".EmployeeRecovery",
+				OTP_APPLICATION + ".EmployeeRecovery$Challenge",
 				OTP_APPLICATION + ".PasswordChangeOperations",
 				OTP_APPLICATION + ".PasswordChangeOperations$Challenge",
 				OTP_APPLICATION + ".ProvisioningStepUpOperations",

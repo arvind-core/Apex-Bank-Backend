@@ -12,6 +12,8 @@ public interface TokenOperations {
             UserRole role
     );
 
+    IssuedToken issueManagerAccessToken(UUID userId, UUID generation);
+
     IssuedToken issueRefreshToken(
             UUID userId,
             long authRevision

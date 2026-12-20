@@ -23,26 +23,43 @@ public class RecoveredLoginIdDeliveryRepository {
                 .param("created", utc(createdAt)).param("expires", utc(expiresAt)).update();
     }
 
-    public Optional<Claim> claim(Instant now, Instant leaseDeadline) {
+    public Optional<Claim> claim(Instant now, Instant leaseDeadline, boolean customer, boolean employee) {
         UUID lease = UUID.randomUUID();
         return jdbc.sql("""
                 WITH ready AS (
-                    SELECT challenge_id FROM recovered_login_id_delivery
-                    WHERE completed_at IS NULL AND attempt_count < 3
-                      AND next_attempt_at <= :now AND expires_at > :now
-                    ORDER BY next_attempt_at, challenge_id
-                    LIMIT 1 FOR UPDATE SKIP LOCKED
+                    SELECT d.challenge_id, c.purpose FROM recovered_login_id_delivery d
+                    JOIN otp_challenge c ON c.id = d.challenge_id
+                    WHERE d.completed_at IS NULL AND d.attempt_count < 3
+                      AND d.next_attempt_at <= :now AND d.expires_at > :now
+                      AND ((:customer AND c.purpose = 'FORGOT_USER_ID')
+                        OR (:employee AND c.purpose = 'EMPLOYEE_FORGOT_USER_ID'))
+                    ORDER BY d.next_attempt_at, d.challenge_id
+                    LIMIT 1 FOR UPDATE OF d SKIP LOCKED
                 )
                 UPDATE recovered_login_id_delivery AS delivery
                 SET lease_token = :lease, next_attempt_at = :leaseDeadline,
                     attempt_count = delivery.attempt_count + 1
                 FROM ready WHERE delivery.challenge_id = ready.challenge_id
                 RETURNING delivery.challenge_id, delivery.user_account_id, delivery.auth_revision,
-                          delivery.attempt_count
+                          delivery.attempt_count, delivery.expires_at, ready.purpose
                 """).param("now", utc(now)).param("lease", lease).param("leaseDeadline", utc(leaseDeadline))
+                .param("customer", customer).param("employee", employee)
                 .query((rs, row) -> new Claim(rs.getObject("challenge_id", UUID.class),
                         rs.getObject("user_account_id", UUID.class), rs.getLong("auth_revision"),
-                        lease, rs.getInt("attempt_count"))).optional();
+                        lease, rs.getInt("attempt_count"), rs.getObject("expires_at", OffsetDateTime.class).toInstant(),
+                        "EMPLOYEE_FORGOT_USER_ID".equals(rs.getString("purpose")))).optional();
+    }
+
+    public boolean matchesEmployeeChallenge(Claim claim, UUID employeeId, String role, String destination, Instant now) {
+        return jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM otp_challenge
+                    WHERE id = :challenge AND purpose = 'EMPLOYEE_FORGOT_USER_ID'
+                      AND status = 'CONSUMED' AND user_account_id = :owner AND expires_at > :now
+                      AND target_email = :destination AND context_payload->>'employeeId' = :employee
+                      AND context_payload->>'role' = :role AND context_payload->>'authRevision' = :revision)
+                """).param("challenge", claim.challengeId()).param("owner", claim.ownerId()).param("now", utc(now))
+                .param("destination", destination).param("employee", employeeId.toString())
+                .param("role", role).param("revision", Long.toString(claim.revision())).query(Boolean.class).single();
     }
 
     public boolean isCurrent(Claim claim, Instant now) {
@@ -86,7 +103,8 @@ public class RecoveredLoginIdDeliveryRepository {
         return instant.atOffset(ZoneOffset.UTC);
     }
 
-    public record Claim(UUID challengeId, UUID ownerId, long revision, UUID lease, int attempt) {
+    public record Claim(UUID challengeId, UUID ownerId, long revision, UUID lease, int attempt, Instant expiresAt,
+                        boolean employee) {
         @Override public String toString() { return "RecoveryDeliveryClaim[REDACTED]"; }
     }
 }

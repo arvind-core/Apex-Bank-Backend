@@ -7,30 +7,36 @@ import com.apexbank.modules.auth.application.provisioning.ProvisioningIntent.Tar
 import com.apexbank.modules.auth.application.otp.OtpChallengeIssuer.IssuanceResult;
 import com.apexbank.modules.auth.application.otp.ProvisioningChallengeBinding.Admin;
 import com.apexbank.modules.auth.application.otp.ProvisioningChallengeBinding.Route;
+import com.apexbank.modules.auth.application.otp.ProvisioningChallengeBinding.TargetState;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPolicy;
+import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.EmployeeRepository;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.ManagerReactivationStore;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.PendingEmployeeProvisioningStore;
-import com.apexbank.modules.auth.infrastructure.persistence.identity.PendingEmployeeProvisioningStore.Pending;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepository;
 import com.apexbank.modules.auth.infrastructure.security.otp.HmacOtpCodeHasher;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
 import com.apexbank.shared.email.EmailDeliveryException;
+import com.apexbank.shared.email.EmailAddressValidator;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.security.AuthHttpActivation;
 import com.apexbank.shared.security.EmployeeAuthHttpEnabled;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Conditional;
+import org.springframework.core.env.Environment;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -53,6 +59,8 @@ public class ProvisioningStepUpOperations {
     private final OtpChallengeRepository challenges;
     private final EmployeeRepository employees;
     private final PendingEmployeeProvisioningStore pendingStore;
+    private final ManagerReactivationStore reactivation;
+    private final Environment environment;
     private final AuthenticationEmailResolver emails;
     private final EmployeeCurrentPasswordVerification passwords;
     private final HmacOtpCodeHasher hasher;
@@ -74,11 +82,14 @@ public class ProvisioningStepUpOperations {
             OtpAbuseProtection abuse, OtpChallengeIssuer issuer, OtpChallengeRotator rotator,
             OtpChallengeVerifier verifier, OtpChallengeConsumer consumer, OtpIssuanceDelivery delivery,
             OtpActiveCache cache, AuditRecorder audit, IdempotencyService idempotency,
+            ManagerReactivationStore reactivation, Environment environment,
             PlatformTransactionManager transactions) {
         this.accounts = accounts;
         this.challenges = challenges;
         this.employees = employees;
         this.pendingStore = pendingStore;
+        this.reactivation = reactivation;
+        this.environment = environment;
         this.emails = emails;
         this.passwords = passwords;
         this.hasher = hasher;
@@ -94,12 +105,18 @@ public class ProvisioningStepUpOperations {
         this.idempotency = idempotency;
         this.transaction = new TransactionTemplate(transactions);
         this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        if (AuthHttpActivation.managerReactivation(environment)
+                && !policies.resolve(UserRole.ADMIN).equals(new OtpPolicy(8, Duration.ofSeconds(180), 3,
+                        Duration.ofSeconds(60), Duration.ofSeconds(60)))) {
+            throw new IllegalArgumentException("Manager reactivation requires the approved employee OTP policy");
+        }
     }
 
     public Challenge start(AuthenticatedIdentity actor, String password, Target target, String key, String trustedIp) {
         OtpChallengeIssuer.requireStandaloneTransaction();
         UUID owner = requireAdminRole(actor);
         Route route = new Route(target.operation().purpose(), target.employeeId());
+        requireEnabled(route);
         String keyDigest = IdempotencyService.digestKey(key);
         String fingerprint = target.fingerprint().digest();
         var context = OtpChallengeApplicationService.requestContext(trustedIp);
@@ -113,11 +130,11 @@ public class ProvisioningStepUpOperations {
             abuse.issueEmployee(owner, rotationReference, context);
 
             var mutation = transaction.execute(status -> {
-                Admin admin = lockAdmin(owner, route.employeeId());
+                Admin admin = lockAdmin(owner, route);
                 if (!evidence.matches(admin.account())) {
                     throw invalidChallenge();
                 }
-                Pending pending = lockTarget(route);
+                TargetState subject = lockTarget(route);
                 Instant now = issuer.currentTime();
                 var existing = OtpChallengeIssuer.singleActiveChallenge(
                         challenges.findByOwnerAndPurposeForUpdate(owner, route.purpose(), ACTIVE), now);
@@ -126,7 +143,7 @@ public class ProvisioningStepUpOperations {
                     if (!route.equals(ProvisioningChallengeBinding.route(existing))) {
                         throw inProgress();
                     }
-                    if (ProvisioningChallengeBinding.matches(hasher, existing, admin, route, pending)) {
+                    if (ProvisioningChallengeBinding.matches(hasher, existing, admin, route, subject)) {
                         if (!sameRequest(existing, fingerprint, keyDigest)) {
                             throw inProgress();
                         }
@@ -146,7 +163,7 @@ public class ProvisioningStepUpOperations {
                 }
 
                 UUID reference = UUID.randomUUID();
-                var binding = ProvisioningChallengeBinding.context(hasher, reference, admin, route, pending, fingerprint, keyDigest);
+                var binding = ProvisioningChallengeBinding.context(hasher, reference, admin, route, subject, fingerprint, keyDigest);
                 return new Mutation(issuer.createBoundRealChallenge(reference, admin.account(), route.purpose(), admin.email(),
                         binding, fingerprint, keyDigest, policy, now), stale, "SECOND_FACTOR_REQUIRED");
             });
@@ -226,7 +243,8 @@ public class ProvisioningStepUpOperations {
         }
         UUID owner = requireAdminRole(actor);
         Route route = new Route(target.operation().purpose(), target.employeeId());
-        Admin admin = lockAdmin(owner, route.employeeId());
+        requireEnabled(route);
+        Admin admin = lockAdmin(owner, route);
         String keyDigest = IdempotencyService.digestKey(key);
         Objects.requireNonNull(businessAction);
         return idempotency.execute(IdempotencyService.Scope.authenticated(owner, route.purpose().name()),
@@ -258,42 +276,81 @@ public class ProvisioningStepUpOperations {
     }
 
     private Route findRoute(UUID owner, UUID reference) {
-        return challenges.findByChallengeReference(reference)
+        var route = challenges.findByChallengeReference(reference)
                 .filter(row -> ProvisioningChallengeBinding.ownedBy(row, owner))
                 .map(ProvisioningChallengeBinding::route).orElseThrow(ProvisioningStepUpOperations::invalidChallenge);
+        requireEnabled(route);
+        return route;
     }
 
     private OtpChallenge lockChallenge(UUID owner, Route route, UUID reference) {
-        Admin admin = lockAdmin(owner, route.employeeId());
+        Admin admin = lockAdmin(owner, route);
         return lockBoundChallenge(admin, route, lockTarget(route), reference);
     }
 
-    private OtpChallenge lockBoundChallenge(Admin admin, Route route, Pending pending, UUID reference) {
+    private OtpChallenge lockBoundChallenge(Admin admin, Route route, TargetState target, UUID reference) {
         return challenges.findByChallengeReferenceForUpdate(reference)
-                .filter(row -> ProvisioningChallengeBinding.matches(hasher, row, admin, route, pending))
+                .filter(row -> ProvisioningChallengeBinding.matches(hasher, row, admin, route, target))
                 .orElseThrow(ProvisioningStepUpOperations::invalidChallenge);
     }
 
-    private Admin lockAdmin(UUID owner, UUID employeeId) {
-        UUID targetAccount = employeeId == null ? null : pendingStore.accountId(employeeId).orElse(null);
-        int order = targetAccount == null ? 0 : targetAccount.toString().compareTo(owner.toString());
-        if (order < 0) accounts.findByIdForUpdate(targetAccount);
+    private Admin lockAdmin(UUID owner, Route route) {
+        UUID employeeId = route == null ? null : route.employeeId();
+        UUID manager = employeeId == null ? null
+                : employees.findAccountIdByEmployeeIdAndRole(employeeId, UserRole.MANAGER).orElse(null);
+        UUID targetAccount = manager;
+        if (employeeId != null && manager == null && route.purpose() != OtpPurpose.ADMIN_REACTIVATE_MANAGER) {
+            targetAccount = pendingStore.accountId(employeeId).orElse(null);
+        }
+        // Organization writers acquire the Admin before Manager accounts. Across Admins, use account ID order.
+        boolean targetFirst = manager == null && targetAccount != null
+                && targetAccount.toString().compareTo(owner.toString()) < 0;
+        if (targetFirst) accounts.findByIdForUpdate(targetAccount);
         UserAccount admin = accounts.findByIdForUpdate(owner)
                 .filter(row -> row.getRole() == UserRole.ADMIN).orElseThrow(ProvisioningStepUpOperations::denied);
-        if (order > 0) accounts.findByIdForUpdate(targetAccount);
+        if (!targetFirst && targetAccount != null && !targetAccount.equals(owner)) {
+            accounts.findByIdForUpdate(targetAccount);
+        }
         var destination = emails.resolveDestination(admin).filter(value -> value.employeeId() != null)
                 .orElseThrow(ProvisioningStepUpOperations::denied);
         return new Admin(admin, destination);
     }
 
-    private Pending lockTarget(Route route) {
+    private TargetState lockTarget(Route route) {
         if (route.employeeId() == null) {
             return null;
+        }
+        if (route.purpose() == OtpPurpose.ADMIN_REACTIVATE_MANAGER) {
+            UUID accountId = employees.findAccountIdByEmployeeIdAndRole(route.employeeId(), UserRole.MANAGER)
+                    .orElseThrow(ProvisioningStepUpOperations::managerNotFound);
+            employees.findLockedByUserAccountId(accountId).filter(employee -> route.employeeId().equals(employee.getId()))
+                    .orElseThrow(ProvisioningStepUpOperations::managerNotFound);
+            return reactivation.findEligible(route.employeeId())
+                    .filter(target -> EmailAddressValidator.isValid(target.email())
+                            && target.email().equals(target.email().toLowerCase(Locale.ROOT)))
+                    .map(TargetState::fromInactive).orElseThrow(ProvisioningStepUpOperations::reactivationIneligible);
         }
         UUID accountId = pendingStore.accountId(route.employeeId()).orElseThrow(ProvisioningStepUpOperations::invalidChallenge);
         employees.findLockedByUserAccountId(accountId).filter(employee -> route.employeeId().equals(employee.getId()))
                 .orElseThrow(ProvisioningStepUpOperations::invalidChallenge);
-        return pendingStore.lockPending(route.employeeId()).orElseThrow(ProvisioningStepUpOperations::invalidChallenge);
+        return pendingStore.lockPending(route.employeeId())
+                .filter(pending -> pending.reenrollmentGeneration() == null || AuthHttpActivation.managerReactivation(environment))
+                .map(TargetState::fromPending).orElseThrow(ProvisioningStepUpOperations::invalidChallenge);
+    }
+
+    private void requireEnabled(Route route) {
+        if (route.purpose() == OtpPurpose.ADMIN_REACTIVATE_MANAGER && !AuthHttpActivation.managerReactivation(environment)) {
+            throw denied();
+        }
+    }
+
+    private static ApexBankException managerNotFound() {
+        return new ApexBankException("MANAGER_NOT_FOUND", HttpStatus.NOT_FOUND, "Manager not found.");
+    }
+
+    private static ApexBankException reactivationIneligible() {
+        return new ApexBankException("MANAGER_REACTIVATION_INELIGIBLE", HttpStatus.CONFLICT,
+                "The Manager is not eligible for re-enrollment.");
     }
 
     private static boolean sameRequest(OtpChallenge challenge, String fingerprint, String keyDigest) {

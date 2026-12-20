@@ -121,12 +121,14 @@ class JwtCryptoConfig {
         );
 
         converter.setJwtPrincipalConverter(
-                jwt -> new JwtAuthenticatedIdentity(
+                jwt -> {
+                    String generation = jwt.getClaimAsString(JwtTokenType.MANAGER_ACCESS_GENERATION);
+                    return new JwtAuthenticatedIdentity(
                         UUID.fromString(jwt.getSubject()),
                         UserRole.valueOf(
                                 jwt.getClaimAsString("role")
-                        )
-                )
+                        ), generation == null ? null : UUID.fromString(generation));
+                }
         );
 
         return converter;

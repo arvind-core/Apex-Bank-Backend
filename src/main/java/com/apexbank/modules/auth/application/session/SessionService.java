@@ -4,6 +4,7 @@ import com.apexbank.modules.auth.application.identity.IdentityEligibilityService
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.application.token.TokenOperations.VerifiedRefreshToken;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.ManagerReactivationStore;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.shared.exception.ApexBankException;
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -34,15 +35,18 @@ public class SessionService {
     private final SessionSecurityStore store;
     private final UserAccountRepository accounts;
     private final IdentityEligibilityService eligibility;
+    private final ManagerReactivationStore reactivation;
     private final Clock clock;
     private final TransactionTemplate transaction;
 
     SessionService(TokenOperations tokens, SessionSecurityStore store, UserAccountRepository accounts,
-                   IdentityEligibilityService eligibility, Clock clock, PlatformTransactionManager transactionManager) {
+                   IdentityEligibilityService eligibility, ManagerReactivationStore reactivation, Clock clock,
+                   PlatformTransactionManager transactionManager) {
         this.tokens = tokens;
         this.store = store;
         this.accounts = accounts;
         this.eligibility = eligibility;
+        this.reactivation = reactivation;
         this.clock = clock;
         this.transaction = new TransactionTemplate(transactionManager);
     }
@@ -142,7 +146,9 @@ public class SessionService {
                 || !token.expiresAt().isAfter(clock.instant()) || !eligibility.isEligible(account)) {
             throw rejected();
         }
-        var access = tokens.issueAccessToken(account.getId(), account.getRole());
+        UUID generation = reactivation.accessGeneration(account);
+        var access = generation == null ? tokens.issueAccessToken(account.getId(), account.getRole())
+                : tokens.issueManagerAccessToken(account.getId(), generation);
         var refresh = tokens.issueRefreshToken(account.getId(), account.getAuthRevision());
         return new Rotation(requireCredential(access.tokenValue()), Objects.requireNonNull(access.expiresAt()),
                 requireCredential(refresh.tokenValue()));

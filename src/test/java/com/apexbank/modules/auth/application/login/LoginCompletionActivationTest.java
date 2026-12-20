@@ -3,6 +3,7 @@ package com.apexbank.modules.auth.application.login;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.otp.LoginOtpOperations;
 import com.apexbank.modules.auth.application.token.TokenOperations;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.ManagerReactivationStore;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import java.time.Clock;
 import org.junit.jupiter.api.Test;
@@ -50,6 +51,7 @@ class LoginCompletionActivationTest {
                         PREFIX + "jwt.enabled=true")
                 .withBean(LoginOtpOperations.class, () -> mock(LoginOtpOperations.class))
                 .withBean(UserAccountRepository.class, () -> mock(UserAccountRepository.class))
+                .withBean(ManagerReactivationStore.class, () -> mock(ManagerReactivationStore.class))
                 .withBean(AuditRecorder.class, () -> mock(AuditRecorder.class))
                 .withBean(Clock.class, Clock::systemUTC);
         configured.run(context -> assertThat(context).hasFailed());

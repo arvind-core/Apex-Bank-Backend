@@ -71,6 +71,15 @@ class EmployeeLoginHttpIntegrationTest extends LoginCompletionFixture {
     }
 
     @Test
+    void employeeRecoveryRequiresItsSeparateOptIn() throws Exception {
+        mvc.perform(request(EMPLOYEE + "/forgot-password").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"loginId":"synthetic-only"}
+                                """))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
     void wrongCredentialsAndUnknownOrWrongAudienceHaveTheSameRejection() throws Exception {
         var admin = create(UserRole.ADMIN);
         var customer = create(UserRole.CUSTOMER);

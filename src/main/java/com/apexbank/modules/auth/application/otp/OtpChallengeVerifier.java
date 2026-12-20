@@ -501,7 +501,11 @@ class OtpChallengeVerifier {
         // Read the clock only after acquiring the row lock.
         Instant now = clock.instant()
                 .truncatedTo(ChronoUnit.MICROS);
+        return verifyLockedPendingAt(challenge, code, policy, cachedMatch, eligibleToVerify, started, now);
+    }
 
+    VerificationResult verifyLockedPendingAt(OtpChallenge challenge, String code, OtpPolicy policy,
+            Optional<OtpActiveCache.CachedMatch> cachedMatch, boolean eligibleToVerify, long started, Instant now) {
         if (challenge.isExpiredAt(now)) {
             return VerificationResult.remove(
                     OtpVerificationOutcome.CHALLENGE_EXPIRED

@@ -58,6 +58,38 @@ class EmployeeSecurityConfigTest {
                 .run(application -> assertThat(application).hasFailed());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"otp-issue.identity.max-requests=4", "otp-verify.reference.window=2m",
+            "otp-resend.ip.max-requests=6", "protected-submission.identity.max-requests=6"})
+    void recoveryRejectsWeakerAdmission(String property) {
+        recoveryConfigured().withPropertyValues(PREFIX + property)
+                .run(application -> assertThat(application).hasFailed());
+    }
+
+    @Test
+    void recoveryAcceptsApprovedAndStricterAdmission() {
+        recoveryConfigured().run(application -> assertThat(application).hasSingleBean(EmployeeSecurityProperties.class));
+        recoveryConfigured().withPropertyValues(PREFIX + "otp-issue.identity.max-requests=2",
+                        PREFIX + "otp-resend.ip.window=6m")
+                .run(application -> assertThat(application).hasSingleBean(EmployeeSecurityProperties.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"login.request-identity.max-attempts=6", "login.failure-ip.window=14m",
+            "login.block-duration=14m", "otp-resend.reference.max-requests=4"})
+    void reactivationRejectsWeakerAdmission(String property) {
+        recoveryConfigured().withPropertyValues("apexbank.auth.employee-recovery.http-enabled=false",
+                        "apexbank.auth.manager-reactivation.http-enabled=true", "apexbank.organization.http-enabled=true")
+                .withPropertyValues(PREFIX + property)
+                .run(application -> assertThat(application).hasFailed());
+    }
+
+    private WebApplicationContextRunner recoveryConfigured() {
+        return configured().withPropertyValues("server.forward-headers-strategy=none", "apexbank.auth.jwt.enabled=true",
+                "apexbank.auth.session.enabled=true", PREFIX + "http-enabled=true",
+                "apexbank.auth.employee-recovery.http-enabled=true");
+    }
+
     private WebApplicationContextRunner configured() {
         return context.withInitializer(application -> {
             try {

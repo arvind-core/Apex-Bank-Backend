@@ -17,6 +17,7 @@ import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimite
 import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter.Scope;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.security.AuthHttpActivation;
 import com.apexbank.shared.security.EmployeeAuthHttpEnabled;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Conditional;
+import org.springframework.core.env.Environment;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -51,12 +53,14 @@ public class EmployeeInvitationAcceptance {
     private final AuditRecorder audit;
     private final EntityManager entityManager;
     private final Clock clock;
+    private final Environment environment;
     private final TransactionTemplate transaction;
 
     EmployeeInvitationAcceptance(EmployeeInvitationStore invitations, UserAccountRepository accounts,
             EmployeeRepository employees, PendingEmployeeProvisioningStore pending, EmployeeInvitationSecrets secrets,
             PasswordEncoder encoder, OtpRateLimiter limiter, BankConfigurationService configuration,
-            AuditRecorder audit, EntityManager entityManager, Clock clock, PlatformTransactionManager transactions) {
+            AuditRecorder audit, EntityManager entityManager, Clock clock, Environment environment,
+            PlatformTransactionManager transactions) {
         this.invitations = invitations;
         this.accounts = accounts;
         this.employees = employees;
@@ -68,6 +72,7 @@ public class EmployeeInvitationAcceptance {
         this.audit = audit;
         this.entityManager = entityManager;
         this.clock = clock;
+        this.environment = environment;
         transaction = new TransactionTemplate(transactions);
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
@@ -103,6 +108,10 @@ public class EmployeeInvitationAcceptance {
                         && row.getUserAccountRole() == account.getRole() && row.getEmail().equals(expected.email()))
                 .orElseThrow(EmployeeInvitationAcceptance::invalid);
         var instance = pending.lockPending(employee.getId()).orElseThrow(EmployeeInvitationAcceptance::invalid);
+        boolean reenrollment = instance.reenrollmentGeneration() != null;
+        if (reenrollment && !AuthHttpActivation.managerReactivation(environment)) {
+            throw invalid();
+        }
         var invitation = invitations.lockOpen(expected.reference()).orElseThrow(EmployeeInvitationAcceptance::invalid);
         boolean manager = account.getRole() == UserRole.MANAGER;
         if (!invitation.binding().equals(expected) || !expected.pendingId().equals(instance.id())
@@ -127,7 +136,8 @@ public class EmployeeInvitationAcceptance {
         employees.saveAndFlush(employee);
         // V11 increments the account revision on the related employee update.
         entityManager.refresh(account);
-        audit.recordActorEvent(account.getId(), account.getRole().name(), null, "EMPLOYEE_INVITATION_ACCEPTED",
+        audit.recordActorEvent(account.getId(), account.getRole().name(), null,
+                reenrollment ? "MANAGER_REACTIVATED" : "EMPLOYEE_INVITATION_ACCEPTED",
                 "EMPLOYEE", employee.getId().toString(), AuditState.status(EmployeeStatus.INACTIVE.name()),
                 AuditState.status(employee.getStatus().name()), null);
         if (manager) {

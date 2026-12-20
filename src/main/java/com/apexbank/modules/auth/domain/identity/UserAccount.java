@@ -119,6 +119,13 @@ public class UserAccount {
         this.updatedAt = Objects.requireNonNull(now, "now must not be null");
     }
 
+    public void beginManagerReenrollment(String placeholderHash, Instant now) {
+        if (role != UserRole.MANAGER || status != UserAccountStatus.INACTIVE) {
+            throw new IllegalStateException("Manager cannot begin re-enrollment");
+        }
+        replaceEmployeePasswordHash(placeholderHash, now);
+    }
+
     public void recordLogin(Instant loginAt) {
         Instant timestamp = Objects.requireNonNull(loginAt, "loginAt must not be null");
         this.lastLoginAt = timestamp;
