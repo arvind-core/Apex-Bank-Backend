@@ -1942,26 +1942,11 @@ Individual customer Trust Scores are not shown in the Admin financial dashboard.
 
 Admin has a centralized configuration area for bank-wide policies.
 
-Settings are grouped into practical categories such as:
-
-- Bank/support
-- Authentication/OTP
-- Transactions
-- Accounts
-- UPI
-- Beneficiaries
-- Money Requests
-- Debit Cards
-- Credit Cards
-- Loans
-- EMI
-- Trust Score
-- Rewards
-- Notifications
-- Statements
-- Branch Operations
-- Financial/Lending Policies
-- Scheduled Job Cleanup
+The live Admin catalog groups supported business policies by operation.
+See [the Admin configuration API](api.md#136-admin-configuration-center-apis)
+for the setting keys, availability and workflow effects. Existing writes
+retain their policy-specific contracts. Newly discovered setup policies
+are read-only.
 
 Every configurable setting should have:
 

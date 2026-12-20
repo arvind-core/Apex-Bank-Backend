@@ -14951,7 +14951,7 @@
     },
     {
       "name": "13 - Admin Portal (Bank-Wide)",
-      "description": "**Domain Group:** Bank-Wide Administration: Branches, Managers, Central Ledger, Funding Decisions, Loan Products, Dashboards, Configuration & Audit (`docs/api.md` Sections 128–143)\n**Planning Group Total:** 37 endpoints.\n**Required Role:** `ADMIN` (uses `{{adminAccessToken}}`)\n\nManager re-enrollment uses the Admin Provisioning Step-Up folder and requires its own direct local/test switch.\n\n### Documented V1 Endpoints (37)\n1. `GET /api/v1/admin/branches` (130.1 — Paginated)\n2. `GET /api/v1/admin/branches/{branchId}` (130.2)\n3. `POST /api/v1/admin/branches` (130.3 — `Idempotency-Key` required)\n4. `PATCH /api/v1/admin/branches/{branchId}` (130.4)\n5. `GET /api/v1/admin/branches/{branchId}/manager` (130.5)\n6. `POST /api/v1/admin/branches/{branchId}/manager` (130.6)\n7. `GET /api/v1/admin/branches/{branchId}/manager-assignments` (130.7 — Paginated)\n8. `POST /api/v1/admin/branches/{branchId}/decommission` (130.8 — returns `202 Accepted`)\n9. `GET /api/v1/admin/managers` (131.1 — Paginated)\n10. `GET /api/v1/admin/managers/{managerId}` (131.2)\n11. `POST /api/v1/admin/managers` (131.3 — `Idempotency-Key` required)\n12. `GET /api/v1/admin/managers/{managerId}/branches` (131.4)\n13. `POST /api/v1/admin/managers/{managerId}/deactivation` (131.5)\n14. `POST /api/v1/admin/managers/{managerId}/activation` (131.6)\n15. `POST /api/v1/admin/admins` (131.7 — `Idempotency-Key` required)\n16. `GET /api/v1/admin/ledger/central/position` (132.1)\n17. `GET /api/v1/admin/ledger/central/movements` (132.2 — Paginated)\n18. `POST /api/v1/admin/ledger/central/injections` (132.3 — `Idempotency-Key` required)\n19. `GET /api/v1/admin/funding-requests` (133.1 — Paginated)\n20. `GET /api/v1/admin/funding-requests/{requestId}` (133.2)\n21. `POST /api/v1/admin/funding-requests/{requestId}/decision` (133.3 — `Idempotency-Key` required)\n22. `GET /api/v1/admin/loan-products` (134.1)\n23. `GET /api/v1/admin/loan-products/{productId}` (134.2)\n24. `POST /api/v1/admin/loan-products` (134.3 — `Idempotency-Key` required)\n25. `PATCH /api/v1/admin/loan-products/{productId}` (134.4)\n26. `GET /api/v1/admin/dashboard/financial-summary` (135.1)\n27. `GET /api/v1/admin/dashboard/branches/{branchId}/financial` (135.2)\n28. `GET /api/v1/admin/dashboard/financial-activity` (135.3 — Paginated)\n29. `GET /api/v1/admin/configuration/categories` (136.1)\n30. `GET /api/v1/admin/configuration/categories/{category}/settings` (136.2)\n31. `GET /api/v1/admin/configuration/settings/{settingKey}` (136.3)\n32. `PATCH /api/v1/admin/configuration/settings/{settingKey}` (136.4 — optimistic `expectedVersion`)\n33. `GET /api/v1/admin/configuration/history` (136.5 — Paginated)\n34. `GET /api/v1/admin/audit-logs` (137.1 — Paginated)\n35. `GET /api/v1/admin/audit-logs/{auditLogId}` (137.2)\n36. `POST /api/v1/admin/audit-logs/export` (137.3 — returns `202 Accepted`)\n37. `POST /api/v1/admin/employees/{employeeId}/invitation/reissue` (131.8 — `Idempotency-Key` required)",
+      "description": "**Domain Group:** Bank-Wide Administration: Branches, Managers, Central Ledger, Funding Decisions, Loan Products, Dashboards, Configuration & Audit (`docs/api.md` Sections 128–143)\n**Planning Group Total:** 37 endpoints.\n**Required Role:** `ADMIN` (uses `{{adminAccessToken}}`)\n\nManager re-enrollment uses the Admin Provisioning Step-Up folder and requires its own direct local/test switch.\n\n### Documented V1 Endpoints (37)\n1. `GET /api/v1/admin/branches` (130.1 — Paginated)\n2. `GET /api/v1/admin/branches/{branchId}` (130.2)\n3. `POST /api/v1/admin/branches` (130.3 — `Idempotency-Key` required)\n4. `PATCH /api/v1/admin/branches/{branchId}` (130.4)\n5. `GET /api/v1/admin/branches/{branchId}/manager` (130.5)\n6. `POST /api/v1/admin/branches/{branchId}/manager` (130.6)\n7. `GET /api/v1/admin/branches/{branchId}/manager-assignments` (130.7 — Paginated)\n8. `POST /api/v1/admin/branches/{branchId}/decommission` (130.8 — returns `202 Accepted`)\n9. `GET /api/v1/admin/managers` (131.1 — Paginated)\n10. `GET /api/v1/admin/managers/{managerId}` (131.2)\n11. `POST /api/v1/admin/managers` (131.3 — `Idempotency-Key` required)\n12. `GET /api/v1/admin/managers/{managerId}/branches` (131.4)\n13. `POST /api/v1/admin/managers/{managerId}/deactivation` (131.5)\n14. `POST /api/v1/admin/managers/{managerId}/activation` (131.6)\n15. `POST /api/v1/admin/admins` (131.7 — `Idempotency-Key` required)\n16. `GET /api/v1/admin/ledger/central/position` (132.1)\n17. `GET /api/v1/admin/ledger/central/movements` (132.2 — Paginated)\n18. `POST /api/v1/admin/ledger/central/injections` (132.3 — `Idempotency-Key` required)\n19. `GET /api/v1/admin/funding-requests` (133.1 — Paginated)\n20. `GET /api/v1/admin/funding-requests/{requestId}` (133.2)\n21. `POST /api/v1/admin/funding-requests/{requestId}/decision` (133.3 — `Idempotency-Key` required)\n22. `GET /api/v1/admin/loan-products` (134.1)\n23. `GET /api/v1/admin/loan-products/{productId}` (134.2)\n24. `POST /api/v1/admin/loan-products` (134.3 — `Idempotency-Key` required)\n25. `PATCH /api/v1/admin/loan-products/{productId}` (134.4)\n26. `GET /api/v1/admin/dashboard/financial-summary` (135.1)\n27. `GET /api/v1/admin/dashboard/branches/{branchId}/financial` (135.2)\n28. `GET /api/v1/admin/dashboard/financial-activity` (135.3 — Paginated)\n29. `GET /api/v1/admin/configuration/categories` (136.1)\n30. `GET /api/v1/admin/configuration/categories/{category}/settings` (136.2)\n31. `GET /api/v1/admin/configuration/settings/{settingKey}` (136.3)\n32. `PATCH /api/v1/admin/configuration/settings/{settingKey}` (136.4 — optimistic `expectedVersion`)\n33. `GET /api/v1/admin/configuration/history` (136.5 — Version cursor)\n34. `GET /api/v1/admin/audit-logs` (137.1 — Paginated)\n35. `GET /api/v1/admin/audit-logs/{auditLogId}` (137.2)\n36. `POST /api/v1/admin/audit-logs/export` (137.3 — returns `202 Accepted`)\n37. `POST /api/v1/admin/employees/{employeeId}/invitation/reissue` (131.8 — `Idempotency-Key` required)",
       "auth": {
         "type": "bearer",
         "bearer": [
@@ -17349,61 +17349,6 @@
           "response": []
         },
         {
-          "name": "Update Configurable Bank Setting [CONTRACT - UNIMPLEMENTED]",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    pm.test(\"Contract 200 OK: setting updated with optimistic concurrency check\", function () {",
-                  "        pm.response.to.have.status(200);",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/403/404 until Admin Configuration module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ],
-          "request": {
-            "method": "PATCH",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              },
-              {
-                "key": "Accept",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"value\": 50000,\n  \"expectedVersion\": 1,\n  \"reason\": \"Increase daily transfer limit\"\n}"
-            },
-            "url": {
-              "raw": "{{baseUrl}}/admin/configuration/settings/{{settingKey}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "admin",
-                "configuration",
-                "settings",
-                "{{settingKey}}"
-              ]
-            },
-            "description": "`docs/api.md` Section 136.4 — Updates an individual recognized setting using `expectedVersion` optimistic concurrency protection."
-          },
-          "response": []
-        },
-        {
           "name": "Search Audit Logs [CONTRACT - UNIMPLEMENTED]",
           "event": [
             {
@@ -17473,8 +17418,318 @@
           "response": []
         },
         {
-          "name": "Debit Card Policy",
+          "name": "Admin Configuration Catalog",
+          "description": "Requires an eligible Admin and organization HTTP activation in direct local/test. See docs/api.md §136.",
           "item": [
+            {
+              "name": "List Accounts Configuration Settings",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(200));",
+                      "const settings = pm.response.json();",
+                      "pm.test(\"Catalog has both account policies at the same version\", () => {",
+                      "  pm.expect(settings.map(setting => setting.settingKey)).to.have.members([\"openingFundingPolicy\", \"accountClosurePolicy\"]);",
+                      "  pm.expect(new Set(settings.map(setting => setting.version)).size).to.equal(1);",
+                      "  settings.forEach(setting => pm.expect(setting.configurable).to.equal(false));",
+                      "});",
+                      "pm.test(\"Configuration reads are not cached\", () => pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/categories/accounts/settings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "categories",
+                    "accounts",
+                    "settings"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Read Transfer Policy",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(200));",
+                      "const setting = pm.response.json();",
+                      "pm.test(\"Transfer policy exposes exact cent precision and a setup state\", () => {",
+                      "  pm.expect(setting.configurable).to.equal(false);",
+                      "  pm.expect(setting.state).to.be.oneOf([\"CONFIGURED\", \"UNCONFIGURED\", \"PARTIAL\", \"INVALID\"]);",
+                      "  pm.expect(setting.fields.find(field => field.path === \"minimum\")).to.include({unit: \"INR\", fractionalDigits: 2});",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/settings/transferPolicy",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "settings",
+                    "transferPolicy"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Protected Employee Settings",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(404));",
+                      "pm.test(\"Scoped configuration error\", () => pm.expect(pm.response.json().code).to.equal(\"CONFIGURATION_NOT_FOUND\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/settings/employeeOtpPolicy",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "settings",
+                    "employeeOtpPolicy"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Repeated History Filter",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(400));",
+                      "pm.test(\"Invalid filter\", () => pm.expect(pm.response.json().code).to.equal(\"VALIDATION_FAILED\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/history?category=trust-score&category=loans",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "history"
+                  ],
+                  "query": [
+                    {
+                      "key": "category",
+                      "value": "trust-score"
+                    },
+                    {
+                      "key": "category",
+                      "value": "loans"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Read-Only Policy Update",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(404));",
+                      "pm.test(\"Scoped configuration error\", () => pm.expect(pm.response.json().code).to.equal(\"CONFIGURATION_NOT_FOUND\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/settings/customerOtpPolicy",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "settings",
+                    "customerOtpPolicy"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{}"
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Require Admin Authentication for History",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(401));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/history",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "history"
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                }
+              },
+              "response": []
+            },
             {
               "name": "List Configuration Categories",
               "event": [
@@ -17929,7 +18184,7 @@
                     }
                   ]
                 },
-                "description": "Returns up to 100 revisions. Continue with the last version as beforeVersion.",
+                "description": "Returns up to 100 revisions in descending global version order. Continue with the last version as beforeVersion and retain the same filters.",
                 "auth": {
                   "type": "bearer",
                   "bearer": [

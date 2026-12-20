@@ -58,9 +58,20 @@ public class DebitCardConfiguration {
     private final Clock clock;
 
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
-    public Setting current(String key) {
-        return setting(key, repository.findById(BankConfiguration.SINGLETON_ID)
-                .orElseThrow(DebitCardConfiguration::unavailable));
+    public PolicyCatalog.PolicyView current(String key) {
+        var policy = PolicyCatalog.require(key);
+        return policy.view(activeConfiguration());
+    }
+
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public List<PolicyCatalog.PolicyView> settings(String category) {
+        var policies = PolicyCatalog.inCategory(category);
+        var active = activeConfiguration();
+        return policies.stream().map(policy -> policy.view(active)).toList();
+    }
+
+    private BankConfiguration activeConfiguration() {
+        return repository.findById(BankConfiguration.SINGLETON_ID).orElseThrow(DebitCardConfiguration::unavailable);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -181,7 +192,8 @@ public class DebitCardConfiguration {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public Setting update(UUID adminId, String key, Object policy, Long expectedVersion, String reason) {
-        if (policy == null || expectedVersion == null || expectedVersion < 0 || reason == null
+        var definition = PolicyCatalog.writable(key);
+        if (!definition.type().isInstance(policy) || expectedVersion == null || expectedVersion < 0 || reason == null
                 || reason.isBlank() || reason.length() > 500 || reason.codePoints().anyMatch(Character::isISOControl)) {
             throw new ApexBankException("INVALID_CONFIGURATION_VALUE", HttpStatus.UNPROCESSABLE_CONTENT,
                     "A valid policy, version and reason are required.");
@@ -192,7 +204,7 @@ public class DebitCardConfiguration {
             throw new ApexBankException("CONFIGURATION_VERSION_CONFLICT", HttpStatus.CONFLICT,
                     "The configuration changed since it was read.");
         }
-        var previous = setting(key, configuration).value();
+        var previous = definition.read().apply(configuration);
         var now = clock.instant();
         if (TRUST_SCORE_KEY.equals(key)) {
             var latest = jdbc.sql("""
@@ -229,23 +241,32 @@ public class DebitCardConfiguration {
                 .param("changedAt", now.atOffset(ZoneOffset.UTC)).update();
         audit.recordActorEvent(adminId, "ADMIN", null, "BANK_CONFIGURATION_UPDATED",
                 "BANK_CONFIGURATION", Long.toString(version));
-        return setting(key, configuration);
+        return new Setting(key, definition.displayName(), definition.description(), definition.inputType(),
+                definition.configurable(), definition.affectsFutureOperationsOnly(), version, definition.read().apply(configuration));
     }
 
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
-    public List<History> history(String key, UUID actorId, OffsetDateTime from, OffsetDateTime to, Long version, long beforeVersion) {
+    public List<History> history(String key, String category, UUID actorId, OffsetDateTime from,
+                                 OffsetDateTime to, Long version, Long beforeVersion) {
+        var requested = key == null ? null : PolicyCatalog.require(key);
+        var policies = category == null ? PolicyCatalog.definitions() : PolicyCatalog.inCategory(category);
+        var keys = policies.stream().filter(policy -> requested == null || requested.equals(policy))
+                .map(PolicyCatalog.Definition::key).toList();
+        if (keys.isEmpty()) {
+            return List.of();
+        }
         return jdbc.sql("""
                 SELECT version, setting_key, actor_id, previous_value, value, reason, changed_at
                   FROM configuration_history
-                 WHERE (CAST(:key AS varchar) IS NULL OR setting_key = :key) AND setting_key IN ('debitCardPolicy', 'creditCardPolicy', 'trustScorePolicy', 'loanValidityPolicy', 'branchTransferValidityPolicy', 'branchFundingPolicy', 'profileChangeValidityPolicy')
-                   AND version < :beforeVersion
+                 WHERE setting_key IN (:keys)
+                   AND (CAST(:beforeVersion AS bigint) IS NULL OR version < :beforeVersion)
                    AND (CAST(:version AS bigint) IS NULL OR version = :version)
                    AND (CAST(:actor AS uuid) IS NULL OR actor_id = :actor)
                    AND (CAST(:fromTime AS timestamptz) IS NULL OR changed_at >= :fromTime)
                    AND (CAST(:toTime AS timestamptz) IS NULL OR changed_at < :toTime)
                  ORDER BY version DESC
                  LIMIT 100
-                """).param("key", key).param("beforeVersion", beforeVersion).param("version", version)
+                """).param("keys", keys).param("beforeVersion", beforeVersion).param("version", version)
                 .param("actor", actorId).param("fromTime", from).param("toTime", to)
                 .query((row, index) -> {
                     String settingKey = row.getString("setting_key");
@@ -260,52 +281,7 @@ public class DebitCardConfiguration {
         if (value == null) {
             return null;
         }
-        return switch (key) {
-            case KEY -> json.readValue(value, DebitCardPolicy.class);
-            case CREDIT_KEY -> json.readValue(value, CreditCardPolicy.class);
-            case TRUST_SCORE_KEY -> json.readValue(value, TrustScorePolicy.class);
-            case LOAN_VALIDITY_KEY -> json.readValue(value, LoanValidityPolicy.class);
-            case BRANCH_TRANSFER_KEY -> json.readValue(value, BranchTransferValidityPolicy.class);
-            case PROFILE_CHANGE_KEY -> json.readValue(value, ProfileChangeValidityPolicy.class);
-            case BRANCH_FUNDING_KEY -> json.readValue(value, BranchFundingPolicy.class);
-            default -> throw new IllegalStateException("Unknown policy setting");
-        };
-    }
-
-    private static Setting setting(String key, BankConfiguration configuration) {
-        if (CREDIT_KEY.equals(key)) {
-            return new Setting(CREDIT_KEY, "Credit card policy",
-                    "Eligibility, issuance, credit limits, security, billing, purchase fees and rewards.",
-                    "OBJECT", true, true, configuration.getConfigurationVersion(), configuration.getCreditCardPolicy());
-        }
-        if (TRUST_SCORE_KEY.equals(key)) {
-            return new Setting(TRUST_SCORE_KEY, "Trust Score weights",
-                    "Weights for credit-card statement and future loan outcomes.",
-                    "OBJECT", true, true, configuration.getConfigurationVersion(), configuration.getTrustScorePolicy());
-        }
-        if (LOAN_VALIDITY_KEY.equals(key)) {
-            return new Setting(LOAN_VALIDITY_KEY, "Loan validity periods",
-                    "Validity in days for new loan applications and revised offers.", "OBJECT", true, true,
-                    configuration.getConfigurationVersion(), configuration.getLoanValidityPolicy());
-        }
-        if (BRANCH_TRANSFER_KEY.equals(key)) {
-            return new Setting(BRANCH_TRANSFER_KEY, "Branch transfer validity",
-                    "Validity in days for new account branch transfer requests.", "OBJECT", true, true,
-                    configuration.getConfigurationVersion(), configuration.getBranchTransferValidityPolicy());
-        }
-        if (PROFILE_CHANGE_KEY.equals(key)) {
-            return new Setting(PROFILE_CHANGE_KEY, "Profile change validity",
-                    "Validity in days for new profile change requests.", "OBJECT", true, true,
-                    configuration.getConfigurationVersion(), configuration.getProfileChangeValidityPolicy());
-        }
-        if (BRANCH_FUNDING_KEY.equals(key)) {
-            return new Setting(BRANCH_FUNDING_KEY, "Branch funding limits",
-                    "Minimum and maximum INR amounts for additional branch funding requests and grants.",
-                    "OBJECT", true, true, configuration.getConfigurationVersion(), configuration.getBranchFundingPolicy());
-        }
-        return new Setting(KEY, "Debit card policy",
-                "Eligibility, issuance defaults, limit approval, PIN policy, purchase verification and fees.",
-                "OBJECT", true, true, configuration.getConfigurationVersion(), configuration.getDebitCardPolicy());
+        return json.readValue(value, PolicyCatalog.require(key).type());
     }
 
     private static ApexBankException unavailable() {

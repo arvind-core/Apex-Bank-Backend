@@ -255,6 +255,13 @@ It owns:
 - Audit logs.
 - Bank configuration.
 
+Admin configuration discovery and history share an explicit typed
+catalog. Discovery reads the singleton in a repeatable-read transaction.
+History uses a parameterized key allowlist and the global version cursor.
+Workflow policy readers retain their own effective-value, fallback and
+snapshot rules. An unconfigured policy is visible independently of
+other policy reads.
+
 If Redis or another supporting service disagrees with PostgreSQL, PostgreSQL wins.
 
 ---

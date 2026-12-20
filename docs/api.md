@@ -10214,9 +10214,9 @@ by GET as `expectedVersion`.
 
 Payment, minimum-met and payoff weights accept integers from 0 through
 100. Missed-payment weights accept integers from −100 through 0. Zero
-disables the adjustment for that outcome. The installment and payoff
-weights are reserved for future loan integration. The initial registration
-score is independent. The existing local/test organization HTTP activation
+disables the adjustment for that outcome. Installment and clean payoff
+events use the weights effective at their decision cutoffs. The initial
+registration score is independent. The existing local/test organization HTTP activation
 applies to these paths.
 
 Resend the same key and body within one day to recover the committed
@@ -10234,30 +10234,33 @@ The `loans` category exposes `loanValidityPolicy`. Update it through `PATCH /api
 GET /api/v1/admin/configuration/categories
 ```
 
-Returns only supported configuration categories.
+Returns an array of `category` and `displayName` pairs. The catalog contains
+the following live policies.
 
-Current categories include:
+| Category | Setting keys |
+|---|---|
+| `debit-cards` | `debitCardPolicy` |
+| `credit-cards` | `creditCardPolicy` |
+| `trust-score` | `trustScorePolicy`, `initialTrustScore` |
+| `loans` | `loanValidityPolicy` |
+| `branch-transfers` | `branchTransferValidityPolicy` |
+| `branch-funding` | `branchFundingPolicy`, `initialBranchFunding` |
+| `profile-changes` | `profileChangeValidityPolicy` |
+| `authentication` | `customerOtpPolicy` |
+| `accounts` | `openingFundingPolicy`, `accountClosurePolicy` |
+| `branch-operations` | `managerDeactivationGraceDays` |
+| `money-requests` | `moneyRequestValidityHours` |
+| `scheduled-payments` | `scheduledPaymentPolicy` |
+| `beneficiaries` | `maxBeneficiaries` |
+| `upi` | `maxCustomUpisPerAccount` |
+| `transactions` | `transferPolicy` |
 
-- Bank/support
-- Authentication/OTP
-- Transactions
-- Accounts
-- UPI
-- Beneficiaries
-- Money Requests
-- Debit Cards
-- Credit Cards
-- Loans
-- EMI
-- Trust Score
-- Rewards
-- Notifications
-- Statements
-- Branch Operations
-- Financial/Lending Policies
-- Scheduled Job Cleanup
-
-The API should expose only useful settings.
+All routes in §136 require an eligible Admin bearer and
+`apexbank.organization.http-enabled=true` and `apexbank.auth.jwt.enabled=true`
+under direct `local` or `test` with `server.forward-headers-strategy=none`.
+An active `prod` profile disables the routes. Browser requests must meet
+the same-origin rule. Responses use `Cache-Control: no-store`. Unknown
+categories and setting keys return a scoped `404`.
 
 ---
 
@@ -10267,20 +10270,30 @@ The API should expose only useful settings.
 GET /api/v1/admin/configuration/categories/{category}/settings
 ```
 
-Each setting should expose enough information for the Admin UI to understand and validate the change, including:
+Returns an array with one or more settings and a shared `version`. Each
+item includes `settingKey`, `category`, `displayName`, `description`, `value`,
+`inputType`, `configurable`, `affectsFutureOperationsOnly`, `state`,
+`effect`, `fields` and `rules`. Field paths use dots for nested objects,
+`*` for dynamic reward category keys, and `$` for a scalar setting's value.
+Ranges are inclusive. Field constraints identify the unit, exact decimal
+precision, optionality and enum options where applicable. Represent INR
+with exact cent precision, and parse high-value constraints as decimals.
+The `rules` array describes relationships between fields and fallback
+behavior. Optional fields in older card values retain their established
+decoding defaults.
 
-- Setting key
-- Display name
-- Description
-- Current value
-- Input/control type
-- Allowed range/options where applicable
-- Unit where applicable
-- Whether the setting is configurable
-- Whether it affects future operations only
-- Current configuration version
+| State | Meaning |
+|---|---|
+| `CONFIGURED` | The policy contains all required values and passes catalog validation. |
+| `UNCONFIGURED` | The setting has no stored value. |
+| `PARTIAL` | Some values are configured. Missing values remain null. |
+| `INVALID` | The persisted policy violates a catalog invariant. The returned value is null. |
 
-Sensitive implementation details are not exposed.
+Missing amounts and security inputs retain their stored null values. Savings and
+Current opening amounts are independent at runtime. A null per-rail maximum
+uses the global transfer maximum. A null daily transfer count means no
+count cap. Existing setup procedures supply missing values for workflows
+that require them. Read-only settings use `configurable: false`.
 
 ---
 
@@ -10300,15 +10313,12 @@ Returns the current active setting and its metadata.
 PATCH /api/v1/admin/configuration/settings/{settingKey}
 ```
 
-Example request:
-
-```json
-{
-  "value": 50000,
-  "expectedVersion": 12,
-  "reason": "Increase daily transfer limit"
-}
-```
+Only settings with `configurable: true` accept this operation.
+A PATCH for a read-only or unknown setting returns `404`. The seven
+writable settings are the existing debit-card, credit-card, Trust Score
+weights, loan validity, branch-transfer validity, branch-funding limits and
+profile-change validity policies. See their individual request contracts
+for the complete typed value and idempotency header requirements.
 
 Rules:
 
@@ -10341,14 +10351,23 @@ Recommended responses:
 GET /api/v1/admin/configuration/history
 ```
 
-Supports filtering by:
+Returns an array of up to 100 revisions in descending global `version`
+order. Each revision has `settingKey`, typed `previousValue` and `value`,
+`actorId`, `reason`, UTC `changedAt` and `version`. Initial values and
+migration actors can be null.
 
-- Setting key/category
-- Actor
-- Date range
-- Configuration version
+Combine exact `settingKey`, `category`, `actorId` (UUID) and `version`
+filters with `from` (inclusive) and `to` (exclusive) instants with offsets.
+A recognized key outside the selected category yields an empty array.
+Pass the last returned version as the exclusive `beforeVersion` cursor
+with the same filters. Repeated, unknown or malformed parameters return
+`400`.
 
-History is append-oriented and exists separately from application logs.
+```http
+GET /api/v1/admin/configuration/history?category=trust-score&beforeVersion=120
+```
+
+History is retained separately from application logs.
 
 ---
 
@@ -10443,7 +10462,7 @@ Examples of fixed rules include:
 
 These values should not appear as ordinary writable configuration settings.
 
-Admin-configurable examples include:
+Examples of policies in the product requirements include:
 
 - Transfer limits and fees
 - OTP policy values
@@ -10472,6 +10491,12 @@ PATCH /api/v1/admin/configuration
 ```
 
 with an unrestricted JSON object that allows arbitrary keys.
+
+The live catalog in §136.1 is the source of HTTP availability. Loan
+products use their dedicated endpoints. Support contacts, notification and
+statement retention, cleanup schedules, capital ratios and branch lending
+limits have no control in this catalog. Deployment and employee security
+settings are outside Admin configuration.
 
 Settings must be individually recognized by the backend so that type checking, allowed ranges and cross-setting validation are enforceable.
 

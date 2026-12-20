@@ -1000,6 +1000,27 @@ Operations check deadlines independently of the cleanup schedule.
 
 See the [credit-card API and configuration contracts](docs/api.md#86-credit-card-api).
 
+### Admin bank configuration
+
+Use an eligible Admin bearer with `JWT_ENABLED=true` and
+`ORGANIZATION_HTTP_ENABLED=true` in the direct `local` or `test` profile
+with `server.forward-headers-strategy=none`.
+
+- `GET /api/v1/admin/configuration/categories` lists the available groups.
+- `GET /api/v1/admin/configuration/categories/accounts/settings` shows
+  account opening and closure policies with their current version, field
+  constraints, workflow effects and setup state.
+- `GET /api/v1/admin/configuration/settings/transferPolicy` shows the
+  global and per-rail transfer rules.
+- `GET /api/v1/admin/configuration/history?category=trust-score` returns
+  the latest revisions. Add `beforeVersion` with the last returned version
+  to continue.
+
+Use `configurable` to identify the existing policies that accept PATCH.
+A partial or unconfigured policy preserves the existing setup
+requirements of the affected workflow. See the
+[Admin configuration API](docs/api.md#136-admin-configuration-center-apis).
+
 ### Credit-card billing and scheduled jobs
 
 Repay an issued card from any eligible active account you own. Manual
