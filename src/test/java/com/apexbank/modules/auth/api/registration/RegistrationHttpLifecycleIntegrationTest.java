@@ -2,14 +2,17 @@ package com.apexbank.modules.auth.api.registration;
 
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.auth.application.cleanup.AuthenticationDataCleanup;
+import com.apexbank.modules.auth.application.otp.EmployeeRecoveryChallengeFixture;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.EmployeeRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepository;
 import com.apexbank.modules.auth.infrastructure.security.otp.HmacOtpCodeHasher;
 import com.apexbank.modules.auth.infrastructure.security.otp.SecureRandomOtpGenerator;
+import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimiter;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
 import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerprint;
 import com.apexbank.shared.email.EmailSender;
@@ -2866,13 +2869,17 @@ class RegistrationHttpLifecycleIntegrationTest {
     void ownedNonRegistrationChallengesCannotEnterRegistrationFlow(
             OtpPurpose purpose,
             @Autowired UserAccountRepository users,
+            @Autowired EmployeeRepository employees,
             @Autowired OtpChallengeRepository challenges,
-            @Autowired HmacOtpCodeHasher codeHasher
+            @Autowired HmacOtpCodeHasher codeHasher,
+            @Autowired OtpRateLimiter limiter
     ) throws Exception {
 
         CustomerFixture customer = customer();
 
-        UserAccount owner = users.saveAndFlush(
+        var employee = purpose.isEmployeeRecovery() ? EmployeeRecoveryChallengeFixture.create(purpose,
+                clock.instant().minusSeconds(3600), users, employees, limiter) : null;
+        UserAccount owner = employee != null ? employee.owner() : users.saveAndFlush(
                 UserAccount.create(
                         customer.loginId(),
                         "synthetic-test-password-hash",
@@ -2880,6 +2887,7 @@ class RegistrationHttpLifecycleIntegrationTest {
                         clock.instant().minusSeconds(3600)
                 )
         );
+        String code = employee == null ? CODE : EmployeeRecoveryChallengeFixture.CODE;
 
         // A pending challenge must not be verified or rotated
         // through the generic registration-only HTTP routes.
@@ -2891,12 +2899,12 @@ class RegistrationHttpLifecycleIntegrationTest {
                 pendingReference,
                 owner,
                 purpose,
-                customer.email(),
-                isolationContext(purpose, owner),
+                employee == null ? customer.email() : employee.email(),
+                employee == null ? isolationContext(purpose, owner) : employee.context(),
                 codeHasher.hash(
                         pendingReference,
                         purpose,
-                        CODE
+                        code
                 ),
                 bound ? "a".repeat(64) : null,
                 bound ? "b".repeat(64) : null,
@@ -2907,7 +2915,7 @@ class RegistrationHttpLifecycleIntegrationTest {
         challenges.saveAndFlush(pending);
 
         assertNonRegistrationChallengeRejected(
-                pendingReference
+                pendingReference, code
         );
 
         // Even an already verified challenge for another
@@ -2921,7 +2929,7 @@ class RegistrationHttpLifecycleIntegrationTest {
         challenges.saveAndFlush(pending);
 
         assertNonRegistrationChallengeRejected(
-                pendingReference
+                pendingReference, code
         );
     }
 
@@ -3092,6 +3100,10 @@ class RegistrationHttpLifecycleIntegrationTest {
     private void assertNonRegistrationChallengeRejected(
             UUID reference
     ) throws Exception {
+        assertNonRegistrationChallengeRejected(reference, CODE);
+    }
+
+    private void assertNonRegistrationChallengeRejected(UUID reference, String code) throws Exception {
 
         Snapshot before = snapshot();
 
@@ -3107,7 +3119,7 @@ class RegistrationHttpLifecycleIntegrationTest {
         );
 
         assertError(
-                verifyCode(reference, CODE),
+                verifyCode(reference, code),
                 400,
                 "INVALID_CHALLENGE"
         );

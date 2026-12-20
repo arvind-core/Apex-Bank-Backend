@@ -1,5 +1,8 @@
 package com.apexbank.modules.auth.infrastructure.persistence.identity;
 
+import com.apexbank.modules.auth.domain.identity.UserAccount;
+import com.apexbank.modules.auth.domain.identity.UserRole;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -49,6 +52,32 @@ public class ManagerReactivationStore {
                 WHERE employee_id = :employee AND deactivation_generation = :generation AND auth_revision = :revision
                 """).param("employee", employeeId).param("generation", eligible.generation())
                 .param("revision", eligible.revision()).update() == 1;
+    }
+
+    /** The caller holds the inactive Manager account lock and has replaced the credential. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean advanceAccessGeneration(EligibleManager eligible) {
+        return jdbc.sql("""
+                UPDATE user_account SET manager_access_generation = :generation
+                WHERE id = :account AND role = 'MANAGER' AND status = 'INACTIVE'
+                    AND manager_access_generation IS DISTINCT FROM :generation
+                """).param("generation", eligible.generation()).param("account", eligible.accountId()).update() == 1;
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
+    public UUID accessGeneration(UserAccount account) {
+        if (account.getRole() != UserRole.MANAGER) {
+            return null;
+        }
+        return jdbc.sql("""
+                SELECT manager_access_generation FROM user_account
+                WHERE id = :account AND manager_access_generation IS NOT NULL
+                """).param("account", account.getId()).query(UUID.class).optional().orElse(null);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
+    public boolean matchesAccessGeneration(UserAccount account, UUID generation) {
+        return account.getRole() != UserRole.MANAGER || Objects.equals(accessGeneration(account), generation);
     }
 
     public record EligibleManager(UUID accountId, long revision, String email, UUID generation) {

@@ -86,7 +86,7 @@ public class ManagerIdentityService {
 
     private UUID requireEligibleManager(AuthenticatedIdentity actor, Optional<ManagerIdentity> identity) {
         return identity
-                .filter(manager -> manager.account().matchesManagerAccessGeneration(actor.managerAccessGeneration()))
+                .filter(manager -> reactivation.matchesAccessGeneration(manager.account(), actor.managerAccessGeneration()))
                 .filter(manager -> eligibility.isEligibleManager(manager.account(), manager.employee(), clock.instant()))
                 .map(manager -> manager.employee().getId())
                 .orElseThrow(() -> new ApexBankException("AUTHENTICATION_FAILED", HttpStatus.UNAUTHORIZED,

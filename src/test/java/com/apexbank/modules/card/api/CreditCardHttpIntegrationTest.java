@@ -756,7 +756,12 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         var tx = new TransactionTemplate(transactions);
         tx.executeWithoutResult(status -> {
             migrationSearchPath(schema);
-            jdbc.sql("INSERT INTO user_account SELECT * FROM public.user_account WHERE id IN (:owner, :admin, :manager)")
+            jdbc.sql("""
+                    INSERT INTO user_account (id, login_id, password_hash, role, status, last_login_at, created_at,
+                        updated_at, auth_revision)
+                    SELECT id, login_id, password_hash, role, status, last_login_at, created_at, updated_at, auth_revision
+                    FROM public.user_account WHERE id IN (:owner, :admin, :manager)
+                    """)
                     .param("owner", owner.userId()).param("admin", admin.userId()).param("manager", branchManager.userId()).update();
             jdbc.sql("INSERT INTO employee SELECT * FROM public.employee WHERE id = :manager")
                     .param("manager", branchManager.employeeId()).update();

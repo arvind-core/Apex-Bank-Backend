@@ -3,6 +3,7 @@ package com.apexbank.modules.auth.application.identity;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserAccountStatus;
 import com.apexbank.modules.auth.domain.identity.UserRole;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.ManagerReactivationStore;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.customer.application.profile.CustomerProfileIdentity;
 import com.apexbank.shared.exception.ApexBankException;
@@ -18,10 +19,12 @@ import org.springframework.transaction.annotation.Transactional;
 public class CurrentIdentityService implements CustomerProfileIdentity {
     private final UserAccountRepository accounts;
     private final IdentityEligibilityService eligibility;
+    private final ManagerReactivationStore reactivation;
 
-    CurrentIdentityService(UserAccountRepository accounts, IdentityEligibilityService eligibility) {
+    CurrentIdentityService(UserAccountRepository accounts, IdentityEligibilityService eligibility, ManagerReactivationStore reactivation) {
         this.accounts = accounts;
         this.eligibility = eligibility;
+        this.reactivation = reactivation;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -103,7 +106,7 @@ public class CurrentIdentityService implements CustomerProfileIdentity {
         var account = (lock ? accounts.findByIdForUpdate(identity.userId()) : accounts.findById(identity.userId()))
                 .orElseThrow(CurrentIdentityService::rejected);
         if (!account.getRole().name().equals(identity.role())
-                || !account.matchesManagerAccessGeneration(identity.managerAccessGeneration())) {
+                || !reactivation.matchesAccessGeneration(account, identity.managerAccessGeneration())) {
             throw rejected();
         }
         boolean eligible = lockEmployee ? eligibility.isEligibleWithEmployeeLock(account) : eligibility.isEligible(account);

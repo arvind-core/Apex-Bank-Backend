@@ -122,8 +122,11 @@ public class EmployeeProvisioning {
             throw unavailable();
         }
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-        account.beginManagerReenrollment(eligible.generation(), placeholder, now);
+        account.beginManagerReenrollment(placeholder, now);
         accounts.saveAndFlush(account);
+        if (!reactivation.advanceAccessGeneration(eligible)) {
+            throw unavailable();
+        }
         UUID pendingId = pending.createReenrollment(employeeId, eligible.generation());
         invitations.revokeOpen(employeeId, now);
         var binding = new Binding(UUID.randomUUID(), pendingId, employeeId, account.getId(), UserRole.MANAGER,
@@ -274,7 +277,7 @@ public class EmployeeProvisioning {
         boolean current = Boolean.TRUE.equals(transaction.execute(status -> {
             var account = accounts.findByIdForUpdate(expected.accountId()).orElse(null);
             if (account == null || account.getAuthRevision() != expected.revision()
-                    || !delivery.reenrollmentGeneration().equals(account.getManagerAccessGeneration())) {
+                    || !reactivation.matchesAccessGeneration(account, delivery.reenrollmentGeneration())) {
                 return false;
             }
             return pending.lockPending(expected.employeeId())

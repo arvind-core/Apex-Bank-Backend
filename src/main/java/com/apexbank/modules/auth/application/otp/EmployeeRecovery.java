@@ -348,8 +348,7 @@ public class EmployeeRecovery {
                         identifier(challenge.getPurpose(), owner, destination)));
     }
 
-    private static Map<String, Object> binding(OtpRecoveryIdentity identity, UserAccount owner,
-                                               RecoveryDestination destination) {
+    static Map<String, Object> binding(OtpRecoveryIdentity identity, UserAccount owner, RecoveryDestination destination) {
         var context = new HashMap<>(identity.toContextPayload());
         context.put("recoveryBindingVersion", 1);
         context.put("authRevision", owner.getAuthRevision());

@@ -7,6 +7,7 @@ import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.EmployeeRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepository;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.shared.email.EmailSender;
@@ -1155,7 +1156,7 @@ class OtpSecurityPipelineIntegrationTest {
     }
 
     @Test
-    void genericChallengeApiRejectsEveryNonRegistrationPurpose()
+    void genericChallengeApiRejectsEveryNonRegistrationPurpose(@Autowired EmployeeRepository employees)
             throws Exception {
 
         for (OtpPurpose purpose : OtpPurpose.values()) {
@@ -1164,7 +1165,11 @@ class OtpSecurityPipelineIntegrationTest {
                 continue;
             }
 
-            UserAccount owner = owner("isolation-" + UUID.randomUUID());
+            var employee = purpose.isEmployeeRecovery()
+                    ? EmployeeRecoveryChallengeFixture.create(purpose, NOW.minusSeconds(3600), users, employees, limiter)
+                    : null;
+            UserAccount owner = employee == null ? owner("isolation-" + UUID.randomUUID()) : employee.owner();
+            String code = employee == null ? "004729" : EmployeeRecoveryChallengeFixture.CODE;
             UUID reference = UUID.randomUUID();
 
             boolean bound = purpose.isProvisioningStepUp() || purpose.isCustomerBoundAction();
@@ -1172,9 +1177,9 @@ class OtpSecurityPipelineIntegrationTest {
                     reference,
                     owner,
                     purpose,
-                    EMAIL,
-                    OtpIssuanceTestSupport.context(owner, purpose),
-                    hasher.hash(reference, purpose, "004729"),
+                    employee == null ? EMAIL : employee.email(),
+                    employee == null ? OtpIssuanceTestSupport.context(owner, purpose) : employee.context(),
+                    hasher.hash(reference, purpose, code),
                     bound ? "a".repeat(64) : null,
                     bound ? "b".repeat(64) : null,
                     NOW.plusSeconds(300),
@@ -1182,14 +1187,15 @@ class OtpSecurityPipelineIntegrationTest {
             );
 
             challenges.saveAndFlush(challenge);
+            OtpChallenge before = reload(reference);
 
-            assertGenericChallengeRejected(reference, "198.51.100." + (purpose.ordinal() + 1));
+            assertGenericChallengeRejected(reference, "198.51.100." + (purpose.ordinal() + 1), code);
             if (bound) {
                 assertThat(verifier.verifyOwned(owner.getId(), reference, purpose, "004729",
                         new OtpRequestContext("192.0.2.89"))).isEqualTo(OtpVerificationOutcome.INVALID_CHALLENGE);
             }
 
-            assertChallengeRemainsUnchanged(challenge);
+            assertChallengeRemainsUnchanged(before);
         }
 
         for (OtpPurpose purpose : List.of(
@@ -1480,7 +1486,10 @@ class OtpSecurityPipelineIntegrationTest {
 
     private void assertGenericChallengeRejected(UUID reference, String transportIp)
             throws Exception {
+        assertGenericChallengeRejected(reference, transportIp, "004729");
+    }
 
+    private void assertGenericChallengeRejected(UUID reference, String transportIp, String code) throws Exception {
         contractMvc.perform(post(
                         "/api/v1/auth/challenges/{challengeId}/verify",
                         reference
@@ -1491,8 +1500,8 @@ class OtpSecurityPipelineIntegrationTest {
                         })
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                    {"code":"004729"}
-                    """))
+                    {"code":"%s"}
+                    """.formatted(code)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code")
                         .value("INVALID_CHALLENGE"));

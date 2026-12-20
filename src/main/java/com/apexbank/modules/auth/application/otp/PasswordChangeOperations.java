@@ -17,6 +17,7 @@ import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
 import com.apexbank.modules.auth.domain.otp.OtpPolicy;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
+import com.apexbank.modules.auth.infrastructure.persistence.identity.ManagerReactivationStore;
 import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepository;
 import com.apexbank.modules.auth.infrastructure.security.otp.HmacOtpCodeHasher;
 import com.apexbank.shared.email.EmailDeliveryException;
@@ -46,6 +47,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class PasswordChangeOperations {
     private static final List<OtpChallengeStatus> ACTIVE = List.of(OtpChallengeStatus.PENDING, OtpChallengeStatus.VERIFIED);
     private final UserAccountRepository accounts;
+    private final ManagerReactivationStore reactivation;
     private final OtpChallengeRepository challenges;
     private final AuthenticationEmailResolver emails;
     private final PasswordEncoder encoder;
@@ -70,8 +72,9 @@ public class PasswordChangeOperations {
                              OtpChallengeConsumer consumer, AuditRecorder audit, PlatformTransactionManager transactions,
                              LoginOtpPolicyResolver employeePolicies,
                              ObjectProvider<EmployeeCurrentPasswordVerification> employeePasswords,
-                             OtpChallengeVerifier verifier) {
+                             OtpChallengeVerifier verifier, ManagerReactivationStore reactivation) {
         this.accounts = accounts;
+        this.reactivation = reactivation;
         this.challenges = challenges;
         this.emails = emails;
         this.encoder = encoder;
@@ -314,8 +317,8 @@ public class PasswordChangeOperations {
         return new LockedIdentity(owner, destination);
     }
 
-    private static void requireAccessGeneration(LockedIdentity locked, UUID generation) {
-        if (!locked.owner().matchesManagerAccessGeneration(generation)) {
+    private void requireAccessGeneration(LockedIdentity locked, UUID generation) {
+        if (!reactivation.matchesAccessGeneration(locked.owner(), generation)) {
             throw denied();
         }
     }
