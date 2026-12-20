@@ -572,6 +572,11 @@ Customer can view:
 
 Unified activity is a combined view of existing records, not a second financial source of truth.
 
+Customers can open a consolidated Pending Requests list with active requests
+visible to them, each workflow's current status and deadline, and a link to
+the corresponding detail. The list reports cancellation eligibility and
+the owning workflow processes cancellation.
+
 ---
 
 # 9. Transfers

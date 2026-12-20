@@ -127,6 +127,11 @@ Use one Loans & EMIs section for loan products, applications, loan details, EMI 
 
 Use one consolidated Pending Requests list with filters by request type and status, access to request details, and status/expiry/cancellation information where applicable. Only show cancellation controls when the backend permits cancellation, and confirm before sending the cancellation request.
 
+The customer API provides the request type filter documented in
+[API §33.8.1](api.md#3381-customer-pending-requests). It reports status for
+each row. The active state and the cancellation control follow the owning
+workflow.
+
 ### 8.12 — Notifications
 
 Place a notification icon in the top navigation/header. It opens a preview and links to the full Notifications page.

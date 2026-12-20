@@ -43,6 +43,15 @@ Both data-access technologies share the same PostgreSQL connection pool and tran
 
 Spring JDBC queries are read-only and map directly to DTOs, bypassing the Hibernate persistence context so large result sets do not retain managed entities in memory.
 
+Customer Pending Requests reads `account_closure_request`,
+`branch_transfer_request`, `customer_profile_change_request`, `loan_application`,
+`credit_card_application`, `card_limit_request`, `money_request` and
+`scheduled_payment`. Ownership comes from each workflow's stored participant
+or owner, with account and card joins for owned display hints and navigation.
+The same filtered union supplies the global count and ordered page inside a
+repeatable-read transaction. Read-time deadline predicates apply even before
+a cleanup job runs. The projection requires no schema changes.
+
 ---
 
 # 2. Main Table Groups

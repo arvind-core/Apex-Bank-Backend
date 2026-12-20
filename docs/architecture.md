@@ -211,6 +211,12 @@ Using Spring JDBC for dynamic read queries avoids complex JPA Criteria API build
 
 Supporting clients such as Redis, R2 and notification services remain outside the financial source-of-truth path unless they are explicitly required for that operation.
 
+Customer Pending Requests is composed in the dashboard module. Its use case
+reuses the customer account eligibility boundary before querying request
+tables over JDBC. Identity checks, global count and bounded page reads share a
+read-only repeatable-read transaction. The projection has no workflow writes
+or provider calls. Type-specific APIs own all transitions.
+
 ---
 
 # 4. Data Stores and Ownership

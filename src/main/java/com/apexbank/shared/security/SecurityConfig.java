@@ -385,6 +385,12 @@ public class SecurityConfig {
                             "/api/v1/manager/**"
                     ).hasRole("MANAGER");
 
+                    String pendingRequests = "/api/v1/customers/me/pending-requests";
+                    if (AuthHttpActivation.customerPendingRequests(environment)) {
+                        auth.requestMatchers(HttpMethod.GET, pendingRequests).hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(pendingRequests, pendingRequests + "/**").denyAll();
+
                     String profileChanges = "/api/v1/customer-profile-change-requests";
                     if (customerProfileHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST, profileChanges).hasRole("CUSTOMER");

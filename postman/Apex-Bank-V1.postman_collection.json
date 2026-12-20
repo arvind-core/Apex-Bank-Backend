@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **V1 HTTP contract:** `docs/api.md` documents the endpoint methods, paths, and activation.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning, credential lifecycle and recovery, Manager re-enrollment, current customer profile read, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, Manager branch selection, customer account metadata, funded customer account opening, and customer account reads. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **V1 HTTP contract:** `docs/api.md` documents the endpoint methods, paths, and activation.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning, credential lifecycle and recovery, Manager re-enrollment, current customer profile read, consolidated customer pending requests, nickname updates, customer preferences, primary email change, Admin Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, Manager branch selection, customer account metadata, funded customer account opening, and customer account reads. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -3874,27 +3874,30 @@
           ]
         },
         {
-          "name": "List Customer Pending Requests (Aggregated) [CONTRACT - UNIMPLEMENTED]",
+          "name": "List Customer Pending Requests",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: conforms to standard pagination envelope\", function () {",
-                  "        pm.expect(body).to.have.property(\"items\").that.is.an(\"array\");",
-                  "        pm.expect(body).to.have.property(\"page\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"pageSize\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"totalElements\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"totalPages\").that.is.a(\"number\");",
+                  "pm.test(\"Returns a non-cacheable page of money requests\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "    const page = pm.response.json();",
+                  "    pm.expect(page.page).to.equal(0);",
+                  "    pm.expect(page.pageSize).to.equal(20);",
+                  "    pm.expect(page.items).to.be.an(\"array\");",
+                  "    pm.expect(page.items.length).to.equal(Math.min(20, page.totalElements));",
+                  "    pm.expect(page.totalPages).to.equal(Math.ceil(page.totalElements / 20));",
+                  "    page.items.forEach(function (item) {",
+                  "        pm.expect(item.requestType).to.equal(\"MONEY_REQUEST\");",
+                  "        pm.expect(item.status).to.equal(\"PENDING\");",
+                  "        pm.expect(item.direction).to.be.oneOf([\"INCOMING\", \"OUTGOING\"]);",
+                  "        pm.expect(item.cancellationAllowed).to.equal(item.direction === \"OUTGOING\");",
+                  "        pm.expect(item.navigation.detailPath).to.equal(\"/api/v1/money-requests/\" + item.requestId);",
                   "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Pending Requests endpoint is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "});"
                 ]
               }
             }
@@ -3909,7 +3912,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/customers/me/pending-requests?page=0&pageSize=20",
+              "raw": "{{baseUrl}}/customers/me/pending-requests?page=0&pageSize=20&requestType=MONEY_REQUEST",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -3929,12 +3932,100 @@
                 },
                 {
                   "key": "requestType",
-                  "value": "PROFILE_CHANGE",
-                  "disabled": true
+                  "value": "MONEY_REQUEST"
                 }
               ]
             },
-            "description": "`docs/api.md` Section 33.8.1 — Read-only Spring JDBC projection across active customer workflow requests."
+            "description": "Requires JWT_ENABLED, CUSTOMER_PROFILE_HTTP_ENABLED and CUSTOMER_ACCOUNT_HTTP_ENABLED in direct local mode. Use a CUSTOMER bearer. Remove requestType to list all pending requests."
+          },
+          "response": []
+        },
+        {
+          "name": "Reject an Unknown Pending Request Type",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Rejects an unknown request type\", function () {",
+                  "    pm.response.to.have.status(400);",
+                  "    pm.expect(pm.response.json().code).to.equal(\"VALIDATION_FAILED\");",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/customers/me/pending-requests?requestType=UNKNOWN",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "customers",
+                "me",
+                "pending-requests"
+              ],
+              "query": [
+                {
+                  "key": "requestType",
+                  "value": "UNKNOWN"
+                }
+              ]
+            },
+            "description": "Use an eligible CUSTOMER bearer to verify exact request type validation."
+          },
+          "response": []
+        },
+        {
+          "name": "Reject Pending Requests Without a Bearer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Requires customer authentication\", function () {",
+                  "    pm.response.to.have.status(401);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "auth": {
+              "type": "noauth"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/customers/me/pending-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "customers",
+                "me",
+                "pending-requests"
+              ]
+            },
+            "description": "Verify the authenticated route requires a bearer."
           },
           "response": []
         }
