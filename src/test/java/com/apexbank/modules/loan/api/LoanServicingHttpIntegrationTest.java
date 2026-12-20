@@ -457,6 +457,7 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
 
     @Test
     void collectionWaitingForTheAccountRechecksItsDeadlineAndOnlyPaysInTheNextSlot() throws Exception {
+        centralFunds.inject(admin, key(), new BigDecimal("1220.00"), "Fund the loan branch and savings account fixture");
         var fixture = originate();
         var slots = jdbc.sql("""
                 SELECT s.opens_at, s.closes_at FROM loan_collection_slot s
