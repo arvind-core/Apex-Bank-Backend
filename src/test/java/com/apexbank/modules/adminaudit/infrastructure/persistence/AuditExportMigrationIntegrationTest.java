@@ -1,0 +1,87 @@
+package com.apexbank.modules.adminaudit.infrastructure.persistence;
+
+import com.apexbank.TestcontainersConfiguration;
+import java.util.UUID;
+import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.postgresql.ds.PGSimpleDataSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.ActiveProfiles;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+@Import(TestcontainersConfiguration.class)
+@ActiveProfiles("test")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+class AuditExportMigrationIntegrationTest {
+    @Autowired private DataSource dataSource;
+    @Autowired private PostgreSQLContainer postgres;
+    @Autowired private JdbcClient jdbc;
+
+    @Test
+    void pristinePostgresHasTheLatestValidatedMigration() {
+        var flyway = Flyway.configure().dataSource(dataSource).load();
+        flyway.validate();
+        assertThat(flyway.info().pending()).isEmpty();
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("82");
+        assertThat(jdbc.sql("SELECT count(*) FROM audit_export").query(Long.class).single()).isZero();
+    }
+
+    @Test
+    void preservesPopulatedV81HistoryAndEnforcesTemporaryReferences() {
+        String schema = "audit_export_upgrade";
+        var config = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema);
+        config.target("81").load().migrate();
+        var schemaData = new PGSimpleDataSource();
+        schemaData.setUrl(postgres.getJdbcUrl());
+        schemaData.setUser(postgres.getUsername());
+        schemaData.setPassword(postgres.getPassword());
+        schemaData.setCurrentSchema(schema);
+        JdbcClient rows = JdbcClient.create(schemaData);
+        UUID event = UUID.randomUUID();
+        rows.sql("""
+                INSERT INTO audit_log (id, action, entity_type, entity_id, created_at, reason, new_state)
+                VALUES (:id, 'ACTION', 'ENTITY', 'opaque:49', now(), 'legacy fixture', '{"unknown":"old"}')
+                """).param("id", event).update();
+        String before = record(rows, event);
+
+        var upgraded = config.target("82").load();
+        assertThat(upgraded.migrate().migrationsExecuted).isOne();
+        upgraded.validate();
+        assertThat(record(rows, event)).isEqualTo(before);
+        assertThatThrownBy(() -> rows.sql("""
+                INSERT INTO audit_log (id, actor_role, action, entity_type, entity_id, created_at)
+                VALUES (gen_random_uuid(), 'ADMIN', 'ACTION', 'ENTITY', 'ref', now())
+                """).update()).isInstanceOf(DataIntegrityViolationException.class);
+        UUID export = UUID.randomUUID();
+        rows.sql("""
+                INSERT INTO audit_export (id, requester_id, expires_at, row_count)
+                VALUES (:id, gen_random_uuid(), now() + interval '15 minutes', 1)
+                """).param("id", export).update();
+        assertThatThrownBy(() -> rows.sql("""
+                INSERT INTO audit_export_selection (export_id, ordinal, audit_log_id)
+                VALUES (:id, 1, gen_random_uuid())
+                """).param("id", export).update()).isInstanceOf(DataIntegrityViolationException.class);
+        rows.sql("""
+                INSERT INTO audit_export_selection (export_id, ordinal, audit_log_id)
+                VALUES (:export, 1, :event)
+                """).param("export", export).param("event", event).update();
+        assertThatThrownBy(() -> rows.sql("DELETE FROM audit_log WHERE id = :id").param("id", event).update())
+                .isInstanceOf(DataIntegrityViolationException.class);
+        rows.sql("DELETE FROM audit_export WHERE id = :id").param("id", export).update();
+        assertThat(rows.sql("SELECT count(*) FROM audit_export_selection").query(Long.class).single()).isZero();
+        assertThat(record(rows, event)).isEqualTo(before);
+    }
+
+    private static String record(JdbcClient rows, UUID id) {
+        return rows.sql("SELECT to_jsonb(a)::text FROM audit_log a WHERE id = :id").param("id", id)
+                .query(String.class).single();
+    }
+}

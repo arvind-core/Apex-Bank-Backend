@@ -2122,6 +2122,16 @@ Audit records use a generic `entity_type + entity_id` reference so one audit tab
 
 Sensitive values should not be copied into logs merely because they are available to the application.
 
+The Admin audit module uses the existing Auth eligibility service and Audit
+recorder. Admin search reads bank-wide metadata from `audit_log` within one
+repeatable-read view. Detail applies explicit historical value allowlists.
+Audit exports use a bounded PostgreSQL selection and an atomic acceptance
+receipt. The direct local worker is opt-in and validates the sealed projection
+without writing a file. Eligible requester checks and the download
+authorization audit commit before the servlet streams the UTF-8 response.
+Expiration applies independently of worker progress. Export processing has
+no object storage or scheduled deployment dependency.
+
 ---
 
 # 19. Failure Isolation

@@ -10415,29 +10415,36 @@ This keeps the configuration audit trail understandable and avoids rewriting his
 
 # 137. Admin Audit APIs
 
-Audit records are separate from application logs and customer-facing notifications.
+Use a current eligible Admin bearer with JWT and organization HTTP enabled.
+These routes require a direct `local` or `test` connection with
+`server.forward-headers-strategy=none`. The `prod` profile blocks the routes
+even when combined with another profile. If supplied, browser origin and
+fetch-site headers must identify the same direct origin. Responses use
+`Cache-Control: no-store`.
 
 ## 137.1 Search audit records
 
 ```http
-GET /api/v1/admin/audit-logs
+GET /api/v1/admin/audit-logs?role=SYSTEM&action=BRANCH_TRANSFER_COMPLETED&sort=DESC&page=0&pageSize=20
 ```
 
-Supports appropriate filters such as:
+| Query parameter | Meaning |
+|---|---|
+| `actorId`, `branchId` | Exact historical UUIDs |
+| `role` | `ADMIN`, `MANAGER`, `CUSTOMER`, or `SYSTEM` for records with a null actor |
+| `entityType`, `action` | Exact case-sensitive stored values, each up to 100 characters |
+| `entityId` | Exact opaque case-sensitive stored reference, up to 128 characters |
+| `from`, `to` | Inclusive start and exclusive end. Supply ISO-8601 timestamps with seconds and an explicit offset or `Z`. URL-encode a positive offset's `+` as `%2B`. Either bound may be omitted in a search. |
+| `sort` | `ASC` or `DESC` (default). Both `createdAt` and the event UUID use that direction. |
+| `page`, `pageSize` | Zero-based page 0–1000 (default 0), size 1–100 (default 20) |
 
-- Actor
-- Role
-- Entity type
-- Entity ID
-- Action
-- Branch context where applicable
-- Date range
-
-Pagination is required.
-
-Admin access is bank-wide within the defined audit scope.
-
----
+Filters combine with AND across the bank-wide audit scope. Unknown,
+repeated or malformed parameters return `400`. `role=SYSTEM` cannot be
+combined with an actor UUID. The response has `items`, `page`, `pageSize`,
+`totalElements` and `totalPages`. Items and totals reflect the same committed
+view for each request. Each item has `auditLogId`, `actorId`, `role`,
+`branchId`, `entityType`, `entityId`, `action` and `createdAt` in UTC. System
+events have null `actorId` and `role`. An absent historical branch is null.
 
 ## 137.2 Audit record details
 
@@ -10445,34 +10452,68 @@ Admin access is bank-wide within the defined audit scope.
 GET /api/v1/admin/audit-logs/{auditLogId}
 ```
 
-Returns the stored audit information without modifying the source record.
+The response contains the same metadata under `event`. Optional `oldState`
+and `newState` contain only recognized status values. The optional `reason`
+currently includes the fixed `MANUAL_REVIEW_REQUIRED` code for a failed
+branch decommission. Arbitrary historical fields and free-text reasons are
+omitted. A missing record returns `404 AUDIT_LOG_NOT_FOUND`.
 
-The API may show old/new details where they were recorded for that event and where the requesting Admin is authorized to see them.
-
----
-
-## 137.3 Export audit information
+## 137.3 Request a temporary CSV export
 
 ```http
 POST /api/v1/admin/audit-logs/export
-```
+Content-Type: application/json
+Idempotency-Key: synthetic-audit-export-001
 
-Example request:
-
-```json
 {
   "from": "2026-10-01T00:00:00Z",
-  "to": "2026-10-06T23:59:59Z",
+  "to": "2026-10-07T00:00:00Z",
   "entityType": "BRANCH",
   "format": "CSV"
 }
 ```
 
-The export does not modify the underlying audit records.
+Use the same filters and sort as search in a JSON object. The format is
+`CSV`. Both dates are required and the window may span at most 31 days.
+An over-wide range or a selection above 5,000 events returns `422`. Narrow
+the range or add filters and submit again. An empty selection is valid.
 
-The export action itself creates an audit record.
+`202 Accepted` returns `exportId`, `status` and a relative `statusPath`.
+The same path is in `Location`. The ordered event IDs are sealed at
+acceptance, before the request's audit event is appended. Selection, audit
+and the idempotency receipt commit together. An equivalent retry in the
+existing 24-hour idempotency window returns the same export ID and its
+current status. A conflicting key returns `409 IDEMPOTENCY_CONFLICT`.
+Expiration and cleanup of an export cannot restore its access through a retry.
 
-The exact export delivery/storage mechanism is an implementation concern and must not turn audit data into permanent object-storage copies unless that is explicitly chosen later.
+## 137.4 Check status and download
+
+```http
+GET /api/v1/admin/audit-logs/exports/{exportId}
+GET /api/v1/admin/audit-logs/exports/{exportId}/download
+```
+
+Use the same currently eligible requesting Admin bearer. Another Admin's
+export and an unknown export both return `404 AUDIT_EXPORT_NOT_FOUND`.
+Status returns `exportId`, `status`, and `expiresAt` while the job exists.
+A failed job includes a safe `failureCode`.
+
+| Status | Meaning |
+|---|---|
+| `PENDING` | Queued or being checked by the local worker. |
+| `READY` | The sealed selection passed preflight and can be downloaded before expiration. |
+| `FAILED` | The CSV exceeded its field or 5 MiB encoded-size limit, or processing exhausted its three attempts. For `CSV_LIMIT_EXCEEDED`, narrow the selection and use a new key. |
+| `EXPIRED` | Access ended 15 minutes after acceptance. The audit receipt allows the requester to see this state after job cleanup. |
+
+Download returns `409 AUDIT_EXPORT_NOT_READY` while pending or failed, or
+`410 AUDIT_EXPORT_EXPIRED`. A defensive size check before issuance can also
+return `422 AUDIT_EXPORT_CSV_LIMIT`. A successful response streams the fixed
+metadata columns from §137.1 in this order:
+`auditLogId,actorId,role,branchId,entityType,entityId,action,createdAt`.
+The UTF-8 attachment is named `audit-logs.csv`. Null fields are empty,
+spreadsheet formula prefixes are neutralized, and an empty export contains
+only the header. The service records each download authorization before
+streaming begins. This audit event represents authorization to issue bytes.
 
 ---
 
@@ -10543,8 +10584,9 @@ Common Admin API errors include:
 | `400` | Malformed request or invalid syntax |
 | `401` | Missing/invalid authentication |
 | `403` | Authenticated user is not allowed to perform the Admin operation |
-| `404` | Branch, Manager, funding request, audit record or configuration setting not found |
-| `409` | Conflicting Manager assignment, stale configuration version, duplicate active decision, or concurrent state change |
+| `404` | Branch, Manager, funding request, audit record, requester-scoped audit export or configuration setting not found |
+| `409` | Conflicting assignment or idempotency key, stale version, concurrent state change, or audit export pending or failed |
+| `410` | The requesting Admin’s audit export expired before download |
 | `422` | Valid request shape but violates a business/configuration rule |
 | `429` | Admin operation rate limit exceeded where applicable |
 | `500` | Unexpected server error |
@@ -10565,6 +10607,7 @@ At minimum this includes:
 - Central Ledger fund injection
 - Funding request approval when approval creates money movement
 - Branch creation when it includes initial funding
+- Audit export requests
 - Other financial state-changing Admin operations
 
 Use:
@@ -10654,7 +10697,7 @@ The following operations require audit records where applicable:
 - Central Ledger injection
 - Funding request decisions
 - Configuration changes
-- Audit export
+- Audit export acceptance and download authorization
 - Other security-sensitive Admin operations
 
 Audit records identify, where applicable:
@@ -10704,7 +10747,9 @@ Application logging and audit logging remain separate concerns.
 | Configuration history | `GET` | `/api/v1/admin/configuration/history` | `200 OK` |
 | Audit search | `GET` | `/api/v1/admin/audit-logs` | `200 OK` |
 | Audit details | `GET` | `/api/v1/admin/audit-logs/{auditLogId}` | `200 OK` |
-| Audit export | `POST` | `/api/v1/admin/audit-logs/export` | `202 Accepted` |
+| Audit export request | `POST` | `/api/v1/admin/audit-logs/export` | `202 Accepted` |
+| Audit export status | `GET` | `/api/v1/admin/audit-logs/exports/{exportId}` | `200 OK` |
+| Audit export download | `GET` | `/api/v1/admin/audit-logs/exports/{exportId}/download` | `200 OK` |
 
 ---
 

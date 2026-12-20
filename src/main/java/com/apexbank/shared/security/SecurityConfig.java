@@ -361,6 +361,16 @@ public class SecurityConfig {
                     if (!centralLedgerHttpEnabled) {
                         auth.requestMatchers("/api/v1/admin/ledger/central/**").denyAll();
                     }
+                    String adminAudit = "/api/v1/admin/audit-logs";
+                    if (organizationHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, adminAudit,
+                                adminAudit + "/{auditLogId:[0-9a-fA-F-]+}",
+                                adminAudit + "/exports/{exportId:[0-9a-fA-F-]+}",
+                                adminAudit + "/exports/{exportId:[0-9a-fA-F-]+}/download").hasRole("ADMIN");
+                        auth.requestMatchers(HttpMethod.POST, adminAudit + "/export").hasRole("ADMIN");
+                    }
+                    auth.requestMatchers(adminAudit, adminAudit + "/**").denyAll();
+
                     String adminConfiguration = "/api/v1/admin/configuration";
                     if (organizationHttpEnabled) {
                         auth.requestMatchers(HttpMethod.GET, adminConfiguration + "/categories",

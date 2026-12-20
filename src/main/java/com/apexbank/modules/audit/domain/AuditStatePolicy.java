@@ -53,7 +53,15 @@ public final class AuditStatePolicy {
             "DISBURSED"
     );
 
+    private static final Set<String> ADDITIONAL_SUMMARY_STATUSES =
+            Set.of("SUCCESS", "REMOVED", "CANCELLED", "EFFECTIVE", "INVALIDATED");
+
     private AuditStatePolicy() {
+    }
+
+    public static boolean isSummaryStatus(String status) {
+        return status != null && (ALLOWED_STATUSES.contains(status)
+                || ADDITIONAL_SUMMARY_STATUSES.contains(status));
     }
 
     public static Map<String, String> validateAndCopy(
