@@ -18,6 +18,9 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  servlet:
+    multipart:
+      resolve-lazily: true
   data:
     redis:
       connect-timeout: 2s
@@ -90,6 +93,13 @@ apexbank:
   customer:
     profile:
       http-enabled: ${CUSTOMER_PROFILE_HTTP_ENABLED:false}
+      photo-cleanup-enabled: ${PROFILE_PHOTO_CLEANUP_ENABLED:false}
+      r2:
+        enabled: ${R2_ENABLED:false}
+        account-id: ${R2_ACCOUNT_ID:}
+        bucket: ${R2_BUCKET:}
+        access-key-id: ${R2_ACCESS_KEY_ID:}
+        secret-access-key: ${R2_SECRET_ACCESS_KEY:}
   finance:
     central-ledger:
       http-enabled: ${CENTRAL_LEDGER_HTTP_ENABLED:false}

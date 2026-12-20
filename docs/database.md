@@ -187,6 +187,21 @@ Constraints:
 
 The phone number is used only for the customer's default UPI addressing requirement. It is never used for authentication or notification delivery.
 
+V78 retains `customer.profile_photo_object_key` and adds an immutable active
+revision, normalized byte size, media type and upload time. A separate
+generation changes on each photo decision, including an empty removal, so
+an upload cannot overwrite a decision made since its initial read. Existing
+bare references survive the upgrade without invented metadata. Their values
+are excluded from managed object cleanup.
+
+`profile_photo_object` tracks provisional, active and retired revisions and
+stores the normalized content digest. `profile_photo_storage` binds outstanding
+objects to the configured account endpoint and bucket through a fingerprint.
+Photo writes lock the eligible user and then the customer. Switching or
+removing a photo commits the reference, audit and any idempotency receipt
+together. Cleanup leases fence provisional uploads and inactive revisions
+before provider deletion. A 24-hour receipt holds logical metadata only.
+
 ---
 
 ## 3.3 `employee`

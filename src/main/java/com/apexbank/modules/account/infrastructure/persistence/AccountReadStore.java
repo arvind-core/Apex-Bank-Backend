@@ -62,6 +62,25 @@ public class AccountReadStore {
                 """ + ELIGIBLE_RECIPIENT).param("account", accountId).query(String.class).optional();
     }
 
+    public Optional<PhoneRecipient> eligiblePhoneRecipient(UUID accountId, UUID upiId) {
+        return jdbc.sql("""
+                SELECT c.id AS customer, c.full_name, c.profile_photo_revision, u.updated_at AS mapped_at
+                FROM account a JOIN customer c ON c.id = a.customer_id
+                JOIN upi u ON u.account_id = a.id AND u.customer_id = c.id
+                WHERE a.id = :account AND u.id = :upi AND u.type = 'DEFAULT_PHONE' AND u.status = 'ACTIVE'
+                """ + ELIGIBLE_RECIPIENT).param("account", accountId).param("upi", upiId)
+                .query((row, index) -> new PhoneRecipient(row.getObject("customer", UUID.class),
+                        row.getString("full_name"), row.getObject("profile_photo_revision", UUID.class),
+                        row.getObject("mapped_at", java.time.OffsetDateTime.class).toInstant())).optional();
+    }
+
+    public record PhoneRecipient(UUID customer, String name, UUID revision, java.time.Instant mappedAt) {
+        @Override
+        public String toString() {
+            return "PhoneRecipient[REDACTED]";
+        }
+    }
+
     public String beneficiaryRoutingGeneration(UUID accountId) {
         return jdbc.sql("""
                 SELECT b.ifsc || CASE WHEN a.branch_routing_revision = 0 THEN ''

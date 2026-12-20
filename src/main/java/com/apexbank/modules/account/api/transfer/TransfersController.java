@@ -13,6 +13,8 @@ import com.apexbank.modules.finance.application.central.TransferFunds.Method;
 import com.apexbank.modules.finance.application.history.TransactionHistory.State;
 import com.apexbank.modules.upi.application.UpiRecipients;
 import com.apexbank.modules.upi.application.UpiRecipients.Kind;
+import com.apexbank.modules.customer.application.photo.ProfilePhotoAccess;
+import com.apexbank.modules.customer.application.photo.ProfilePhotoAccess.Metadata;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthHttpActivation;
 import com.apexbank.shared.security.AuthenticatedIdentity;
@@ -68,6 +70,7 @@ class TransfersController {
     private final UpiRecipients upiRecipients;
     private final JsonMapper json;
     private final Environment environment;
+    private final ProfilePhotoAccess profilePhotos;
 
     @PostMapping(path = TRANSFERS + "/verify-recipient", consumes = JSON, produces = JSON)
     ResponseEntity<Verification> verifyRecipient(@AuthenticationPrincipal AuthenticatedIdentity actor,
@@ -80,7 +83,8 @@ class TransfersController {
                     throw invalid();
                 }
                 var verified = transfers.verifyRecipient(actor, number(body, "accountNumber"), ifsc(body, "ifsc"));
-                yield new VerifiedRecipient(verified.accountNumber(), verified.ifsc(), null, null, verified.accountHolderName());
+                yield new VerifiedRecipient(verified.accountNumber(), verified.ifsc(), null, null,
+                        verified.accountHolderName(), null);
             }
             case "UPI", "PHONE" -> {
                 if (body.size() != 2) {
@@ -88,9 +92,15 @@ class TransfersController {
                 }
                 Kind kind = Kind.valueOf(method);
                 var address = upiRecipients.address(text(body, kind == Kind.UPI ? "upiAddress" : "phoneNumber"), kind);
-                String holder = transfers.verifyRecipient(actor, address);
-                yield new VerifiedRecipient(null, null, kind == Kind.UPI ? address.input() : null,
-                        kind == Kind.PHONE ? address.input() : null, holder);
+                if (kind == Kind.UPI) {
+                    String holder = transfers.verifyRecipient(actor, address);
+                    yield new VerifiedRecipient(null, null, address.input(), null, holder, null);
+                }
+                var verified = transfers.verifyPhoneRecipient(actor, address);
+                var photo = AuthHttpActivation.customerProfile(environment)
+                        ? profilePhotos.phone(actor, verified.customer(), verified.revision(), verified.mapping())
+                        : Metadata.unavailable();
+                yield new VerifiedRecipient(null, null, null, address.input(), verified.name(), photo);
             }
             default -> throw invalid();
         };
@@ -252,7 +262,8 @@ class TransfersController {
     record Verification(String transferMethod, boolean verified, VerifiedRecipient recipient) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    record VerifiedRecipient(String accountNumber, String ifsc, String upiAddress, String phoneNumber, String accountHolderName) {}
+    record VerifiedRecipient(String accountNumber, String ifsc, String upiAddress, String phoneNumber,
+                             String accountHolderName, Metadata profilePhoto) {}
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record TransferResponse(String transactionReference, String status, Method transferMethod, BigDecimal amount,
                             BigDecimal fees, Instant transactionAt, String remark, String failureReason,

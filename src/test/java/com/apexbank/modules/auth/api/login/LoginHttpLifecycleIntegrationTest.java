@@ -727,11 +727,14 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.transferMethod").value("UPI"))
                 .andExpect(jsonPath("$.recipient.upiAddress").value(alias))
                 .andExpect(jsonPath("$.recipient.accountHolderName").isNotEmpty())
+                .andExpect(jsonPath("$.recipient.profilePhoto").doesNotExist())
                 .andExpect(jsonPath("$.recipient.accountNumber").doesNotExist())
                 .andExpect(jsonPath("$.recipient.balance").doesNotExist());
         mvc.perform(verifyPaymentRecipient(owner, "PHONE", "phoneNumber", phone))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.transferMethod").value("PHONE"))
                 .andExpect(jsonPath("$.recipient.phoneNumber").value(phone))
+                .andExpect(jsonPath("$.recipient.profilePhoto.available").value(false))
+                .andExpect(jsonPath("$.recipient.profilePhoto.url").doesNotExist())
                 .andExpect(jsonPath("$.recipient.upiAddress").doesNotExist());
         mvc.perform(verifyPaymentRecipient(owner, "PHONE", "phoneNumber", "+91" + phone))
                 .andExpect(status().isBadRequest());

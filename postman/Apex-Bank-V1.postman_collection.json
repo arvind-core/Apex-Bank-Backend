@@ -1875,7 +1875,7 @@
     },
     {
       "name": "02 - Customer & Profile",
-      "description": "**Domain Group:** Customer Profile, Preferences, Photo, Telegram Link & Pending Requests (`docs/api.md` Section 33 & Section 63)\n**Part of Planning Group:** Authentication / Customer / Accounts (52 total endpoints in `api.md` Section 164.15; 18 concrete Customer endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (18)\n1. `GET /api/v1/customers/me` (33.1)\n2. `PATCH /api/v1/customers/me` (33.2)\n3. `POST /api/v1/customer-profile-change-requests` (33.3 — `Idempotency-Key` required)\n4. `GET /api/v1/customer-profile-change-requests/{requestId}` (33.3)\n5. `DELETE /api/v1/customer-profile-change-requests/{requestId}` (33.3)\n6. `POST /api/v1/customers/me/mobile-number/change` (33.4 — `Idempotency-Key` required)\n7. `POST /api/v1/customers/me/email/change` (33.5)\n8. `PUT /api/v1/customers/me/email` (33.5)\n9. `POST /api/v1/customers/me/telegram-link` (33.6)\n10. `POST /api/v1/customers/me/telegram-link/verify` (33.6.1)\n11. `POST /api/v1/customers/me/telegram-link/unlink` (33.7)\n12. `GET /api/v1/customers/me/preferences` (33.8)\n13. `PATCH /api/v1/customers/me/preferences` (33.8)\n14. `GET /api/v1/customers/me/pending-requests` (33.8.1 — Paginated)\n15. `POST /api/v1/customers/me/profile-photo` (33.9.1 — `multipart/form-data`, max 2 MB)\n16. `PUT /api/v1/customers/me/profile-photo` (33.9.2 — `multipart/form-data`, max 2 MB)\n17. `DELETE /api/v1/customers/me/profile-photo` (33.9.3)\n18. `PATCH /api/v1/customers/me/default-upi` (63)",
+      "description": "**Domain Group:** Customer Profile, Preferences, Photo, Telegram Link & Pending Requests (`docs/api.md` Section 33 & Section 63)\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (18)\n1. `GET /api/v1/customers/me` (33.1)\n2. `PATCH /api/v1/customers/me` (33.2)\n3. `POST /api/v1/customer-profile-change-requests` (33.3 — `Idempotency-Key` required)\n4. `GET /api/v1/customer-profile-change-requests/{requestId}` (33.3)\n5. `DELETE /api/v1/customer-profile-change-requests/{requestId}` (33.3)\n6. `POST /api/v1/customers/me/mobile-number/change` (33.4 — `Idempotency-Key` required)\n7. `POST /api/v1/customers/me/email/change` (33.5)\n8. `PUT /api/v1/customers/me/email` (33.5)\n9. `POST /api/v1/customers/me/telegram-link` (33.6)\n10. `POST /api/v1/customers/me/telegram-link/verify` (33.6.1)\n11. `POST /api/v1/customers/me/telegram-link/unlink` (33.7)\n12. `GET /api/v1/customers/me/preferences` (33.8)\n13. `PATCH /api/v1/customers/me/preferences` (33.8)\n14. `GET /api/v1/customers/me/pending-requests` (33.8.1 — Paginated)\n15. `POST /api/v1/customers/me/profile-photo` (33.9.1 — keyed multipart upload)\n16. `PUT /api/v1/customers/me/profile-photo` (33.9.2 — keyed multipart replacement)\n17. `DELETE /api/v1/customers/me/profile-photo` (33.9.3 — optional retry key)\n18. `PATCH /api/v1/customers/me/default-upi` (63)\n\nOpen an available photo through its relative backend view URL (33.9.6).",
       "item": [
         {
           "name": "Get Current Customer Profile (/customers/me)",
@@ -1903,7 +1903,19 @@
                   "        pm.expect(body.address).to.have.all.keys(\"line1\", \"line2\", \"city\", \"state\", \"postalCode\", \"country\");",
                   "        pm.expect(body.telegram).to.have.all.keys(\"linked\");",
                   "        pm.expect(body.telegram.linked).to.be.a(\"boolean\");",
-                  "        pm.expect(body.profilePhoto).to.deep.equal({ available: false });",
+                  "        const photo = body.profilePhoto;",
+                  "        pm.expect(photo.available).to.be.a(\"boolean\");",
+                  "        if (photo.available) {",
+                  "            pm.expect(photo).to.have.all.keys(\"available\", \"url\", \"updatedAt\");",
+                  "            pm.expect(photo.url).to.match(/^\\/api\\/v1\\/customer-profile-photos\\/view\\/[A-Za-z0-9_-]{43}$/);",
+                  "            pm.expect(Date.parse(photo.updatedAt)).to.be.a(\"number\").and.not.be.NaN;",
+                  "        } else {",
+                  "            pm.expect(photo).to.deep.equal({ available: false });",
+                  "        }",
+                  "        const expected = pm.variables.get(\"profilePhotoExpectedAvailability\");",
+                  "        if (expected === \"true\" || expected === \"false\") {",
+                  "            pm.expect(photo.available).to.equal(expected === \"true\");",
+                  "        }",
                   "    });",
                   "    pm.environment.set(\"customerId\", body.customerId);",
                   "}"
@@ -1940,9 +1952,422 @@
                 "me"
               ]
             },
-            "description": "`docs/api.md` Section 33.1 — Returns the authenticated customer's profile, simulated mobile number, Telegram linkage status, and default profile-photo state. Requires CUSTOMER_PROFILE_HTTP_ENABLED=true and the customer access token saved by login."
+            "description": "Returns the current customer profile. Enable CUSTOMER_PROFILE_HTTP_ENABLED and JWT for direct local HTTP. Set profilePhotoExpectedAvailability to false to assert the default avatar or true to assert an active display grant. Leave it empty to validate whichever state the server returns."
           },
           "response": []
+        },
+        {
+          "name": "Private Profile Photos",
+          "description": "Direct local customer HTTP requires JWT_ENABLED=true and CUSTOMER_PROFILE_HTTP_ENABLED=true. For a live smoke test use a private R2 bucket and isolated local PostgreSQL and Redis. Set and retain the operation key for retries. Keep credentials, source file paths and display grants local.\n\nExpected errors: 400 invalid input, 401 missing or expired bearer, 403 wrong role, 404 missing photo or unavailable view, 409 existing photo or idempotency conflict, 413 size limit, 415 unsupported media, 503 storage unavailable.",
+          "item": [
+            {
+              "name": "Create Profile Photo",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "if (!pm.environment.get(\"profilePhotoCreateKey\")) {",
+                      "    pm.environment.set(\"profilePhotoCreateKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Expected status\", () => pm.response.to.have.status(201));",
+                      "if (pm.response.code === 201) {",
+                      "    pm.test(\"Safe photo metadata\", function () {",
+                      "        const photo = pm.response.json();",
+                      "        pm.expect(photo.available).to.be.a(\"boolean\");",
+                      "        pm.expect(Date.parse(photo.updatedAt)).to.be.a(\"number\").and.not.be.NaN;",
+                      "        if (photo.available) {",
+                      "            pm.expect(photo).to.have.all.keys(\"available\", \"updatedAt\", \"url\");",
+                      "            pm.expect(photo.url).to.match(/^\\/api\\/v1\\/customer-profile-photos\\/view\\/[A-Za-z0-9_-]{43}$/);",
+                      "        } else {",
+                      "            pm.expect(photo).to.have.all.keys(\"available\", \"updatedAt\");",
+                      "        }",
+                      "    });",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{profilePhotoCreateKey}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/profile-photo",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "profile-photo"
+                  ]
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "photo",
+                      "type": "file",
+                      "src": []
+                    }
+                  ]
+                },
+                "description": "Select one synthetic static JPEG, PNG or WebP file for photo (2,097,152 bytes inclusive). Postman sets the multipart boundary. Keep the key for retries of this file and clear the key before a new logical operation. An unavailable grant may omit url while retaining updatedAt."
+              },
+              "response": [
+                {
+                  "name": "413 PROFILE_PHOTO_TOO_LARGE",
+                  "originalRequest": {
+                    "auth": {
+                      "type": "bearer",
+                      "bearer": [
+                        {
+                          "key": "token",
+                          "value": "{{customerAccessToken}}",
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Accept",
+                        "value": "application/json",
+                        "type": "text"
+                      },
+                      {
+                        "key": "Idempotency-Key",
+                        "value": "{{profilePhotoCreateKey}}",
+                        "type": "text"
+                      }
+                    ],
+                    "url": {
+                      "raw": "{{baseUrl}}/customers/me/profile-photo",
+                      "host": [
+                        "{{baseUrl}}"
+                      ],
+                      "path": [
+                        "customers",
+                        "me",
+                        "profile-photo"
+                      ]
+                    },
+                    "body": {
+                      "mode": "formdata",
+                      "formdata": [
+                        {
+                          "key": "photo",
+                          "type": "file",
+                          "src": []
+                        }
+                      ]
+                    },
+                    "description": "Select one synthetic static JPEG, PNG or WebP file for photo (2,097,152 bytes inclusive). Postman sets the multipart boundary. Keep the key for retries of this file and clear the key before a new logical operation. An unavailable grant may omit url while retaining updatedAt."
+                  },
+                  "status": "Content Too Large",
+                  "code": 413,
+                  "_postman_previewlanguage": "json",
+                  "header": [
+                    {
+                      "key": "Content-Type",
+                      "value": "application/json"
+                    },
+                    {
+                      "key": "Cache-Control",
+                      "value": "no-store"
+                    },
+                    {
+                      "key": "X-Trace-Id",
+                      "value": "example-trace"
+                    }
+                  ],
+                  "cookie": [],
+                  "body": "{\n  \"code\": \"PROFILE_PHOTO_TOO_LARGE\",\n  \"message\": \"The profile photo upload exceeds the size limit.\",\n  \"details\": null,\n  \"fieldErrors\": [],\n  \"traceId\": \"example-trace\"\n}"
+                }
+              ]
+            },
+            {
+              "name": "Replace Profile Photo",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "if (!pm.environment.get(\"profilePhotoReplaceKey\")) {",
+                      "    pm.environment.set(\"profilePhotoReplaceKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Expected status\", () => pm.response.to.have.status(200));",
+                      "if (pm.response.code === 200) {",
+                      "    pm.test(\"Safe photo metadata\", function () {",
+                      "        const photo = pm.response.json();",
+                      "        pm.expect(photo.available).to.be.a(\"boolean\");",
+                      "        pm.expect(Date.parse(photo.updatedAt)).to.be.a(\"number\").and.not.be.NaN;",
+                      "        if (photo.available) {",
+                      "            pm.expect(photo).to.have.all.keys(\"available\", \"updatedAt\", \"url\");",
+                      "            pm.expect(photo.url).to.match(/^\\/api\\/v1\\/customer-profile-photos\\/view\\/[A-Za-z0-9_-]{43}$/);",
+                      "        } else {",
+                      "            pm.expect(photo).to.have.all.keys(\"available\", \"updatedAt\");",
+                      "        }",
+                      "    });",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{profilePhotoReplaceKey}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/profile-photo",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "profile-photo"
+                  ]
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "photo",
+                      "type": "file",
+                      "src": []
+                    }
+                  ]
+                },
+                "description": "Select one synthetic static JPEG, PNG or WebP file for photo (2,097,152 bytes inclusive). Postman sets the multipart boundary. Keep the key for retries of this file and clear the key before a new logical operation. An unavailable grant may omit url while retaining updatedAt."
+              },
+              "response": []
+            },
+            {
+              "name": "Remove Profile Photo",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "if (!pm.environment.get(\"profilePhotoDeleteKey\")) {",
+                      "    pm.environment.set(\"profilePhotoDeleteKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Expected status\", () => pm.response.to.have.status(204));",
+                      "pm.test(\"Empty body\", () => pm.expect(pm.response.text()).to.equal(\"\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "DELETE",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{profilePhotoDeleteKey}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/profile-photo",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "profile-photo"
+                  ]
+                },
+                "description": "Send an empty body. Retry with the same key. Clear the key for a new removal after another upload."
+              },
+              "response": []
+            },
+            {
+              "name": "View Private Profile Photo",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const path = pm.variables.get(\"profilePhotoViewPath\") || \"\";",
+                      "if (!/^\\/api\\/v1\\/customer-profile-photos\\/view\\/[A-Za-z0-9_-]{43}$/.test(path)) {",
+                      "    throw new Error(\"Enter a current relative display URL in profilePhotoViewPath\");",
+                      "}",
+                      "const root = pm.variables.get(\"baseUrl\").replace(/\\/api\\/v1\\/?$/, \"\");",
+                      "pm.variables.set(\"profilePhotoResolvedUrl\", root + path);"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Private JPEG\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.equal(\"image/jpeg\");",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    pm.expect(pm.response.headers.get(\"X-Content-Type-Options\")).to.equal(\"nosniff\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "image/jpeg",
+                    "type": "text"
+                  }
+                ],
+                "url": "{{profilePhotoResolvedUrl}}",
+                "description": "Paste the relative URL into the local value of profilePhotoViewPath and use the same customer bearer. Clear the local value after use. Expired, stale and wrong-viewer grants all return 404."
+              },
+              "response": [
+                {
+                  "name": "404 PROFILE_PHOTO_NOT_FOUND",
+                  "originalRequest": {
+                    "auth": {
+                      "type": "bearer",
+                      "bearer": [
+                        {
+                          "key": "token",
+                          "value": "{{customerAccessToken}}",
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "method": "GET",
+                    "header": [
+                      {
+                        "key": "Accept",
+                        "value": "image/jpeg",
+                        "type": "text"
+                      }
+                    ],
+                    "url": "{{profilePhotoResolvedUrl}}",
+                    "description": "Paste the relative URL into the local value of profilePhotoViewPath and use the same customer bearer. Clear the local value after use. Expired, stale and wrong-viewer grants all return 404."
+                  },
+                  "status": "Not Found",
+                  "code": 404,
+                  "_postman_previewlanguage": "json",
+                  "header": [
+                    {
+                      "key": "Content-Type",
+                      "value": "application/json"
+                    },
+                    {
+                      "key": "Cache-Control",
+                      "value": "no-store"
+                    },
+                    {
+                      "key": "X-Trace-Id",
+                      "value": "example-trace"
+                    }
+                  ],
+                  "cookie": [],
+                  "body": "{\n  \"code\": \"PROFILE_PHOTO_NOT_FOUND\",\n  \"message\": \"Profile photo is unavailable.\",\n  \"details\": null,\n  \"fieldErrors\": [],\n  \"traceId\": \"example-trace\"\n}"
+                }
+              ]
+            }
+          ]
         },
         {
           "name": "Update Customer Nickname",
@@ -4367,7 +4792,20 @@
                 "exec": [
                   "pm.test(\"Confirms an eligible recipient\", function () {",
                   "    pm.response.to.have.status(200);",
-                  "    pm.expect(pm.response.json()).to.have.property(\"verified\", true);",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.verified).to.be.true;",
+                  "    pm.expect(body.transferMethod).to.equal(\"PHONE\");",
+                  "    pm.expect(body.recipient.phoneNumber).to.equal(pm.variables.get(\"recipientPhoneNumber\"));",
+                  "    const photo = body.recipient.profilePhoto;",
+                  "    pm.expect(photo.available).to.be.a(\"boolean\");",
+                  "    if (photo.available) {",
+                  "        pm.expect(photo).to.have.all.keys(\"available\", \"url\", \"updatedAt\", \"expiresAt\");",
+                  "        pm.expect(photo.url).to.match(/^\\/api\\/v1\\/customer-profile-photos\\/view\\/[A-Za-z0-9_-]{43}$/);",
+                  "        pm.expect(Date.parse(photo.updatedAt)).to.be.a(\"number\").and.not.be.NaN;",
+                  "        pm.expect(Date.parse(photo.expiresAt)).to.be.a(\"number\").and.not.be.NaN;",
+                  "    } else {",
+                  "        pm.expect(photo).to.deep.equal({ available: false });",
+                  "    }",
                   "});"
                 ]
               }
@@ -4401,7 +4839,7 @@
                 "verify-recipient"
               ]
             },
-            "description": "Confirms the current recipient. Payment checks the mapping again."
+            "description": "Confirms a resolved PHONE recipient. The optional display grant expires in five minutes. View it with the verifying customer's bearer. The payment operation checks the mapping independently."
           },
           "response": []
         },

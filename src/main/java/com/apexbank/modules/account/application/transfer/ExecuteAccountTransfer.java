@@ -8,6 +8,7 @@ import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.infrastructure.persistence.AccountReadStore;
 import com.apexbank.modules.account.application.query.AccountViews.Recipient;
+import com.apexbank.modules.customer.application.photo.PhonePhotoEligibility;
 import com.apexbank.modules.account.infrastructure.persistence.AccountRepository;
 import com.apexbank.modules.account.infrastructure.persistence.MoneyRequestStore;
 import com.apexbank.modules.audit.application.AuditRecorder;
@@ -77,6 +78,23 @@ public class ExecuteAccountTransfer {
     public String verifyRecipient(AuthenticatedIdentity actor, Address address) {
         access.requireReadableCustomer(actor);
         return reads.eligibleRecipientName(upiRecipients.resolve(address).accountId()).orElseThrow(address::unavailable);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public VerifiedPhoneRecipient verifyPhoneRecipient(AuthenticatedIdentity actor, Address address) {
+        access.requireReadableCustomer(actor);
+        var mapping = upiRecipients.resolve(address);
+        var recipient = reads.eligiblePhoneRecipient(mapping.accountId(), mapping.upiId()).orElseThrow(address::unavailable);
+        return new VerifiedPhoneRecipient(recipient.name(), recipient.customer(), recipient.revision(),
+                new PhonePhotoEligibility.Mapping(mapping.upiId(), mapping.accountId(), recipient.mappedAt()));
+    }
+
+    public record VerifiedPhoneRecipient(String name, UUID customer, UUID revision,
+                                         PhonePhotoEligibility.Mapping mapping) {
+        @Override
+        public String toString() {
+            return "VerifiedPhoneRecipient[REDACTED]";
+        }
     }
 
     @Transactional
