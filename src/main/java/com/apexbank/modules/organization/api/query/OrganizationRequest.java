@@ -1,5 +1,6 @@
 package com.apexbank.modules.organization.api.query;
 
+import com.apexbank.modules.organization.application.query.ManagerDashboardViews.WorkType;
 import com.apexbank.modules.organization.application.query.OrganizationQueries.AssignmentFilter;
 import com.apexbank.modules.organization.application.query.OrganizationQueries.AssignmentQuery;
 import com.apexbank.modules.organization.application.query.OrganizationQueries.AssignmentSort;
@@ -58,6 +59,13 @@ final class OrganizationRequest {
         }
         return new CustomerQuery(boundedPage(input, order.ascending()), search(input, true));
     }
+
+    static WorkQueueQuery workQueue(MultiValueMap<String, String> input) {
+        validate(input, Set.of("type", "page", "pageSize"));
+        return new WorkQueueQuery(enumValue(WorkType.class, input.getFirst("type")), boundedPage(input, true));
+    }
+
+    record WorkQueueQuery(WorkType type, PageRequest page) {}
 
     static ActivityQuery activity(MultiValueMap<String, String> input) {
         validate(input, Set.of("page", "pageSize", "sort", "customerId", "accountId", "activityType", "from", "until"));

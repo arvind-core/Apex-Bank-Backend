@@ -5,6 +5,7 @@ import com.apexbank.modules.organization.application.query.ManagerCustomerViews.
 import com.apexbank.modules.organization.application.query.OrganizationQueries.PageRequest;
 import com.apexbank.modules.organization.application.query.OrganizationViews.Page;
 import com.apexbank.modules.organization.infrastructure.persistence.ManagerCustomerReadStore;
+import com.apexbank.modules.organization.infrastructure.persistence.ManagerWorkQueueReadStore;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import java.time.Clock;
@@ -23,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class ReadManagerCustomers {
     private final ManagerBranchAccess branches;
     private final ManagerCustomerReadStore reads;
+    private final ManagerWorkQueueReadStore queue;
     private final Clock clock;
 
     public Page<Customer> list(AuthenticatedIdentity actor, UUID branch, String search, PageRequest page) {
@@ -34,7 +36,9 @@ public class ReadManagerCustomers {
         branches.requireAuthorizedBranch(actor, branch);
         Instant now = clock.instant();
         var summary = reads.customer(branch, customer, now).orElseThrow(ReadManagerCustomers::notFound);
-        return new Detail(summary, reads.accounts(branch, customer, now), reads.pendingReferences(branch, customer, now));
+        var pending = queue.forCustomer(branch, customer, now).stream()
+                .map(item -> new PendingReference(item.type().name(), item.requestId(), item.status(), item.detailPath())).toList();
+        return new Detail(summary, reads.accounts(branch, customer, now), pending);
     }
 
     public Accounts accounts(AuthenticatedIdentity actor, UUID branch, UUID customer) {

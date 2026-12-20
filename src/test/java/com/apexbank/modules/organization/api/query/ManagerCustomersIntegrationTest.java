@@ -2,6 +2,7 @@ package com.apexbank.modules.organization.api.query;
 
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.branchtransfer.BranchTransfers;
+import com.apexbank.modules.account.application.closure.AccountClosures;
 import com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.auth.application.token.TokenOperations;
@@ -13,6 +14,7 @@ import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -54,6 +56,7 @@ class ManagerCustomersIntegrationTest extends DebitCardFixtures {
     @Autowired private TokenOperations tokens;
     @Autowired private ExecuteAccountTransfer transfers;
     @Autowired private BranchTransfers branchTransfers;
+    @Autowired private AccountClosures closures;
     @Autowired private ReplaceBranchManager replacement;
     @Autowired private JsonMapper json;
 
@@ -278,6 +281,97 @@ class ManagerCustomersIntegrationTest extends DebitCardFixtures {
         });
         read(successor, get(customers(empty))).andExpect(status().isForbidden());
         read(successor, get(activity(empty))).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void dashboardReusesGlobalQueueOrderAndBranchMovementsAndReturnsSeparatePositions() throws Exception {
+        UUID source = createBranchFor(branchManager);
+        var other = actor(UserRole.MANAGER);
+        UUID destination = createBranchFor(other);
+        String prefix = "/api/v1/manager/branches/" + source;
+        var empty = read(branchManager, get(prefix + "/dashboard")).andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.branch.branchId").value(source.toString()))
+                .andExpect(jsonPath("$.asOf").isString()).andExpect(jsonPath("$.financialPosition.branchFunds").value(5.0))
+                .andExpect(jsonPath("$.financialPosition.customerDepositPosition").value(0.0))
+                .andExpect(jsonPath("$.workQueue").isEmpty()).andExpect(jsonPath("$.totalPending").value(0));
+        empty.andExpect(jsonPath("$.recentMovements[0].movementType").value("BRANCH_INITIAL_FUNDING"));
+        var closingOwner = actor(UserRole.CUSTOMER);
+        UUID closingAccount = zeroBalanceAccount(closingOwner);
+        relocate(closingAccount, branch, source);
+        jdbc.sql("UPDATE bank_configuration SET account_closure_request_validity_hours = 72 WHERE id = 1").update();
+        var closure = closures.create(closingOwner, closingAccount, "Synthetic closure", key());
+        var submitted = new ArrayList<UUID>();
+        for (int index = 0; index < 5; index++) {
+            var customer = actor(UserRole.CUSTOMER);
+            UUID account = account(customer, AccountType.SAVINGS, source);
+            submitted.add(branchTransfers.create(customer, account, destination, "Synthetic move", key()).requestId());
+        }
+        var queue = json.readTree(read(branchManager, get(prefix + "/work-queue").param("pageSize", "3"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(6))
+                .andExpect(jsonPath("$.totalPages").value(2)).andExpect(jsonPath("$.countsByType.BRANCH_TRANSFER").value(5))
+                .andExpect(jsonPath("$.items[0].requestId").value(closure.requestId().toString()))
+                .andExpect(jsonPath("$.items[1].requestId").value(submitted.getFirst().toString()))
+                .andReturn().getResponse().getContentAsString());
+        read(branchManager, get(prefix + "/work-queue").param("page", "1").param("pageSize", "3"))
+                .andExpect(jsonPath("$.items.length()").value(3))
+                .andExpect(jsonPath("$.items[0].requestId").value(submitted.get(2).toString()));
+        var board = json.readTree(read(branchManager, get(prefix + "/dashboard"))
+                .andExpect(jsonPath("$.totalPending").value(6)).andExpect(jsonPath("$.workQueue.length()").value(3))
+                .andExpect(jsonPath("$.financialPosition.branchFunds").value(5.0))
+                .andExpect(jsonPath("$.financialPosition.customerDepositPosition").value(100.0))
+                .andReturn().getResponse().getContentAsString());
+        assertThat(board.path("countsByType")).isEqualTo(queue.path("countsByType"));
+        assertThat(board.path("workQueue")).isEqualTo(queue.path("items"));
+        var movements = json.readTree(read(branchManager, get(prefix + "/financial-movements").param("pageSize", "5"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(board.path("recentMovements")).isEqualTo(movements.path("items"));
+        var position = json.readTree(read(branchManager, get(prefix + "/financial-position"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(board.path("financialPosition")).isEqualTo(position);
+        read(branchManager, get(prefix + "/work-queue").param("type", "LOAN_APPLICATION"))
+                .andExpect(jsonPath("$.items").isEmpty()).andExpect(jsonPath("$.totalElements").value(0))
+                .andExpect(jsonPath("$.totalPending").value(6));
+        read(branchManager, get(prefix + "/work-queue").param("type", "BRANCH_TRANSFER").param("page", "1").param("pageSize", "3"))
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[0].requestId").value(submitted.get(3).toString()));
+
+        branchTransfers.decide(branchManager, source, submitted.getFirst(), BranchTransfers.Decision.APPROVE, null, key());
+        jdbc.sql("UPDATE bank_configuration SET manager_deactivation_grace_days = 15 WHERE id = 1").update();
+        replacement.replace(admin, destination, branchManager.employeeId(), "Synthetic assignment change");
+        read(branchManager, get(prefix + "/work-queue")).andExpect(jsonPath("$.totalElements").value(5));
+        String destinationQueue = "/api/v1/manager/branches/" + destination + "/work-queue";
+        read(other, get(destinationQueue)).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
+        read(branchManager, get(destinationQueue)).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].status").value("PENDING_DESTINATION_BRANCH_APPROVAL"))
+                .andExpect(jsonPath("$.items[0].detailPath").value("/api/v1/manager/branches/" + destination
+                        + "/branch-transfer-requests/" + submitted.getFirst()));
+        branchTransfers.decide(branchManager, destination, submitted.getFirst(), BranchTransfers.Decision.REJECT, "Synthetic rejection", key());
+        read(branchManager, get(destinationQueue)).andExpect(jsonPath("$.totalElements").value(0));
+    }
+
+    @Test
+    void dashboardRoutesEnforceScopeMethodOriginAndStrictInputs() throws Exception {
+        String prefix = "/api/v1/manager/branches/" + branch;
+        var unassigned = actor(UserRole.MANAGER);
+        var customer = actor(UserRole.CUSTOMER);
+        for (String route : new String[]{"/work-queue", "/financial-position", "/dashboard"}) {
+            var path = prefix + route;
+            http.perform(get(path)).andExpect(status().isUnauthorized());
+            read(admin, get(path)).andExpect(status().isForbidden());
+            read(customer, get(path)).andExpect(status().isForbidden());
+            read(unassigned, get(path)).andExpect(status().isForbidden());
+            read(branchManager, post(path)).andExpect(status().isForbidden());
+            read(branchManager, get(path + "/extra")).andExpect(status().isForbidden());
+            read(branchManager, get(path).header(HttpHeaders.ORIGIN, "https://outside.example.test")).andExpect(status().isForbidden());
+            read(branchManager, get(path).param("unexpected", "1")).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        }
+        read(branchManager, get(prefix + "/work-queue").param("page", "1001")).andExpect(status().isBadRequest());
+        read(branchManager, get(prefix + "/work-queue").param("type", "ADMIN_FUNDING")).andExpect(status().isBadRequest());
+        read(branchManager, get(prefix + "/work-queue").param("type", "LOAN_APPLICATION", "PROFILE_CHANGE"))
+                .andExpect(status().isBadRequest());
     }
 
     private void configureTransfers() {

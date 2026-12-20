@@ -3,6 +3,7 @@ package com.apexbank.modules.organization.api.query;
 import com.apexbank.modules.organization.application.branch.UpdateBranchDetails;
 import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
 import com.apexbank.modules.organization.application.query.ReadOrganization;
+import com.apexbank.modules.organization.application.query.ReadManagerDashboard;
 import com.apexbank.modules.organization.application.query.ReadManagerCustomers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -15,13 +16,14 @@ import static org.mockito.Mockito.mock;
 
 class OrganizationReadActivationTest {
     private final WebApplicationContextRunner direct = new WebApplicationContextRunner()
+            .withBean(ReadManagerDashboard.class, () -> mock(ReadManagerDashboard.class))
             .withBean(ReadManagerCustomers.class, () -> mock(ReadManagerCustomers.class))
             .withBean(ReadOrganization.class, () -> mock(ReadOrganization.class))
             .withBean(UpdateBranchDetails.class, () -> mock(UpdateBranchDetails.class))
             .withBean(ManagerBranchAccess.class, () -> mock(ManagerBranchAccess.class))
             .withBean(JsonMapper.class, () -> JsonMapper.builder().build())
             .withUserConfiguration(AdminOrganizationQueryController.class, ManagerAssignedBranchesController.class,
-                    ManagerCustomersController.class)
+                    ManagerCustomersController.class, ManagerDashboardController.class)
             .withPropertyValues("server.forward-headers-strategy=none", "apexbank.auth.jwt.enabled=true");
 
     @Test
@@ -30,11 +32,13 @@ class OrganizationReadActivationTest {
             assertThat(context).doesNotHaveBean(AdminOrganizationQueryController.class);
             assertThat(context).doesNotHaveBean(ManagerAssignedBranchesController.class);
             assertThat(context).doesNotHaveBean(ManagerCustomersController.class);
+            assertThat(context).doesNotHaveBean(ManagerDashboardController.class);
         });
         enabled("test").withPropertyValues("apexbank.auth.jwt.enabled=false").run(context -> {
             assertThat(context).doesNotHaveBean(AdminOrganizationQueryController.class);
             assertThat(context).doesNotHaveBean(ManagerAssignedBranchesController.class);
             assertThat(context).doesNotHaveBean(ManagerCustomersController.class);
+            assertThat(context).doesNotHaveBean(ManagerDashboardController.class);
         });
     }
 
@@ -45,6 +49,7 @@ class OrganizationReadActivationTest {
             assertThat(context).hasSingleBean(AdminOrganizationQueryController.class);
             assertThat(context).hasSingleBean(ManagerAssignedBranchesController.class);
             assertThat(context).hasSingleBean(ManagerCustomersController.class);
+            assertThat(context).hasSingleBean(ManagerDashboardController.class);
         });
     }
 
@@ -55,6 +60,7 @@ class OrganizationReadActivationTest {
             assertThat(context).doesNotHaveBean(AdminOrganizationQueryController.class);
             assertThat(context).doesNotHaveBean(ManagerAssignedBranchesController.class);
             assertThat(context).doesNotHaveBean(ManagerCustomersController.class);
+            assertThat(context).doesNotHaveBean(ManagerDashboardController.class);
         });
     }
 
@@ -64,6 +70,7 @@ class OrganizationReadActivationTest {
             assertThat(context).doesNotHaveBean(AdminOrganizationQueryController.class);
             assertThat(context).doesNotHaveBean(ManagerAssignedBranchesController.class);
             assertThat(context).doesNotHaveBean(ManagerCustomersController.class);
+            assertThat(context).doesNotHaveBean(ManagerDashboardController.class);
         });
     }
 

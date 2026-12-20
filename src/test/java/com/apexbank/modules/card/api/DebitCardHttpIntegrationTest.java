@@ -151,6 +151,9 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
                 .andExpect(status().isCreated()).andReturn())).isEqualTo(body(created));
         assertThat(body(mvc.perform(authorized(owner, limitRequest(card, type, "35", null, key)))
                 .andExpect(status().isCreated()).andReturn())).isEqualTo(body(created));
+        String workQueue = "/api/v1/manager/branches/" + branch + "/work-queue";
+        mvc.perform(authorized(branchManager, get(workQueue).param("type", "DEBIT_CARD_LIMIT")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].requestId", org.hamcrest.Matchers.hasItem(requestId.toString())));
         String path = managerLimitsPath();
         mvc.perform(authorized(owner, get(path))).andExpect(status().isForbidden());
         mvc.perform(authorized(actor(UserRole.MANAGER), get(path + "/" + requestId)))
@@ -167,6 +170,9 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
         assertThat(results).allSatisfy(result -> assertThat(result.getResponse().getStatus()).isEqualTo(200));
         assertThat(body(results.getFirst())).isEqualTo(body(results.getLast()));
         assertThat(audits(requestId, "DEBIT_CARD_LIMIT_REQUEST_APPROVED")).isEqualTo(1);
+        mvc.perform(authorized(branchManager, get(workQueue).param("type", "DEBIT_CARD_LIMIT")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].requestId",
+                        org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(requestId.toString()))));
         mvc.perform(authorized(branchManager, managerApprove(requestId, "34", key())))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("REQUEST_ALREADY_RESOLVED"));
         mvc.perform(authorized(owner, get(PATH + "/" + card)))
@@ -220,6 +226,10 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("REQUEST_ALREADY_EXPIRED"));
         mvc.perform(authorized(branchManager, get(managerLimitsPath()).param("cardId", card.toString()).param("status", "EXPIRED")))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].requestId").value(expired.toString()));
+        mvc.perform(authorized(branchManager, get("/api/v1/manager/branches/" + branch + "/work-queue")
+                        .param("type", "DEBIT_CARD_LIMIT")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].requestId",
+                        org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(expired.toString()))));
         UUID pending = pendingIncrease(owner, card, "DOMESTIC_MONTHLY", "65");
         jdbc.sql("""
                 UPDATE bank_configuration SET debit_card_policy = jsonb_set(debit_card_policy,

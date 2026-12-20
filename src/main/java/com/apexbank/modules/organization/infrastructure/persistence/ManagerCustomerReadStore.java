@@ -100,50 +100,6 @@ public class ManagerCustomerReadStore {
                         "****" + row.getString("last_four"))).list();
     }
 
-    public List<PendingReference> pendingReferences(UUID branch, UUID customer, Instant now) {
-        // Ownership matches the existing review routes. The caller has already established discovery scope.
-        return scope(CURRENT_ACCOUNTS + """
-                , pending(type, id, status, created_at, path) AS (
-                    SELECT 'ACCOUNT_CLOSURE', r.id, r.status, r.created_at, 'account-closure-requests'
-                    FROM account_closure_request r JOIN current_accounts a ON a.id = r.account_id
-                    WHERE r.customer_id = :customer AND r.status = 'PENDING' AND r.valid_till > :now
-                    UNION ALL
-                    SELECT 'BRANCH_TRANSFER', r.id, r.status, r.created_at, 'branch-transfer-requests'
-                    FROM branch_transfer_request r
-                    WHERE r.customer_id = :customer AND r.valid_till > :now
-                      AND ((r.source_branch_id = :branch AND r.status = 'PENDING_CURRENT_BRANCH_APPROVAL')
-                        OR (r.destination_branch_id = :branch AND r.status = 'PENDING_DESTINATION_BRANCH_APPROVAL'))
-                    UNION ALL
-                    SELECT 'PROFILE_CHANGE', id, status, created_at, 'profile-change-requests'
-                    FROM customer_profile_change_request
-                    WHERE customer_id = :customer AND branch_id = :branch AND status = 'PENDING' AND valid_till > :now
-                    UNION ALL
-                    SELECT 'LOAN_APPLICATION', id, status, created_at, 'loan-applications'
-                    FROM loan_application
-                    WHERE customer_id = :customer AND coalesce(review_branch_id, branch_id) = :branch
-                      AND status = 'PENDING_REVIEW' AND coalesce(offer_valid_till, valid_till) > :now
-                    UNION ALL
-                    SELECT 'CREDIT_CARD_APPLICATION', id, status, created_at, 'credit-card-applications'
-                    FROM credit_card_application
-                    WHERE customer_id = :customer AND branch_id = :branch AND status = 'APPLICATION' AND valid_till > :now
-                    UNION ALL
-                    SELECT 'DEBIT_CARD_LIMIT', r.id, r.status, r.created_at, 'debit-card-limit-requests'
-                    FROM card_limit_request r JOIN current_accounts a ON a.id = r.account_id
-                    WHERE r.customer_id = :customer AND r.debit_card_id IS NOT NULL AND r.status = 'PENDING' AND r.valid_till > :now
-                    UNION ALL
-                    SELECT 'CREDIT_CARD_LIMIT', id, status, created_at, 'card-limit-requests'
-                    FROM card_limit_request
-                    WHERE customer_id = :customer AND credit_card_id IS NOT NULL AND status = 'PENDING' AND valid_till > :now
-                      AND coalesce(reviewed_branch_id, live_review_branch_id, submitted_branch_id) = :branch
-                )
-                SELECT type, id, status, path FROM pending ORDER BY created_at, type, id
-                """, branch, customer, now).query((row, index) -> {
-            UUID id = row.getObject("id", UUID.class);
-            return new PendingReference(row.getString("type"), id, row.getString("status"),
-                    "/api/v1/manager/branches/" + branch + "/" + row.getString("path") + "/" + id);
-        }).list();
-    }
-
     public Page<Activity> activity(UUID branch, ActivityQuery query) {
         var page = query.page();
         long total = activity("SELECT count(*) " + ACTIVITY_ROWS, branch, query).query(Long.class).single();

@@ -624,6 +624,12 @@ posted account effect and its own participant to the reconciled branch deposit
 liability entry, which preserves the original branch after relocation. Transfer
 sides remain distinct even when the branch deposit position does not move.
 
+The Manager dashboard composes the branch position, the financial movement
+reader and the work-queue projection within that same kind of snapshot. Counts,
+queue pages, dashboard preview and customer-detail references use one pending
+work projection. Decision endpoints retain ownership of workflow validation and
+all writes.
+
 Corrections are performed using compensating/reversal financial events rather than editing finalized financial history.
 
 The initial ledger contains a debit-normal Central Ledger funding asset and a

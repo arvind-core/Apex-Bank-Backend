@@ -720,6 +720,23 @@ remains with the posting branch after a move. See the
 [customer lookup](docs/api.md#110-manager-customer-search-and-details-apis) and
 [activity](docs/api.md#120-manager-branch-customer-activity-apis) contracts.
 
+## Manager Work Queue and Dashboard
+
+Use the same direct organization activation and an assigned branch ID. With
+synthetic requests, use these paths below `/api/v1/manager/branches/{branchId}`.
+Enable `CUSTOMER_ACCOUNT_HTTP_ENABLED=true` to follow account, loan and card
+review links in the direct local profile.
+
+| Example | Result |
+| --- | --- |
+| `GET /work-queue?type=BRANCH_TRANSFER&pageSize=10` | Filtered oldest-first page with full branch counts |
+| `GET /financial-position` | Separate Branch Funds and Customer Deposit Position in INR |
+| `GET /dashboard` | Up to three pending decisions and five recent financial movements with links to both lists |
+
+The Manager Portal Postman requests check paging, separate positions and
+preview limits. An unassigned branch returns `403`. See the
+[Manager queue and dashboard contract](docs/api.md#121-manager-work-queue-api).
+
 ## Customer Account Metadata
 
 Enable JWT and set `CUSTOMER_ACCOUNT_HTTP_ENABLED=true` for a direct local or

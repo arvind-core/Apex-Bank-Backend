@@ -8815,12 +8815,13 @@ Managers may view the financial information allowed for their selected branch.
 GET /api/v1/manager/branches/{branchId}/financial-position
 ```
 
-The response can contain separate values for:
-
-- Branch Funds
-- Branch Customer Deposit Position
-
-These must remain separate concepts in the API as they are in the database and accounting model.
+Requires the selected branch's current Manager bearer and direct organization
+HTTP activation. Returns `branchId`, `currency` (`INR`), `branchFunds`,
+`customerDepositPosition`, and UTC `financialPositionAt`. Branch Funds come
+from the branch's funding ledger asset. Customer deposits come from the
+branch's deposit position. `financialPositionAt` is the latest update time of
+those two positions. The endpoint accepts no query parameters and returns
+`Cache-Control: no-store`.
 
 ## 119.2 Branch financial movement history
 
@@ -8879,27 +8880,52 @@ history remains available through §119.2 with its own scope and response.
 
 # 121. Manager Work Queue API
 
-The Manager dashboard needs one branch-scoped summary of work requiring attention.
+## 121.1 Work queue
 
 ```http
 GET /api/v1/manager/branches/{branchId}/work-queue
 ```
 
-The response may group counts or small summaries for:
+Requires direct organization HTTP activation and a current assignment to the
+selected active branch. The queue uses the live review records, routing and
+deadlines. It includes decisions still owned by the branch, even when specific
+approval checks can prevent approval. Profile-change and debit-limit decisions
+also require their current review eligibility. The response uses
+`Cache-Control: no-store`.
 
-- Account closure requests
-- Loan applications
-- Credit-card applications
-- Credit-card limit requests
-- Branch-transfer approvals
-- Profile-change requests
-- Other Manager-owned branch workflows
+Use optional `type`, `page` (0–1000, default 0), and `pageSize` (1–100, default
+20). The allowed types are `ACCOUNT_CLOSURE`, `BRANCH_TRANSFER`,
+`CREDIT_CARD_APPLICATION`, `CREDIT_CARD_LIMIT`, `DEBIT_CARD_LIMIT`,
+`LOAN_APPLICATION`, and `PROFILE_CHANGE`. The fixed order is oldest `createdAt`
+first, then type and request ID. Unknown, repeated, or malformed parameters
+return `400 VALIDATION_FAILED`.
 
-The work queue is a read model over the underlying request records.
+The page returns `items`, `page`, `pageSize`, `totalElements`, `totalPages`,
+`totalPending`, and `countsByType`. `totalElements` and `totalPages` reflect the
+filter. `totalPending` and `countsByType` always describe the selected branch's
+full queue and include zero counts. An item contains `type`, `requestId`,
+`branchId`, `customerId`, `status`, `createdAt`, `validTill`, and `detailPath`.
+The status distinguishes source and destination transfer approvals. The item
+and its link move to the branch owning the next decision after source approval.
+Use the existing review endpoints to open or resolve requests. Review links
+for account, loan and card workflows also require the existing account HTTP
+activation. Admin funding decisions, customer offer responses, scheduled
+execution and expired or settled work are excluded.
 
-It is not a separate source of truth and does not replace the individual request APIs.
+## 121.2 Branch dashboard
 
-Where possible, the response should provide identifiers that allow the frontend to navigate directly to the underlying request.
+```http
+GET /api/v1/manager/branches/{branchId}/dashboard
+```
+
+Uses the same activation, scope and cache policy and accepts no query
+parameters. `branch` identifies the selected branch. `asOf` is the UTC instant
+used for the read. `totalPending`, `countsByType`, and `workQueue` match the
+queue's branch totals and first three available rows. `financialPosition`
+matches §119.1. `recentMovements` contains up to five rows from §119.2, newest
+first. `workQueuePath` and `financialMovementsPath` link to the full lists.
+Empty previews use arrays and zero counts. All data in the response comes from
+one read-only database snapshot.
 
 ---
 
@@ -9079,6 +9105,7 @@ A Manager cannot modify or delete the audit record through normal business APIs.
 | Branch financial movements | `GET` | `/api/v1/manager/branches/{branchId}/financial-movements` | Selected branch | `200 OK` |
 | Branch customer activity | `GET` | `/api/v1/manager/branches/{branchId}/customer-activity` | Selected branch | `200 OK` |
 | Manager work queue | `GET` | `/api/v1/manager/branches/{branchId}/work-queue` | Selected branch | `200 OK` |
+| Manager dashboard | `GET` | `/api/v1/manager/branches/{branchId}/dashboard` | Selected branch | `200 OK` |
 
 ---
 

@@ -8,6 +8,7 @@ import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
 import com.apexbank.modules.organization.application.query.OrganizationQueries.PageRequest;
 import com.apexbank.modules.organization.application.query.ReadManagerCustomers;
+import com.apexbank.modules.organization.application.query.ReadManagerDashboard;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
@@ -73,6 +74,7 @@ class OrganizationReadIntegrationTest {
     @Autowired private JsonMapper json;
     @Autowired private ManagerBranchAccess access;
     @Autowired private ReadManagerCustomers customerReads;
+    @Autowired private ReadManagerDashboard dashboard;
 
     @DynamicPropertySource
     static void keys(DynamicPropertyRegistry registry) {
@@ -299,6 +301,8 @@ class OrganizationReadIntegrationTest {
                 access.requireAuthorizedBranch(old.principal(), branch);
                 checked.countDown();
                 await(committed);
+                assertThat(jdbc.sql("SHOW transaction_read_only").query(String.class).single()).isEqualTo("on");
+                assertThat(dashboard.dashboard(old.principal(), branch).branch().branchId()).isEqualTo(branch);
                 assertThat(customerReads.list(old.principal(), branch, null, new PageRequest(0, 20, true))
                         .totalElements()).isZero();
             }));
@@ -311,6 +315,8 @@ class OrganizationReadIntegrationTest {
             reader.get(15, TimeUnit.SECONDS);
         }
         assertThatThrownBy(() -> authorizeRead(old, branch)).isInstanceOf(ApexBankException.class);
+        assertThatThrownBy(() -> dashboard.dashboard(old.principal(), branch)).isInstanceOf(ApexBankException.class);
+        assertThat(dashboard.dashboard(incoming.principal(), branch).branch().branchId()).isEqualTo(branch);
         authorizeRead(incoming, branch);
     }
 
