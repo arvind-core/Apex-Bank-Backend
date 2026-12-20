@@ -8,6 +8,10 @@ import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.infrastructure.security.otp.SecureRandomOtpGenerator;
 import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.finance.application.central.InjectCentralFunds;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard.Dates;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Status;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Type;
 import com.apexbank.modules.loan.api.LoanApplicationHttpIntegrationTest.LoanTestConfiguration;
 import com.apexbank.modules.loan.api.LoanApplicationHttpIntegrationTest.TestClock;
 import com.apexbank.modules.loan.application.LoanServicing;
@@ -96,6 +100,7 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private BranchDecommissioning decommission;
     @Autowired private BranchDecommissionExecution decommissioning;
     @Autowired private InjectCentralFunds centralFunds;
+    @Autowired private ReadFinancialDashboard financialDashboard;
     @Autowired private TrustScoreInitializationService scores;
     @MockitoSpyBean private SecureRandomOtpGenerator generator;
     @MockitoSpyBean private AuditRecorder audit;
@@ -187,6 +192,10 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
                 SELECT f.status = 'FAILED' AND NOT EXISTS (SELECT FROM ledger_entry WHERE financial_transaction_id = f.id)
                 FROM loan_payment p JOIN financial_transaction f ON f.id = p.financial_transaction_id WHERE p.loan_id = :loan
                 """).param("loan", shortLoan).query(Boolean.class).single()).isTrue();
+        assertThat(financialDashboard.branch(admin, shortFixture.branch(), new Dates(null, null))
+                .activity().loanRepayments().count()).isZero();
+        assertThat(activity(new Dates(null, null), Type.LOAN_PAYMENT, shortFixture.branch(), Status.FAILED).items())
+                .singleElement().satisfies(item -> assertThat(item.amount()).isEqualByComparingTo("100.00"));
 
         var request = new Payment(source, Mode.DUE, null);
         String key = key();
@@ -197,6 +206,20 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         assertThat(result.paidEmis()).hasSize(1);
         assertThat(accountBalance(source)).isEqualByComparingTo("0.00");
         assertThat(branchFunds(fixture.branch())).isEqualByComparingTo("100.00");
+        assertThat(financialDashboard.branch(admin, fixture.branch(), new Dates(null, null))
+                .activity().loanRepayments().amount()).isEqualByComparingTo("100.00");
+        assertThat(activity(new Dates(null, null), Type.LOAN_PAYMENT, sourceBranch, Status.SUCCESS).items())
+                .filteredOn(item -> item.transactionReference().equals(result.paymentReference()))
+                .singleElement().satisfies(item -> {
+                    assertThat(item.branchIds()).containsExactlyInAnyOrder(sourceBranch, fixture.branch());
+                    assertThat(item.servicingBranchId()).isEqualTo(fixture.branch());
+                });
+        assertThat(financialDashboard.branch(admin, sourceBranch, new Dates(null, null)).movements())
+                .anySatisfy(m -> {
+                    assertThat(m.transactionType().name()).isEqualTo("LOAN_PAYMENT");
+                    assertThat(m.positionType().name()).isEqualTo("CUSTOMER_DEPOSIT_POSITION");
+                    assertThat(m.direction().name()).isEqualTo("DECREASE");
+                });
         assertThat(proofStatus(proof)).isEqualTo("CONSUMED");
         assertThat(servicing.pay(owner, loan, request, key, null)).isEqualTo(result);
         assertThatThrownBy(() -> servicing.pay(owner, loan, new Payment(fixture.account(), Mode.DUE, null), key, proof))
@@ -306,6 +329,52 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         assertThat(List.of(proofStatus(proof1), proofStatus(proof2))).containsExactlyInAnyOrder("CONSUMED", "VERIFIED");
         assertLoanBalances(loan);
         mvc.perform(send(owner, path + "/emi-payments", json.createObjectNode(), key())).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void financialReportUsesPrincipalAndNetProceedsAndCountsOnePaymentAcrossTwoEmis() throws Exception {
+        var fixture = originateWithTerms(0, 0, 0, new BigDecimal("2.5"));
+        var dates = new Dates(null, null);
+        var opening = financialDashboard.branch(admin, fixture.branch(), dates);
+        var disbursement = opening.activity().loanDisbursements();
+        assertThat(disbursement.count()).isOne();
+        assertThat(disbursement.amount()).isEqualByComparingTo("1200.00");
+        assertThat(disbursement.processingFees()).isEqualByComparingTo("30.00");
+        assertThat(disbursement.creditedNetProceeds()).isEqualByComparingTo("1170.00");
+        var disbursements = activity(dates, Type.LOAN_DISBURSEMENT, fixture.branch(), Status.SUCCESS);
+        assertThat(disbursements.totalElements()).isEqualTo(disbursement.count());
+        assertThat(disbursements.items()).singleElement()
+                .satisfies(item -> assertThat(item.amount()).isEqualByComparingTo(disbursement.amount()));
+        var bankDisbursed = financialDashboard.bank(admin, dates).activity().loanDisbursements();
+        var bankDisbursements = activity(dates, Type.LOAN_DISBURSEMENT, null, Status.SUCCESS);
+        assertThat(bankDisbursements.totalElements()).isEqualTo(bankDisbursed.count());
+        assertThat(bankDisbursements.items().stream().map(item -> item.amount()).reduce(BigDecimal.ZERO, BigDecimal::add))
+                .isEqualByComparingTo(bankDisbursed.amount());
+        assertThat(opening.positions().branchFunds()).isEqualByComparingTo("0.00");
+        assertThat(opening.positions().customerDepositPosition()).isEqualByComparingTo("1190.00");
+        var payment = new Payment(fixture.account(), Mode.ADVANCE, 2);
+        String key = key();
+        UUID proof = provePayment(fixture.owner(), fixture.loan(), payment, key);
+        assertThat(servicing.pay(fixture.owner(), fixture.loan(), payment, key, proof).paidEmis()).hasSize(2);
+        var paid = financialDashboard.branch(admin, fixture.branch(), dates);
+        var repayment = paid.activity().loanRepayments();
+        assertThat(repayment.count()).isOne();
+        assertThat(repayment.amount()).isEqualByComparingTo("200.00");
+        assertThat(repayment.principal()).isEqualByComparingTo("200.00");
+        assertThat(repayment.interest()).isEqualByComparingTo("0.00");
+        assertThat(repayment.charges()).isEqualByComparingTo("0.00");
+        var repayments = activity(dates, Type.LOAN_PAYMENT, fixture.branch(), Status.SUCCESS);
+        assertThat(repayments.totalElements()).isEqualTo(repayment.count());
+        assertThat(repayments.items()).singleElement()
+                .satisfies(item -> assertThat(item.amount()).isEqualByComparingTo(repayment.amount()));
+        var bankRepaid = financialDashboard.bank(admin, dates).activity().loanRepayments();
+        var bankRepayments = activity(dates, Type.LOAN_PAYMENT, null, Status.SUCCESS);
+        assertThat(bankRepayments.totalElements()).isEqualTo(bankRepaid.count());
+        assertThat(bankRepayments.items().stream().map(item -> item.amount()).reduce(BigDecimal.ZERO, BigDecimal::add))
+                .isEqualByComparingTo(bankRepaid.amount());
+        assertThat(repayment.earlyClosures().count()).isZero();
+        assertThat(paid.positions().branchFunds()).isEqualByComparingTo("200.00");
+        assertThat(paid.positions().customerDepositPosition()).isEqualByComparingTo("990.00");
     }
 
     @Test
@@ -532,6 +601,14 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         assertThat(posted.path("totalPaid").decimalValue()).isEqualByComparingTo(total);
         assertThat(accountBalance(source)).isEqualByComparingTo(new BigDecimal("1500.00").subtract(total));
         assertThat(branchFunds(fixture.branch())).isEqualByComparingTo(total);
+        var repayments = financialDashboard.branch(admin, fixture.branch(), new Dates(null, null)).activity().loanRepayments();
+        assertThat(repayments.count()).isOne();
+        assertThat(repayments.principal()).isEqualByComparingTo("1200.00");
+        assertThat(repayments.charges()).isEqualByComparingTo("24.00");
+        assertThat(repayments.interest()).isEqualByComparingTo(total.subtract(new BigDecimal("1224.00")));
+        assertThat(repayments.amount()).isEqualByComparingTo(total);
+        assertThat(repayments.earlyClosures().count()).isOne();
+        assertThat(repayments.earlyClosures().amount()).isEqualByComparingTo(total);
         assertThat(score(owner)).isEqualTo(52);
         assertThat(proofStatus(proof)).isEqualTo("CONSUMED");
         assertThat(jdbc.sql("SELECT DISTINCT status FROM loan_emi WHERE loan_id = :loan").param("loan", fixture.loan())
@@ -714,13 +791,18 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
     }
 
     private Fixture originateWithTerms(int fee, int annualRate, int closureRate) throws Exception {
+        return originateWithTerms(fee, annualRate, closureRate, BigDecimal.ZERO);
+    }
+
+    private Fixture originateWithTerms(int fee, int annualRate, int closureRate, BigDecimal processingFeeRate) throws Exception {
         var owner = customer();
         UUID branch = lendingBranch("1200");
         UUID account = account(owner, AccountType.SAVINGS, branch);
         var terms = json.createObjectNode().put("code", "SERVICING-" + key()).put("name", "Servicing test").put("active", true)
                 .put("minimumAmount", 1).put("maximumAmount", 100000).put("annualInterestRate", annualRate)
                 .put("minimumTenureMonths", 1).put("maximumTenureMonths", 36).put("minimumAge", 18)
-                .put("maximumAge", 100).put("minimumTrustScore", 50).put("overdueFee", fee).put("earlyClosureFeeRate", closureRate);
+                .put("maximumAge", 100).put("minimumTrustScore", 50).put("overdueFee", fee)
+                .put("earlyClosureFeeRate", closureRate).put("processingFeeRate", processingFeeRate);
         var product = json.readTree(mvc.perform(send(admin, "/api/v1/admin/loan-products", terms, key()))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).path("productId").asString();
         var request = json.createObjectNode().put("loanProductId", product).put("branchId", branch.toString())

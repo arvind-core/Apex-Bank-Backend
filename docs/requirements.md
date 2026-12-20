@@ -1923,6 +1923,16 @@ For each branch, Admin can see at least:
 Admin can also see a combined bank-wide view.
 
 The Central Ledger remains separately visible from branch financial positions.
+The bank summary reports counts by branch status and totals the persisted
+Branch Funds and Branch Customer Deposit Position independently. The reports
+show current positions alongside an inclusive India calendar-date window of
+posted activity. Closed branches retain their historical activity and any
+persisted positions are included in the bank totals.
+
+The Admin activity feed shows individual finalized events and distinguishes
+customer activity from administrative accounting. Counts and amounts for
+successful events reconcile with the corresponding summary buckets for the
+same period. A branch filter uses recorded event-time participation.
 
 Individual customer Trust Scores are not shown in the Admin financial dashboard.
 

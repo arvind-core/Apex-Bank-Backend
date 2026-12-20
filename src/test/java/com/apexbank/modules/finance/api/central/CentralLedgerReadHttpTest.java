@@ -132,6 +132,10 @@ class CentralLedgerReadHttpTest extends CentralLedgerHttpFixture {
         history(bearer(UUID.randomUUID(), UserRole.MANAGER), "").andExpect(status().isForbidden());
         UUID actor = admin();
         String token = bearer(actor, UserRole.ADMIN);
+        http.perform(get("/api/v1/admin/dashboard/financial-summary").header(HttpHeaders.AUTHORIZATION, token))
+                .andExpect(status().isForbidden());
+        http.perform(get("/api/v1/admin/dashboard/financial-activity").header(HttpHeaders.AUTHORIZATION, token))
+                .andExpect(status().isForbidden());
         history(token, "?page=1&page=2").andExpect(status().isBadRequest());
         history(token, "?from=2099-02-01&to=2099-01-01").andExpect(status().isBadRequest());
         jdbc.sql("UPDATE employee SET status = 'INACTIVE' WHERE user_account_id = :id").param("id", actor).update();

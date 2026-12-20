@@ -347,6 +347,23 @@ V31 validates a matching movement for each change in customer deposits. Its
 funding-account foreign keys continue to require the operating asset
 `BRANCH_FUNDS:<branch UUID>` when the branch has additional ledger accounts.
 
+The Admin reports read these values directly across all branch statuses.
+They aggregate successful `financial_transaction` rows by posting time and
+aggregate `branch_financial_movement` rows separately by position and direction.
+Unique origination and payment records supply the recorded loan branch and
+repayment components. Funding and card flows use their corresponding posted
+branch movements. Installment and cycle allocations do not enter the event
+aggregate. The summary reports require no separate balance storage.
+
+The Admin activity query uses permanent branch movements, liability ledger
+accounts for posted transfers, recorded transfer IFSCs where available for
+declines, loan payment branches, opening funding records, and funding attempts.
+The same evidence relation determines branch filter membership and displays
+the distinct participants on each paged transaction.
+V81 adds a covering index ordered by status, timestamp and transaction ID.
+It supports the count's bounded window and the feed's stable page order,
+with transaction type available for filtering from the index.
+
 ## 4.4 `branch_initial_funding`
 
 V23 gives each funded branch one immutable record linking the original active

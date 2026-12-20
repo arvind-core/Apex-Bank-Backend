@@ -27,6 +27,11 @@ import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard.Dates;
+import com.apexbank.modules.finance.application.dashboard.ReadFinancialActivity;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Status;
+import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Type;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -81,8 +86,11 @@ class AccountTransferIntegrationTest {
     @Autowired private ScheduledPayments scheduledPaymentCommands;
     @Autowired private ScheduledPaymentSyncStore scheduleSync;
     @Autowired private ScheduledPaymentReadStore scheduledRead;
+    @Autowired private ReadFinancialDashboard dashboard;
+    @Autowired private ReadFinancialActivity financialActivity;
     private UUID branch;
     private UUID anotherBranch;
+    private Principal admin;
     private int phone;
 
     @BeforeAll
@@ -93,7 +101,7 @@ class AccountTransferIntegrationTest {
                     initial_current_account_funding, created_at, updated_at)
                 VALUES (1, 6, 300, 5, 120, 30, 5.00, 25.00, 25.00, now(), now())
                 """).update();
-        Principal admin = createUser(UserRole.ADMIN);
+        admin = createUser(UserRole.ADMIN);
         UUID manager = new TransactionTemplate(transactions).execute(tx -> {
             var employee = Employee.create(persistUser(UserRole.MANAGER), "TRANSFER-MGR", "Fixture Manager",
                     "manager@transfer.test", Instant.now());
@@ -132,6 +140,9 @@ class AccountTransferIntegrationTest {
         assertThat(after.deposits()).isEqualByComparingTo(before.deposits());
         assertThat(after.branchFunds()).isEqualByComparingTo(before.branchFunds());
         assertThat(after.central()).isEqualByComparingTo(before.central());
+        assertThat(activity(branch, Status.SUCCESS).items())
+                .filteredOn(item -> item.transactionReference().equals(outcome.transactionReference()))
+                .singleElement().satisfies(item -> assertThat(item.branchIds()).containsExactly(branch));
         reconciliation.verify();
     }
 
@@ -142,6 +153,10 @@ class AccountTransferIntegrationTest {
         var reconciliation = new OpeningReconciliation(jdbc);
         var before = reconciliation.state(branch);
         var other = reconciliation.state(anotherBranch);
+        var dates = new Dates(null, null);
+        var bankBefore = dashboard.bank(admin, dates);
+        var sourceBefore = dashboard.branch(admin, branch, dates);
+        var destinationBefore = dashboard.branch(admin, anotherBranch, dates);
         var receipt = transfer(sender, source, destination, "7.01", key());
         assertThat(receipt.status()).isEqualTo("SUCCESS");
         var after = reconciliation.state(branch);
@@ -153,7 +168,40 @@ class AccountTransferIntegrationTest {
         assertThat(after.branchFunds()).isEqualByComparingTo(before.branchFunds());
         assertThat(otherAfter.branchFunds()).isEqualByComparingTo(other.branchFunds());
         assertThat(after.central()).isEqualByComparingTo(before.central());
+        var bankAfter = dashboard.bank(admin, dates);
+        var sourceAfter = dashboard.branch(admin, branch, dates);
+        var destinationAfter = dashboard.branch(admin, anotherBranch, dates);
+        var amount = new BigDecimal("7.01");
+        assertThat(bankAfter.branchTotals().customerDepositPosition())
+                .isEqualByComparingTo(bankBefore.branchTotals().customerDepositPosition());
+        assertThat(sourceAfter.positions().customerDepositPosition())
+                .isEqualByComparingTo(sourceBefore.positions().customerDepositPosition().subtract(amount));
+        assertThat(destinationAfter.positions().customerDepositPosition())
+                .isEqualByComparingTo(destinationBefore.positions().customerDepositPosition().add(amount));
+        for (String direction : List.of("INCREASE", "DECREASE")) {
+            assertThat(transferMovements(bankAfter, direction))
+                    .isEqualByComparingTo(transferMovements(bankBefore, direction).add(amount));
+        }
+        for (UUID branchId : List.of(branch, anotherBranch)) {
+            assertThat(activity(branchId, Status.SUCCESS).items())
+                    .filteredOn(item -> item.transactionReference().equals(receipt.transactionReference()))
+                    .singleElement().satisfies(item -> {
+                        assertThat(item.branchIds()).containsExactlyInAnyOrder(branch, anotherBranch);
+                        assertThat(item.amount()).isEqualByComparingTo("7.01");
+                    });
+        }
         reconciliation.verify();
+    }
+
+    private static BigDecimal transferMovements(ReadFinancialDashboard.BankSummary bank, String direction) {
+        return bank.movements().stream()
+                .filter(m -> m.transactionType().name().equals("ACCOUNT_TRANSFER") && m.direction().name().equals(direction))
+                .map(ReadFinancialDashboard.Movement::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    private ReadFinancialActivity.Page activity(UUID branchId, Status status) {
+        return financialActivity.list(admin, new ReadFinancialActivity.Query(new Dates(null, null), Type.ACCOUNT_TRANSFER,
+                branchId, status, 0, 100, ReadFinancialActivity.Sort.DESCENDING));
     }
 
     @ParameterizedTest
@@ -211,6 +259,14 @@ class AccountTransferIntegrationTest {
         assertThat(transfer(sender, source, destination, "26.00", key)).isEqualTo(failed);
         rejects("IDEMPOTENCY_CONFLICT", () -> transfer(sender, source, destination, "25.00", key));
         assertThat(reconciliation.state(branch)).isEqualTo(before);
+        assertThat(activity(anotherBranch, Status.FAILED).items())
+                .filteredOn(item -> item.transactionReference().equals(failed.transactionReference()))
+                .singleElement().satisfies(item -> {
+                    assertThat(item.branchIds()).containsExactlyInAnyOrder(branch, anotherBranch);
+                    assertThat(item.amount()).isEqualByComparingTo("26.00");
+                });
+        assertThat(activity(anotherBranch, Status.SUCCESS).items())
+                .noneMatch(item -> item.transactionReference().equals(failed.transactionReference()));
         reconciliation.verify();
     }
 
