@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver.RecoveryDestination;
@@ -21,6 +22,7 @@ import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.EmployeeRecoveryHttpEnabled;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.Email;
+import com.apexbank.shared.notification.NotificationType;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -278,8 +280,9 @@ public class EmployeeRecovery {
             }
             owner.replaceEmployeePasswordHash(passwordHash, now);
             accounts.saveAndFlush(owner);
-            audit.recordActorEvent(owner.getId(), owner.getRole().name(), null, "EMPLOYEE_PASSWORD_RESET",
-                    "USER_ACCOUNT", owner.getId().toString());
+            audit.recordActorOutcome(owner.getId(), owner.getRole().name(), null, "EMPLOYEE_PASSWORD_RESET",
+                    "USER_ACCOUNT", owner.getId().toString(),
+                AuditCommunication.user(NotificationType.PASSWORD_CHANGED, owner.getId(), owner.getId()));
         }
     }
 

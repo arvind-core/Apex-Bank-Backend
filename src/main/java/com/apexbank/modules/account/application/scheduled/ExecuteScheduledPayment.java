@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.scheduled;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.domain.ScheduledPayment;
@@ -15,6 +16,7 @@ import com.apexbank.modules.finance.application.central.TransferFunds;
 import com.apexbank.modules.upi.application.UpiRecipients;
 import com.apexbank.modules.upi.application.UpiRecipients.LockedMapping;
 import com.apexbank.shared.money.Money;
+import com.apexbank.shared.notification.NotificationType;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
@@ -153,9 +155,16 @@ public class ExecuteScheduledPayment {
             case FAILED -> "SCHEDULE_EXPIRED".equals(failure) ? "SCHEDULED_PAYMENT_MISSED" : "SCHEDULED_PAYMENT_FAILED";
             default -> throw new IllegalStateException("Payment has no terminal status");
         };
-        audit.recordSystemEvent(action, "SCHEDULED_PAYMENT", payment.getId().toString(), null,
+        var type = switch (failure) {
+            case null -> NotificationType.SCHEDULE_SUCCEEDED;
+            case "SCHEDULE_EXPIRED" -> NotificationType.SCHEDULE_MISSED;
+            case "RECIPIENT_ADDRESS_CHANGED" -> NotificationType.SCHEDULE_RECIPIENT_INVALID;
+            default -> NotificationType.SCHEDULE_FAILED;
+        };
+        audit.recordSystemOutcome(action, "SCHEDULED_PAYMENT", payment.getId().toString(), null,
                 AuditState.scheduledPayment(payment.getSourceCustomerId(), payment.getSourceAccountId(),
-                        payment.getStatus().name(), reference), failure);
+                        payment.getStatus().name(), reference), failure,
+                AuditCommunication.user(type, payment.getSourceUserAccountId(), payment.getId()));
         payments.delete(payment);
     }
 }

@@ -93,9 +93,12 @@ public class OtpChallengeController {
         };
         boolean registrationAllowed = AuthHttpActivation.registration(environment);
         VerificationResponse response;
-        if (AuthHttpActivation.customerEmailChange(environment)) {
+        boolean emailChangeAllowed = AuthHttpActivation.customerEmailChange(environment);
+        boolean telegramAllowed = AuthHttpActivation.customerTelegram(environment);
+        if (emailChangeAllowed || telegramAllowed) {
+            Supplier<AuthenticatedIdentity> customer = () -> authenticatedCustomer(actor, request);
             response = applicationService.verifyWithEmailChange(reference, code, clientIp, registrationAllowed,
-                    recoveryAllowed, passwordOwner, () -> emailChangeActor(actor, request));
+                    recoveryAllowed, passwordOwner, emailChangeAllowed ? customer : null, telegramAllowed ? customer : null);
         } else if (recoveryAllowed || passwordChangeAllowed) {
             response = applicationService.verifyEnabled(reference, code, clientIp, registrationAllowed,
                     recoveryAllowed, passwordOwner);
@@ -127,9 +130,12 @@ public class OtpChallengeController {
         boolean loginAllowed = AuthHttpActivation.login(environment);
         boolean recoveryAllowed = AuthHttpActivation.recovery(environment);
         ResendResponse response;
-        if (AuthHttpActivation.customerEmailChange(environment)) {
+        boolean emailChangeAllowed = AuthHttpActivation.customerEmailChange(environment);
+        boolean telegramAllowed = AuthHttpActivation.customerTelegram(environment);
+        if (emailChangeAllowed || telegramAllowed) {
+            Supplier<AuthenticatedIdentity> customer = () -> authenticatedCustomer(actor, request);
             response = applicationService.resendWithEmailChange(reference, clientIp, registrationAllowed, loginAllowed,
-                    recoveryAllowed, () -> emailChangeActor(actor, request));
+                    recoveryAllowed, emailChangeAllowed ? customer : null, telegramAllowed ? customer : null);
         } else if (recoveryAllowed) {
             response = applicationService.resendWithRecovery(reference, clientIp, registrationAllowed, loginAllowed);
         } else {
@@ -141,7 +147,7 @@ public class OtpChallengeController {
                 .body(response);
     }
 
-    private static AuthenticatedIdentity emailChangeActor(AuthenticatedIdentity actor, HttpServletRequest request) {
+    private static AuthenticatedIdentity authenticatedCustomer(AuthenticatedIdentity actor, HttpServletRequest request) {
         if (actor == null || !"CUSTOMER".equals(actor.role())) {
             return null;
         }

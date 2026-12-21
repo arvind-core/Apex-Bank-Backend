@@ -96,7 +96,8 @@ class BankConfigurationCatalogIntegrationTest {
                     transfer_minimum = NULL, transfer_maximum = NULL, transfer_daily_maximum = NULL,
                     transfer_daily_count = NULL, transfer_otp_threshold = NULL, upi_maximum = NULL,
                     account_ifsc_maximum = NULL, own_account_maximum = NULL,
-                    account_ifsc_fee = 0, upi_fee = 0, own_account_fee = 0
+                    account_ifsc_fee = 0, upi_fee = 0, own_account_fee = 0,
+                    notification_retention_days = 10, notification_cleanup_interval_hours = 24
                 """).update();
     }
 
@@ -118,6 +119,7 @@ class BankConfigurationCatalogIntegrationTest {
                 Map.entry("scheduled-payments", List.of("scheduledPaymentPolicy")),
                 Map.entry("beneficiaries", List.of("maxBeneficiaries")),
                 Map.entry("upi", List.of("maxCustomUpisPerAccount")),
+                Map.entry("notifications", List.of("notificationRetentionDays", "notificationCleanupIntervalHours")),
                 Map.entry("transactions", List.of("transferPolicy")));
         var categories = ok(admin, get(ROOT + "/categories"));
         assertThat(categories.valueStream().map(category -> category.get("category").asString()).toList())
@@ -148,6 +150,12 @@ class BankConfigurationCatalogIntegrationTest {
                 .andExpect(jsonPath("$.fields[1].unit").value("seconds"))
                 .andExpect(jsonPath("$.fields[1].minimum").value(30))
                 .andExpect(jsonPath("$.fields[1].maximum").value(900));
+        read(admin, get(SETTINGS + "notificationRetentionDays"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.value").value(10))
+                .andExpect(jsonPath("$.fields[0].minimum").value(1)).andExpect(jsonPath("$.fields[0].maximum").value(365));
+        read(admin, get(SETTINGS + "notificationCleanupIntervalHours"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.value").value(24))
+                .andExpect(jsonPath("$.fields[0].minimum").value(1)).andExpect(jsonPath("$.fields[0].maximum").value(168));
         read(admin, get(SETTINGS + "managerDeactivationGraceDays"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("UNCONFIGURED"))
                 .andExpect(jsonPath("$.value").doesNotExist()).andExpect(jsonPath("$.fields[0].minimum").value(15))
@@ -466,6 +474,30 @@ class BankConfigurationCatalogIntegrationTest {
         }
         // A different payload may use the same key because no request was retained by the failed transaction.
         read(admin, change("initialTrustScore", "53", version, key)).andExpect(status().isOk());
+    }
+
+    @Test
+    void notificationPoliciesUseWholeUnitsSharedVersionHistoryAndAudit() throws Exception {
+        var admin = actor(UserRole.ADMIN);
+        long before = version();
+        String retention = "notificationRetentionDays";
+        String interval = "notificationCleanupIntervalHours";
+        read(admin, change(retention, "2.5", before, UUID.randomUUID().toString()))
+                .andExpect(status().isUnprocessableContent());
+        read(admin, change(interval, "169", before, UUID.randomUUID().toString()))
+                .andExpect(status().isUnprocessableContent());
+        String key = UUID.randomUUID().toString();
+        var updated = ok(admin, change(retention, "30", before, key));
+        assertThat(updated.get("value").asInt()).isEqualTo(30);
+        assertThat(ok(admin, change(retention, "30", before, key))).isEqualTo(updated);
+        read(admin, change(interval, "48", before, UUID.randomUUID().toString())).andExpect(status().isConflict());
+        read(admin, change(interval, "48", before + 1, UUID.randomUUID().toString())).andExpect(status().isOk());
+        assertThat(version()).isEqualTo(before + 2);
+        var history = ok(admin, get(HISTORY).param("category", "notifications"));
+        assertThat(history.get(0).get("previousValue").asInt()).isEqualTo(24);
+        assertThat(history.get(1).get("previousValue").asInt()).isEqualTo(10);
+        assertThat(auditCount(before + 1)).isOne();
+        assertThat(auditCount(before + 2)).isOne();
     }
 
     private long version() {

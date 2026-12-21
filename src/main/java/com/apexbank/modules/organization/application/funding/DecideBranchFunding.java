@@ -1,5 +1,7 @@
 package com.apexbank.modules.organization.application.funding;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.auth.application.identity.CurrentIdentityService;
@@ -90,7 +92,8 @@ public class DecideBranchFunding {
         if (decision == Decision.REJECT) {
             Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
             request.reject(actor, reason, now.isBefore(request.getCreatedAt()) ? request.getCreatedAt() : now);
-            recordAudit(actor, branchId, id, "BRANCH_FUNDING_REQUEST_REJECTED", AuditState.status(Status.REJECTED.name()), reason);
+            recordDecision(actor, branchId, branch.getCurrentManagerId(), id, "BRANCH_FUNDING_REQUEST_REJECTED",
+                    AuditState.status(Status.REJECTED.name()), reason);
             return new Snapshot(id, "RESOLVED");
         }
 
@@ -105,19 +108,21 @@ public class DecideBranchFunding {
                 """).param("event", result.eventId()).param("request", id).param("admin", actor)
                 .param("policy", policy.version()).param("key", keyDigest).update();
         if (!result.funded()) {
-            recordAudit(actor, branchId, id, "BRANCH_FUNDING_INSUFFICIENT_CENTRAL_FUNDS", AuditState.status(Status.PENDING.name()),
+            audit.recordActorEvent(actor, "ADMIN", branchId, "BRANCH_FUNDING_INSUFFICIENT_CENTRAL_FUNDS", ENTITY,
+                    id.toString(), AuditState.status(Status.PENDING.name()), AuditState.status(Status.PENDING.name()),
                     "Central Ledger funds are insufficient.");
             return new Snapshot(result.eventId(), "SHORTFALL");
         }
         request.approve(actor, amount, policy.version(), reason, result.postedAt(), result.eventId());
-        recordAudit(actor, branchId, id, "BRANCH_FUNDING_REQUEST_APPROVED",
+        recordDecision(actor, branchId, branch.getCurrentManagerId(), id, "BRANCH_FUNDING_REQUEST_APPROVED",
                 AuditState.branchFundingApproval(result.reference(), amount), reason);
         return new Snapshot(id, "RESOLVED");
     }
 
-    private void recordAudit(UUID actor, UUID branch, UUID request, String action, AuditState outcome, String reason) {
-        audit.recordActorEvent(actor, "ADMIN", branch, action, ENTITY, request.toString(),
-                AuditState.status(Status.PENDING.name()), outcome, reason);
+    private void recordDecision(UUID actor, UUID branch, UUID manager, UUID request, String action, AuditState outcome, String reason) {
+        audit.recordActorOutcome(actor, "ADMIN", branch, action, ENTITY, request.toString(),
+                AuditState.status(Status.PENDING.name()), outcome, reason,
+                AuditCommunication.fundingRequest(NotificationType.FUNDING_REQUEST_RESOLVED, manager, request));
     }
 
     public enum Decision { APPROVE, REJECT }

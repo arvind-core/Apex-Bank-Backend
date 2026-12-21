@@ -10,6 +10,8 @@ import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.support.OpeningReconciliation;
 import com.apexbank.modules.auth.application.bootstrap.FirstAdminProvisioningService;
 import com.apexbank.modules.auth.application.otp.UpiPinOperations;
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.idempotency.application.cleanup.IdempotencyRetentionCleanup;
@@ -301,7 +303,8 @@ class LoginHttpLifecycleIntegrationTest {
     @Test
     @ExtendWith(OutputCaptureExtension.class)
     void managesUpiPinWithBoundEmailOtpAndSharedAttemptLimit(@Autowired UpiPinOperations pins,
-            @Autowired JdbcClient jdbc, @Autowired StringRedisTemplate redis, CapturedOutput output) throws Exception {
+            @Autowired JdbcClient jdbc, @Autowired StringRedisTemplate redis,
+            @Autowired NotificationReconciliation reconciliation, CapturedOutput output) throws Exception {
         var owner = registerAndSignIn("upi-pin-owner", "9500000136");
         var other = registerAndSignIn("upi-pin-other", "9500000137");
         var actor = (AuthenticatedIdentity) jwtAuthentication(owner.bearer()).getPrincipal();
@@ -339,6 +342,7 @@ class LoginHttpLifecycleIntegrationTest {
         mvc.perform(pinRequest(owner, "setup", null, initialPin, setup))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("UPI_PIN_ALREADY_SET"));
         var credential = pinCredential(jdbc, owner);
+        assertPinChangeNotices(jdbc, reconciliation, owner, "UPI_PIN_SETUP");
         assertThat(credential.hash()).startsWith("$argon2id$").doesNotContain(initialPin, PIN_TEST_PEPPER);
         var challenge = jdbc.sql("""
                 SELECT request_fingerprint, context_payload::text AS context FROM otp_challenge
@@ -376,6 +380,7 @@ class LoginHttpLifecycleIntegrationTest {
         }
         assertThat(pinCredential(jdbc, owner)).isEqualTo(credential);
         assertThat(paymentProofState(jdbc, change)).isEqualTo("VERIFIED");
+        assertPinChangeNotices(jdbc, reconciliation, owner, "UPI_PIN_SETUP");
         mvc.perform(pinRequest(owner, "change", initialPin, changedPin, change)).andExpect(status().isNoContent());
         assertThat(pinCredential(jdbc, owner).revision()).isNotEqualTo(credential.revision());
         assertThatThrownBy(() -> new TransactionTemplate(transactions)
@@ -390,6 +395,7 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("STRONG_AUTHENTICATION_REQUIRED"));
         assertThat(paymentProofState(jdbc, expired)).isEqualTo("VERIFIED");
 
+        var changed = pinCredential(jdbc, owner);
         try (var executor = Executors.newFixedThreadPool(5)) {
             var start = new CountDownLatch(1);
             var outcomes = new java.util.ArrayList<java.util.concurrent.Future<String>>();
@@ -422,6 +428,9 @@ class LoginHttpLifecycleIntegrationTest {
         mvc.perform(pinRequest(owner, "change", changedPin, resetPin, null))
                 .andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value("UPI_PIN_TEMPORARILY_BLOCKED"));
 
+        assertThat(pinCredential(jdbc, owner)).isEqualTo(changed);
+        assertPinChangeNotices(jdbc, reconciliation, owner, "UPI_PIN_SETUP", "UPI_PIN_CHANGE");
+
         String reset = verifiedPinChallenge(owner, "reset", null, resetPin);
         mvc.perform(pinRequest(owner, "reset", null, resetPin, reset)).andExpect(status().isNoContent());
         mvc.perform(pinRequest(owner, "reset", null, resetPin, reset)).andExpect(status().isForbidden());
@@ -432,10 +441,50 @@ class LoginHttpLifecycleIntegrationTest {
         assertThat(counters).hasSize(1);
         redis.expire(counters.iterator().next(), Duration.ZERO);
         assertThat(pins.authenticateForPayment(actor, resetPin).revision()).isEqualTo(pinCredential(jdbc, owner).revision());
+        assertPinChangeNotices(jdbc, reconciliation, owner, "UPI_PIN_SETUP", "UPI_PIN_CHANGE", "UPI_PIN_RESET");
+        assertThat(pinAudit(jdbc, owner, "UPI_PIN_ATTEMPT_FAILED")).isEqualTo(3);
+        assertThat(pinAudit(jdbc, owner, "UPI_PIN_TEMPORARILY_BLOCKED")).isOne();
         assertThat(pinAudit(jdbc, owner, "UPI_PIN_CHANGE")).isOne();
         assertThat(pinAudit(jdbc, owner, "UPI_PIN_RESET")).isOne();
+
+        // Check each failure path independently as well as the shared concurrency and threshold above.
+        var resetCredential = pinCredential(jdbc, owner);
+        mvc.perform(pinRequest(owner, "change", initialPin, changedPin, null))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("INVALID_UPI_PIN"));
+        assertThatThrownBy(() -> pins.authenticateForPayment(actor, initialPin))
+                .isInstanceOfSatisfying(ApexBankException.class, error -> assertThat(error.getErrorCode()).isEqualTo("INVALID_UPI_PIN"));
+        assertThat(pinCredential(jdbc, owner)).isEqualTo(resetCredential);
+        assertThat(pinAudit(jdbc, owner, "UPI_PIN_ATTEMPT_FAILED")).isEqualTo(5);
+        assertThat(pinAudit(jdbc, owner, "UPI_PIN_TEMPORARILY_BLOCKED")).isOne();
+        assertPinChangeNotices(jdbc, reconciliation, owner, "UPI_PIN_SETUP", "UPI_PIN_CHANGE", "UPI_PIN_RESET");
         assertThat(output.getAll()).doesNotContain(credential.hash(), pinCredential(jdbc, owner).hash(), PIN_TEST_PEPPER,
                 "newPin=" + initialPin, "currentPin=" + changedPin, pinBody(null, resetPin, null));
+    }
+
+    private void assertPinChangeNotices(JdbcClient jdbc, NotificationReconciliation reconciliation,
+            Session owner, String... actions) {
+        for (int replay = 0; replay < 2; replay++) {
+            NotificationAssertions.reconcile(reconciliation, NotificationReconciliation.Source.AUDIT);
+            var audits = jdbc.sql("""
+                    SELECT action FROM audit_log WHERE user_account_id = :owner
+                        AND entity_type = 'CUSTOMER_UPI_PIN' AND communication_type = 'UPI_PIN_CHANGED'
+                    """).param("owner", owner.userId()).query(String.class).list();
+            assertThat(audits).containsExactlyInAnyOrder(actions);
+            assertThat(jdbc.sql("""
+                    SELECT count(*) FROM audit_log WHERE user_account_id = :owner
+                        AND action IN ('UPI_PIN_ATTEMPT_FAILED', 'UPI_PIN_TEMPORARILY_BLOCKED')
+                        AND communication_type IS NOT NULL
+                    """).param("owner", owner.userId()).query(Long.class).single()).isZero();
+            var notices = jdbc.sql("""
+                    SELECT a.action || ':' || n.recipient_id || ':' || coalesce(d.channel, 'missing')
+                    FROM notification n JOIN audit_log a ON a.id = n.event_id
+                    LEFT JOIN notification_delivery d ON d.notification_id = n.id
+                    WHERE a.user_account_id = :owner AND n.type = 'UPI_PIN_CHANGED'
+                        AND n.reference_id = CAST(a.entity_id AS uuid) AND n.title = 'UPI PIN updated'
+                    """).param("owner", owner.userId()).query(String.class).list();
+            assertThat(notices).containsExactlyInAnyOrder(java.util.Arrays.stream(actions)
+                    .map(action -> action + ":" + owner.userId() + ":EMAIL").toArray(String[]::new));
+        }
     }
 
     private MockHttpServletRequestBuilder pinRequest(Session owner, String operation, String currentPin,

@@ -109,11 +109,29 @@ apexbank:
   organization:
     http-enabled: ${ORGANIZATION_HTTP_ENABLED:false}
     branch-creation-retention: ${ORGANIZATION_BRANCH_CREATION_RETENTION:}
+  notification:
+    http-enabled: ${NOTIFICATION_HTTP_ENABLED:false}
+    reconciliation-enabled: ${NOTIFICATION_RECONCILIATION_ENABLED:false}
+    delivery-enabled: ${NOTIFICATION_DELIVERY_ENABLED:false}
+    telegram-delivery-enabled: ${NOTIFICATION_TELEGRAM_DELIVERY_ENABLED:false}
+    cleanup-enabled: ${NOTIFICATION_CLEANUP_ENABLED:false}
+    aws:
+      publisher-enabled: ${NOTIFICATION_AWS_PUBLISHER_ENABLED:false}
+      consumer-enabled: ${NOTIFICATION_AWS_CONSUMER_ENABLED:false}
+      topic-arn: ${NOTIFICATION_AWS_TOPIC_ARN:}
+      email-queue-arn: ${NOTIFICATION_AWS_EMAIL_QUEUE_ARN:}
+      telegram-queue-arn: ${NOTIFICATION_AWS_TELEGRAM_QUEUE_ARN:}
+  telegram:
+    live-enabled: ${TELEGRAM_BOT_LIVE_ENABLED:false}
+    bot-username: ${TELEGRAM_BOT_USERNAME:}
+    bot-token: ${TELEGRAM_BOT_TOKEN:}
   auth:
     jwt:
       enabled: ${JWT_ENABLED:false}
       access-signing-key: ${JWT_ACCESS_SIGNING_KEY:}
       refresh-signing-key: ${JWT_REFRESH_SIGNING_KEY:}
+    telegram:
+      http-enabled: ${TELEGRAM_LINK_HTTP_ENABLED:false}
     email-change:
       http-enabled: ${CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED:false}
     password-change:

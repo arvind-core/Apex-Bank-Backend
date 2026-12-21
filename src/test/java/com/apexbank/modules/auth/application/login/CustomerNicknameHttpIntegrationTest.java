@@ -1,5 +1,9 @@
 package com.apexbank.modules.auth.application.login;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import java.time.OffsetDateTime;
@@ -36,6 +40,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class CustomerNicknameHttpIntegrationTest extends LoginCompletionFixture {
     private static final String PATH = "/api/v1/customers/me";
 
+    @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired MockMvc mvc;
     @Autowired TokenOperations tokens;
     @Autowired JsonMapper json;
@@ -75,6 +80,10 @@ class CustomerNicknameHttpIntegrationTest extends LoginCompletionFixture {
         clock.advance(1);
         update(bearer, body(" " + nickname)).andExpect(status().isOk());
         assertThat(state(owner.id())).isEqualTo(updated);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.PROFILE_CHANGED, ownerCustomerId, owner.id());
+        assertThat(jdbc.sql("SELECT message FROM notification WHERE recipient_id = :user AND reference_id = :customer")
+                .param("user", owner.id()).param("customer", ownerCustomerId).query(String.class).single()).doesNotContain(nickname);
 
         update(bearer, "{\"nickname\":null}").andExpect(status().isOk())
                 .andExpect(jsonPath("$.nickname").value(nullValue()));

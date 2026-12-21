@@ -53,6 +53,7 @@ public final class PolicyCatalog {
     private static final Category BRANCH_TRANSFERS = new Category(BRANCH_TRANSFER_CATEGORY, "Branch Transfers");
     private static final Category FUNDING = new Category(BRANCH_FUNDING_CATEGORY, "Branch Funding");
     private static final Category PROFILE = new Category(PROFILE_CHANGE_CATEGORY, "Profile Changes");
+    private static final Category NOTIFICATIONS = new Category("notifications", "Notifications");
     private static final Category ACCOUNTS = new Category("accounts", "Accounts");
 
     private static final List<Definition<?>> POLICIES = List.of(
@@ -132,6 +133,15 @@ public final class PolicyCatalog {
             scalar("maxCustomUpisPerAccount", new Category("upi", "UPI"), Integer.class,
                     BankConfiguration::getMaxCustomUpisPerAccount, BankConfiguration::updateMaxCustomUpisPerAccount, "Maximum custom UPIs", "Maximum custom UPI identities per account.",
                     "Applies when creating a custom UPI identity. Existing identities are preserved.", COUNT),
+            scalar("notificationRetentionDays", NOTIFICATIONS, Integer.class,
+                    BankConfiguration::getNotificationRetentionDays, BankConfiguration::updateNotificationRetentionDays,
+                    "Notification retention", "Retention in whole days for newly created notifications.",
+                    "Stored expiry dates are preserved.", integer("days", 1, 365)),
+            new Definition<>("notificationCleanupIntervalHours", NOTIFICATIONS, Integer.class,
+                    BankConfiguration::getNotificationCleanupIntervalHours, BankConfiguration::updateNotificationCleanupIntervalHours,
+                    value -> true, "Notification cleanup interval", "Hours between bounded cleanup runs.",
+                    "INTEGER", true, false, "Applies to the next cleanup eligibility check.",
+                    List.of(at("$", integer("hours", 1, 168))), List.of()),
             new Definition<>("transferPolicy", new Category("transactions", "Transactions"), TransferPolicy.class,
                     PolicyCatalog::transfer, BankConfiguration::updateTransferPolicy, value -> {
                         value.validateBounds();

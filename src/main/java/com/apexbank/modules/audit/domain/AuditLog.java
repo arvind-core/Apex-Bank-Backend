@@ -2,6 +2,9 @@ package com.apexbank.modules.audit.domain;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import com.apexbank.shared.notification.NotificationType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
@@ -60,6 +63,30 @@ public class AuditLog {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+
+    @Enumerated(EnumType.STRING)
+    @Column(length = 48, updatable = false)
+    private NotificationType communicationType;
+
+    @Enumerated(EnumType.STRING)
+    @Column(length = 32, updatable = false)
+    private AuditCommunication.Audience communicationAudience;
+
+    @Column(updatable = false)
+    private UUID communicationSubject;
+
+    @Column(updatable = false)
+    private UUID communicationReference;
+
+    public void markCommunication(AuditCommunication communication) {
+        if (id != null || communicationType != null) {
+            throw new IllegalStateException("Audit communication must be assigned before recording the event");
+        }
+        communicationType = communication.type();
+        communicationAudience = communication.audience();
+        communicationSubject = communication.subject();
+        communicationReference = communication.reference();
+    }
 
     private AuditLog(
             String action,

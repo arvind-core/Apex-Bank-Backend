@@ -290,7 +290,7 @@ Telegram is optional and must never be the only channel required for a critical 
 
 Telegram linkage uses bounded client-triggered polling through `getUpdates`; V1 does not configure a webhook or run a permanently running polling thread. One serialized poller consumes the shared update queue. `limit=100` means up to 100 updates per batch; `offset` is an update ID checkpoint, not a count of updates. Only a valid `/start` parameter matching an active unexpired bank-issued challenge is retained; ordinary messages and unknown/expired tokens are ignored. The bot start parameter uses an allowed prefix/suffix and a cryptographically secure random token within Telegram's 64-character limit.
 
-Each batch's recognized challenge matches and the next update checkpoint are committed together in PostgreSQL before the checkpoint cache in Redis is updated. The durable checkpoint is recovered from PostgreSQL when Redis is missing or stale. The poller never uses `offset=-1` to recover state because that can discard earlier unprocessed updates. Polling uses a single database-backed lease and a bounded number of batches/time per API invocation; if the queue is not exhausted within that bound, the endpoint returns a pending result and the customer can retry verification. Only the first valid `/start` update can match a pending, unexpired challenge. Redis caches the raw active token for link reuse; if that cache is lost, the prior unmatched challenge is expired and a new challenge is generated because the raw token is intentionally not recoverable from its database hash. Binding is completed only when the authenticated customer verifies their own matched challenge, and a Telegram chat may be linked to at most one customer.
+Each batch's recognized challenge matches and the next update checkpoint are committed together in PostgreSQL. The poller reads the durable checkpoint directly. After a fenced commit, Redis temporarily mirrors the checkpoint and opaque first-match markers. A later poll can repair the cache from committed data. The separate start-token cache accelerates reuse. After a conservatively measured idle period the poll omits its offset so Telegram can reestablish the queue position after a randomized update ID. The poller never uses `offset=-1` to recover state because that can discard earlier unprocessed updates. Polling uses a single database-backed lease and a bounded number of batches/time per API invocation; if the queue is not exhausted within that bound, the endpoint returns a pending result and the customer can retry verification. Only the first valid `/start` update can match a pending, unexpired challenge. Redis caches the raw active token for link reuse; if that cache is lost, the prior unmatched challenge is expired and a new challenge is generated because the raw token is intentionally not recoverable from its database hash. Binding is completed only when the authenticated customer verifies their own matched challenge, and a Telegram chat may be linked to at most one customer.
 
 ---
 
@@ -541,8 +541,9 @@ The account itself is not physically deleted. The final state is CLOSED and the 
 
 In local operation a bounded worker uses stored PostgreSQL deadlines for
 suspension expiry, closure and request cleanup. The test profile can invoke
-the same processor. Production EventBridge and customer notifications will
-be integrated with the planned infrastructure. Scheduled payment conflict
+the same processor. Local notification reconciliation uses committed lifecycle
+outcomes. Production EventBridge and external notification adapters are separate.
+Scheduled payment conflict
 checks are implemented. Automatic card payment conflict checks remain
 deferred to the card workflow. Loan and credit-card obligations will add
 closure checks at request and approval time.
@@ -1027,7 +1028,8 @@ Scheduler adapter, dedicated handler and durable registration, deletion and
 recovery are verified locally. The deployment-stage review covers live AWS
 verification, production HTTP activation, recovery cadence and its Neon
 compute impact, artifact delivery, Flyway ownership and asynchronous retry
-settings. Notification delivery remains pending.
+settings. Local payment outcomes feed the notification inbox and the opt-in
+Mailpit delivery worker.
 
 ---
 
@@ -2503,9 +2505,14 @@ Each external delivery channel has its own queue/consumer path and dead-letter q
 
 Notification processing must be idempotent because asynchronous delivery may be retried or delivered more than once.
 
-The notification record is created as part of the relevant database operation where applicable, but notification publication/delivery must not determine whether the underlying financial transaction succeeds or fails. A notification failure must not roll back a successful financial transaction.
+The business transaction commits its financial or audited outcome first.
+Notification creation uses a short independent transaction that reconciles those
+durable outcomes. Notification and delivery failures cannot change a committed
+business result.
 
-A separate transactional outbox is not used in V1. The notification and its delivery records provide the persistent state needed for retry and recovery. A retry process can find delivery records that still need channel delivery and attempt publication again.
+The notification and delivery records provide the persistent retry state.
+Reconciliation checkpoints advance with notification creation and survive
+notification cleanup. See the [event matrix and delivery rules](architecture.md#13-notification-architecture).
 
 Notification delivery is considered successful when the relevant delivery provider accepts the message for sending. Final inbox/device delivery is not required for the delivery record to be marked successful.
 
@@ -2537,7 +2544,11 @@ This keeps existing notifications on their old expiry without requiring policy-v
 
 Notification deletion does not need to happen exactly at the expiry moment.
 
-A scheduled cleanup job can run at an Admin-defined interval suitable for this low-volume learning project.
+The Admin catalog exposes `notificationRetentionDays` (1–365 days, default 10)
+and `notificationCleanupIntervalHours` (1–168 hours, default 24). The local
+cleanup worker serializes runs and deletes expired rows in batches of 250.
+The interval is measured from completion of the last pass. If a full batch
+was removed, the next worker tick can continue the pass.
 
 The cleanup query removes notifications whose `validUntil` date has passed, except notifications tied to funding requests that are still pending.
 
@@ -2877,7 +2888,7 @@ It can be added later as a separate account lifecycle if the project needs it.
 91. Credit-card statement date and payment due date are separate. Manual/automatic payments are serialized, and automatic payment/overdue fee assessment is idempotent.
 92. Each loan application and credit-card application has a branch review scope, and each loan contract has a current servicing branch and separate EMI payment account.
 93. Customer Pending Requests is an aggregated view over existing request resources, not an independent source of truth. Cancellation requests use the relevant type-specific API and require frontend confirmation where cancellation is available.
-94. Telegram update ingestion is globally serialized. Matching results and the durable update checkpoint are committed atomically in PostgreSQL; Redis is only a cache for tokens, matches and checkpoint data.
+94. Telegram update ingestion is globally serialized. Matching results and the durable update checkpoint are committed atomically in PostgreSQL. Redis temporarily caches start tokens and mirrors committed polling state.
 95. Telegram checkpoint recovery loads the durable PostgreSQL checkpoint and never jumps to the latest queued update with `offset=-1`.
 96. Telegram update processing is idempotent and bounded per API invocation; a pending response allows the UI to retry without losing already-committed matches.
 97.  Telegram chat IDs and link tokens are not written to application logs, and one Telegram chat can be linked to at most one customer.

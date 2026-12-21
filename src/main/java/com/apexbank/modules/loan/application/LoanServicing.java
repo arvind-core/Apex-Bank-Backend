@@ -1,5 +1,6 @@
 package com.apexbank.modules.loan.application;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.application.query.AccountAccess.PaymentSource;
 import com.apexbank.modules.audit.application.AuditRecorder;
@@ -22,6 +23,7 @@ import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import com.apexbank.shared.notification.NotificationType;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -245,14 +247,19 @@ public class LoanServicing {
                     deadlines.payoff(loan, result.time());
                 }
             } else if (slot != null) {
-                audit.recordSystemEvent("LOAN_EMI_COLLECTION_FAILURE_NOTIFICATION_REQUIRED", "LOAN_EMI", slot.emi().toString());
+                audit.recordSystemOutcome("LOAN_EMI_COLLECTION_FAILURE_NOTIFICATION_REQUIRED", "LOAN_EMI", slot.emi().toString(),
+                        AuditCommunication.customer(NotificationType.LOAN_COLLECTION_FAILED, loan.getCustomerId(), slot.emi()));
             }
             String action = result.success() ? "LOAN_PAYMENT_POSTED" : "LOAN_PAYMENT_DECLINED";
             if (actor == null) {
                 audit.recordSystemEvent(action, "FINANCIAL_TRANSACTION", result.id().toString());
-            } else {
+            } else if (result.success()) {
                 audit.recordActorEvent(actor.userId(), actor.role(), loan.getServicingBranchId(),
                         action, "FINANCIAL_TRANSACTION", result.id().toString());
+            } else {
+                audit.recordActorOutcome(actor.userId(), actor.role(), loan.getServicingBranchId(),
+                        action, "FINANCIAL_TRANSACTION", result.id().toString(),
+                        AuditCommunication.user(NotificationType.LOAN_PAYMENT_FAILED, actor.userId(), result.id()));
             }
         });
         var receipt = new Receipt(event.reference(), loan.getId(),
@@ -413,7 +420,8 @@ public class LoanServicing {
         } else if (!source.active()) {
             finishSlot(slot, "SOURCE_UNAVAILABLE", time, null);
             deadlines.score(loan, assessments);
-            audit.recordSystemEvent("LOAN_EMI_COLLECTION_FAILURE_NOTIFICATION_REQUIRED", "LOAN_EMI", emi.toString());
+            audit.recordSystemOutcome("LOAN_EMI_COLLECTION_FAILURE_NOTIFICATION_REQUIRED", "LOAN_EMI", emi.toString(),
+                    AuditCommunication.customer(NotificationType.LOAN_COLLECTION_FAILED, loan.getCustomerId(), emi));
         } else {
             LocalDate date = LocalDate.ofInstant(time, Loan.BUSINESS_ZONE);
             var plan = Plan.of(date, List.of(allocation(loan, installment, date)));

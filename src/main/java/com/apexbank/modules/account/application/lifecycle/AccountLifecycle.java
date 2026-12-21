@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.lifecycle;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.application.scheduled.ScheduledPaymentLifecycle;
@@ -14,6 +15,7 @@ import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerpri
 import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.notification.NotificationType;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
@@ -135,9 +137,11 @@ public class AccountLifecycle {
         } else {
             return;
         }
-        audit.recordActorEvent(identity.userId(), identity.role(), account.getBranchId(), action(operation), "ACCOUNT",
+        audit.recordActorOutcome(identity.userId(), identity.role(), account.getBranchId(), action(operation), "ACCOUNT",
                 account.getId().toString(), AuditState.status(before.name()), AuditState.status(account.getStatus().name()),
-                reason);
+                reason, AuditCommunication.customer(operation == Operation.SUSPEND
+                        ? NotificationType.ACCOUNT_SUSPENDED : NotificationType.ACCOUNT_REACTIVATED,
+                        account.getCustomerId(), account.getId()));
     }
 
     private static void requireAllowed(Account account, Operation operation, boolean customer) {

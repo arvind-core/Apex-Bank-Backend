@@ -175,6 +175,10 @@ class OtpAbuseProtection {
         admitIdentityChangeCompletion("phone-change-completion:", ownerId, reference, context);
     }
 
+    void admitTelegramCompletion(UUID ownerId, UUID reference, OtpRequestContext context) {
+        admitIdentityChangeCompletion("telegram-completion:", ownerId, reference, context);
+    }
+
     private void admitIdentityChangeCompletion(String prefix, UUID ownerId, UUID reference, OtpRequestContext context) {
         limiter.enforce(List.of(
                 new Counter(Scope.VERIFY_IP, prefix + clientIp(context)),

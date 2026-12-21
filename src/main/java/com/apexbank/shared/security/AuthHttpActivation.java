@@ -58,6 +58,11 @@ public final class AuthHttpActivation {
                 && "true".equalsIgnoreCase(environment.getProperty("apexbank.customer.profile.http-enabled"));
     }
 
+    public static boolean customerTelegram(Environment environment) {
+        return customerProfile(environment) && directOtp(environment)
+                && enabled(environment, "telegram.http-enabled");
+    }
+
     public static boolean customerMobileNumberChange(Environment environment) {
         return customerProfile(environment) && directOtp(environment);
     }
@@ -79,6 +84,11 @@ public final class AuthHttpActivation {
     public static boolean customerAccounts(Environment environment) {
         return directConnection(environment) && enabled(environment, "jwt.enabled")
                 && "true".equalsIgnoreCase(environment.getProperty("apexbank.account.http-enabled"));
+    }
+
+    public static boolean notifications(Environment environment) {
+        return directConnection(environment) && enabled(environment, "jwt.enabled")
+                && environment.getProperty("apexbank.notification.http-enabled", boolean.class, false);
     }
 
     public static boolean customerDashboard(Environment environment) {

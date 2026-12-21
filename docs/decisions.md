@@ -1437,3 +1437,30 @@ version and append audited revisions. An outcome uses the revision effective
 at its business cutoff. The customer score lock serializes decisions as
 they commit, and history retains each original cutoff. Registration
 continues to use its separately configured initial score.
+
+## Notification creation and external acceptance
+
+Reconcile immutable financial events and explicitly typed audit outcomes.
+For outcomes that can be overwritten or deleted, capture the internal
+audience and business reference on the existing audit event. Use a durable
+checkpoint per indexed source to make restart and expiry independent of
+the inbox rows. Keep the banking transaction independent of notification
+creation and provider submission.
+
+Treat the external provider's acceptance as the delivery's success
+boundary. Publication and provider submission use distinct ownership
+transitions on the same delivery row. Record possible acceptance after an
+interruption, use destination revisions to fence obsolete work, and bound
+retries. See the [event and adapter contracts](architecture.md#13-notification-architecture).
+
+
+### Telegram checkpoints after inactivity
+
+Persist each batch's matches and next offset under the database lease. A
+higher offset acknowledges lower Telegram update IDs, so an idle bot using
+an old offset could discard a new update after Telegram randomizes its ID.
+Omit the offset after 5 days and 23 hours without a committed nonempty
+batch. This allows for Telegram's 24-hour update retention and leaves an
+hour of margin before the seven-day ID threshold. The next nonempty batch
+establishes the new offset. The first-valid-match rule makes replay of
+unconfirmed starts safe. Keep provider requests short and customer-triggered.

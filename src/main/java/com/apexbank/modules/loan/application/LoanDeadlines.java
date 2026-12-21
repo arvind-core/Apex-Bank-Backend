@@ -1,5 +1,6 @@
 package com.apexbank.modules.loan.application;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.loan.domain.Loan;
 import com.apexbank.modules.loan.domain.LoanEmi;
@@ -7,6 +8,7 @@ import com.apexbank.modules.trustscore.application.scoring.RecordStatementTrustS
 import com.apexbank.modules.trustscore.domain.score.TrustScoreHistory.LoanOutcome;
 import com.apexbank.shared.money.Money;
 import jakarta.persistence.EntityManager;
+import com.apexbank.shared.notification.NotificationType;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -43,7 +45,8 @@ class LoanDeadlines {
             record(loan, decision, now, loan.getOverdueFee());
             emi.assessOverdue();
             audit.recordSystemEvent("LOAN_EMI_MISSED_DEADLINE", "LOAN_EMI", emi.getId().toString());
-            audit.recordSystemEvent("LOAN_EMI_OVERDUE_NOTIFICATION_REQUIRED", "LOAN_EMI", emi.getId().toString());
+            audit.recordSystemOutcome("LOAN_EMI_OVERDUE_NOTIFICATION_REQUIRED", "LOAN_EMI", emi.getId().toString(),
+                    AuditCommunication.customer(NotificationType.LOAN_PAYMENT_OVERDUE, loan.getCustomerId(), emi.getId()));
             outcomes.add(decision);
         }
         return outcomes;

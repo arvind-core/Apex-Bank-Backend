@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp.Challenge;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
@@ -8,6 +9,7 @@ import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimite
 import com.apexbank.modules.customer.application.identity.CustomerIdentityService;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.notification.NotificationType;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Duration;
@@ -85,7 +87,7 @@ public class UpiPinOperations {
                 otp.consumePin(state.owner(), state.customerId(), state.generation(),
                         intent(state, operation, newPin), operation.name(), verification);
                 replace(state, newPin);
-                audit(state, "UPI_PIN_" + operation.name());
+                recordPinChange(state, operation);
             }
             return new Submission(check, state.customerId(), state.generation(), state.owner().getAuthRevision());
         });
@@ -162,9 +164,9 @@ public class UpiPinOperations {
             return PinCheck.ACCEPTED;
         }
         boolean blocked = attempts.recordUpiPinFailure(owner, attemptRule);
-        audit(state, "UPI_PIN_ATTEMPT_FAILED");
+        recordPinAttempt(state, "UPI_PIN_ATTEMPT_FAILED");
         if (blocked) {
-            audit(state, "UPI_PIN_TEMPORARILY_BLOCKED");
+            recordPinAttempt(state, "UPI_PIN_TEMPORARILY_BLOCKED");
         }
         return blocked ? PinCheck.BLOCKED : PinCheck.INVALID;
     }
@@ -187,7 +189,13 @@ public class UpiPinOperations {
         }
     }
 
-    private void audit(PinState state, String action) {
+    private void recordPinChange(PinState state, Operation operation) {
+        audit.recordActorOutcome(state.owner().getId(), state.owner().getRole().name(), null,
+                "UPI_PIN_" + operation.name(), "CUSTOMER_UPI_PIN", state.customerId().toString(),
+                AuditCommunication.user(NotificationType.UPI_PIN_CHANGED, state.owner().getId(), state.customerId()));
+    }
+
+    private void recordPinAttempt(PinState state, String action) {
         audit.recordActorEvent(state.owner().getId(), state.owner().getRole().name(), null,
                 action, "CUSTOMER_UPI_PIN", state.customerId().toString());
     }

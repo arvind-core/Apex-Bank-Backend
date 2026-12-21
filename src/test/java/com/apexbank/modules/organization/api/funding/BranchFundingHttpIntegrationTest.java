@@ -1,5 +1,10 @@
 package com.apexbank.modules.organization.api.funding;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationCleanup;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.Employee;
@@ -61,6 +66,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = {
         "apexbank.auth.jwt.enabled=true", "server.forward-headers-strategy=none",
+        "apexbank.notification.http-enabled=true",
         "apexbank.organization.http-enabled=true", "apexbank.finance.central-ledger.http-enabled=true",
         "apexbank.organization.branch-creation-retention=PT3H",
         "apexbank.finance.central-ledger.injection-retention=PT3H"
@@ -79,6 +85,8 @@ class BranchFundingHttpIntegrationTest {
 
     @Autowired private MockMvc http;
     @Autowired private JdbcClient jdbc;
+    @Autowired private NotificationReconciliation notificationReconciliation;
+    @Autowired private NotificationCleanup notificationCleanup;
     @Autowired private DataSource dataSource;
     @Autowired private EntityManager entities;
     @Autowired private TokenOperations tokens;
@@ -135,11 +143,30 @@ class BranchFundingHttpIntegrationTest {
         create(admin, branch, key(), REQUEST).andExpect(status().isForbidden());
         create(replacement, branch, key(), REQUEST).andExpect(status().isForbidden());
         create(manager, UUID.randomUUID(), key(), REQUEST).andExpect(status().isForbidden());
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        String inbox = "/api/v1/notifications/";
+        UUID managerPending = notice(manager, request, NotificationType.FUNDING_REQUEST_PENDING);
+        http.perform(get(inbox + managerPending).header(HttpHeaders.AUTHORIZATION, bearer(manager)))
+                .andExpect(status().isOk());
         http.perform(post("/api/v1/admin/branches/" + branch + "/manager")
                 .header(HttpHeaders.AUTHORIZATION, bearer(admin)).contentType(MediaType.APPLICATION_JSON)
                 .content("""
                         {"managerId":"%s","reason":"Manager replacement"}
                         """.formatted(replacement.employeeId()))).andExpect(status().isOk());
+
+        http.perform(get(inbox + managerPending).header(HttpHeaders.AUTHORIZATION, bearer(manager)))
+                .andExpect(status().isNotFound());
+        UUID pendingNotice = notice(admin, request, NotificationType.FUNDING_REQUEST_PENDING);
+        jdbc.sql("""
+                UPDATE notification SET created_at = now() - interval '12 days', valid_until = now() - interval '2 days'
+                WHERE id = :id
+                """).param("id", pendingNotice).update();
+        jdbc.sql("UPDATE notification_cleanup_schedule SET last_completed_at = NULL").update();
+        notificationCleanup.runDueBatch();
+        http.perform(get(inbox + pendingNotice).header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.type").value("FUNDING_REQUEST_PENDING"));
+        http.perform(get(inbox + pendingNotice).header(HttpHeaders.AUTHORIZATION, bearer(manager)))
+                .andExpect(status().isNotFound());
 
         create(manager, branch, key, REQUEST).andExpect(status().isForbidden());
         http.perform(get(managerPath(branch) + "/" + request).header(HttpHeaders.AUTHORIZATION, bearer(manager)))
@@ -151,6 +178,31 @@ class BranchFundingHttpIntegrationTest {
         create(replacement, branch, key(), REQUEST).andExpect(status().isConflict());
         http.perform(get(ADMIN + "/" + request).header(HttpHeaders.AUTHORIZATION, bearer(admin)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.requestingManagerId").value(manager.employeeId().toString()));
+        decide(admin, request, key(), """
+                {"decision":"REJECT","reason":"Fixture decision"}
+                """).andExpect(status().isOk());
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        http.perform(get(inbox + pendingNotice).header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+                .andExpect(status().isNotFound());
+        UUID resolvedNotice = notice(replacement, request, NotificationType.FUNDING_REQUEST_RESOLVED);
+        http.perform(get(inbox + resolvedNotice).header(HttpHeaders.AUTHORIZATION, bearer(replacement)))
+                .andExpect(status().isOk());
+        assertThat(NotificationAssertions.recipients(jdbc, NotificationType.FUNDING_REQUEST_RESOLVED, request))
+                .contains(admin.accountId(), replacement.accountId()).doesNotContain(manager.accountId());
+        branch(admin, replacement);
+        http.perform(post("/api/v1/admin/branches/" + branch + "/manager")
+                .header(HttpHeaders.AUTHORIZATION, bearer(admin)).contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"managerId":"%s","reason":"Resume previous assignment"}
+                        """.formatted(manager.employeeId()))).andExpect(status().isOk());
+        http.perform(get(inbox + resolvedNotice).header(HttpHeaders.AUTHORIZATION, bearer(replacement)))
+                .andExpect(status().isNotFound());
+        jdbc.sql("UPDATE notification_cleanup_schedule SET last_completed_at = NULL").update();
+        notificationCleanup.runDueBatch();
+        assertThat(jdbc.sql("SELECT count(*) FROM notification WHERE id = :id")
+                .param("id", pendingNotice).query(Long.class).single()).isZero();
+        assertThat(auditCount(request, "BRANCH_FUNDING_REQUEST_REJECTED")).isOne();
+
     }
 
     @Test
@@ -669,6 +721,11 @@ class BranchFundingHttpIntegrationTest {
     private BigDecimal balance(String code) {
         return jdbc.sql("SELECT balance FROM ledger_account WHERE account_code = :code")
                 .param("code", code).query(BigDecimal.class).single();
+    }
+
+    private UUID notice(Identity recipient, UUID reference, NotificationType type) {
+        return jdbc.sql("SELECT id FROM notification WHERE recipient_id = :user AND reference_id = :ref AND type = :type")
+                .param("user", recipient.accountId()).param("ref", reference).param("type", type.name()).query(UUID.class).single();
     }
 
     private BigDecimal deposits(UUID branch) {

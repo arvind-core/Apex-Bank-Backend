@@ -94,6 +94,10 @@
 		</dependency>
 		<dependency>
 			<groupId>software.amazon.awssdk</groupId>
+			<artifactId>sns</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>software.amazon.awssdk</groupId>
 			<artifactId>s3</artifactId>
 		</dependency>
 		<dependency>
@@ -293,6 +297,7 @@
 									<arg file="${project.build.directory}/${project.build.finalName}.jar"/>
 									<arg file="${project.build.directory}/${project.build.finalName}-scheduled-jobs.zip"/>
 									<arg file="${project.basedir}/src/main/resources/db/migration"/>
+									<arg value="--load-workers"/>
 								</exec>
 							</target>
 						</configuration>

@@ -1,5 +1,9 @@
 package com.apexbank.modules.loan.api;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.account.application.scheduled.LoanCollectionRequested;
@@ -97,6 +101,7 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
     private static final String APPLICATIONS = "/api/v1/loan-applications";
     private static final String CODE = "381446";
 
+    @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired private MockMvc mvc;
     @Autowired private JsonMapper json;
     @Autowired private TestClock clock;
@@ -193,6 +198,18 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         UUID shortProof = provePayment(shortFixture.owner(), shortLoan, shortRequest, shortKey);
         assertThatThrownBy(() -> servicing.pay(shortFixture.owner(), shortLoan, shortRequest, shortKey, shortProof))
                 .isInstanceOf(ApexBankException.class).hasMessageContaining("cannot cover");
+        UUID declined = jdbc.sql("SELECT financial_transaction_id FROM loan_payment WHERE loan_id = :loan")
+                .param("loan", shortLoan).query(UUID.class).single();
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expectAuditEmail(jdbc, "LOAN_PAYMENT_DECLINED", NotificationType.LOAN_PAYMENT_FAILED,
+                declined, shortFixture.owner().userId());
+        assertThatThrownBy(() -> servicing.pay(shortFixture.owner(), shortLoan, shortRequest, shortKey, shortProof))
+                .isInstanceOf(ApexBankException.class).hasMessageContaining("cannot cover");
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        NotificationAssertions.expectAuditEmail(jdbc, "LOAN_PAYMENT_DECLINED", NotificationType.LOAN_PAYMENT_FAILED,
+                declined, shortFixture.owner().userId());
+        NotificationAssertions.expect(jdbc, NotificationType.LOAN_PAYMENT_SUCCEEDED, declined);
         assertThat(accountBalance(ownedShortSource)).isEqualByComparingTo("99.99");
         assertThat(jdbc.sql("""
                 SELECT f.status = 'FAILED' AND NOT EXISTS (SELECT FROM ledger_entry WHERE financial_transaction_id = f.id)
@@ -450,6 +467,10 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         }
         runCollection();
         assertThat(slotOutcomes(fixture.loan())).containsExactly("PAID", "SATISFIED", "SATISFIED");
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        UUID event = jdbc.sql("SELECT financial_transaction_id FROM loan_payment WHERE loan_id = :loan")
+                .param("loan", fixture.loan()).query(UUID.class).single();
+        NotificationAssertions.expect(jdbc, NotificationType.LOAN_PAYMENT_SUCCEEDED, event, fixture.owner().userId());
         assertThat(score(fixture.owner())).isEqualTo(51);
         assertThat(accountBalance(fixture.account())).isEqualByComparingTo("1120");
         assertLoanBalances(fixture.loan());
@@ -612,6 +633,12 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         runCollection();
         runCollection();
         assertThat(slotOutcomes(fixture.loan())).containsExactly("INSUFFICIENT_FUNDS", "INSUFFICIENT_FUNDS", "INSUFFICIENT_FUNDS");
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        UUID installment = jdbc.sql("SELECT id FROM loan_emi WHERE loan_id = :loan ORDER BY due_date LIMIT 1")
+                .param("loan", fixture.loan()).query(UUID.class).single();
+        NotificationAssertions.expect(jdbc, NotificationType.LOAN_PAYMENT_OVERDUE, installment, fixture.owner().userId());
+        NotificationAssertions.expect(jdbc, NotificationType.LOAN_COLLECTION_FAILED, installment,
+                fixture.owner().userId(), fixture.owner().userId(), fixture.owner().userId());
         assertThat(accountBalance(source)).isEqualByComparingTo("99.99");
 
         String key = key();

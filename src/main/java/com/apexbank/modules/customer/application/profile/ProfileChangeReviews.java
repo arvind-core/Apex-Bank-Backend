@@ -1,5 +1,6 @@
 package com.apexbank.modules.customer.application.profile;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.customer.domain.profile.ProfileChangeRequest;
@@ -12,6 +13,7 @@ import com.apexbank.modules.idempotency.application.execution.IdempotencyService
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService.Scope;
 import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerprint;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.notification.NotificationType;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -89,9 +91,10 @@ public class ProfileChangeReviews {
                         changes.address() == null ? null : changes.address().toCustomerAddress(), at);
             }
             request.decide(approved, manager, assignment, note, at);
-            audit.recordActorEvent(actor, "MANAGER", branch, approved ? "CUSTOMER_PROFILE_CHANGE_APPROVED"
+            audit.recordActorOutcome(actor, "MANAGER", branch, approved ? "CUSTOMER_PROFILE_CHANGE_APPROVED"
                             : "CUSTOMER_PROFILE_CHANGE_REJECTED", CustomerProfileChanges.ENTITY, id.toString(),
-                    AuditState.status("PENDING"), AuditState.status(request.getStatus().name()), null);
+                    AuditState.status("PENDING"), AuditState.status(request.getStatus().name()), null,
+                    AuditCommunication.customer(NotificationType.PROFILE_REQUEST_DECIDED, request.getCustomerId(), id));
             return id;
         });
         return view(request);

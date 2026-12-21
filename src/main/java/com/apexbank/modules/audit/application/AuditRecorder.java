@@ -1,5 +1,6 @@
 package com.apexbank.modules.audit.application;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.audit.domain.AuditLog;
 import com.apexbank.modules.audit.infrastructure.persistence.AuditLogRepository;
 import java.time.Clock;
@@ -115,6 +116,38 @@ public class AuditRecorder {
                 reason
         );
 
+        auditLogRepository.saveAndFlush(event);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordActorOutcome(UUID actorId, String actorRole, UUID branchId, String action, String entityType,
+                                   String entityId, AuditCommunication communication) {
+        recordActorOutcome(actorId, actorRole, branchId, action, entityType, entityId, null, null, null, communication);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordActorOutcome(UUID actorId, String actorRole, UUID branchId, String action, String entityType,
+                                   String entityId, AuditState oldState, AuditState newState, String reason,
+                                   AuditCommunication communication) {
+        AuditLog event = AuditLog.createActorEvent(actorId, actorRole, branchId, action, entityType, entityId,
+                clock.instant(), oldState == null ? null : oldState.asMap(), newState == null ? null : newState.asMap(),
+                reason);
+        event.markCommunication(communication);
+        auditLogRepository.saveAndFlush(event);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordSystemOutcome(String action, String entityType, String entityId,
+                                    AuditCommunication communication) {
+        recordSystemOutcome(action, entityType, entityId, null, null, null, communication);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordSystemOutcome(String action, String entityType, String entityId, AuditState oldState,
+                                    AuditState newState, String reason, AuditCommunication communication) {
+        AuditLog event = AuditLog.createSystemEvent(action, entityType, entityId, clock.instant(),
+                oldState == null ? null : oldState.asMap(), newState == null ? null : newState.asMap(), reason);
+        event.markCommunication(communication);
         auditLogRepository.saveAndFlush(event);
     }
 }

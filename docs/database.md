@@ -1525,48 +1525,50 @@ The score row serializes concurrent decisions for that customer.
 
 ## 12.1 `notification`
 
-Purpose: logical notification record for a recipient.
+V83 adds the temporary inbox. `recipient_id` references `user_account.id`.
+`event_id` identifies the committed outcome, and the constraint on
+`(event_id, recipient_id, type)` prevents a duplicate logical notice.
+Category, priority, safe title and message, and an optional allowlisted
+relative link are stored with `created_at`, `read_at` and `valid_until`.
+`reference_type`, `reference_id` and `branch_id` are internal.
 
-Key fields:
+Indexes cover a recipient's newest-first page, unread items and expiry.
+The retained Admin funding notice joins the durable funding request by
+its internal reference. The notification retains its original expiry
+when the request is decided. Cleanup leaves the funding history intact.
 
-- `id`
-- recipient `user_account_id`
-- notification type
-- title/message/template data
-- business reference where applicable
-- read/unread state
-- `valid_until`
-- created timestamp
-
-This table does not contain fixed columns such as `email_status` or `telegram_status`.
-
----
+`bank_configuration.notification_retention_days` (default 10, range 1–365)
+and `notification_cleanup_interval_hours` (default 24, range 1–168) use
+the existing shared Admin version and audited change history.
 
 ## 12.2 `notification_delivery`
 
-Purpose: delivery state for one notification through one external channel.
+V84 adds one delivery per `(notification_id, channel)` for `EMAIL` or
+`TELEGRAM`. The indexed channel queue stores status, a destination
+revision, next due time or lease deadline, lease owner, publication and
+submission counts, the last submission attempt and provider acceptance
+timestamps, an ambiguity flag, and a bounded failure code. Deleting a
+notification cascades only to its deliveries.
 
-Key fields:
+New UUID revisions on customer and employee email and customer Telegram
+linkage rotate on changes. The prior revision stays invalid if an address
+or a chat is later reused. Delivery rows carry revisions and resolve the
+current address or chat only for a live owned attempt. The single-row
+`notification_cleanup_schedule` serializes cleanup and retains the last
+completed pass. The same local cleanup pass removes expired Telegram
+challenges in a separate bounded batch. V87 permits intentional revision
+rotation on an unlink even if no chat was set. V88 adds provider rejection
+and rate-limit failure codes.
 
-- `id`
-- `notification_id`
-- `channel` — `EMAIL`, `TELEGRAM`, and future channels
-- delivery status
-- attempt count
-- last attempt timestamp
-- provider identifier/status where useful
-- error information where useful
-- timestamps
+## 12.3 Reconciliation
 
-Constraint:
-
-```text
-UNIQUE(notification_id, channel)
-```
-
-This keeps delivery channels independent. Adding WhatsApp, SMS, push, or another supported channel does not require adding new columns to `notification`.
-
-A failed Telegram delivery must not roll back a successful financial transaction or block an independent Email delivery.
+V85 adds typed optional communication fields to the existing `audit_log`
+and indexes the marked subset and relevant financial transaction types.
+Each `notification_reconciliation_cursor` row stores the last committed
+transaction-ID/UUID pair for a source. Its initial position is the
+migration transaction. The checkpoint and generated notices are part of
+one short database transaction. The checkpoint survives inbox expiry so
+an old business outcome does not recreate a deleted notice.
 
 ---
 
@@ -1788,6 +1790,7 @@ Key fields:
 
 - `id`
 - `customer_id` — FK to `customer`
+- `proof_reference`, `auth_revision` and `linkage_revision` — the consumed proof and identity/linkage versions
 - `token_hash` — unique hash of the random Telegram deep-link token; the raw token is not stored in PostgreSQL
 - `status` — `PENDING`, `MATCHED`, `CONSUMED` or `EXPIRED`
 - `matched_telegram_chat_id` — nullable until a valid `/start` update is processed
@@ -1813,11 +1816,16 @@ Key fields:
 
 - singleton checkpoint key
 - `next_offset` — nullable until the first non-empty batch has been processed
+- `last_nonempty_at` — database time of the last committed nonempty batch
 - `lease_owner` — nullable poll-invocation identifier
 - `lease_expires_at` — nullable time after which a crashed poll invocation can be replaced
 - `updated_at`
 
-A singleton checkpoint row with a fixed singleton key is inserted during database migration/bootstrap; `next_offset` starts as `NULL`. Every poll attempt acquires the lease on this same row, including the first poll before an offset exists. Recognized link matches and the next offset are committed in the same transaction. Redis may cache the offset, but a missing/stale Redis value is recovered from PostgreSQL. The first poll omits `offset` rather than using a negative offset to jump to the newest update. Poll invocations are serialized through the database-backed lease.
+A singleton checkpoint row with a fixed singleton key is inserted during database migration/bootstrap; `next_offset` starts as `NULL`. Every poll attempt acquires the lease on this same row, including the first poll before an offset exists. Recognized link matches and the next offset are committed in the same transaction. Redis mirrors the offset and first-match markers after commit with bounded expiry. PostgreSQL remains authoritative when the cache is missing, stale or unavailable. The first poll and polls at least 5 days and 23 hours after the last
+committed nonempty batch omit `offset`. The next nonempty batch replaces
+the checkpoint, including when Telegram has selected a lower update ID
+after inactivity. Poll invocations are serialized through the database
+lease and use its owner to fence the batch commit.
 
 ---
 
@@ -2343,7 +2351,7 @@ Acquire global polling lease
 + advance checkpoint to max(update_id) + 1
 ```
 
-Challenge matches and checkpoint advancement occur in the same PostgreSQL transaction. Redis is updated only after commit and is not authoritative.
+Challenge matches and checkpoint advancement occur in the same fenced PostgreSQL transaction. A best-effort Redis write follows commit and mirrors the checkpoint and opaque first-match markers. A later poll can rebuild the cache from the checkpoint and active matches without using cached offsets to select Telegram updates.
 
 ### Registration completion
 

@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
 import com.apexbank.modules.auth.application.identity.CustomerPasswordValidator;
@@ -8,6 +9,7 @@ import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepository;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.notification.NotificationType;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -102,8 +104,9 @@ class RecoveryPasswordReset {
             consumer.consumeVerifiedRecovery(challenge, ownerId, OtpPurpose.FORGOT_PASSWORD);
             owner.replaceCustomerPasswordHash(passwordHash, now);
             accounts.saveAndFlush(owner);
-            audit.recordActorEvent(ownerId, UserRole.CUSTOMER.name(), null, "CUSTOMER_PASSWORD_RESET",
-                    "USER_ACCOUNT", ownerId.toString());
+            audit.recordActorOutcome(ownerId, UserRole.CUSTOMER.name(), null, "CUSTOMER_PASSWORD_RESET",
+                    "USER_ACCOUNT", ownerId.toString(),
+                AuditCommunication.user(NotificationType.PASSWORD_CHANGED, ownerId, ownerId));
         }
     }
 

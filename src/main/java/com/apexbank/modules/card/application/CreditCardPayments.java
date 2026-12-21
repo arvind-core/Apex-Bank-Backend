@@ -1,5 +1,6 @@
 package com.apexbank.modules.card.application;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.application.query.AccountAccess.PaymentSource;
 import com.apexbank.modules.audit.application.AuditRecorder;
@@ -19,6 +20,7 @@ import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import com.apexbank.shared.notification.NotificationType;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
@@ -176,8 +178,14 @@ public class CreditCardPayments {
             repay(card, cycleId, source, amount, true, null, null, List.of(cycle), new ArrayList<>());
         }
         cycle.recordAutomaticPayment(outcome, now);
-        audit.recordSystemEvent("CREDIT_CARD_AUTOMATIC_PAYMENT_" + outcome.name(), "CREDIT_CARD_BILLING_CYCLE",
-                cycleId.toString(), null, AuditState.status(outcome.name()), null);
+        String action = "CREDIT_CARD_AUTOMATIC_PAYMENT_" + outcome.name();
+        var state = AuditState.status(outcome.name());
+        if (outcome == AutomaticPaymentOutcome.NO_PAYMENT_ACCOUNT || outcome == AutomaticPaymentOutcome.INVALID_PAYMENT_ACCOUNT) {
+            audit.recordSystemOutcome(action, "CREDIT_CARD_BILLING_CYCLE", cycleId.toString(), null, state, null,
+                    AuditCommunication.customer(NotificationType.CARD_PAYMENT_SOURCE_UNAVAILABLE, card.getCustomerId(), cycleId));
+        } else {
+            audit.recordSystemEvent(action, "CREDIT_CARD_BILLING_CYCLE", cycleId.toString(), null, state, null);
+        }
         return outcome == AutomaticPaymentOutcome.MISSED_WINDOW ? AutomaticRun.MISSED_WINDOW : AutomaticRun.COMPLETED;
     }
 

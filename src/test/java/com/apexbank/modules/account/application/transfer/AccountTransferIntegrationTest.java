@@ -1,5 +1,9 @@
 package com.apexbank.modules.account.application.transfer;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.opening.OpenCustomerAccount;
@@ -80,6 +84,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @Import(TestcontainersConfiguration.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class AccountTransferIntegrationTest {
+    @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired private JdbcClient jdbc;
     @Autowired private DataSource dataSource;
     @Autowired private PostgreSQLContainer postgres;
@@ -142,6 +147,9 @@ class AccountTransferIntegrationTest {
         var outcome = transfer(sender, source, destination, "5.25", key());
 
         assertThat(outcome.status()).isEqualTo("SUCCESS");
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        NotificationAssertions.expect(jdbc, NotificationType.TRANSACTION_SUCCESS,
+                NotificationAssertions.transaction(jdbc, outcome.transactionReference()), sender.userId(), recipient.userId());
         assertThat(outcome.feeAmount()).isEqualByComparingTo("0.00");
         assertThat(balance(source)).isEqualByComparingTo("19.75");
         assertThat(balance(destination)).isEqualByComparingTo("30.25");
@@ -267,7 +275,12 @@ class AccountTransferIntegrationTest {
         var failed = transfer(sender, source, destination, "26.00", key);
         assertThat(failed.status()).isEqualTo("FAILED");
         assertThat(failed.failureReason()).isEqualTo("INSUFFICIENT_FUNDS");
+        UUID event = NotificationAssertions.transaction(jdbc, failed.transactionReference());
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        NotificationAssertions.expectEmail(jdbc, event, NotificationType.TRANSACTION_FAILED, event, sender.userId());
         assertThat(transfer(sender, source, destination, "26.00", key)).isEqualTo(failed);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        NotificationAssertions.expectEmail(jdbc, event, NotificationType.TRANSACTION_FAILED, event, sender.userId());
         rejects("IDEMPOTENCY_CONFLICT", () -> transfer(sender, source, destination, "25.00", key));
         assertThat(reconciliation.state(branch)).isEqualTo(before);
         assertThat(activity(anotherBranch, Status.FAILED).items())
@@ -391,6 +404,13 @@ class AccountTransferIntegrationTest {
                 SELECT count(*) FROM audit_log
                 WHERE action = 'ACCOUNT_CLOSURE_COMPLETED' AND entity_type = 'ACCOUNT' AND entity_id = :id
                 """).param("id", closing.toString()).query(Long.class).single()).isOne();
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expectAuditEmail(jdbc, "ACCOUNT_CLOSURE_COMPLETED",
+                NotificationType.ACCOUNT_CLOSURE_COMPLETED, closing, owner.userId());
+        finalizeClosure.run();
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expectAuditEmail(jdbc, "ACCOUNT_CLOSURE_COMPLETED",
+                NotificationType.ACCOUNT_CLOSURE_COMPLETED, closing, owner.userId());
         var after = reconciliation.state(branch);
         assertThat(after.successfulEvents()).isEqualTo(before.successfulEvents());
         assertThat(after.ledgerEntries()).isEqualTo(before.ledgerEntries());
@@ -565,6 +585,26 @@ class AccountTransferIntegrationTest {
         var unfunded = insertDueSchedule(sender, source, destination, pinRevision, "20.00", "1.00");
         scheduledExecution.execute(unfunded);
         assertThat(scheduledAuditReason(unfunded)).isEqualTo("INSUFFICIENT_FUNDS");
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.SCHEDULE_SUCCEEDED, first, sender.userId());
+        NotificationAssertions.expect(jdbc, NotificationType.SCHEDULE_FAILED, unfunded, sender.userId());
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        var scheduledTransfers = jdbc.sql("""
+                SELECT f.status, f.id FROM financial_transaction f
+                JOIN transaction_party p ON p.financial_transaction_id = f.id AND p.transfer_role = 'SOURCE'
+                WHERE p.account_id = :source AND f.payment_method = 'UPI'
+                """).param("source", source).query((row, index) -> java.util.Map.entry(
+                        row.getString("status"), row.getObject("id", UUID.class))).list();
+        assertThat(scheduledTransfers).hasSize(2);
+        for (var entry : scheduledTransfers) {
+            UUID event = entry.getValue();
+            if (entry.getKey().equals("SUCCESS")) {
+                NotificationAssertions.expectEmail(jdbc, event, NotificationType.TRANSACTION_SUCCESS,
+                        event, recipient.userId());
+            } else {
+                NotificationAssertions.expectEmail(jdbc, event, NotificationType.TRANSACTION_FAILED, event);
+            }
+        }
         assertThat(jdbc.sql("""
                 SELECT status || ':' || fee_amount::text FROM financial_transaction
                 JOIN transaction_party p ON p.financial_transaction_id = financial_transaction.id
@@ -616,6 +656,8 @@ class AccountTransferIntegrationTest {
         assertThat(jdbc.sql("SELECT status FROM scheduled_payment WHERE id = :id").param("id", future)
                 .query(String.class).single()).isEqualTo("SCHEDULED");
         assertThat(scheduledAuditReason(executeSchedule(expired))).isEqualTo("SCHEDULE_EXPIRED");
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.SCHEDULE_MISSED, expired, sender.userId());
         assertThat(scheduledAuditReason(executeSchedule(changedPin))).isEqualTo("SOURCE_AUTHORIZATION_INVALIDATED");
         assertThat(scheduledAuditReason(executeSchedule(newOtpPolicy))).isEqualTo("SCHEDULED_AUTHORIZATION_INSUFFICIENT");
         assertThat(balance(source)).isEqualByComparingTo("25.00");
@@ -728,6 +770,10 @@ class AccountTransferIntegrationTest {
         try {
             assertThat(scheduledRead.findRecoveryCandidates(expired, 1)).containsExactly(earlier);
             scheduleSync.deferRecovery(earlier);
+            NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+            NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+            assertThat(jdbc.sql("SELECT count(*) FROM notification WHERE reference_id = :schedule")
+                    .param("schedule", earlier).query(Long.class).single()).isZero();
             assertThat(scheduledRead.findRecoveryCandidates(expired, 10)).contains(later).doesNotContain(earlier);
             jdbc.sql("""
                     UPDATE scheduled_payment_sync SET execution_retry_at = clock_timestamp() - INTERVAL '1 second'

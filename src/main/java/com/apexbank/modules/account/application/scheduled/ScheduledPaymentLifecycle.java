@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.scheduled;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.domain.ScheduledPayment;
 import com.apexbank.modules.account.infrastructure.persistence.ScheduledPaymentRepository;
@@ -7,6 +8,7 @@ import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.notification.NotificationType;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -86,7 +88,8 @@ public class ScheduledPaymentLifecycle {
         for (var row : locked) {
             if (account.equals(row.getSourceAccountId())) {
                 payments.delete(row);
-                audit.recordSystemEvent(REMOVED, ENTITY, row.getId().toString(), null, state(row), "ACCOUNT_CLOSED");
+                audit.recordSystemOutcome(REMOVED, ENTITY, row.getId().toString(), null, state(row), "ACCOUNT_CLOSED",
+                        AuditCommunication.user(NotificationType.SCHEDULE_REMOVED, row.getSourceUserAccountId(), row.getId()));
             }
         }
     }
@@ -94,8 +97,9 @@ public class ScheduledPaymentLifecycle {
     private void remove(AuthenticatedIdentity actor, UUID branch, List<ScheduledPayment> rows, String reason) {
         for (var row : rows) {
             payments.delete(row);
-            audit.recordActorEvent(actor.userId(), actor.role(), branch, REMOVED, ENTITY, row.getId().toString(),
-                    null, state(row), reason);
+            audit.recordActorOutcome(actor.userId(), actor.role(), branch, REMOVED, ENTITY, row.getId().toString(),
+                    null, state(row), reason,
+                    AuditCommunication.user(NotificationType.SCHEDULE_REMOVED, row.getSourceUserAccountId(), row.getId()));
         }
     }
 

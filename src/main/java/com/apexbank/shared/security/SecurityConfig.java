@@ -59,6 +59,7 @@ public class SecurityConfig {
         boolean employeeHttpEnabled = AuthHttpActivation.employee(environment);
         boolean sessionHttpEnabled = AuthHttpActivation.session(environment);
         boolean customerProfileHttpEnabled = AuthHttpActivation.customerProfile(environment);
+        boolean telegramHttpEnabled = AuthHttpActivation.customerTelegram(environment);
         boolean emailChangeHttpEnabled = AuthHttpActivation.customerEmailChange(environment);
         boolean centralLedgerHttpEnabled = AuthHttpActivation.centralLedger(environment);
         boolean organizationHttpEnabled = AuthHttpActivation.organization(environment);
@@ -426,6 +427,15 @@ public class SecurityConfig {
                             "/api/v1/manager/**"
                     ).hasRole("MANAGER");
 
+                    String notifications = "/api/v1/notifications";
+                    if (AuthHttpActivation.notifications(environment)) {
+                        auth.requestMatchers(HttpMethod.GET, notifications, notifications + "/{notificationId}")
+                                .hasAnyRole("CUSTOMER", "MANAGER", "ADMIN");
+                        auth.requestMatchers(HttpMethod.POST, notifications + "/read-all", notifications + "/{notificationId}/read")
+                                .hasAnyRole("CUSTOMER", "MANAGER", "ADMIN");
+                    }
+                    auth.requestMatchers(notifications, notifications + "/**").denyAll();
+
                     String pendingRequests = "/api/v1/customers/me/pending-requests";
                     String dashboard = "/api/v1/customers/me/dashboard";
                     if (AuthHttpActivation.customerDashboard(environment)) {
@@ -460,6 +470,13 @@ public class SecurityConfig {
                         auth.requestMatchers(HttpMethod.PUT, "/api/v1/customers/me/email").hasRole("CUSTOMER");
                     }
                     auth.requestMatchers("/api/v1/customers/me/email/change", "/api/v1/customers/me/email").denyAll();
+
+                    String telegramLink = "/api/v1/customers/me/telegram-link";
+                    if (telegramHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, telegramLink, telegramLink + "/verify",
+                                telegramLink + "/unlink").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(telegramLink, telegramLink + "/**").denyAll();
 
                     String mobileChange = "/api/v1/customers/me/mobile-number/change";
                     if (AuthHttpActivation.customerMobileNumberChange(environment)) {
@@ -534,14 +551,14 @@ public class SecurityConfig {
                     if (registrationHttpEnabled || recoveryHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/challenges/{challengeId}/verify").permitAll();
-                    } else if (passwordChangeHttpEnabled || emailChangeHttpEnabled) {
+                    } else if (passwordChangeHttpEnabled || emailChangeHttpEnabled || telegramHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/challenges/{challengeId}/verify").hasRole("CUSTOMER");
                     }
                     if (loginHttpEnabled || registrationHttpEnabled || recoveryHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/challenges/{challengeId}/resend").permitAll();
-                    } else if (emailChangeHttpEnabled) {
+                    } else if (emailChangeHttpEnabled || telegramHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/challenges/{challengeId}/resend").hasRole("CUSTOMER");
                     }

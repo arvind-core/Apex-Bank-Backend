@@ -30,7 +30,9 @@ class AuditExportMigrationIntegrationTest {
         var flyway = Flyway.configure().dataSource(dataSource).load();
         flyway.validate();
         assertThat(flyway.info().pending()).isEmpty();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("82");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("88");
+        assertThat(flyway.info().applied()).anyMatch(migration -> "82".equals(migration.getVersion().getVersion())
+                && migration.getState().isApplied());
         assertThat(jdbc.sql("SELECT count(*) FROM audit_export").query(Long.class).single()).isZero();
     }
 
@@ -78,6 +80,56 @@ class AuditExportMigrationIntegrationTest {
         rows.sql("DELETE FROM audit_export WHERE id = :id").param("id", export).update();
         assertThat(rows.sql("SELECT count(*) FROM audit_export_selection").query(Long.class).single()).isZero();
         assertThat(record(rows, event)).isEqualTo(before);
+    }
+
+    @Test
+    void upgradesPopulatedV82WithoutRewritingConfigurationOrCreatingHistoricalNotices() {
+        String schema = "notification_inbox_upgrade";
+        var config = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema);
+        config.target("82").load().migrate();
+        var schemaData = new PGSimpleDataSource();
+        schemaData.setUrl(postgres.getJdbcUrl());
+        schemaData.setUser(postgres.getUsername());
+        schemaData.setPassword(postgres.getPassword());
+        schemaData.setCurrentSchema(schema);
+        var rows = JdbcClient.create(schemaData);
+        rows.sql("""
+                INSERT INTO bank_configuration (id, otp_length, otp_validity_seconds, otp_max_attempts,
+                    otp_consumption_seconds, otp_resend_cooldown_seconds, created_at, updated_at)
+                VALUES (1, 7, 300, 5, 120, 30, now(), now()) ON CONFLICT (id) DO UPDATE SET otp_length = 7
+                """).update();
+        String history = rows.sql("SELECT jsonb_agg(to_jsonb(h) ORDER BY version)::text FROM configuration_history h")
+                .query(String.class).single();
+        String policy = rows.sql("SELECT to_jsonb(c)::text FROM bank_configuration c").query(String.class).single();
+
+        UUID audit = rows.sql("""
+                INSERT INTO audit_log (id, action, entity_type, entity_id, created_at)
+                VALUES (gen_random_uuid(), 'LEGACY_ACTION', 'ENTITY', 'legacy-ref', now()) RETURNING id
+                """).query(UUID.class).single();
+        String legacy = record(rows, audit);
+        var upgraded = config.target("85").load();
+        assertThat(upgraded.migrate().migrationsExecuted).isEqualTo(3);
+        upgraded.validate();
+        assertThat(rows.sql("SELECT jsonb_agg(to_jsonb(h) ORDER BY version)::text FROM configuration_history h")
+                .query(String.class).single()).isEqualTo(history);
+        assertThat(rows.sql("""
+                SELECT (to_jsonb(c) - 'notification_retention_days' - 'notification_cleanup_interval_hours')::text
+                FROM bank_configuration c
+                """).query(String.class).single()).isEqualTo(policy);
+        assertThat(rows.sql("SELECT notification_retention_days FROM bank_configuration").query(Integer.class).single())
+                .isEqualTo(10);
+        assertThat(rows.sql("SELECT notification_cleanup_interval_hours FROM bank_configuration").query(Integer.class).single())
+                .isEqualTo(24);
+        assertThat(rows.sql("""
+                SELECT (to_jsonb(a) - ARRAY['communication_type', 'communication_audience', 'communication_subject',
+                    'communication_reference', 'communication_transaction_id'])::text FROM audit_log a WHERE a.id = :id
+                """).param("id", audit).query(String.class).single()).isEqualTo(legacy);
+        assertThat(rows.sql("SELECT count(*) FROM notification").query(Long.class).single()).isZero();
+        assertThat(rows.sql("SELECT count(*) FROM notification_delivery").query(Long.class).single()).isZero();
+        assertThat(rows.sql("SELECT indexname FROM pg_indexes WHERE schemaname = :schema AND tablename = 'notification'")
+                .param("schema", schema).query(String.class).list()).containsExactlyInAnyOrder(
+                "notification_pkey", "notification_event_recipient_type", "ix_notification_recipient_recent",
+                "ix_notification_recipient_unread", "ix_notification_expiry");
     }
 
     private static String record(JdbcClient rows, UUID id) {

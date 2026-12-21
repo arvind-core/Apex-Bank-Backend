@@ -93,6 +93,8 @@ class CustomerPersistenceIntegrationTest {
                                 entry("postal_code", "varchar:NO"),
                                 entry("country", "varchar:NO"),
                                 entry("telegram_chat_id", "int8:YES"),
+                                entry("notification_email_revision", "uuid:NO"),
+                                entry("notification_telegram_revision", "uuid:NO"),
                                 entry("profile_photo_object_key", "text:YES"),
                                 entry("profile_photo_generation", "uuid:YES"),
                                 entry("profile_photo_revision", "uuid:YES"),

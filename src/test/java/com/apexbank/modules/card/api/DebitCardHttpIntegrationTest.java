@@ -1,5 +1,9 @@
 package com.apexbank.modules.card.api;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
@@ -99,6 +103,7 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
     private static final Pattern OTP_CODE = Pattern.compile("verification code is: ([0-9]{6})");
     private final Map<String, String> codes = new ConcurrentHashMap<>();
 
+    @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired private MockMvc mvc;
     @Autowired private TokenOperations tokens;
     @Autowired private JsonMapper json;
@@ -301,6 +306,9 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
                 .andExpect(jsonPath("$.appliedFeeRate").value(10)).andExpect(jsonPath("$.balanceAfter").value(5.37))
                 .andReturn();
         String reference = body(international).get("transactionReference").asString();
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        NotificationAssertions.expect(jdbc, NotificationType.CARD_PURCHASE_SUCCEEDED, NotificationAssertions.transaction(jdbc, reference),
+                owner.userId());
         assertThat(jdbc.sql("""
                 SELECT l.account_code || ' ' || e.entry_type || ' ' || e.amount FROM ledger_entry e
                 JOIN ledger_account l ON l.id = e.ledger_account_id
@@ -412,6 +420,12 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
         mvc.perform(authorized(owner, purchase(card, "1", "Store", false, false, "8014", null, key())))
                 .andExpect(status().isTooManyRequests());
         assertThat(totalPurchases(card)).isEqualTo(1);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        // Debit rejections happen before posting. The only committed purchase is the successful one.
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM notification WHERE recipient_id = :owner AND type = 'CARD_PURCHASE_FAILED'
+                """).param("owner", owner.userId()).query(Long.class).single()).isZero();
     }
 
     @Test

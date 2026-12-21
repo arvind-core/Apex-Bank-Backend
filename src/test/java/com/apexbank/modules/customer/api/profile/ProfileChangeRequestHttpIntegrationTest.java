@@ -1,5 +1,9 @@
 package com.apexbank.modules.customer.api.profile;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.audit.application.AuditRecorder;
@@ -83,6 +87,7 @@ class ProfileChangeRequestHttpIntegrationTest extends DebitCardFixtures {
             {"line1":" Flat 1 ","line2":null,"city":"Indore","state":"MP","postalCode":"452002","country":"in"}
             """;
 
+    @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired private DataSource dataSource;
     @Autowired private MockMvc mvc;
     @Autowired private JsonMapper json;
@@ -268,6 +273,8 @@ class ProfileChangeRequestHttpIntegrationTest extends DebitCardFixtures {
         JsonNode approved = result(review(branchManager, branch, id, "APPROVE", null, approvalKey), 200);
         assertThat(approved.path("status").asString()).isEqualTo("APPROVED");
         assertThat(result(review(branchManager, branch, id, "APPROVE", null, approvalKey), 200)).isEqualTo(approved);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.PROFILE_REQUEST_DECIDED, UUID.fromString(id), owner.userId());
         review(branchManager, branch, id, "REJECT", "Different decision", approvalKey)
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
         mvc.perform(get("/api/v1/customers/me").with(as(owner))).andExpect(status().isOk())
@@ -309,9 +316,9 @@ class ProfileChangeRequestHttpIntegrationTest extends DebitCardFixtures {
         String id = result(submit(owner, key(), body(branch, "{\"fullName\":\"New Name\"}")), 201)
                 .get("requestId").asString();
         AuditRecorder target = AopTestUtils.getUltimateTargetObject(audit);
-        doThrow(new IllegalStateException("Injected review audit failure")).doCallRealMethod().when(target).recordActorEvent(
+        doThrow(new IllegalStateException("Injected review audit failure")).doCallRealMethod().when(target).recordActorOutcome(
                 eq(branchManager.userId()), eq("MANAGER"), eq(branch), eq("CUSTOMER_PROFILE_CHANGE_APPROVED"),
-                eq("CUSTOMER_PROFILE_CHANGE_REQUEST"), eq(id), any(), any(), isNull());
+                eq("CUSTOMER_PROFILE_CHANGE_REQUEST"), eq(id), any(), any(), isNull(), org.mockito.ArgumentMatchers.any());
         String retry = key();
         review(branchManager, branch, id, "APPROVE", null, retry).andExpect(status().isInternalServerError());
         mvc.perform(get(PATH + "/" + id).with(as(owner))).andExpect(status().isOk())

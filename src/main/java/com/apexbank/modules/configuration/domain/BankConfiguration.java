@@ -127,6 +127,12 @@ public class BankConfiguration {
     private ProfileChangeValidityPolicy profileChangeValidityPolicy;
 
     @Column(nullable = false)
+    private int notificationRetentionDays = 10;
+
+    @Column(nullable = false)
+    private int notificationCleanupIntervalHours = 24;
+
+    @Column(nullable = false)
     private long configurationVersion;
 
     @Column(name = "created_at", nullable = false, updatable = false)
@@ -167,6 +173,18 @@ public class BankConfiguration {
 
     public void updateProfileChangeValidityPolicy(ProfileChangeValidityPolicy policy, Instant now) {
         profileChangeValidityPolicy = Objects.requireNonNull(policy);
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateNotificationRetentionDays(int days, Instant now) {
+        BankPolicyValues.range(days, 1, 365);
+        notificationRetentionDays = days;
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateNotificationCleanupIntervalHours(int hours, Instant now) {
+        BankPolicyValues.range(hours, 1, 168);
+        notificationCleanupIntervalHours = hours;
         advanceConfigurationVersion(now);
     }
 

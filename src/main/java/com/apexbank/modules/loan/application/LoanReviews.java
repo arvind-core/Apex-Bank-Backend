@@ -1,5 +1,6 @@
 package com.apexbank.modules.loan.application;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
@@ -28,6 +29,7 @@ import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import com.apexbank.shared.notification.NotificationType;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -125,14 +127,17 @@ public class LoanReviews {
                     var outcome = application.getOfferId() == null ? AuditState.status(application.getStatus().name())
                             : AuditState.loanOffer(application.getCustomerId(), application.getOfferId(),
                                     application.getApprovedAmount(), application.getValidTill());
-                    audit.recordActorEvent(actor.userId(), actor.role(), branch,
-                            switch (request.decision()) {
-                                case REJECT -> "LOAN_APPLICATION_REJECTED";
-                                case APPROVE -> "LOAN_APPLICATION_APPROVED";
-                                case APPROVE_WITH_DIFFERENT_AMOUNT -> "LOAN_OFFER_ISSUED";
-                            },
-                            "LOAN_APPLICATION", id.toString(), AuditState.status(Status.PENDING_REVIEW.name()),
-                            outcome, request.reason());
+                    String action = switch (request.decision()) {
+                        case REJECT -> "LOAN_APPLICATION_REJECTED";
+                        case APPROVE -> "LOAN_APPLICATION_APPROVED";
+                        case APPROVE_WITH_DIFFERENT_AMOUNT -> "LOAN_OFFER_ISSUED";
+                    };
+                    var type = application.getOfferId() == null ? NotificationType.LOAN_APPLICATION_DECIDED
+                            : NotificationType.LOAN_OFFER_REVISED;
+                    UUID reference = application.getOfferId() == null ? id : application.getOfferId();
+                    audit.recordActorOutcome(actor.userId(), actor.role(), branch, action, "LOAN_APPLICATION",
+                            id.toString(), AuditState.status(Status.PENDING_REVIEW.name()), outcome, request.reason(),
+                            AuditCommunication.customer(type, application.getCustomerId(), reference));
                     return new Snapshot(id, json.writeValueAsString(readDetails(branch, id, now())));
                 });
         return json.readValue(saved.payload(), ReviewDetails.class);

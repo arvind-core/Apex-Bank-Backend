@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.moneyrequest;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.domain.Account;
@@ -20,6 +21,7 @@ import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.apexbank.shared.notification.NotificationType;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
@@ -101,8 +103,9 @@ public class MoneyRequests {
                 addresses.requester(), receivingAccount.getAccountNumber(), requesterName, addresses.payer(),
                 payerName, amount.value(), remark, now, now.plus(configuration.getMoneyRequestValidity()));
         requests.insert(row);
-        audit.recordActorEvent(actor.userId(), actor.role(), receivingAccount.getBranchId(),
-                "MONEY_REQUEST_CREATED", "MONEY_REQUEST", row.id().toString());
+        audit.recordActorOutcome(actor.userId(), actor.role(), receivingAccount.getBranchId(),
+                "MONEY_REQUEST_CREATED", "MONEY_REQUEST", row.id().toString(),
+                AuditCommunication.customer(NotificationType.MONEY_REQUEST_CREATED, payerId, row.id()));
         return row;
     }
 
@@ -141,7 +144,9 @@ public class MoneyRequests {
                     var row = requests.lock(customer, id, direction).orElseThrow(MoneyRequests::notFound);
                     requireUnexpired(row, time.now());
                     requests.delete(id);
-                    audit.recordActorEvent(actor.userId(), actor.role(), null, action, "MONEY_REQUEST", id.toString());
+                    UUID counterparty = direction == Direction.INCOMING ? row.requester() : row.payer();
+                    audit.recordActorOutcome(actor.userId(), actor.role(), null, action, "MONEY_REQUEST", id.toString(),
+                            AuditCommunication.customer(NotificationType.MONEY_REQUEST_RESOLVED, counterparty, id));
                     return id;
                 });
     }

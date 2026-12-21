@@ -2260,8 +2260,8 @@ The existing scheduled-payment worker processes deletion intent after commit.
 Other senders' instructions retain their saved recipient identity and fail
 if the old address is retired, including when another customer reuses the
 number. A money request with a retired receiving UPI fails its original-mapping
-check. Scheduled-payment failure facts remain in the audit trail for the
-deferred notification integration.
+check. The committed scheduled-payment outcome produces a notice to the sender
+through the local notification reconciliation boundary.
 
 ---
 
@@ -2391,7 +2391,12 @@ POST /api/v1/customers/me/telegram-link
 
 Purpose:
 
-Start the optional Telegram account-linking flow after required email-based OTP step-up verification.
+Start the optional Telegram account-linking flow with an email OTP step-up.
+The three Telegram routes require `TELEGRAM_LINK_HTTP_ENABLED=true`,
+`CUSTOMER_PROFILE_HTTP_ENABLED=true`, `JWT_ENABLED=true` and
+`OTP_CRYPTO_ENABLED=true` on a direct local/test profile with
+`server.forward-headers-strategy=none`. Any active `prod` profile disables
+them. Responses use `Cache-Control: no-store`.
 
 Authentication:
 
@@ -2401,7 +2406,10 @@ Authorization:
 
 `CUSTOMER` only. If a Telegram account is already linked, the customer must unlink it before starting a new linkage.
 
-The first request without a verified challenge returns `202 Accepted` with `status = "SECOND_FACTOR_REQUIRED"`, `challengeId` and `expiresAt`. The backend reuses the same active pending challenge within the resend cooldown. After the customer verifies the email OTP and resubmits the request with the `verificationChallengeId`, the backend creates or reuses the customer's 30-minute Telegram link challenge.
+The first request, with an empty body or JSON object, requires an email
+OTP with purpose `TELEGRAM_LINK`. Verify or resend at the existing
+authenticated `/api/v1/auth/challenges/{challengeId}/verify` or `/resend`
+route. The request without a verified challenge returns `202 Accepted` with `status = "SECOND_FACTOR_REQUIRED"`, `challengeId` and `expiresAt`. The backend reuses the same active pending challenge within the resend cooldown. After the customer verifies the email OTP and resubmits the request with the `verificationChallengeId`, the backend creates or reuses the customer's 30-minute Telegram link challenge.
 
 Success:
 
@@ -2421,6 +2429,10 @@ Example:
 
 The deep-link start parameter contains only a cryptographically secure random token with a fixed bank prefix/suffix and remains within Telegram's 64-character limit. The raw token is short-lived and must not be logged. PostgreSQL stores its hash and expiration; Redis caches the token-to-customer mapping and a per-customer active-token lock for 30 minutes. A repeated request reuses the token while that cache is available. If Redis has lost the raw token, the backend expires the previous unmatched challenge and issues a new one because the raw token cannot be recovered from its hash.
 
+If the token cache is lost after a durable match, the start route returns
+`409 TELEGRAM_LINK_ALREADY_MATCHED`. The customer continues directly to
+Verify. The challenge retains its original expiry.
+
 The frontend explains that the customer must open the bank bot link and press **Start**, then return to the banking UI and select Verify. The bot's `/start` update does not link the Telegram account by itself.
 
 ## 33.6.1 Verify Telegram Link
@@ -2437,9 +2449,12 @@ Authentication:
 
 Required; the customer identity is taken from the verified JWT and is never accepted as a query parameter.
 
-The endpoint first checks whether the current customer's active challenge has a durably matched chat ID. If not, it attempts to acquire the global database-backed poll lease and processes up to the configured batch/time budget using Telegram `getUpdates?limit=100&offset=<next_offset>` when a checkpoint exists. The first poll omits `offset`. Only updates whose private-chat `/start` parameter exactly matches an active, unexpired bank-issued challenge are retained. Only the first valid match can set a pending challenge's matched chat ID; later `/start` messages cannot replace it. Ordinary text and unknown, malformed or expired tokens are ignored.
+The endpoint first checks whether the current customer's active challenge has a durably matched chat ID. If not, it attempts to acquire the global database-backed poll lease and processes up to the configured batch/time budget using Telegram `getUpdates?limit=100&offset=<next_offset>` when a checkpoint exists. The first poll omits `offset`. The poller also omits it after at least 5
+days and 23 hours without a committed nonempty batch, to accommodate
+Telegram's randomized update IDs after seven days without updates. The next
+nonempty batch establishes the new checkpoint. Only updates whose private-chat `/start` parameter exactly matches an active, unexpired bank-issued challenge are retained. Only the first valid match can set a pending challenge's matched chat ID; later `/start` messages cannot replace it. Ordinary text and unknown, malformed or expired tokens are ignored.
 
-Each processed batch stores challenge matches and `next_offset = highest_update_id + 1` in the same PostgreSQL transaction. A subsequent Telegram poll with the next offset acknowledges previously persisted updates. The checkpoint in PostgreSQL is authoritative. Redis caches the checkpoint and matched-chat result only after commit; if Redis is missing or stale, the backend recovers from PostgreSQL. The backend never uses `offset=-1` for checkpoint recovery.
+Each processed batch stores challenge matches and `next_offset = highest_update_id + 1` in the same PostgreSQL transaction. A subsequent Telegram poll with the next offset acknowledges previously persisted updates. The checkpoint and each valid first match are cached in Redis on a best-effort basis after the fenced PostgreSQL commit. Match entries carry an opaque challenge marker. If the cache is missing, stale, or unavailable, polling and link verification use PostgreSQL. A later poll can rebuild the cache from committed state. The backend never uses `offset=-1` for checkpoint recovery.
 
 After a match is found for the authenticated customer's active challenge, the backend rechecks ownership, expiry and the uniqueness of the Telegram chat, consumes the challenge and updates `customer.telegram_chat_id` in one database transaction.
 
@@ -2460,7 +2475,10 @@ Success:
 
 If no match is available or the invocation reaches its batch/time budget while updates remain, return `202 Accepted` with `status = "PENDING"` and instruct the frontend that the customer may select Verify again. If another invocation holds the global polling lease, return the same pending result rather than competing for the shared Telegram queue.
 
-Possible errors include `TELEGRAM_LINK_NOT_FOUND`, `TELEGRAM_LINK_EXPIRED`, `TELEGRAM_ACCOUNT_ALREADY_LINKED`, `TELEGRAM_CHAT_ALREADY_LINKED`, `TELEGRAM_POLL_TEMPORARILY_UNAVAILABLE` and `CONCURRENT_TELEGRAM_POLL`.
+Errors include `404 TELEGRAM_LINK_NOT_FOUND`, `410 TELEGRAM_LINK_EXPIRED`,
+`409 TELEGRAM_ACCOUNT_ALREADY_LINKED`, `409 TELEGRAM_CHAT_ALREADY_LINKED`
+and `503 TELEGRAM_POLL_TEMPORARILY_UNAVAILABLE`. Contention returns the
+same 202 pending response.
 
 ---
 
@@ -8363,7 +8381,7 @@ Rules:
 - A reason is required.
 - Required security checks are performed by the backend.
 - The operation creates the required audit record.
-- The planned notification module must deliver the Manager suspension event after commit.
+- Local notification reconciliation creates the notice from the committed Manager suspension outcome.
 - Manager suspension deletes unexpired outgoing schedules whose scheduled
   time is earlier than the suspension end. Incoming instructions remain
   with their senders.
@@ -8767,8 +8785,8 @@ After a move, use the new branch IFSC with the existing account number.
 Saved beneficiaries resolve the new IFSC from their original account ID.
 An unused proof bound to the former routing must be verified again.
 
-Delivery of customer notifications for the durable outcomes requires
-separate integration.
+The local notification worker reconciles committed branch-transfer decisions
+and terminal results. See [Notification Architecture](architecture.md#13-notification-architecture).
 
 ---
 
@@ -10611,10 +10629,11 @@ PATCH /api/v1/admin/configuration
 with an unrestricted JSON object that allows arbitrary keys.
 
 The live catalog in §136.1 is the source of HTTP availability. Loan
-products use their dedicated endpoints. Support contacts, notification and
-statement retention, cleanup schedules, capital ratios and branch lending
-limits have no control in this catalog. Deployment and employee security
-settings are outside Admin configuration.
+products use their dedicated endpoints. The `notifications` category contains
+`notificationRetentionDays` and `notificationCleanupIntervalHours`. Both
+use whole numbers and the shared expected version, reason, idempotency and
+history rules. Other cleanup schedules, support contacts, statement retention,
+capital ratios and branch lending limits remain outside this catalog.
 
 Settings must be individually recognized by the backend so that type checking, allowed ranges and cross-setting validation are enforceable.
 
@@ -10817,7 +10836,17 @@ A failed optional external delivery must not remove or invalidate the in-app not
 
 Notification records use their stored `validUntil` value for retention. Cleanup may happen later than the expiry time.
 
-Funding-request notifications are the exception: they remain available while the related funding request is pending.
+An Admin's pending funding notice remains visible while its durable request
+is pending, including after the stored expiry or a Manager replacement. On
+decision, the stored expiry applies again. A Manager's branch-scoped notice
+also requires a current assignment to the branch.
+
+The routes require `apexbank.notification.http-enabled=true`, JWT enabled
+and a direct `local` or `test` profile with `server.forward-headers-strategy=none`.
+Any active `prod` profile disables the routes. Responses use `Cache-Control:
+no-store`. Each request validates the current identity and role. A deep link
+is an allowlisted relative application path and its target authorizes its
+own request.
 
 ---
 
@@ -10845,9 +10874,16 @@ from
 until
 ```
 
-`read` may be used to retrieve only unread or only read notifications.
+`page` defaults to 0 and accepts 0–1000. `pageSize` defaults to 20 and accepts
+1–100. `read` accepts `true` or `false`. `priority` accepts `LOW`, `NORMAL`
+or `HIGH`. `notificationType` accepts a case-sensitive event type from the
+[notification event matrix](architecture.md#13-notification-architecture).
+`from` is inclusive and `until` is exclusive. Use UTC timestamps with a `Z`
+suffix and put `from` before `until` when both are present. Unknown,
+duplicate, empty, and malformed query values return `INVALID_NOTIFICATION_FILTER`.
 
-Results are ordered newest first unless another ordering option is explicitly added later.
+Rows are ordered by `createdAt` descending, then by UUID descending.
+The page and total are read from the same database snapshot.
 
 ### Response
 
@@ -10894,7 +10930,8 @@ Possible responses:
 | Notification found and accessible | `200 OK` |
 | Notification does not exist or is outside the user's scope | `404 Not Found` |
 
-A notification that has already been cleaned up is treated as not found.
+Missing, foreign and expired items use the same `NOTIFICATION_NOT_FOUND`
+response. The detail, read and count routes accept no filters.
 
 ---
 
@@ -10974,21 +11011,11 @@ The count is based on retained notification records available to the authenticat
 
 Notification creation and delivery are handled separately from the customer-facing API response.
 
-The normal flow is:
-
-```text
-Business event
-      ↓
-Create Notification
-      ↓
-Create NotificationDelivery rows
-      ↓
-SNS
-      ↓
-SQS
-      ↓
-Email / Telegram provider
-```
+Local reconciliation reads committed business outcomes and creates the
+inbox row and eligible delivery rows together. The local worker can submit
+email to Mailpit. Provider acceptance marks an external attempt as `SENT`.
+The separately gated SNS publisher and the EMAIL and TELEGRAM SQS consumers
+use the same delivery rows and provider-submission rules.
 
 The notification API does not wait for optional email/Telegram delivery to complete before returning a successful notification creation result from the originating business operation.
 
@@ -11019,9 +11046,9 @@ Common errors include:
 | Code | HTTP Status | Meaning |
 |---|---:|---|
 | `NOTIFICATION_NOT_FOUND` | `404` | Notification does not exist or is outside the caller's scope |
-| `NOTIFICATION_ACCESS_DENIED` | `403` | Caller is not allowed to access the notification |
-| `INVALID_NOTIFICATION_FILTER` | `400` | Query/filter value is invalid |
-| `NOTIFICATION_OPERATION_FAILED` | `500` | Unexpected internal failure |
+| `NOTIFICATION_ACCESS_DENIED` | `403` | The notification route denied the request |
+| `INVALID_NOTIFICATION_FILTER` | `400` | Invalid query, identifier or input |
+| `NOTIFICATION_OPERATION_FAILED` | `500` | The notification storage operation failed |
 
 The API never exposes provider credentials, raw queue errors, internal exception traces or infrastructure identifiers.
 
