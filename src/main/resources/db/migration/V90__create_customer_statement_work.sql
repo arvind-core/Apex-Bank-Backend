@@ -28,6 +28,8 @@ CREATE TABLE statement_request (
     expires_at TIMESTAMPTZ,
     failure_code VARCHAR(40) CHECK (failure_code IN ('STATEMENT_GENERATION_FAILED', 'STATEMENT_LIMIT_EXCEEDED')),
     UNIQUE (id, customer_id),
+    UNIQUE (id, format),
+    UNIQUE (id, artifact_id, expires_at),
     CHECK (from_date < until_date AND until_date <= (requested_at AT TIME ZONE 'Asia/Kolkata')::date + 1),
     CHECK (scheduled_at >= requested_at AND scheduled_at < requested_at + interval '24 hours'
         AND (scheduled_at AT TIME ZONE 'Asia/Kolkata')::time = make_time(generation_hour_ist, 0, 0)),
@@ -38,7 +40,8 @@ CREATE TABLE statement_request (
         AND (terminal_at IS NULL OR purge_after = terminal_at + retention_days * interval '24 hours')),
     CHECK ((status = 'FAILED') = (failure_code IS NOT NULL)),
     CHECK ((status = 'READY') = (ready_at IS NOT NULL) AND (ready_at IS NULL) = (expires_at IS NULL)),
-    CHECK (ready_at IS NULL OR (ready_at = terminal_at AND expires_at = ready_at + interval '24 hours')),
+    CHECK (ready_at IS NULL OR (ready_at = terminal_at AND ready_at < execution_deadline
+        AND expires_at = ready_at + interval '24 hours')),
     CHECK ((email_state = 'ACCEPTED') = (status = 'READY')
         AND (email_state NOT IN ('AMBIGUOUS', 'REJECTED') OR status = 'FAILED')
         AND (email_state <> 'SENDING' OR (status = 'PROCESSING' AND lease_token IS NOT NULL))
@@ -57,7 +60,7 @@ CREATE TABLE statement_request_account (
 
 CREATE TABLE statement_object (
     id UUID PRIMARY KEY,
-    request_id UUID NOT NULL REFERENCES statement_request (id) ON DELETE CASCADE,
+    request_id UUID NOT NULL,
     format VARCHAR(3) NOT NULL CHECK (format IN ('PDF', 'CSV')),
     object_key TEXT GENERATED ALWAYS AS ('statements/' || id::text || '.' || lower(format)) STORED,
     upload_token UUID NOT NULL,
@@ -67,6 +70,7 @@ CREATE TABLE statement_object (
     delete_after TIMESTAMPTZ CHECK (isfinite(delete_after) AND delete_after >= created_at),
     cleanup_token UUID,
     cleanup_until TIMESTAMPTZ CHECK (isfinite(cleanup_until) AND cleanup_until > delete_after),
+    FOREIGN KEY (request_id, format) REFERENCES statement_request (id, format) ON DELETE CASCADE,
     UNIQUE (id, request_id, format),
     UNIQUE (request_id, upload_token),
     CHECK (state <> 'STORED' OR byte_count IS NOT NULL),
@@ -81,7 +85,8 @@ ALTER TABLE statement_request ADD CONSTRAINT fk_statement_artifact
 
 CREATE TABLE statement_resend (
     id UUID PRIMARY KEY,
-    request_id UUID NOT NULL REFERENCES statement_request (id) ON DELETE CASCADE,
+    request_id UUID NOT NULL,
+    artifact_id UUID NOT NULL,
     destination_revision UUID NOT NULL,
     created_at TIMESTAMPTZ NOT NULL CHECK (isfinite(created_at)),
     send_before TIMESTAMPTZ NOT NULL CHECK (isfinite(send_before) AND send_before > created_at),
@@ -90,6 +95,8 @@ CREATE TABLE statement_resend (
     attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 3),
     lease_token UUID,
     lease_until TIMESTAMPTZ CHECK (isfinite(lease_until) AND lease_until BETWEEN created_at AND send_before),
+    FOREIGN KEY (request_id, artifact_id, send_before)
+        REFERENCES statement_request (id, artifact_id, expires_at) ON DELETE CASCADE,
     CHECK ((lease_token IS NULL) = (lease_until IS NULL) AND (status = 'SENDING') = (lease_token IS NOT NULL))
 );
 
@@ -104,6 +111,8 @@ CREATE INDEX ix_statement_purge ON statement_request (purge_after, id) WHERE pur
 CREATE INDEX ix_statement_object_cleanup ON statement_object (delete_after, id)
     WHERE state IN ('STORED', 'ABANDONED');
 CREATE INDEX ix_statement_resend_due ON statement_resend (due_at, id) WHERE status = 'QUEUED';
+CREATE INDEX ix_statement_resend_expiry ON statement_resend (coalesce(lease_until, send_before), id)
+    WHERE status IN ('QUEUED', 'SENDING');
 CREATE INDEX ix_statement_resend_request ON statement_resend (request_id);
 CREATE UNIQUE INDEX uk_statement_resend_pending ON statement_resend (request_id) WHERE status IN ('QUEUED', 'SENDING');
 
@@ -122,6 +131,11 @@ BEGIN
         OR (OLD.status = 'REQUESTED' AND NEW.status = 'READY')
         OR (OLD.artifact_id IS NOT NULL AND NEW.artifact_id IS DISTINCT FROM OLD.artifact_id) THEN
         RAISE EXCEPTION 'Invalid statement request transition' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.artifact_id IS NOT NULL AND (OLD.artifact_id IS NULL OR NEW.status = 'READY')
+        AND NOT EXISTS (SELECT 1 FROM statement_object o WHERE o.id = NEW.artifact_id AND o.request_id = NEW.id
+            AND o.state = 'STORED' AND (NEW.status <> 'READY' OR o.delete_after = NEW.expires_at)) THEN
+        RAISE EXCEPTION 'Statement artifact has not been confirmed' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;

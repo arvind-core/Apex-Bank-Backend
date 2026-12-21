@@ -1204,6 +1204,35 @@ Important scheduled operations include:
 - Scheduled UPI payment execution.
 - Cleanup jobs for temporary records.
 
+The customer statement foundation records the next India-local generation
+slot and permits a bounded claim during the following 24 hours. PostgreSQL
+row locks and expiring tokens govern claim, finalization and cleanup.
+Generation reads a repeatable-read snapshot using a JDBC cursor, joining
+selected owned accounts to successful financial account effects. Each
+output has the same row model and applies the same 5,000-effect and 4 MiB
+limits. PDF uses PDFBox and an embedded font from its packaged resources.
+
+The delivery milestone connects `StatementWorkStore` to the scheduled worker.
+Use `claimGeneration` and `GenerateStatement.generate` to render a fresh file.
+Commit `startUpload` before calling storage and record `confirmUpload` after
+a confirmed upload. Reuse `storedForGeneration` when a retry already has a
+confirmed artifact. Load the attachment before `startInitialSend`, which
+checks the current customer and V84 destination revision and records the
+send intent. Invoke the email provider after that transaction ends, then
+pass the acceptance outcome to `finishInitialSend`. Only known retryable
+rejections are automatically retried. An acceptance timeout or expired
+sending lease must be treated as ambiguous. Bound provider calls to the
+lease time left. Abandoned upload intent cleanup allows a two-minute
+quarantine after lease expiration.
+
+The remaining HTTP routes use the same customer scope and persisted expiry.
+The resend queue uses the same stored artifact through `enqueueResend`,
+`claimResend`, `resendDestination` and `finishResend`. Cleanup expires both
+work queues, claims individual known object references, confirms deletion
+and then purges eligible metadata. R2, email and Redis calls run outside
+database transactions. Production activation and scheduling are outside
+the local foundation.
+
 The scheduler itself is not treated as the source of truth. If a schedule fires late, twice or after a related request has been cancelled, the backend must safely evaluate the current database state.
 
 ### Scheduled UPI payment execution

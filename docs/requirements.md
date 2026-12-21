@@ -1947,7 +1947,7 @@ Admin has a centralized configuration area for bank-wide policies.
 The live Admin catalog groups supported business policies by operation.
 See [the Admin configuration API](api.md#136-admin-configuration-center-apis)
 for the setting keys, availability and workflow effects. Existing writes
-retain their policy-specific contracts. The eleven scalar-backed policies
+retain their policy-specific contracts. The typed catalog policies
 can be initialized and updated through complete, typed, versioned Admin
 requests with one-day idempotency.
 
@@ -2386,7 +2386,12 @@ Account statements support:
 
 Combined statements are chronological and identify the source account.
 
-Statement generation is asynchronous and runs during the Admin-configured low-load night schedule.
+Statement generation is asynchronous and runs during the Admin-configured
+low-load night schedule. New requests snapshot the configured whole hour
+(0–5 in Asia/Kolkata, default 0) and temporary metadata retention (2–30 days
+after terminal state, default 7). The next India-local slot is persisted
+when the request is accepted. The heavy-job execution window, file lifetime
+and customer cooldown are fixed at 24 hours and have separate start times.
 
 Statement lifecycle:
 
@@ -2421,6 +2426,14 @@ A statement request is marked successful after the generated statement has been 
 Statements require authenticated access and use the fixed bank identity/branding.
 
 Statement data comes from permanent financial transaction history and includes the previous balance before a transaction and the updated balance after a transaction. The batch generator queries and streams these records using Spring JDBC projections rather than loading full JPA entity graphs into memory. These balance snapshots are not shown in the normal customer transaction history view.
+
+A statement row presents the successful posting's permanent account effect
+with its original amount, direction, previous and resulting balance. The
+posted event timestamp must fall in the selected India-local date range and
+be at or before the persisted UTC request cutoff. Combined statements show
+each selected leg of a transfer and use distinguishable masked account
+labels. A report that exceeds 5,000 effects or 4 MiB fails as a whole and
+the customer can choose a shorter range.
 
 The statement request is separate from the resulting financial transactions. Transaction records do not contain a field saying that the transaction came from a statement request, money request or scheduled payment.
 

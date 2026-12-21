@@ -1576,42 +1576,45 @@ an old business outcome does not recreate a deleted notice.
 
 ## 13.1 `statement_request`
 
-Purpose: asynchronous customer statement-generation request.
+V89 adds `statement_generation_hour_ist` and `statement_request_retention_days`
+to the existing `bank_configuration` singleton. V90 adds temporary statement
+work tables. A request stores its owner, format, India-local half-open date
+range, direction, UTC request time and cutoff, next slot, fixed execution
+deadline, configuration version, hour and retention days. Criteria and
+terminal state are immutable. A partial unique index permits one
+`REQUESTED` or `PROCESSING` request per customer. Customer locking serializes
+new requests with the transition that establishes the READY cooldown.
 
-Key fields:
-
-- `id`
-- `customer_id`
-- `format` — `PDF` or `CSV`
-- `from_date` / `to_date`
-- `filters`
-- `r2_object_key` — nullable path inside the Cloudflare R2 `statements/` folder once generated
-- `status` — `REQUESTED`, `PROCESSING`, `READY`, `FAILED`
-- `failure_reason` where needed
-- `requested_at`, `ready_at`, `expires_at` (`ready_at + 24 hours`)
-
-The generated statement file is stored temporarily in Cloudflare R2 under the `statements/` folder for 24 hours, and its R2 address and 24-hour cooldown are cached in Redis starting when the statement becomes `READY`.
-
----
+Each lease has an opaque token and deadline. Initial mail state and the
+snapshotted V84 destination revision are stored separately from request
+status. `READY` establishes `ready_at` and `expires_at` exactly 24 hours apart.
+Both terminal outcomes set a separate metadata purge boundary. A failed
+request does not affect cooldown. The general authenticated idempotency
+store retains the create result. Statement tables hold no request or file
+fingerprint.
 
 ## 13.2 `statement_request_account`
 
-Purpose: selected accounts for a statement request.
+The primary key is `(statement_request_id, account_id)`. A deferred constraint
+requires a nonempty selection, and composite foreign keys enforce that both
+the request and account belong to the same customer. Membership is inserted
+with the request and can be removed through request cleanup.
 
-Key fields:
+## 13.3 `statement_object` and `statement_resend`
 
-- `statement_request_id`
-- `account_id`
+An object intent is committed before an upload. The key is generated from an
+opaque UUID and the format inside the `statements/` prefix. A later lease can
+recover a confirmed artifact or retire an abandoned intent. Object references
+remain available for deletion until a matching cleanup lease confirms it.
+Customers' email addresses and attachment bytes are outside these tables.
 
-Primary key:
-
-```text
-(statement_request_id, account_id)
-```
-
-A statement request can therefore include one or multiple accounts.
-
-Only one new statement request is allowed for a customer within the configured 24-hour window.
+Each resend is a separate command with an opaque ID, destination revision,
+lease, attempt state, and an exact reference to the READY artifact and expiry.
+Only one resend per request can be active. A lease lost during a mail attempt
+is terminal and ambiguous. The same rule applies to the initial attachment.
+Metadata purge requires terminal delivery handling, completed object deletion,
+and the stored retention boundary. R2 operations and Redis caching are
+delivery-milestone integrations.
 
 ---
 

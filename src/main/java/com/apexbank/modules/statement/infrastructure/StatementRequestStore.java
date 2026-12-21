@@ -13,6 +13,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -68,14 +69,19 @@ public class StatementRequestStore {
                 """).param("id", id).param("customer", customer).param("accounts", uuidArray(criteria.accountIds())).update();
     }
 
-    public Optional<Metadata> find(UUID customer, UUID id) {
-        return jdbc.sql("SELECT " + FIELDS + " FROM statement_request WHERE customer_id = :customer AND id = :id")
-                .param("customer", customer).param("id", id).query(StatementRequestStore::metadata).optional();
+    public Optional<Metadata> find(UUID customer, UUID id, Instant now) {
+        return jdbc.sql("SELECT " + FIELDS + """
+                 FROM statement_request WHERE customer_id = :customer AND id = :id
+                    AND (purge_after IS NULL OR purge_after > :now)
+                """).param("customer", customer).param("id", id).param("now", utc(now))
+                .query(StatementRequestStore::metadata).optional();
     }
 
-    public Page list(UUID customer, Filters filters) {
-        var values = new MapSqlParameterSource("customer", customer);
-        var where = new StringBuilder(" FROM statement_request WHERE customer_id = :customer");
+    public Page list(UUID customer, Filters filters, Instant now) {
+        var values = new MapSqlParameterSource("customer", customer).addValue("now", utc(now));
+        var where = new StringBuilder("""
+                 FROM statement_request WHERE customer_id = :customer AND (purge_after IS NULL OR purge_after > :now)
+                """);
         if (filters.status() != null) {
             where.append(" AND status = :status");
             values.addValue("status", filters.status().name());
@@ -86,11 +92,11 @@ public class StatementRequestStore {
         }
         if (filters.from() != null) {
             where.append(" AND requested_at >= :from");
-            values.addValue("from", utc(filters.from()));
+            values.addValue("from", filterTime(filters.from()));
         }
         if (filters.until() != null) {
             where.append(" AND requested_at < :until");
-            values.addValue("until", utc(filters.until()));
+            values.addValue("until", filterTime(filters.until()));
         }
         long count = jdbc.sql("SELECT count(*)" + where).paramSource(values).query(Long.class).single();
         int offset = filters.page() * filters.pageSize();
@@ -121,7 +127,13 @@ public class StatementRequestStore {
         return value.atOffset(ZoneOffset.UTC);
     }
 
+    // PostgreSQL stores microseconds. Round both half-open bounds up to preserve comparisons.
+    private static OffsetDateTime filterTime(Instant bound) {
+        Instant floor = bound.truncatedTo(ChronoUnit.MICROS);
+        return utc(bound.equals(floor) ? floor : floor.plus(1, ChronoUnit.MICROS));
+    }
+
     private static SqlArrayValue uuidArray(List<UUID> ids) {
-        return new SqlArrayValue("uuid", ids.toArray(UUID[]::new));
+        return new SqlArrayValue("uuid", ids.toArray());
     }
 }

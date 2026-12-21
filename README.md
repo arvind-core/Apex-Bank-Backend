@@ -1157,6 +1157,17 @@ update within one day. Complete PATCH values can initialize unset policies
 after singleton setup. See the
 [Admin configuration API](docs/api.md#136-admin-configuration-center-apis).
 
+### Customer account statement foundation
+
+The local statement API accepts requests and serves request metadata. Use
+`STATEMENT_HTTP_ENABLED=true`, `CUSTOMER_ACCOUNT_HTTP_ENABLED=true` and
+`JWT_ENABLED=true` with direct `local` or `test` and
+`server.forward-headers-strategy=none`. Any active `prod` profile keeps the
+API disabled. The Admin `statements` category supplies the generation hour
+and temporary metadata retention for future requests. The delivery worker
+and download/resend routes are reserved for the delivery milestone. See the
+[statement API](docs/api.md#153-statement-api-overview).
+
 ### Credit-card billing and scheduled jobs
 
 Repay an issued card from any eligible active account you own. Manual

@@ -91,12 +91,13 @@ public class Statements {
                 || filters.from() != null && filters.until() != null && !filters.from().isBefore(filters.until())) {
             throw invalidRequest();
         }
-        return requests.list(customer, filters);
+        return requests.list(customer, filters, clock.instant().truncatedTo(ChronoUnit.MICROS));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, timeout = 5)
     public Metadata detail(AuthenticatedIdentity actor, UUID id) {
-        return requests.find(access.requireReadableCustomer(actor), id).orElseThrow(Statements::notFound);
+        var customer = access.requireReadableCustomer(actor);
+        return requests.find(customer, id, clock.instant().truncatedTo(ChronoUnit.MICROS)).orElseThrow(Statements::notFound);
     }
 
     private static Criteria normalize(Criteria input, Instant now) {

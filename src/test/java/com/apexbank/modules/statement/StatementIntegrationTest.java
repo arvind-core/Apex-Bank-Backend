@@ -1,7 +1,10 @@
 package com.apexbank.modules.statement;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.opening.OpenCustomerAccount;
+import com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer;
+import com.apexbank.modules.account.domain.Account.Status;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.Employee;
@@ -9,18 +12,23 @@ import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.customer.application.identity.CustomerIdentityService;
 import com.apexbank.modules.finance.application.central.InjectCentralFunds;
+import com.apexbank.modules.finance.application.central.TransferFunds.Method;
 import com.apexbank.modules.organization.application.branch.CreateBranch;
 import com.apexbank.modules.upi.application.initialization.DefaultUpiReservationService;
+import com.apexbank.modules.statement.application.GenerateStatement;
+import com.apexbank.modules.statement.domain.StatementRequest;
 import com.apexbank.modules.statement.domain.StatementRequest.Failure;
 import com.apexbank.modules.statement.infrastructure.StatementWorkStore;
 import com.apexbank.modules.statement.infrastructure.StatementWorkStore.SendOutcome;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Base64;
@@ -30,6 +38,8 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -86,6 +96,9 @@ class StatementIntegrationTest {
     @Autowired private PlatformTransactionManager transactions;
     @Autowired private TokenOperations tokens;
     @Autowired private StatementWorkStore work;
+    @Autowired private GenerateStatement generate;
+    @Autowired private ExecuteAccountTransfer transfers;
+    @Autowired private AccountExpiry accountExpiry;
     @Autowired private CustomerIdentityService customers;
     @Autowired private DefaultUpiReservationService upis;
     @Autowired private OpenCustomerAccount opening;
@@ -169,6 +182,8 @@ class StatementIntegrationTest {
         authorized(owner, get(ROOT).param("from", NOW.toString()).param("format", "CSV")
                 .param("sort", "requestedAt,asc")).andExpect(jsonPath("$.totalElements").value(1));
         authorized(owner, get(ROOT).param("until", NOW.toString())).andExpect(jsonPath("$.totalElements").value(0));
+        authorized(owner, get(ROOT).param("from", NOW.plusNanos(1).toString())).andExpect(jsonPath("$.totalElements").value(0));
+        authorized(owner, get(ROOT).param("until", NOW.plusNanos(1).toString())).andExpect(jsonPath("$.totalElements").value(1));
         authorized(owner, get(ROOT).param("page", "1001")).andExpect(status().isBadRequest());
         authorized(owner, get(ROOT).param("sort", "status")).andExpect(status().isBadRequest());
         authorized(owner, get(ROOT).param("status", "READY", "FAILED")).andExpect(status().isBadRequest());
@@ -210,7 +225,9 @@ class StatementIntegrationTest {
         UUID request = submit(owner, originalKey, account);
         assertThat(work.claimGeneration()).isEmpty();
         at(SLOT);
-        var lease = work.claimGeneration().orElseThrow();
+        var claims = race(work::claimGeneration, work::claimGeneration);
+        assertThat(claims.stream().flatMap(java.util.Optional::stream)).hasSize(1);
+        var lease = claims.stream().flatMap(java.util.Optional::stream).findFirst().orElseThrow();
         assertThat(lease.id()).isEqualTo(request);
         assertThat(work.startInitialSend(lease)).isEmpty();
         var artifact = work.startUpload(lease).orElseThrow();
@@ -287,6 +304,7 @@ class StatementIntegrationTest {
         assertThat(cleanups).extracting(StatementWorkStore.Cleanup::id).containsExactlyInAnyOrder(abandoned.id(), current.id());
         at(SLOT.plusSeconds(8 * 86_400));
         assertThat(work.purgeMetadata()).isZero();
+        authorized(owner, get(ROOT + "/" + request)).andExpect(status().isNotFound());
         assertThat(work.confirmObjectDeleted(cleanups.getFirst())).isFalse();
         assertThat(work.expireGeneration()).isOne();
         for (int index = 0; index < 2; index++) {
@@ -317,6 +335,119 @@ class StatementIntegrationTest {
         var next = work.claimGeneration().orElseThrow();
         assertThat(work.finishGenerationFailure(next, Failure.STATEMENT_LIMIT_EXCEEDED, false)).isTrue();
         authorized(owner, get(ROOT + "/" + subsequent)).andExpect(jsonPath("$.failureCode").value("STATEMENT_LIMIT_EXCEEDED"));
+    }
+
+    @Test
+    void rendersRealEffectsWithFeesCutoffAndBothTransferLegs() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        var foreign = actor(UserRole.CUSTOMER);
+        UUID savings = open(owner, AccountType.SAVINGS);
+        String savingsNumber = accountNumber(savings);
+        jdbc.sql("SELECT setval('customer_account_number_seq', :value)")
+                .param("value", Long.parseLong(savingsNumber) + 9_999).query(Long.class).single();
+        UUID current = open(owner, AccountType.CURRENT);
+        UUID unrelated = open(foreign, AccountType.SAVINGS);
+        transferPolicy();
+        var transfer = transfers.execute(owner, savings, current, Method.OWN_ACCOUNT, new BigDecimal("5.25"),
+                "Sensitive synthetic remark", key());
+        assertThat(transfer.status()).isEqualTo("SUCCESS");
+        var postedAt = jdbc.sql("SELECT transaction_at FROM financial_transaction WHERE transaction_reference = :reference")
+                .param("reference", transfer.transactionReference()).query(OffsetDateTime.class).single().toInstant();
+        at(postedAt);
+        var businessDate = postedAt.atZone(StatementRequest.BUSINESS_ZONE).toLocalDate();
+        String payload = reportPayload(businessDate, "CSV", "ALL", savings, current);
+        UUID request = requestId(authorized(owner, postRequest(key(), payload)).andExpect(status().isAccepted()).andReturn());
+
+        var later = transfers.execute(foreign, unrelated, savings, Method.ACCOUNT_IFSC, new BigDecimal("1.00"),
+                "Foreign data", key());
+        assertThat(later.status()).isEqualTo("SUCCESS");
+        var failed = transfers.execute(owner, savings, current, Method.OWN_ACCOUNT, new BigDecimal("40.00"), null, key());
+        assertThat(failed.status()).isEqualTo("FAILED");
+        Instant slot = StatementRequest.nextSlot(postedAt, 0);
+        at(slot);
+        var lease = work.claimGeneration().orElseThrow();
+        assertThat(lease.id()).isEqualTo(request);
+        Long effects = jdbc.sql("SELECT count(*) FROM transaction_account_effect").query(Long.class).single();
+        String csv = new String(generate.generate(lease).orElseThrow().bytes(), StandardCharsets.UTF_8);
+        assertThat(csv).contains("Apex Bank", "Cutoff filters posted event timestamps", "ACCOUNT_INITIAL_FUNDING")
+                .contains("\"DEBIT\",\"6.00\",\"25.00\",\"19.00\"", "\"CREDIT\",\"5.25\",\"25.00\",\"30.25\"")
+                .doesNotContain(later.transactionReference(), failed.transactionReference(), "Sensitive synthetic remark",
+                        "Foreign data", accountNumber(savings), accountNumber(current), accountNumber(unrelated));
+        String suffix = savingsNumber.substring(8);
+        assertThat(csv).contains("A1 ****" + suffix, "A2 ****" + suffix);
+        var references = csv.lines().filter(line -> line.contains(transfer.transactionReference())).toList();
+        assertThat(references).hasSize(2);
+        boolean savingsFirst = jdbc.sql("SELECT CAST(:savings AS uuid) < CAST(:current AS uuid)")
+                .param("savings", savings).param("current", current).query(Boolean.class).single();
+        assertThat(references.getFirst()).contains(savingsFirst ? "\"DEBIT\"" : "\"CREDIT\"");
+        assertThat(jdbc.sql("SELECT count(*) FROM transaction_account_effect").query(Long.class).single()).isEqualTo(effects);
+        assertThat(work.finishGenerationFailure(lease, Failure.STATEMENT_GENERATION_FAILED, false)).isTrue();
+
+        String pdfPayload = reportPayload(businessDate, "PDF", "OUTGOING", savings, current);
+        authorized(owner, postRequest(key(), pdfPayload)).andExpect(status().isAccepted());
+        var pdfLease = work.claimGeneration().orElseThrow();
+        try (var pdf = Loader.loadPDF(generate.generate(pdfLease).orElseThrow().bytes())) {
+            String text = new PDFTextStripper().getText(pdf);
+            assertThat(text).contains("Apex Bank Account Statement", transfer.transactionReference(), "DEBIT",
+                            "6.00", "25.00", "19.00", "Page 1")
+                    .doesNotContain("ACCOUNT_INITIAL_FUNDING", "CREDIT", later.transactionReference(),
+                            failed.transactionReference(), accountNumber(unrelated));
+        }
+    }
+
+    @Test
+    void readsClosedAccountHistoryAndUsesAnExclusiveIndiaDateEnd() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID savings = open(owner, AccountType.SAVINGS);
+        UUID current = open(owner, AccountType.CURRENT);
+        transferPolicy();
+        jdbc.sql("UPDATE bank_configuration SET own_account_fee = 0").update();
+        assertThat(transfers.execute(owner, savings, current, Method.OWN_ACCOUNT, new BigDecimal("25.00"), null, key())
+                .status()).isEqualTo("SUCCESS");
+        var cooling = jdbc.sql("""
+                UPDATE account SET status = 'CLOSURE_COOLING', closure_cooling_ends_at = clock_timestamp()
+                WHERE id = :id RETURNING closure_cooling_ends_at, updated_at
+                """).param("id", savings).query((row, index) -> List.of(
+                        row.getObject("closure_cooling_ends_at", OffsetDateTime.class).toInstant(),
+                        row.getObject("updated_at", OffsetDateTime.class).toInstant())).single();
+        accountExpiry.expire(savings, Status.CLOSURE_COOLING, cooling.getFirst(), cooling.getLast());
+        assertThat(jdbc.sql("SELECT status FROM account WHERE id = :id").param("id", savings).query(String.class).single())
+                .isEqualTo("CLOSED");
+        Instant after = accountExpiry.now();
+        var businessDate = after.atZone(StatementRequest.BUSINESS_ZONE).toLocalDate();
+        at(after);
+        authorized(owner, postRequest(key(), reportPayload(businessDate.minusDays(1), "CSV", "INCOMING", savings)))
+                .andExpect(status().isAccepted());
+        at(StatementRequest.nextSlot(after, 0));
+        var first = work.claimGeneration().orElseThrow();
+        String empty = new String(generate.generate(first).orElseThrow().bytes(), StandardCharsets.UTF_8);
+        assertThat(empty).contains("No posted account activity").doesNotContain("ACCOUNT_INITIAL_FUNDING");
+        assertThat(work.finishGenerationFailure(first, Failure.STATEMENT_GENERATION_FAILED, false)).isTrue();
+        authorized(owner, postRequest(key(), reportPayload(businessDate, "CSV", "INCOMING", savings)))
+                .andExpect(status().isAccepted());
+        String csv = new String(generate.generate(work.claimGeneration().orElseThrow()).orElseThrow().bytes(),
+                StandardCharsets.UTF_8);
+        assertThat(csv).contains("ACCOUNT_INITIAL_FUNDING", "\"CREDIT\",\"25.00\",\"0.00\",\"25.00\"")
+                .doesNotContain("DEBIT");
+    }
+
+    private String accountNumber(UUID id) {
+        return jdbc.sql("SELECT account_number FROM account WHERE id = :id").param("id", id).query(String.class).single();
+    }
+
+    private void transferPolicy() {
+        jdbc.sql("""
+                UPDATE bank_configuration SET transfer_minimum = .01, transfer_maximum = 100,
+                    transfer_daily_maximum = 100, transfer_otp_threshold = 100,
+                    own_account_fee = .75, account_ifsc_fee = 0
+                """).update();
+    }
+
+    private static String reportPayload(LocalDate date, String format, String direction, UUID... accounts) {
+        var ids = java.util.Arrays.stream(accounts).map(id -> "\"" + id + "\"").toList();
+        return """
+                {"accountIds":%s,"format":"%s","direction":"%s","from":"%s","until":"%s"}
+                """.formatted(ids, format, direction, date, date.plusDays(1));
     }
 
     private UUID tryResend(UUID customer, UUID request, UUID id) {

@@ -234,8 +234,8 @@ public class StatementWorkStore {
         }
         var now = utc(now());
         var inserted = jdbc.sql("""
-                INSERT INTO statement_resend (id, request_id, destination_revision, created_at, send_before, due_at, status)
-                SELECT :delivery, r.id, c.notification_email_revision, :now, r.expires_at, :now, 'QUEUED'
+                INSERT INTO statement_resend (id, request_id, artifact_id, destination_revision, created_at, send_before, due_at, status)
+                SELECT :delivery, r.id, r.artifact_id, c.notification_email_revision, :now, r.expires_at, :now, 'QUEUED'
                 FROM statement_request r JOIN customer c ON r.customer_id = c.id
                 JOIN statement_object o ON o.id = r.artifact_id
                 WHERE r.id = :id AND r.status = 'READY' AND r.expires_at > :now AND o.state = 'STORED'
@@ -254,8 +254,7 @@ public class StatementWorkStore {
         return jdbc.sql("""
                 WITH candidate AS (
                     SELECT s.id, o.id AS object_id, o.format, o.object_key, o.byte_count
-                    FROM statement_resend s JOIN statement_request r ON r.id = s.request_id
-                    JOIN statement_object o ON o.id = r.artifact_id
+                    FROM statement_resend s JOIN statement_object o ON o.id = s.artifact_id
                     WHERE s.status = 'QUEUED' AND s.due_at <= :now AND s.send_before > :now AND s.attempts < 3
                         AND o.state = 'STORED'
                     ORDER BY s.due_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED
@@ -297,9 +296,9 @@ public class StatementWorkStore {
     public int expireResends() {
         return jdbc.sql("""
                 WITH candidate AS (
-                    SELECT id FROM statement_resend WHERE (status = 'QUEUED' AND send_before <= :now)
-                        OR (status = 'SENDING' AND lease_until <= :now)
-                    ORDER BY send_before, id LIMIT 32 FOR UPDATE SKIP LOCKED
+                    SELECT id FROM statement_resend WHERE status IN ('QUEUED', 'SENDING')
+                        AND coalesce(lease_until, send_before) <= :now
+                    ORDER BY coalesce(lease_until, send_before), id LIMIT 32 FOR UPDATE SKIP LOCKED
                 )
                 UPDATE statement_resend s SET status = CASE WHEN s.status = 'SENDING' THEN 'AMBIGUOUS' ELSE 'FAILED' END,
                     lease_token = NULL, lease_until = NULL FROM candidate WHERE s.id = candidate.id
@@ -312,7 +311,7 @@ public class StatementWorkStore {
                     SELECT o.id FROM statement_object o
                     WHERE o.state IN ('ABANDONED', 'STORED') AND o.delete_after <= :now
                         AND (o.cleanup_until IS NULL OR o.cleanup_until <= :now)
-                        AND NOT EXISTS (SELECT 1 FROM statement_resend s WHERE s.request_id = o.request_id
+                        AND NOT EXISTS (SELECT 1 FROM statement_resend s WHERE s.artifact_id = o.id
                             AND s.status IN ('QUEUED', 'SENDING'))
                     ORDER BY o.delete_after, o.id LIMIT 1 FOR UPDATE SKIP LOCKED
                 )
