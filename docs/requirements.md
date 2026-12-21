@@ -218,9 +218,10 @@ OTP generation and verification are rate-limited. The system also limits repeate
 For a public Forgot User ID flow, successful verification consumes the challenge and initiates the asynchronous email containing the customer's login ID. For registration, successful OTP verification marks the challenge `VERIFIED`; the following registration-completion endpoint consumes it while creating the customer records atomically. For other protected operations, the challenge is consumed by the operation it authorizes.
 
 Bounded authentication cleanup removes expired OTP rows, abandoned registration
-snapshots, expired recovery delivery intents and idempotency records after
-their retention deadlines. The application entry point is available to future
-scheduled-job infrastructure.
+snapshots, expired recovery delivery intents, expired employee invitations
+and idempotency records at their stored retention deadlines or later. Admin
+controls the India-local hour and calendar-day interval for physical cleanup.
+Each operation enforces its stored expiry even when cleanup is pending.
 
 ## 4.2 Customer profile
 
@@ -2278,6 +2279,15 @@ Cleanup may happen later than the configured validity period. This is acceptable
 Funding requests are excluded from automatic request cleanup because they remain pending until Admin resolves them.
 
 Running the cleanup job again must be safe.
+
+Authentication cleanup uses an independent PostgreSQL schedule. Admin sets
+the Asia/Kolkata hour and interval in calendar days. A tick checks if the
+latest slot is eligible and performs at most one bounded batch. If a batch
+fills a store's limit, later ticks continue the same pass using its original
+cutoff. Duplicate or competing ticks cannot complete the same slot twice.
+The local/test implementation is opt-in. Any production activation requires
+separate approval.
+
 # 37. Audit Logging
 
 Critical operations create audit records.

@@ -18273,6 +18273,205 @@
           "description": "Requires an eligible Admin and organization HTTP activation in direct local/test. Run the starting-score examples in order on a local simulation. See docs/api.md §136.",
           "item": [
             {
+              "name": "List Authentication Configuration Settings",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Authentication exposes OTP and cleanup settings at one version\", () => {",
+                      "  pm.response.to.have.status(200);",
+                      "  const settings = pm.response.json();",
+                      "  pm.expect(settings.map(setting => setting.settingKey)).to.have.members([\"customerOtpPolicy\", \"authenticationCleanupHourIst\", \"authenticationCleanupIntervalDays\"]);",
+                      "  pm.expect(new Set(settings.map(setting => setting.version)).size).to.equal(1);",
+                      "  pm.collectionVariables.set(\"authenticationCleanupVersion\", String(settings[0].version));",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/categories/authentication/settings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "categories",
+                    "authentication",
+                    "settings"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Read the current values and shared version. Run this before each PATCH on a disposable local bank."
+              },
+              "response": []
+            },
+            {
+              "name": "Update Authentication Cleanup Hour",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Cleanup policy was updated\", () => {",
+                      "  pm.response.to.have.status(200);",
+                      "  const setting = pm.response.json();",
+                      "  pm.expect(setting.settingKey).to.equal(\"authenticationCleanupHourIst\");",
+                      "  pm.expect(setting.version).to.equal(Number(pm.collectionVariables.get(\"authenticationCleanupVersion\")) + 1);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{$guid}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/settings/authenticationCleanupHourIst",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "settings",
+                    "authenticationCleanupHourIst"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"value\": 5,\n  \"expectedVersion\": {{authenticationCleanupVersion}},\n  \"reason\": \"Test a 05:00 Asia/Kolkata cleanup slot\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "description": "Whole number 0–23, default 4. Refresh the catalog version and choose a different value before sending. The change applies to future physical cleanup passes. Stored deadlines are preserved."
+              },
+              "response": []
+            },
+            {
+              "name": "Update Authentication Cleanup Interval",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Cleanup policy was updated\", () => {",
+                      "  pm.response.to.have.status(200);",
+                      "  const setting = pm.response.json();",
+                      "  pm.expect(setting.settingKey).to.equal(\"authenticationCleanupIntervalDays\");",
+                      "  pm.expect(setting.version).to.equal(Number(pm.collectionVariables.get(\"authenticationCleanupVersion\")) + 1);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{$guid}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/settings/authenticationCleanupIntervalDays",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "settings",
+                    "authenticationCleanupIntervalDays"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"value\": 7,\n  \"expectedVersion\": {{authenticationCleanupVersion}},\n  \"reason\": \"Test a weekly authentication cleanup pass\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "description": "Whole number 1–30, default 1. Refresh the catalog version and choose a different value before sending. The change applies to future physical cleanup passes. Stored deadlines are preserved."
+              },
+              "response": []
+            },
+            {
               "name": "List Accounts Configuration Settings",
               "event": [
                 {

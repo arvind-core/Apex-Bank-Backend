@@ -10,6 +10,7 @@ import com.apexbank.modules.account.application.scheduled.LoanOriginationRecover
 import com.apexbank.modules.account.application.scheduled.LoanCollectionRequested;
 import com.apexbank.modules.account.application.scheduled.ScheduledPaymentRecovery;
 import com.apexbank.modules.organization.application.decommission.BranchDecommissionExecution;
+import com.apexbank.shared.scheduling.AuthenticationCleanupRequested;
 import com.apexbank.shared.scheduling.StatementJobRequested;
 import com.apexbank.shared.scheduling.StatementJobRequested.Kind;
 import org.springframework.boot.WebApplicationType;
@@ -143,6 +144,19 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
             Map<String, Object> event,
             Context context
     ) {
+        if (event != null && "AUTHENTICATION_CLEANUP".equals(event.get("type"))) {
+            if (event.size() != 1 || context == null) {
+                throw new IllegalArgumentException("Invalid scheduled authentication cleanup event");
+            }
+            if (context.getRemainingTimeInMillis() >= AuthenticationCleanupRequested.MIN_REMAINING_MILLIS) {
+                var application = applicationContext();
+                if (context.getRemainingTimeInMillis() >= AuthenticationCleanupRequested.MIN_REMAINING_MILLIS) {
+                    application.publishEvent(new AuthenticationCleanupRequested(context::getRemainingTimeInMillis));
+                }
+            }
+            return;
+        }
+
         if (event != null && ("STATEMENT_GENERATION".equals(event.get("type"))
                 || "STATEMENT_MAINTENANCE".equals(event.get("type")))) {
             if (event.size() != 1 || context == null) {

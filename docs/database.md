@@ -1742,6 +1742,23 @@ V29 indexes expiry for bounded authentication cleanup. Cleanup skips locked
 rows and deletes expired invitation records only. The pending marker, employee
 and audit history are preserved.
 
+### Authentication cleanup schedule
+
+V92 adds `authentication_cleanup_hour_ist` (0–23, default 4) and
+`authentication_cleanup_interval_days` (1–30, default 1) to
+`bank_configuration`. V92 seeds the operational singleton
+`authentication_cleanup_schedule`. It stores the last completed India-local
+slot date and, during a pass that needs another batch, the active slot date
+and frozen UTC cutoff at microsecond precision. Schedule progress and the
+ordered deletes commit in the same transaction. Stored expiry deadlines
+remain authoritative for OTP, recovery delivery, invitations and idempotency.
+Cleanup deletes in this order: expired idempotency records, expired recovery
+delivery intents, eligible expired OTP challenges, then expired invitations.
+A remaining delivery intent protects its challenge. Batches skip locked
+rows. A short batch across all stores completes the slot even when locks
+left some rows for a later pass. A database failure leaves the schedule and
+eligible data in their pre-batch state.
+
 ### Employee password-change challenges
 
 V29 adds the dedicated `EMPLOYEE_CHANGE_PASSWORD` OTP purpose and enforces a

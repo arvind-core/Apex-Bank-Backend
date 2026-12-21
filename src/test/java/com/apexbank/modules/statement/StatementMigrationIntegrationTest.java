@@ -42,10 +42,11 @@ class StatementMigrationIntegrationTest {
         String history = jdbc.sql(historySql).query(String.class).single();
 
         var latest = Flyway.configure().dataSource(dataSource).schemas(schema).load();
-        assertThat(latest.migrate().migrationsExecuted).isEqualTo(3);
+        assertThat(latest.migrate().migrationsExecuted).isEqualTo(4);
         latest.validate();
         assertThat(jdbc.sql("""
-                SELECT (to_jsonb(c) - 'statement_generation_hour_ist' - 'statement_request_retention_days')::text
+                SELECT (to_jsonb(c) - 'statement_generation_hour_ist' - 'statement_request_retention_days'
+                    - 'authentication_cleanup_hour_ist' - 'authentication_cleanup_interval_days')::text
                 FROM bank_configuration c
                 """).query(String.class).single()).isEqualTo(before);
         assertThat(jdbc.sql(historySql).query(String.class).single()).isEqualTo(history);

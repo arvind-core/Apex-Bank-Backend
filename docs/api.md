@@ -10311,7 +10311,7 @@ the following live policies.
 | `branch-transfers` | `branchTransferValidityPolicy` |
 | `branch-funding` | `branchFundingPolicy`, `initialBranchFunding` |
 | `profile-changes` | `profileChangeValidityPolicy` |
-| `authentication` | `customerOtpPolicy` |
+| `authentication` | `customerOtpPolicy`, `authenticationCleanupHourIst`, `authenticationCleanupIntervalDays` |
 | `accounts` | `openingFundingPolicy`, `accountClosurePolicy` |
 | `branch-operations` | `managerDeactivationGraceDays` |
 | `money-requests` | `moneyRequestValidityHours` |
@@ -10390,6 +10390,8 @@ values. Cent amounts accept at most two fractional digits.
 | Setting | Complete value and effect |
 |---|---|
 | `customerOtpPolicy` | Object with integer `length`, `validitySeconds`, `maxAttempts`, `consumptionSeconds` and `resendCooldownSeconds`. Resend cooldown must be shorter than validity. New customer OTP issuance and checks that already consult the current policy use the new settings. Existing challenges retain stored timestamps. Employee OTP uses its deployment policy. |
+| `authenticationCleanupHourIst` | Whole hour 0–23 in Asia/Kolkata, default 4. Sets the hour for future physical cleanup passes. Stored expiry deadlines are preserved. |
+| `authenticationCleanupIntervalDays` | Whole calendar days 1–30, default 1. Sets the interval for future physical cleanup passes. Stored expiry deadlines are preserved. |
 | `initialTrustScore` | Integer 1–100 for registration. Previously assigned scores and their histories are preserved. |
 | `openingFundingPolicy` | Object with positive INR `savings` and `current`. Supply both together. Each amount applies when a new account of its type is opened. Existing deposits and openings are preserved. |
 | `initialBranchFunding` | Positive INR amount for the next branch creation, subject to available Central Ledger funds. Existing allocations are preserved. |
@@ -10402,6 +10404,11 @@ values. Cent amounts accept at most two fractional digits.
 | `transferPolicy` | Object with positive INR `minimum`, `maximum` and `dailyMaximum`, nonnegative INR `otpThreshold`, and `dailyCount` as a positive integer or explicit null. Include `accountIfsc`, `ownAccount` and `upi`, each with a nonnegative INR `fee` and positive INR `maximum` or explicit null. |
 | `statementGenerationHourIst` | Whole local hour 0–5 in Asia/Kolkata. Defaults to 0. Used to determine the generation slot for new customer account statements. |
 | `statementRequestRetentionDays` | Whole days 2–30 from terminal state. Defaults to 7. Snapshotted at request creation and applies to temporary metadata. |
+
+The authentication cleanup settings share the configuration version, history
+and idempotency rules with other Admin PATCH operations. An active cleanup pass
+keeps its recorded slot and cutoff when either setting changes. The standard
+Admin catalog is the HTTP surface for these settings.
 
 The transfer minimum must fit the global maximum, daily maximum and each
 explicit rail maximum. A null rail maximum uses the global maximum. A null
@@ -10639,7 +10646,9 @@ products use their dedicated endpoints. The `notifications` category contains
 use whole numbers and the shared expected version, reason, idempotency and
 history rules. The `statements` category uses those same rules. It governs
 the generation hour and temporary request retention. File expiry, cooldown
-and the heavy-job execution window are each fixed at 24 hours. Other cleanup
+and the heavy-job execution window are each fixed at 24 hours. The
+`authentication` cleanup settings use the shared Admin update rules and
+govern the hour and interval for physical deletion. Other cleanup
 schedules, support contacts, capital ratios and branch lending limits remain
 outside this catalog.
 

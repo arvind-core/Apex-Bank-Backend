@@ -2095,16 +2095,37 @@ per store. Expiry indexes support selection, and `FOR UPDATE SKIP LOCKED`
 leaves rows held by foreground requests or other workers for later runs.
 The idempotency batch precedes OTP deletion, consistent with registration's
 lock order. A challenge with a remaining recovery delivery intent stays in
-place until the intent can be deleted within its own batch. Audit history
-is permanent, and Redis OTP cache entries expire through their own TTL.
+place until the intent can be deleted within its own batch. Invitations run
+last. Audit history is permanent, and Redis OTP cache entries expire through
+their own TTL.
 
 Registration replay lasts until its stored deadline independently of the
 OTP row. If cleanup removes an expired idempotency record between a conflicting
 insert and the replay lookup, that request returns an idempotency conflict
 without executing the operation. Once an owner-scoped record has been removed,
 a later use of the key is a new request and must satisfy that operation's
-own business preconditions. The cleanup entry point is available for a
-future scheduled Lambda.
+own business preconditions. Other operations sharing the idempotency store
+also retain their own persisted replay deadlines.
+
+The scheduled runner locks a PostgreSQL singleton with `FOR UPDATE SKIP LOCKED`
+and reads the current cleanup policy after acquiring the lock. On first use
+it waits for today's configured India-local hour. Later slots are anchored
+to the last completed local date and spaced by the current interval. After
+a gap the runner claims the latest due slot. The first batch fixes the
+pass's UTC cutoff to the actual claim time. A full batch persists the slot
+and cutoff for continuation. A short batch in all stores advances the completed
+slot and clears active progress. Deletes and progress commit together in one
+READ COMMITTED transaction per tick.
+
+The existing scheduled-job handler accepts the single-field event
+`{"type":"AUTHENTICATION_CLEANUP"}`. It publishes a typed application event
+with a live remaining-time supplier. The handler checks for at least 15 seconds
+both before and after obtaining the application context. The runner checks
+again immediately before beginning its five-second transaction. A database
+failure propagates from the handler so a later eligible tick can retry.
+An opted-in local servlet scheduler uses the same runner once a minute.
+The activation flag defaults to false. Explicit local or test profiles are
+required, and any active prod profile vetoes the runner.
 
 ### Authenticated password change
 

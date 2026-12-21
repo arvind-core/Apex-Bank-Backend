@@ -9,6 +9,16 @@ public final class BankPolicyValues {
 
     private BankPolicyValues() {}
 
+    public record AuthenticationCleanupPolicy(int hourIst, int intervalDays) {
+        public static final int DEFAULT_HOUR_IST = 4;
+        public static final int DEFAULT_INTERVAL_DAYS = 1;
+
+        public AuthenticationCleanupPolicy {
+            range(hourIst, 0, 23);
+            range(intervalDays, 1, 30);
+        }
+    }
+
     public record CustomerOtpPolicy(int length, int validitySeconds, int maxAttempts, int consumptionSeconds, int resendCooldownSeconds) {
         public CustomerOtpPolicy {
             range(length, 4, 8);
