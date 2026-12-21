@@ -1,6 +1,7 @@
 package com.apexbank.modules.configuration.application;
 
 import com.apexbank.modules.configuration.domain.BankConfiguration;
+import com.apexbank.modules.configuration.domain.BankPolicyValues.AuthenticationCleanupPolicy;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy;
 import com.apexbank.modules.configuration.infrastructure.persistence.BankConfigurationRepository;
@@ -253,6 +254,21 @@ public class BankConfigurationService {
     }
 
     public record StatementPolicy(int generationHourIst, int retentionDays, long version) {}
+
+    public Optional<AuthenticationCleanupPolicy> findAuthenticationCleanupPolicy() {
+        return repository.findAuthenticationCleanupSettings().flatMap(settings -> {
+            Integer hour = settings.getHourIst();
+            Integer days = settings.getIntervalDays();
+            if (hour == null || days == null) {
+                return Optional.empty();
+            }
+            try {
+                return Optional.of(new AuthenticationCleanupPolicy(hour, days));
+            } catch (IllegalArgumentException invalid) {
+                return Optional.empty();
+            }
+        });
+    }
 
     private BankConfiguration readConfiguration(Supplier<ApexBankException> unavailable) {
         return findConfiguration(unavailable).orElseThrow(unavailable);

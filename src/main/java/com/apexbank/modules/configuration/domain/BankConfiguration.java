@@ -1,6 +1,7 @@
 package com.apexbank.modules.configuration.domain;
 
 import com.apexbank.modules.configuration.domain.BankPolicyValues.AccountClosurePolicy;
+import com.apexbank.modules.configuration.domain.BankPolicyValues.AuthenticationCleanupPolicy;
 import com.apexbank.modules.configuration.domain.BankPolicyValues.CustomerOtpPolicy;
 import com.apexbank.modules.configuration.domain.BankPolicyValues.OpeningFundingPolicy;
 import com.apexbank.modules.configuration.domain.BankPolicyValues.ScheduledPaymentPolicy;
@@ -139,6 +140,12 @@ public class BankConfiguration {
     private int statementRequestRetentionDays = 7;
 
     @Column(nullable = false)
+    private int authenticationCleanupHourIst = AuthenticationCleanupPolicy.DEFAULT_HOUR_IST;
+
+    @Column(nullable = false)
+    private int authenticationCleanupIntervalDays = AuthenticationCleanupPolicy.DEFAULT_INTERVAL_DAYS;
+
+    @Column(nullable = false)
     private long configurationVersion;
 
     @Column(name = "created_at", nullable = false, updatable = false)
@@ -203,6 +210,18 @@ public class BankConfiguration {
     public void updateStatementRequestRetentionDays(int days, Instant now) {
         BankPolicyValues.range(days, 2, 30);
         statementRequestRetentionDays = days;
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateAuthenticationCleanupHourIst(int hour, Instant now) {
+        BankPolicyValues.range(hour, 0, 23);
+        authenticationCleanupHourIst = hour;
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateAuthenticationCleanupIntervalDays(int days, Instant now) {
+        BankPolicyValues.range(days, 1, 30);
+        authenticationCleanupIntervalDays = days;
         advanceConfigurationVersion(now);
     }
 

@@ -16,6 +16,17 @@ public interface BankConfigurationRepository
     @Query("select c from BankConfiguration c where c.id = 1")
     Optional<BankConfiguration> lockActiveConfiguration();
 
+    @Query("""
+            select c.authenticationCleanupHourIst as hourIst, c.authenticationCleanupIntervalDays as intervalDays
+            from BankConfiguration c where c.id = 1
+            """)
+    Optional<AuthenticationCleanupSettings> findAuthenticationCleanupSettings();
+
     @Transactional(readOnly = true)
     Optional<BankConfiguration> findById(Short id);
+
+    interface AuthenticationCleanupSettings {
+        Integer getHourIst();
+        Integer getIntervalDays();
+    }
 }

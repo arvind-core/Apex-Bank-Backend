@@ -10311,7 +10311,7 @@ the following live policies.
 | `branch-transfers` | `branchTransferValidityPolicy` |
 | `branch-funding` | `branchFundingPolicy`, `initialBranchFunding` |
 | `profile-changes` | `profileChangeValidityPolicy` |
-| `authentication` | `customerOtpPolicy` |
+| `authentication` | `customerOtpPolicy`, `authenticationCleanupHourIst`, `authenticationCleanupIntervalDays` |
 | `accounts` | `openingFundingPolicy`, `accountClosurePolicy` |
 | `branch-operations` | `managerDeactivationGraceDays` |
 | `money-requests` | `moneyRequestValidityHours` |
@@ -10390,6 +10390,8 @@ values. Cent amounts accept at most two fractional digits.
 | Setting | Complete value and effect |
 |---|---|
 | `customerOtpPolicy` | Object with integer `length`, `validitySeconds`, `maxAttempts`, `consumptionSeconds` and `resendCooldownSeconds`. Resend cooldown must be shorter than validity. New customer OTP issuance and checks that already consult the current policy use the new settings. Existing challenges retain stored timestamps. Employee OTP uses its deployment policy. |
+| `authenticationCleanupHourIst` | Whole hour 0–23 in Asia/Kolkata, default 4. Sets the hour for future physical cleanup passes. Stored expiry deadlines are preserved. |
+| `authenticationCleanupIntervalDays` | Whole calendar days 1–30, default 1. Sets the interval for future physical cleanup passes. Stored expiry deadlines are preserved. |
 | `initialTrustScore` | Integer 1–100 for registration. Previously assigned scores and their histories are preserved. |
 | `openingFundingPolicy` | Object with positive INR `savings` and `current`. Supply both together. Each amount applies when a new account of its type is opened. Existing deposits and openings are preserved. |
 | `initialBranchFunding` | Positive INR amount for the next branch creation, subject to available Central Ledger funds. Existing allocations are preserved. |
@@ -10639,7 +10641,9 @@ products use their dedicated endpoints. The `notifications` category contains
 use whole numbers and the shared expected version, reason, idempotency and
 history rules. The `statements` category uses those same rules. It governs
 the generation hour and temporary request retention. File expiry, cooldown
-and the heavy-job execution window are each fixed at 24 hours. Other cleanup
+and the heavy-job execution window are each fixed at 24 hours. The
+`authentication` cleanup settings use the shared Admin update rules and
+govern the hour and interval for physical deletion. Other cleanup
 schedules, support contacts, capital ratios and branch lending limits remain
 outside this catalog.
 

@@ -55,6 +55,7 @@ public final class PolicyCatalog {
     private static final Category PROFILE = new Category(PROFILE_CHANGE_CATEGORY, "Profile Changes");
     private static final Category STATEMENTS = new Category("statements", "Statements");
     private static final Category NOTIFICATIONS = new Category("notifications", "Notifications");
+    private static final Category AUTHENTICATION = new Category("authentication", "Authentication");
     private static final Category ACCOUNTS = new Category("accounts", "Accounts");
 
     private static final List<Definition<?>> POLICIES = List.of(
@@ -89,7 +90,7 @@ public final class PolicyCatalog {
             established(PROFILE_CHANGE_KEY, PROFILE, ProfileChangeValidityPolicy.class, BankConfiguration::getProfileChangeValidityPolicy, BankConfiguration::updateProfileChangeValidityPolicy,
                     "Profile change validity", "Validity in days for new profile change requests.",
                     List.of(at("validityDays", VALIDITY_DAYS)), List.of(), "Stored request deadlines are preserved."),
-            new Definition<>("customerOtpPolicy", new Category("authentication", "Authentication"), CustomerOtpPolicy.class,
+            new Definition<>("customerOtpPolicy", AUTHENTICATION, CustomerOtpPolicy.class,
                     row -> new CustomerOtpPolicy(row.getOtpLength(), row.getOtpValiditySeconds(), row.getOtpMaxAttempts(),
                             row.getOtpConsumptionSeconds(), row.getOtpResendCooldownSeconds()), BankConfiguration::updateCustomerOtpPolicy, value -> true,
                     "Customer OTP policy", "Length, lifetime, attempts, consumption window and resend cooldown.",
@@ -98,6 +99,14 @@ public final class PolicyCatalog {
                             at("maxAttempts", ATTEMPTS), at("consumptionSeconds", integer("seconds", 30, 600)),
                             at("resendCooldownSeconds", integer("seconds", 1, 899))),
                     List.of("Resend cooldown must be shorter than validity.")),
+            scalar("authenticationCleanupHourIst", AUTHENTICATION, Integer.class,
+                    BankConfiguration::getAuthenticationCleanupHourIst, BankConfiguration::updateAuthenticationCleanupHourIst,
+                    "Authentication cleanup hour", "Hour of day in Asia/Kolkata.",
+                    "Applies to future cleanup passes. Stored expiry deadlines are preserved.", integer("hour-of-day", 0, 23)),
+            scalar("authenticationCleanupIntervalDays", AUTHENTICATION, Integer.class,
+                    BankConfiguration::getAuthenticationCleanupIntervalDays, BankConfiguration::updateAuthenticationCleanupIntervalDays,
+                    "Authentication cleanup interval", "Calendar days between cleanup passes.",
+                    "Applies to future cleanup passes. Stored expiry deadlines are preserved.", integer("days", 1, 30)),
             scalar("initialTrustScore", TRUST, Integer.class, BankConfiguration::getInitialTrustScore, BankConfiguration::updateInitialTrustScore,
                     "Initial Trust Score", "Starting score assigned at registration.", "Existing customers keep their scores.",
                     integer("points", 1, 100)),

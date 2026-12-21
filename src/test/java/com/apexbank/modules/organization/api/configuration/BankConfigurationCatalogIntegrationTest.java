@@ -1,6 +1,7 @@
 package com.apexbank.modules.organization.api.configuration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -26,17 +27,21 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
+import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.postgresql.ds.PGSimpleDataSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -49,6 +54,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -68,6 +74,8 @@ class BankConfigurationCatalogIntegrationTest {
     @Autowired private EntityManager entities;
     @Autowired private PlatformTransactionManager transactions;
     @Autowired private TokenOperations tokens;
+    @Autowired private DataSource dataSource;
+    @Autowired private PostgreSQLContainer postgres;
 
     @DynamicPropertySource
     static void configureJwt(DynamicPropertyRegistry registry) {
@@ -98,7 +106,8 @@ class BankConfigurationCatalogIntegrationTest {
                     account_ifsc_maximum = NULL, own_account_maximum = NULL,
                     account_ifsc_fee = 0, upi_fee = 0, own_account_fee = 0,
                     notification_retention_days = 10, notification_cleanup_interval_hours = 24,
-                    statement_generation_hour_ist = 0, statement_request_retention_days = 7
+                    statement_generation_hour_ist = 0, statement_request_retention_days = 7,
+                    authentication_cleanup_hour_ist = 4, authentication_cleanup_interval_days = 1
                 """).update();
     }
 
@@ -113,7 +122,8 @@ class BankConfigurationCatalogIntegrationTest {
                 Map.entry("branch-transfers", List.of("branchTransferValidityPolicy")),
                 Map.entry("branch-funding", List.of("branchFundingPolicy", "initialBranchFunding")),
                 Map.entry("profile-changes", List.of("profileChangeValidityPolicy")),
-                Map.entry("authentication", List.of("customerOtpPolicy")),
+                Map.entry("authentication", List.of("customerOtpPolicy", "authenticationCleanupHourIst",
+                        "authenticationCleanupIntervalDays")),
                 Map.entry("accounts", List.of("openingFundingPolicy", "accountClosurePolicy")),
                 Map.entry("branch-operations", List.of("managerDeactivationGraceDays")),
                 Map.entry("money-requests", List.of("moneyRequestValidityHours")),
@@ -527,6 +537,122 @@ class BankConfigurationCatalogIntegrationTest {
         assertThat(history.get(1).get("previousValue").asInt()).isZero();
         assertThat(auditCount(before + 1)).isOne();
         assertThat(auditCount(before + 2)).isOne();
+    }
+
+    @Test
+    void authenticationCleanupUsesTypedAdminUpdatesAndPreservesOtpPolicy() throws Exception {
+        var admin = actor(UserRole.ADMIN);
+        long before = version();
+        String hour = "authenticationCleanupHourIst";
+        String interval = "authenticationCleanupIntervalDays";
+        var otp = ok(admin, get(SETTINGS + "customerOtpPolicy")).get("value");
+        read(admin, get(SETTINGS + hour)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.value").value(4))
+                .andExpect(jsonPath("$.fields[0].minimum").value(0)).andExpect(jsonPath("$.fields[0].maximum").value(23));
+        read(admin, get(SETTINGS + interval)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.value").value(1))
+                .andExpect(jsonPath("$.fields[0].minimum").value(1)).andExpect(jsonPath("$.fields[0].maximum").value(30));
+        for (String invalid : List.of("-1", "24", "4.0", "\"4\"")) {
+            read(admin, change(hour, invalid, before, UUID.randomUUID().toString()))
+                    .andExpect(status().isUnprocessableContent());
+        }
+        for (String invalid : List.of("0", "31", "1.5", "null")) {
+            read(admin, change(interval, invalid, before, UUID.randomUUID().toString()))
+                    .andExpect(status().isUnprocessableContent());
+        }
+        read(actor(UserRole.MANAGER), change(hour, "23", before, UUID.randomUUID().toString()))
+                .andExpect(status().isForbidden());
+        read(actor(UserRole.CUSTOMER), change(interval, "30", before, UUID.randomUUID().toString()))
+                .andExpect(status().isForbidden());
+        String key = UUID.randomUUID().toString();
+        var updated = ok(admin, change(hour, "23", before, key));
+        var replay = ok(admin, change(hour, "23", before, key));
+        assertThat(replay).isEqualTo(updated);
+        read(admin, change("notificationRetentionDays", "28", before, UUID.randomUUID().toString()))
+                .andExpect(status().isConflict());
+        var updatedInterval = ok(admin, change(interval, "30", before + 1, UUID.randomUUID().toString()));
+        assertThat(updatedInterval.get("value").asInt()).isEqualTo(30);
+        assertThat(version()).isEqualTo(before + 2);
+        assertThat(ok(admin, get(SETTINGS + "customerOtpPolicy")).get("value")).isEqualTo(otp);
+        var history = ok(admin, get(HISTORY).param("category", "authentication"));
+        assertThat(history.get(0).get("previousValue").asInt()).isEqualTo(1);
+        assertThat(history.get(1).get("previousValue").asInt()).isEqualTo(4);
+        assertThat(auditCount(before + 1)).isOne();
+        assertThat(auditCount(before + 2)).isOne();
+    }
+
+    @Test
+    void authenticationCleanupPolicyRollsBackWhenHistoryCannotBeWritten() throws Exception {
+        var admin = actor(UserRole.ADMIN);
+        long before = version();
+        String hour = "authenticationCleanupHourIst";
+        String key = UUID.randomUUID().toString();
+        jdbc.sql("""
+                ALTER TABLE configuration_history ADD CONSTRAINT reject_cleanup_policy
+                CHECK (setting_key <> 'authenticationCleanupHourIst') NOT VALID
+                """).update();
+        try {
+            read(admin, change(hour, "23", before, key)).andExpect(status().isInternalServerError());
+            assertThat(version()).isEqualTo(before);
+            assertThat(auditCount(before + 1)).isZero();
+            assertThat(ok(admin, get(HISTORY).param("version", Long.toString(before + 1)))).isEmpty();
+            assertThat(ok(admin, get(SETTINGS + hour)).get("value").asInt()).isEqualTo(4);
+        } finally {
+            jdbc.sql("ALTER TABLE configuration_history DROP CONSTRAINT reject_cleanup_policy").update();
+        }
+        read(admin, change(hour, "0", before, key)).andExpect(status().isOk());
+    }
+
+    @Test
+    void upgradesPopulatedV91AndPreservesConfigurationAndHistory() {
+        String schema = "authentication_cleanup_upgrade";
+        var flyway = Flyway.configure().dataSource(dataSource).schemas(schema);
+        flyway.target("91").load().migrate();
+        var source = new PGSimpleDataSource();
+        source.setUrl(postgres.getJdbcUrl());
+        source.setUser(postgres.getUsername());
+        source.setPassword(postgres.getPassword());
+        source.setCurrentSchema(schema);
+        var upgrade = JdbcClient.create(source);
+        var admin = actor(UserRole.ADMIN);
+        upgrade.sql("INSERT INTO user_account SELECT * FROM public.user_account WHERE id = :id")
+                .param("id", admin.id()).update();
+        upgrade.sql("""
+                INSERT INTO bank_configuration (id, otp_length, otp_validity_seconds, otp_max_attempts,
+                    otp_consumption_seconds, otp_resend_cooldown_seconds, notification_retention_days,
+                    statement_generation_hour_ist, configuration_version, created_at, updated_at)
+                VALUES (1, 7, 450, 6, 170, 40, 31, 3, 913, now(), now())
+                ON CONFLICT (id) DO UPDATE SET otp_length = 7, notification_retention_days = 31,
+                    statement_generation_hour_ist = 3, configuration_version = 913
+                """).update();
+        upgrade.sql("""
+                INSERT INTO configuration_history (version, setting_key, actor_id, previous_value, value, reason, changed_at)
+                VALUES (913, 'statementGenerationHourIst', :actor, '0', '3', 'Synthetic schedule change', now())
+                """).param("actor", admin.id()).update();
+        var before = upgrade.sql("SELECT to_jsonb(c)::text FROM bank_configuration c").query(String.class).single();
+        String history = "SELECT jsonb_agg(to_jsonb(h) ORDER BY version)::text FROM configuration_history h";
+        var historyBefore = upgrade.sql(history).query(String.class).single();
+        var latest = flyway.target("92").load();
+        assertThat(latest.migrate().migrationsExecuted).isOne();
+        latest.validate();
+        assertThat(upgrade.sql("""
+                SELECT (to_jsonb(c) - 'authentication_cleanup_hour_ist' - 'authentication_cleanup_interval_days')::text
+                FROM bank_configuration c
+                """).query(String.class).single()).isEqualTo(before);
+        assertThat(upgrade.sql(history).query(String.class).single()).isEqualTo(historyBefore);
+        assertThat(upgrade.sql("""
+                SELECT count(*) FROM authentication_cleanup_schedule
+                WHERE id = 1 AND last_completed_slot IS NULL AND active_slot IS NULL AND active_cutoff IS NULL
+                """).query(Long.class).single()).isOne();
+        assertThat(upgrade.sql("SELECT authentication_cleanup_hour_ist FROM bank_configuration")
+                .query(Integer.class).single()).isEqualTo(4);
+        assertThat(upgrade.sql("SELECT authentication_cleanup_interval_days FROM bank_configuration")
+                .query(Integer.class).single()).isOne();
+        for (String invalid : List.of("authentication_cleanup_hour_ist = -1", "authentication_cleanup_hour_ist = 24",
+                "authentication_cleanup_interval_days = 0", "authentication_cleanup_interval_days = 31")) {
+            assertThatThrownBy(() -> upgrade.sql("UPDATE bank_configuration SET " + invalid).update())
+                    .isInstanceOf(DataIntegrityViolationException.class);
+        }
     }
 
     private long version() {
