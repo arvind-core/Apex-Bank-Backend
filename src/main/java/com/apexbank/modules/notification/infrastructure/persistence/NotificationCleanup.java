@@ -12,7 +12,7 @@ public class NotificationCleanup {
     private static final int LIMIT = 250;
     private final JdbcClient jdbc;
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Transactional(propagation = Propagation.REQUIRES_NEW, timeout = 5)
     public int runDueBatch() {
         boolean due = jdbc.sql("""
                 SELECT s.id FROM notification_cleanup_schedule s WHERE s.id = 1 AND (

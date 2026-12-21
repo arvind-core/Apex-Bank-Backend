@@ -14,7 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 @RequiredArgsConstructor
-@Transactional(propagation = Propagation.REQUIRES_NEW)
+@Transactional(propagation = Propagation.REQUIRES_NEW, timeout = 5)
 public class NotificationDeliveryStore {
     private static final RowMapper<Receipt> RECEIPT = (row, index) ->
             new Receipt(row.getObject("id", UUID.class), row.getObject("lease_owner", UUID.class));
@@ -101,7 +101,7 @@ public class NotificationDeliveryStore {
                 """ + OWNED + " RETURNING d.id, d.lease_owner", channel, receipt).query(RECEIPT).optional();
     }
 
-    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW, timeout = 5)
     public Optional<Destination> currentDestination(Channel channel, Receipt receipt) {
         return owned("""
                 SELECT CASE WHEN d.channel = 'EMAIL' THEN coalesce(c.email, e.email) END AS email,

@@ -5,7 +5,10 @@ import static com.apexbank.modules.notification.application.NotificationInbox.in
 import com.apexbank.modules.notification.application.NotificationInbox;
 import com.apexbank.modules.notification.application.NotificationInbox.Filters;
 import com.apexbank.modules.notification.application.NotificationInbox.Priority;
-import com.apexbank.modules.notification.application.NotificationType;
+import com.apexbank.shared.notification.NotificationType;
+import com.apexbank.shared.exception.ApiErrorResponse;
+import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.exception.GlobalExceptionHandler;
 import com.apexbank.shared.security.AuthBrowserOrigin;
 import com.apexbank.shared.security.AuthHttpActivation;
 import com.apexbank.shared.security.AuthenticatedIdentity;
@@ -21,11 +24,15 @@ import org.springframework.context.annotation.Condition;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.core.type.AnnotatedTypeMetadata;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.transaction.TransactionException;
 import org.springframework.util.MultiValueMap;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -45,6 +52,7 @@ class NotificationsController {
     private static final Pattern UUID_TEXT = Pattern.compile(
             "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
     private final NotificationInbox inbox;
+    private final GlobalExceptionHandler problems;
 
     @GetMapping
     ResponseEntity<NotificationInbox.Page> list(@AuthenticationPrincipal AuthenticatedIdentity actor,
@@ -90,6 +98,20 @@ class NotificationsController {
         return noStore(inbox.unreadCount(actor));
     }
 
+    @ExceptionHandler(ApexBankException.class)
+    ResponseEntity<ApiErrorResponse> notificationProblem(ApexBankException failure, HttpServletRequest request) {
+        var problem = failure.getStatus() == HttpStatus.FORBIDDEN
+                ? new ApexBankException("NOTIFICATION_ACCESS_DENIED", HttpStatus.FORBIDDEN, "Notification access denied.")
+                : failure;
+        return problems.handleApexBankException(problem, request);
+    }
+
+    @ExceptionHandler({DataAccessException.class, TransactionException.class})
+    ResponseEntity<ApiErrorResponse> operationFailed(HttpServletRequest request) {
+        return problems.handleApexBankException(new ApexBankException("NOTIFICATION_OPERATION_FAILED",
+                HttpStatus.INTERNAL_SERVER_ERROR, "Notification operation failed."), request);
+    }
+
     private static Filters filters(MultiValueMap<String, String> query) {
         try {
             String priority = query.getFirst("priority");
@@ -118,10 +140,10 @@ class NotificationsController {
         if (!UTC_TIME.matcher(value).matches()) {
             throw invalidFilter();
         }
-        // PostgreSQL stores microseconds. Round towards the least instant satisfying the boundary.
-        var time = OffsetDateTime.parse(value);
-        int remainder = time.getNano() % 1_000;
-        return remainder == 0 ? time : time.plusNanos(1_000 - remainder);
+        if (value.startsWith("0000-")) {
+            throw invalidFilter();
+        }
+        return OffsetDateTime.parse(value);
     }
 
     private static int number(String value, int defaultValue) {

@@ -25,6 +25,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 class LocalNotificationJobs {
     private final NotificationDelivery delivery;
     private final NotificationCleanup cleanup;
+    private final NotificationReconciliation reconciliation;
     private final Environment environment;
 
     @Scheduled(fixedDelay = 5_000, scheduler = "notificationScheduler")
@@ -38,6 +39,19 @@ class LocalNotificationJobs {
     void telegramDelivery() {
         if (enabled(environment, "delivery-enabled") && enabled(environment, "telegram-delivery-enabled")) {
             runDelivery(Channel.TELEGRAM);
+        }
+    }
+
+    @Scheduled(fixedDelay = 5_000, scheduler = "notificationScheduler")
+    void reconcile() {
+        if (enabled(environment, "reconciliation-enabled")) {
+            for (var source : NotificationReconciliation.Source.values()) {
+                try {
+                    reconciliation.runBatch(source);
+                } catch (RuntimeException failure) {
+                    log.warn("Notification reconciliation failed for {}. The source checkpoint was retained.", source);
+                }
+            }
         }
     }
 
@@ -63,7 +77,7 @@ class LocalNotificationJobs {
     @Bean(defaultCandidate = false)
     ThreadPoolTaskScheduler notificationScheduler() {
         var scheduler = new ThreadPoolTaskScheduler();
-        scheduler.setPoolSize(3);
+        scheduler.setPoolSize(4);
         scheduler.setThreadNamePrefix("notification-");
         return scheduler;
     }
@@ -82,7 +96,8 @@ class LocalNotificationJobs {
     static class Enabled implements Condition {
         @Override
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
-            return enabled(context.getEnvironment(), "delivery-enabled") || enabled(context.getEnvironment(), "cleanup-enabled");
+            return enabled(context.getEnvironment(), "delivery-enabled") || enabled(context.getEnvironment(), "cleanup-enabled")
+                    || enabled(context.getEnvironment(), "reconciliation-enabled");
         }
     }
 }

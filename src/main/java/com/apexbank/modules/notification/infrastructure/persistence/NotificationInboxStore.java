@@ -4,7 +4,7 @@ import com.apexbank.modules.auth.application.identity.CurrentIdentityService.Ide
 import com.apexbank.modules.notification.application.NotificationInbox.Filters;
 import com.apexbank.modules.notification.application.NotificationInbox.Item;
 import com.apexbank.modules.notification.application.NotificationInbox.Priority;
-import com.apexbank.modules.notification.application.NotificationType;
+import com.apexbank.shared.notification.NotificationType;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -94,6 +94,15 @@ public class NotificationInboxStore {
         return forActor(sql, actor).param("read", filter.read())
                 .param("priority", filter.priority() == null ? null : filter.priority().name())
                 .param("type", filter.type() == null ? null : filter.type().name())
-                .param("fromTime", filter.from()).param("untilTime", filter.until());
+                .param("fromTime", ceilingMicroseconds(filter.from())).param("untilTime", ceilingMicroseconds(filter.until()));
+    }
+
+    private static OffsetDateTime ceilingMicroseconds(OffsetDateTime time) {
+        if (time == null) {
+            return null;
+        }
+        // PostgreSQL stores microseconds. This preserves both inclusive lower and exclusive upper bounds.
+        int remainder = time.getNano() % 1_000;
+        return remainder == 0 ? time : time.plusNanos(1_000 - remainder);
     }
 }

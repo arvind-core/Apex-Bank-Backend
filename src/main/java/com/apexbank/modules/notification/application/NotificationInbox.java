@@ -3,6 +3,7 @@ package com.apexbank.modules.notification.application;
 import com.apexbank.modules.auth.application.identity.CurrentIdentityService;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationInboxStore;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import java.time.Instant;
 import java.time.OffsetDateTime;

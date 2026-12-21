@@ -136,7 +136,22 @@ class NotificationInboxIntegrationTest {
         mvc.perform(get(ROOT).header(HttpHeaders.AUTHORIZATION, actor.bearer()).param("read", "true", "false"))
                 .andExpect(status().isBadRequest());
         mvc.perform(get(ROOT).header(HttpHeaders.AUTHORIZATION, actor.bearer()).header(HttpHeaders.ORIGIN, "https://elsewhere.example.test"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("NOTIFICATION_ACCESS_DENIED"));
+    }
+
+    @Test
+    void wrapsAnInboxStorageFailureInTheDocumentedProblemWithoutSqlDetails() throws Exception {
+        var actor = actor(UserRole.CUSTOMER);
+        jdbc.sql("ALTER TABLE notification RENAME TO notification_inbox_error_fixture").update();
+        try {
+            var response = mvc.perform(get(ROOT).header(HttpHeaders.AUTHORIZATION, actor.bearer()))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.code").value("NOTIFICATION_OPERATION_FAILED"))
+                    .andExpect(jsonPath("$.traceId").isNotEmpty()).andReturn().getResponse();
+            assertThat(response.getContentAsString()).doesNotContain("notification_inbox_error_fixture", "SQL");
+        } finally {
+            jdbc.sql("ALTER TABLE notification_inbox_error_fixture RENAME TO notification").update();
+        }
     }
 
     @Test

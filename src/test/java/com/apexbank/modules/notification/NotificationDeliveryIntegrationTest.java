@@ -1,11 +1,15 @@
 package com.apexbank.modules.notification;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.audit.application.AuditRecorder;
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.notification.application.NotificationDelivery;
 import com.apexbank.modules.notification.application.NotificationDelivery.Channel;
 import com.apexbank.modules.notification.application.NotificationTelegramSender;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationCleanup;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationDeliveryStore;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.shared.notification.NotificationType;
 import jakarta.mail.Message;
 import jakarta.mail.Session;
 import jakarta.mail.internet.MimeMessage;
@@ -33,6 +37,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
@@ -43,6 +49,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -71,6 +78,9 @@ class NotificationDeliveryIntegrationTest {
     @Autowired private NotificationDelivery delivery;
     @Autowired private NotificationDeliveryStore store;
     @Autowired private NotificationCleanup cleanup;
+    @Autowired private NotificationReconciliation reconciliation;
+    @Autowired private AuditRecorder audit;
+    @Autowired private PlatformTransactionManager transactions;
     @MockitoBean private NotificationTelegramSender telegram;
 
     @BeforeEach
@@ -167,6 +177,42 @@ class NotificationDeliveryIntegrationTest {
     }
 
     @Test
+    void providerTimeoutReleasesTheClaimAsAmbiguousWithoutHoldingTheInboxTransaction() {
+        UUID row = createDelivery(customer(), Channel.TELEGRAM, false);
+        var blocked = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            blocked.await();
+            return null;
+        }).when(telegram).send(anyLong(), anyString());
+        try {
+            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(16),
+                    () -> assertThat(delivery.sendLocal(Channel.TELEGRAM)).isTrue());
+            assertThat(state(row)).isEqualTo("READY:1:0:true");
+        } finally {
+            blocked.countDown();
+        }
+    }
+
+    @Test
+    void lostCompletionAfterProviderAcceptanceCanDeliverTwiceWithinTheRetryBound() {
+        UUID row = createDelivery(customer(), Channel.TELEGRAM, false);
+        jdbc.sql("""
+                ALTER TABLE notification_delivery ADD CONSTRAINT test_cannot_complete
+                CHECK (status <> 'SENT') NOT VALID
+                """).update();
+        try {
+            assertThatThrownBy(() -> delivery.sendLocal(Channel.TELEGRAM)).isInstanceOf(DataIntegrityViolationException.class);
+            assertThat(state(row)).isEqualTo("SENDING:1:0:false");
+        } finally {
+            jdbc.sql("ALTER TABLE notification_delivery DROP CONSTRAINT test_cannot_complete").update();
+        }
+        makeDue(row);
+        assertThat(delivery.sendLocal(Channel.TELEGRAM)).isTrue();
+        assertThat(state(row)).isEqualTo("SENT:2:0:true");
+        verify(telegram, org.mockito.Mockito.times(2)).send(70123L, TELEGRAM);
+    }
+
+    @Test
     void cleanupCascadesOnlyExpiredNoticesHonorsIntervalAndRejectsDuplicateChannels() {
         var customer = customer();
         UUID stale = createDelivery(customer, Channel.EMAIL, true);
@@ -189,6 +235,128 @@ class NotificationDeliveryIntegrationTest {
         assertThat(state(afterward)).isNull();
         assertThat(jdbc.sql("SELECT count(*) FROM customer WHERE id = :id").param("id", customer.id())
                 .query(Long.class).single()).isOne();
+    }
+
+    @Test
+    void reconciliationSurvivesRollbackCreationFailureRestartAndCleanup() {
+        var customer = customer();
+        var tx = new TransactionTemplate(transactions);
+        tx.executeWithoutResult(status -> {
+            passwordOutcome(customer);
+            status.setRollbackOnly();
+        });
+        reconciliation.runBatch(NotificationReconciliation.Source.AUDIT);
+        assertThat(notices(customer)).isZero();
+
+        tx.executeWithoutResult(status -> passwordOutcome(customer));
+        assertThat(notices(customer)).isZero();
+        jdbc.sql("ALTER TABLE notification ADD CONSTRAINT test_notification_creation_failure CHECK (type <> 'PASSWORD_CHANGED') NOT VALID").update();
+        try {
+            assertThatThrownBy(() -> reconciliation.runBatch(NotificationReconciliation.Source.AUDIT))
+                    .isInstanceOf(DataIntegrityViolationException.class);
+            assertThat(notices(customer)).isZero();
+            assertThat(jdbc.sql("SELECT count(*) FROM audit_log WHERE communication_subject = :id")
+                    .param("id", customer.userId()).query(Long.class).single()).isOne();
+        } finally {
+            jdbc.sql("ALTER TABLE notification DROP CONSTRAINT test_notification_creation_failure").update();
+        }
+
+        var restarted = new TransactionTemplate(transactions);
+        restarted.executeWithoutResult(status -> reconciliation.runBatch(NotificationReconciliation.Source.AUDIT));
+        assertThat(notices(customer)).isOne();
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM notification_delivery d JOIN notification n ON n.id = d.notification_id
+                WHERE n.recipient_id = :id AND d.channel = 'EMAIL'
+                """).param("id", customer.userId()).query(Long.class).single()).isOne();
+        jdbc.sql("DELETE FROM notification WHERE recipient_id = :id").param("id", customer.userId()).update();
+        assertThat(reconciliation.runBatch(NotificationReconciliation.Source.AUDIT)).isZero();
+        assertThat(notices(customer)).isZero();
+    }
+
+    @Test
+    void checkpointCannotOvertakeAnOlderTransactionThatCommitsLate() throws Exception {
+        var customer = customer();
+        var written = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var late = pool.submit(() -> new TransactionTemplate(transactions).executeWithoutResult(status -> {
+                passwordOutcome(customer);
+                written.countDown();
+                try {
+                    assertThat(release.await(8, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(interrupted);
+                }
+            }));
+            try {
+                assertThat(written.await(8, TimeUnit.SECONDS)).isTrue();
+                new TransactionTemplate(transactions).executeWithoutResult(status -> passwordOutcome(customer));
+                reconciliation.runBatch(NotificationReconciliation.Source.AUDIT);
+                assertThat(notices(customer)).isZero();
+            } finally {
+                release.countDown();
+            }
+            late.get(10, TimeUnit.SECONDS);
+        }
+        reconciliation.runBatch(NotificationReconciliation.Source.AUDIT);
+        assertThat(notices(customer)).isEqualTo(2);
+    }
+
+    @Test
+    void linkConfirmationSnapshotsOptionalTelegramAndMandatoryEmail() {
+        var customer = customer();
+        UUID revision = jdbc.sql("SELECT notification_telegram_revision FROM customer WHERE id = :id")
+                .param("id", customer.id()).query(UUID.class).single();
+        new TransactionTemplate(transactions).executeWithoutResult(status ->
+                audit.recordActorOutcome(customer.userId(), "CUSTOMER", null, "TELEGRAM_LINKED", "CUSTOMER",
+                        customer.id().toString(), AuditCommunication.user(NotificationType.TELEGRAM_LINKED, customer.userId(), revision)));
+        reconciliation.runBatch(NotificationReconciliation.Source.AUDIT);
+        assertThat(notices(customer)).isOne();
+        jdbc.sql("UPDATE customer_preferences SET non_critical_telegram_enabled = false WHERE customer_id = :id")
+                .param("id", customer.id()).update();
+        assertThat(delivery.sendLocal(Channel.TELEGRAM)).isTrue();
+        assertThat(jdbc.sql("""
+                SELECT channel || ':' || status FROM notification_delivery d JOIN notification n ON n.id = d.notification_id
+                WHERE n.recipient_id = :id
+                """).param("id", customer.userId()).query(String.class).list())
+                .containsExactlyInAnyOrder("EMAIL:READY", "TELEGRAM:SUPPRESSED");
+        verifyNoInteractions(telegram);
+    }
+
+    @Test
+    void newRetentionAppliesOnlyToNoticesCreatedAfterTheChange() {
+        var customer = customer();
+        var tx = new TransactionTemplate(transactions);
+        tx.executeWithoutResult(status -> passwordOutcome(customer));
+        reconciliation.runBatch(NotificationReconciliation.Source.AUDIT);
+        jdbc.sql("""
+                INSERT INTO bank_configuration (id, otp_length, otp_validity_seconds, otp_max_attempts,
+                    otp_consumption_seconds, otp_resend_cooldown_seconds, created_at, updated_at, notification_retention_days)
+                VALUES (1, 6, 300, 5, 120, 30, now(), now(), 2)
+                ON CONFLICT (id) DO UPDATE SET notification_retention_days = 2
+                """).update();
+        try {
+            tx.executeWithoutResult(status -> passwordOutcome(customer));
+            reconciliation.runBatch(NotificationReconciliation.Source.AUDIT);
+            assertThat(jdbc.sql("""
+                    SELECT (extract(epoch FROM valid_until - created_at) / 86400)::int
+                    FROM notification WHERE recipient_id = :id ORDER BY created_at
+                    """).param("id", customer.userId()).query(Integer.class).list()).containsExactly(10, 2);
+        } finally {
+            jdbc.sql("UPDATE bank_configuration SET notification_retention_days = 10 WHERE id = 1").update();
+        }
+    }
+
+    private void passwordOutcome(Customer customer) {
+        audit.recordActorOutcome(customer.userId(), "CUSTOMER", null, "CUSTOMER_PASSWORD_CHANGED", "USER_ACCOUNT",
+                customer.userId().toString(), AuditCommunication.user(NotificationType.PASSWORD_CHANGED,
+                        customer.userId(), customer.userId()));
+    }
+
+    private long notices(Customer customer) {
+        return jdbc.sql("SELECT count(*) FROM notification WHERE recipient_id = :id")
+                .param("id", customer.userId()).query(Long.class).single();
     }
 
     private UUID createDelivery(Customer customer, Channel channel, boolean expired) {
