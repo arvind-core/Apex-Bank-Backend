@@ -800,7 +800,12 @@ the state change. Manager writes use the current branch assignment, then
 lock the account in that branch. Closure decisions lock the account before
 the request and recheck the deadline, lifecycle and balance.
 
-PostgreSQL deadlines control suspension expiry and closure. Local scheduling
+PostgreSQL time controls suspension expiry and closure. Each customer pending
+list or dashboard, Manager queue or dashboard, and Manager customer detail uses
+one PostgreSQL instant for closure eligibility. Counts, pages and previews
+share that exclusive cutoff within the read-only repeatable-read snapshot.
+Other workflows keep their existing time policies, and dashboard `asOf`
+continues to report the application snapshot time. Local scheduling
 polls bounded batches and matches each account’s stored generation before
 applying expiry. Closure request cleanup removes expired temporary rows.
 Approval, suspension, reactivation and final closure create no ledger

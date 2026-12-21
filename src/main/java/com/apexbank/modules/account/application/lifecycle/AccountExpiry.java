@@ -7,13 +7,12 @@ import com.apexbank.modules.account.infrastructure.persistence.AccountRepository
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.upi.application.DefaultPhoneUpi;
+import com.apexbank.shared.time.DatabaseTime;
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -27,12 +26,12 @@ public class AccountExpiry {
     private final AuditRecorder audit;
     private final DefaultPhoneUpi upi;
     private final ScheduledPaymentLifecycle schedules;
-    private final JdbcClient jdbc;
+    private final DatabaseTime databaseTime;
     private final PlatformTransactionManager transactions;
     private final ApplicationEventPublisher events;
 
     public Instant now() {
-        return jdbc.sql("select clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
+        return databaseTime.now();
     }
 
     public void reconcile(Account account) {

@@ -2564,6 +2564,10 @@ relative backend GET path. `navigation.cardId` applies to limit requests.
 Inapplicable fields may be absent or null. The existing detail APIs retain
 their authorization rules, including their scoped `404`.
 
+Account closure requests appear in this list and the dashboard preview only
+while their deadline is strictly later than the PostgreSQL cutoff sampled for
+the read. The same clock governs cancellation and Manager decisions.
+
 | `requestType` | Owned pending states and deadline | Detail GET (relative to `/api/v1`) | Cancellation |
 | --- | --- | --- | --- |
 | `ACCOUNT_CLOSURE` | Account owner, `PENDING` before the exclusive deadline | `/account-closure-requests/{requestId}` | DELETE the detail path while listed |
@@ -8921,6 +8925,10 @@ for account, loan and card workflows also require the existing account HTTP
 activation. Admin funding decisions, customer offer responses, scheduled
 execution and expired or settled work are excluded.
 
+The Manager queue, dashboard preview, and customer detail use a PostgreSQL
+cutoff for closure requests. Each response uses the same cutoff for its rows
+and totals. A closure request is excluded at its deadline.
+
 ## 121.2 Branch dashboard
 
 ```http
@@ -8929,7 +8937,7 @@ GET /api/v1/manager/branches/{branchId}/dashboard
 
 Uses the same activation, scope and cache policy and accepts no query
 parameters. `branch` identifies the selected branch. `asOf` is the UTC instant
-used for the read. `totalPending`, `countsByType`, and `workQueue` match the
+from the application clock. `totalPending`, `countsByType`, and `workQueue` match the
 queue's branch totals and first three available rows. `financialPosition`
 matches §119.1. `recentMovements` contains up to five rows from §119.2, newest
 first. `workQueuePath` and `financialMovementsPath` link to the full lists.
