@@ -62,12 +62,22 @@ public class NotificationDelivery {
         return store.claimReceipt(channel, receipt).filter(claim -> send(channel, claim)).isPresent();
     }
 
+    /** A stale or duplicate receipt is complete. An unavailable sender must leave the receipt unacknowledged. */
+    public boolean acknowledgeQueued(Channel channel, Receipt receipt) {
+        if (!available(channel)) {
+            return false;
+        }
+        store.claimReceipt(channel, receipt).ifPresent(claim -> send(channel, claim));
+        return true;
+    }
+
     private boolean available(Channel channel) {
         return channel == Channel.EMAIL || telegram.getIfAvailable() != null;
     }
 
     private boolean send(Channel channel, Receipt claim) {
         Outcome outcome;
+        long retryAfterSeconds = 0;
         try {
             var executor = channel == Channel.EMAIL ? emailCalls : telegramCalls;
             var call = executor.submit(() -> invoke(channel, claim));
@@ -82,11 +92,19 @@ public class NotificationDelivery {
                 outcome = Outcome.UNKNOWN;
             } catch (ExecutionException failure) {
                 outcome = Outcome.UNKNOWN;
+                if (failure.getCause() instanceof TelegramDeliveryFailure telegramFailure) {
+                    retryAfterSeconds = telegramFailure.retryAfterSeconds();
+                    if (telegramFailure.rejected()) {
+                        outcome = Outcome.REJECTED;
+                    } else if (retryAfterSeconds > 0) {
+                        outcome = Outcome.THROTTLED;
+                    }
+                }
             }
         } catch (RejectedExecutionException busy) {
             outcome = Outcome.BUSY;
         }
-        store.completeSend(channel, claim, outcome);
+        store.completeSend(channel, claim, outcome, retryAfterSeconds);
         return true;
     }
 
@@ -104,7 +122,7 @@ public class NotificationDelivery {
         return Outcome.SENT;
     }
 
-    public enum Outcome { SENT, UNKNOWN, BUSY, SUPPRESSED }
+    public enum Outcome { SENT, UNKNOWN, BUSY, SUPPRESSED, REJECTED, THROTTLED }
 
     @PreDestroy
     void shutdown() {

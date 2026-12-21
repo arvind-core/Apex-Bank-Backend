@@ -59,6 +59,7 @@ public class SecurityConfig {
         boolean employeeHttpEnabled = AuthHttpActivation.employee(environment);
         boolean sessionHttpEnabled = AuthHttpActivation.session(environment);
         boolean customerProfileHttpEnabled = AuthHttpActivation.customerProfile(environment);
+        boolean telegramHttpEnabled = AuthHttpActivation.customerTelegram(environment);
         boolean emailChangeHttpEnabled = AuthHttpActivation.customerEmailChange(environment);
         boolean centralLedgerHttpEnabled = AuthHttpActivation.centralLedger(environment);
         boolean organizationHttpEnabled = AuthHttpActivation.organization(environment);
@@ -470,6 +471,13 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers("/api/v1/customers/me/email/change", "/api/v1/customers/me/email").denyAll();
 
+                    String telegramLink = "/api/v1/customers/me/telegram-link";
+                    if (telegramHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.POST, telegramLink, telegramLink + "/verify",
+                                telegramLink + "/unlink").hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(telegramLink, telegramLink + "/**").denyAll();
+
                     String mobileChange = "/api/v1/customers/me/mobile-number/change";
                     if (AuthHttpActivation.customerMobileNumberChange(environment)) {
                         auth.requestMatchers(HttpMethod.POST, mobileChange, mobileChange + "/challenges",
@@ -543,14 +551,14 @@ public class SecurityConfig {
                     if (registrationHttpEnabled || recoveryHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/challenges/{challengeId}/verify").permitAll();
-                    } else if (passwordChangeHttpEnabled || emailChangeHttpEnabled) {
+                    } else if (passwordChangeHttpEnabled || emailChangeHttpEnabled || telegramHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/challenges/{challengeId}/verify").hasRole("CUSTOMER");
                     }
                     if (loginHttpEnabled || registrationHttpEnabled || recoveryHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/challenges/{challengeId}/resend").permitAll();
-                    } else if (emailChangeHttpEnabled) {
+                    } else if (emailChangeHttpEnabled || telegramHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/challenges/{challengeId}/resend").hasRole("CUSTOMER");
                     }

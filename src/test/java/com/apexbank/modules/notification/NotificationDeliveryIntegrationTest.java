@@ -6,6 +6,7 @@ import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.notification.application.NotificationDelivery;
 import com.apexbank.modules.notification.application.NotificationDelivery.Channel;
 import com.apexbank.modules.notification.application.NotificationTelegramSender;
+import com.apexbank.modules.notification.application.TelegramDeliveryFailure;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationCleanup;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationDeliveryStore;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
@@ -144,6 +145,28 @@ class NotificationDeliveryIntegrationTest {
         store.completeSend(Channel.TELEGRAM, owner, NotificationDelivery.Outcome.SUPPRESSED);
         assertThat(state(row)).isEqualTo("SENT:2:0:true");
         verify(telegram).send(70123L, TELEGRAM);
+    }
+
+    @Test
+    void honorsProviderThrottleAndTerminatesRejectedChatWithoutAffectingEmail() {
+        var customer = customer();
+        UUID row = createDelivery(customer, Channel.TELEGRAM, false);
+        UUID mail = createDelivery(customer, Channel.EMAIL, false);
+        doThrow(new TelegramDeliveryFailure(false, 95), new TelegramDeliveryFailure(true, 0))
+                .when(telegram).send(anyLong(), anyString());
+        assertThat(delivery.sendLocal(Channel.TELEGRAM)).isTrue();
+        assertThat(state(row)).isEqualTo("READY:1:0:false");
+        assertThat(jdbc.sql("""
+                SELECT due_at >= last_attempt_at + interval '95 seconds' AND failure_code = 'PROVIDER_THROTTLED'
+                FROM notification_delivery WHERE id = :id
+                """).param("id", row).query(Boolean.class).single()).isTrue();
+        assertThat(delivery.sendLocal(Channel.TELEGRAM)).isFalse();
+        assertThat(delivery.sendLocal(Channel.EMAIL)).isTrue();
+        assertThat(state(mail)).isEqualTo("SENT:1:0:false");
+        makeDue(row);
+        assertThat(delivery.sendLocal(Channel.TELEGRAM)).isTrue();
+        assertThat(state(row)).isEqualTo("FAILED:2:0:false");
+        assertThat(delivery.sendLocal(Channel.TELEGRAM)).isFalse();
     }
 
     @Test

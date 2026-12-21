@@ -52,29 +52,113 @@ Apex-Bank-Backend/
 
 ## Local notifications
 
-From a direct `local` profile with JWT enabled and
-`server.forward-headers-strategy=none`, opt in to the features you are
-testing. These settings also work under `test` and are disabled when
-`prod` is active.
+Use Java 25 and the direct `local` profile with
+`SERVER_ADDRESS=127.0.0.1` and `SERVER_FORWARD_HEADERS_STRATEGY=none`.
+The routes and workers also support the `test` profile and are disabled
+whenever `prod` is active. The following flags default to `false`.
 
-| Setting | Local behavior |
+| Environment variable | Set to `true` to |
 |---|---|
-| `apexbank.notification.http-enabled=true` | Enables the five authenticated inbox routes. |
-| `apexbank.notification.reconciliation-enabled=true` | Creates notices and eligible deliveries from committed outcomes. |
-| `apexbank.notification.delivery-enabled=true` | Processes email deliveries using local loopback Mailpit SMTP. |
-| `apexbank.notification.cleanup-enabled=true` | Runs bounded expiration cleanup at the Admin-configured interval. |
-| `apexbank.notification.telegram-delivery-enabled=true` | Allows processing optional Telegram deliveries when the general delivery flag is on and an adapter supplies a sender. |
+| `NOTIFICATION_HTTP_ENABLED` | Enable the five inbox routes with `JWT_ENABLED=true`. |
+| `NOTIFICATION_RECONCILIATION_ENABLED` | Create notices and eligible deliveries from committed outcomes. |
+| `NOTIFICATION_DELIVERY_ENABLED` | Run local email delivery through unauthenticated loopback SMTP. |
+| `NOTIFICATION_TELEGRAM_DELIVERY_ENABLED` | Run optional Telegram delivery with the general delivery flag and an active bot. |
+| `NOTIFICATION_CLEANUP_ENABLED` | Run bounded notification and Telegram challenge cleanup at the Admin-configured interval. |
+| `TELEGRAM_LINK_HTTP_ENABLED` | Enable the three customer linkage routes with `CUSTOMER_PROFILE_HTTP_ENABLED=true`, `JWT_ENABLED=true` and `OTP_CRYPTO_ENABLED=true`. |
+| `TELEGRAM_BOT_LIVE_ENABLED` | Allow live requests to a dedicated development bot. Set `TELEGRAM_BOT_USERNAME` without `@` and supply `TELEGRAM_BOT_TOKEN` privately. |
 
-Generate a synthetic business outcome and use **14 - Notifications** in the
-Postman collection. Use the access token for the role selected in
-`notificationRole`. Copy an item ID from that inbox into `notificationId`
-for detail and mark-read. Open local Mailpit to verify mandatory email.
-OTP and account proof traffic continue through their existing flows.
+### Isolated Mailpit and Telegram smoke test
 
-The Admin configuration category `notifications` exposes retention
-and cleanup settings using the existing policy controls. See the
-[API](docs/api.md#144-notification-api-overview) and the
-[event matrix and delivery contracts](docs/architecture.md#13-notification-architecture).
+Use a new disposable PostgreSQL database and Redis instance. On a machine
+with free loopback ports, the following containers use isolated state and
+leave the standard Compose data volume alone. Run each command once in
+Terminal. Mailpit's browser UI is at `http://127.0.0.1:18025`.
+
+```zsh
+docker run -d --rm --name apex-m41-pg -e POSTGRES_DB=apex_m41 -e POSTGRES_USER=apex_m41 \
+  -e POSTGRES_PASSWORD=apex_m41_local -p 127.0.0.1:15432:5432 postgres:17-alpine
+docker run -d --rm --name apex-m41-redis -p 127.0.0.1:16379:6379 redis:7.4-alpine
+docker run -d --rm --name apex-m41-mailpit -p 127.0.0.1:11025:1025 \
+  -p 127.0.0.1:18025:8025 axllent/mailpit:v1.33.1
+docker exec apex-m41-pg pg_isready -U apex_m41 -d apex_m41
+docker exec apex-m41-redis redis-cli ping
+curl -fsS http://127.0.0.1:18025/readyz
+```
+
+Start from a fresh shell without production configuration and use the
+executable JAR from the verified build. Set `SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:15432/apex_m41`,
+`SPRING_DATASOURCE_USERNAME=apex_m41`, `SPRING_DATASOURCE_PASSWORD=apex_m41_local`,
+`SPRING_DATA_REDIS_HOST=127.0.0.1`, `SPRING_DATA_REDIS_PORT=16379`,
+`SPRING_MAIL_HOST=127.0.0.1`, `SPRING_MAIL_PORT=11025`,
+`APEXBANK_EMAIL_FROM=no-reply@apexbank.example`, and `UPI_BANK_SUFFIX=apexbank-local`.
+Keep local Redis SSL and SMTP authentication/TLS disabled. Use separate disposable
+`OTP_HMAC_KEY`, `OTP_RATE_LIMIT_HMAC_KEY`, `JWT_ACCESS_SIGNING_KEY`,
+`JWT_REFRESH_SIGNING_KEY` and `LOGIN_RATE_LIMIT_HMAC_KEY`. Configure all
+rate-limit and registration settings from [Local registration activation](#local-registration-activation)
+and [Customer login APIs](#customer-login-apis). Use a new private YAML file
+outside the checkout for those overrides. Set `SPRING_CONFIG_LOCATION` to
+`classpath:/application.yml,file:` followed by that file's absolute path.
+Set `APEXBANK_LOG_DIRECTORY` to a private directory outside the checkout.
+Start on `http://127.0.0.1:8080` with
+`SPRING_PROFILES_ACTIVE=local SERVER_ADDRESS=127.0.0.1 SERVER_FORWARD_HEADERS_STRATEGY=none java -jar target/apex-bank-backend-0.0.1-SNAPSHOT.jar`.
+Flyway applies migrations through V88 on the first startup. Initialize the
+disposable database using the SQL in [Local bank policy initialization](#local-bank-policy-initialization)
+with `docker exec -i apex-m41-pg psql -U apex_m41 -d apex_m41 -v ON_ERROR_STOP=1`
+as the SQL command.
+
+Restart with the same database settings and local secrets. Set
+`OTP_CRYPTO_ENABLED`, `OTP_HTTP_ENABLED`, `LOGIN_ENABLED`, `LOGIN_HTTP_ENABLED`,
+`JWT_ENABLED` and `CUSTOMER_PROFILE_HTTP_ENABLED` to `true`. For the
+Telegram smoke test enable the linkage, live bot, notification HTTP,
+reconciliation, general delivery and Telegram delivery flags above. Keep
+`NOTIFICATION_AWS_PUBLISHER_ENABLED=false`, `NOTIFICATION_AWS_CONSUMER_ENABLED=false`
+and `AWS_SCHEDULER_ENABLED=false`. Leave the AWS ARNs unset. Use a dedicated new bot with no webhook or
+other polling client and supply its token only to the local backend process.
+
+Use these routes under `/api/v1` or the matching Postman requests.
+
+1. Register a synthetic customer using `POST /auth/register` (202).
+   Submit the Mailpit code to `POST /auth/challenges/{challengeId}/verify`
+   (200). Complete using `POST /auth/verify-registration` with the verified
+   challenge ID and an `Idempotency-Key` (201).
+2. Use `POST /auth/login` (202) and the Mailpit login code at
+   `POST /auth/verify-second-factor` (200). Use the returned customer
+   access token in the bearer header for subsequent routes.
+3. With consent, send `{"nonCriticalTelegramEnabled":true}` to
+   `PATCH /customers/me/preferences` (200). Start with
+   `POST /customers/me/telegram-link` and an empty body (202).
+   Verify the new Mailpit code at `POST /auth/challenges/{challengeId}/verify`
+   (200, purpose `TELEGRAM_LINK`). Resubmit the link request with
+   `{"verificationChallengeId":"<verified challenge UUID>"}` (201).
+4. Open the returned `botLink` privately and press **Start**. Send an
+   empty `POST /customers/me/telegram-link/verify` (200 when linked,
+   otherwise 202 while pending). The successful link is the event that
+   creates a generic Telegram confirmation, a security email in Mailpit,
+   and a `TELEGRAM_LINKED` item in `GET /notifications`. The separate
+   OTP emails precede these notifications. The other inbox routes are
+   `GET /notifications/{notificationId}`, `POST /notifications/{notificationId}/read`,
+   `POST /notifications/read-all`, and `GET /notifications/unread-count`.
+5. To unlink, start `POST /customers/me/telegram-link/unlink` with an
+   empty body (202). Verify the new Mailpit code (200, purpose
+   `TELEGRAM_UNLINK`) and resubmit the verified UUID to the same unlink
+   route (204). `GET /customers/me` reports `telegram.linked=false`.
+
+For an SMTP-only check, leave all Telegram flags off and update a synthetic
+customer's nickname using the **Update Customer Nickname** Postman request
+to produce a `PROFILE_CHANGED` notice. Keep tokens, codes and bot links out
+of exported Postman data and shared test evidence.
+
+Run the focused tests with Java 25 and Docker. The provider adapters use
+synthetic transports and isolated containers.
+
+```zsh
+./mvnw -B -Dtest=CustomerTelegramHttpIntegrationTest,TelegramPollingIntegrationTest,TelegramHttpBotTest,NotificationQueueTest,NotificationDeliveryIntegrationTest,NotificationInboxIntegrationTest,NotificationHttpActivationTest,DeploymentArtifactsTest package
+```
+
+The Admin configuration category `notifications` exposes retention and
+cleanup settings through the existing policy controls. See the
+[API](docs/api.md#144-notification-api-overview) and
+[event matrix and deployment contract](docs/architecture.md#13-notification-architecture).
 
 ## Account Branch Transfer Requests
 

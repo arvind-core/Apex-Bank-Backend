@@ -12,6 +12,7 @@ public enum OtpPurpose {
     CUSTOMER_EMAIL_CHANGE_CURRENT,
     CUSTOMER_EMAIL_CHANGE_NEW,
     UPI_TRANSFER,
+    TELEGRAM_LINK,
     TELEGRAM_UNLINK,
     ADMIN_CREATE_MANAGER,
     ADMIN_CREATE_ADMIN,
@@ -69,6 +70,10 @@ public enum OtpPurpose {
     public boolean isProvisioningStepUp() {
         return this == ADMIN_CREATE_MANAGER || this == ADMIN_CREATE_ADMIN || this == ADMIN_REISSUE_INVITATION
                 || this == ADMIN_REACTIVATE_MANAGER;
+    }
+
+    public boolean isTelegramLinkage() {
+        return this == TELEGRAM_LINK || this == TELEGRAM_UNLINK;
     }
 
     public boolean isEmployeeRecovery() {

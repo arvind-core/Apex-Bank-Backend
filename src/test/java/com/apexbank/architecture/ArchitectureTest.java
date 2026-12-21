@@ -1,5 +1,6 @@
 package com.apexbank.architecture;
 
+import java.util.List;
 import java.util.Optional;
 
 import com.apexbank.ApexBankBackendApplication;
@@ -707,11 +708,17 @@ class ArchitectureTest {
 		assertOwnedType(OTP_APPLICATION, "PasswordChangeOperations", true);
 		assertOwnedType(OTP_APPLICATION, "ProvisioningStepUpOperations", true);
 		assertOwnedType(OTP_APPLICATION, "CustomerAccountOtp", true);
+		assertOwnedType(OTP_APPLICATION, "CustomerTelegramLink", true);
+		assertOwnedType(OTP_APPLICATION, "TelegramOtp", false);
+		assertOwnedType(OTP_APPLICATION, "TelegramPolling", false);
 		assertOwnedType(OTP_APPLICATION, "UpiPinOperations", true);
 		var allowed = java.util.Set.of(
 				OTP_APPLICATION + ".OtpChallengeApplicationService",
 				OTP_APPLICATION + ".OtpChallengeApplicationService$VerificationResponse",
 				OTP_APPLICATION + ".OtpChallengeApplicationService$ResendResponse",
+				OTP_APPLICATION + ".CustomerTelegramLink",
+				OTP_APPLICATION + ".CustomerTelegramLink$Factor",
+				OTP_APPLICATION + ".CustomerTelegramLink$PendingLink",
 				REGISTRATION_OTP_BOUNDARY,
 				REGISTRATION_OTP_BOUNDARY + "$IssuedRegistrationChallenge",
 				REGISTRATION_OTP_BOUNDARY + "$ConsumptionRejectedException",
@@ -1111,6 +1118,18 @@ class ArchitectureTest {
         assertExclusiveCaller(application, "resendWithEmailChange", challengeController);
         assertExclusiveCaller(customerIdentities, "replaceLockedPrimaryEmail", completion);
         assertExclusiveCaller(OTP_APPLICATION + ".OtpChallengeConsumer", "consumeVerifiedNewEmail", completion);
+    }
+
+    @Test
+    void telegramLinkageUsesOnlyTheGuardedEntryPoints() {
+        String telegram = OTP_APPLICATION + ".CustomerTelegramLink";
+        String controller = AUTH + "api.telegram.CustomerTelegramController";
+        for (String method : List.of("start", "begin", "verify", "unlink")) {
+            assertExclusiveCaller(telegram, method, controller);
+        }
+        assertExclusiveCaller(OTP_APPLICATION + ".OtpChallengeConsumer", "consumeVerifiedTelegram",
+                OTP_APPLICATION + ".TelegramOtp");
+        assertExclusiveCaller(OTP_APPLICATION + ".TelegramPolling", "poll", telegram);
     }
 
     private static void assertExclusiveCaller(String target, String method, String... expectedCallers) {

@@ -2982,6 +2982,404 @@
           "response": []
         },
         {
+          "name": "Telegram Linkage",
+          "description": "API §§33.6–33.7. Requires the direct local/test profile with JWT, customer profile and Telegram link HTTP activation. Uses a dedicated development bot, with AWS disabled.",
+          "item": [
+            {
+              "name": "Start Telegram Link",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the expected status\", function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([202]);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    pm.expect(pm.response.json().status).to.equal(\"SECOND_FACTOR_REQUIRED\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/telegram-link",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "telegram-link"
+                  ]
+                },
+                "description": "Read the link OTP from local Mailpit. Enter challenge ID and OTP only as private local values."
+              },
+              "response": []
+            },
+            {
+              "name": "Verify Telegram Email OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the expected status\", function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    pm.expect(pm.response.json().purpose).to.be.oneOf([\"TELEGRAM_LINK\", \"TELEGRAM_UNLINK\"]);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"code\": \"{{telegramOtpCode}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/auth/challenges/{{telegramOtpChallengeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "challenges",
+                    "{{telegramOtpChallengeId}}",
+                    "verify"
+                  ]
+                },
+                "description": "Use the OTP collected in Mailpit for the active link or unlink action."
+              },
+              "response": []
+            },
+            {
+              "name": "Resend Telegram Email OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the expected status\", function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([200]);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/auth/challenges/{{telegramOtpChallengeId}}/resend",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "auth",
+                    "challenges",
+                    "{{telegramOtpChallengeId}}",
+                    "resend"
+                  ]
+                },
+                "description": "Uses the active email challenge and follows the existing resend cooldown."
+              },
+              "response": []
+            },
+            {
+              "name": "Create Telegram Bot Link",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the expected status\", function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([201]);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    pm.expect(pm.response.json().status).to.equal(\"PENDING\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"verificationChallengeId\": \"{{telegramOtpChallengeId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/telegram-link",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "telegram-link"
+                  ]
+                },
+                "description": "Open the returned bot link privately and press Start. Keep the link out of exports."
+              },
+              "response": []
+            },
+            {
+              "name": "Verify Telegram Link",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the expected status\", function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([200, 202]);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    pm.expect(pm.response.json().status).to.equal(pm.response.code === 200 ? \"LINKED\" : \"PENDING\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/telegram-link/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "telegram-link",
+                    "verify"
+                  ]
+                },
+                "description": "After pressing Start in the dedicated development bot, verify here. This route needs an empty body."
+              },
+              "response": []
+            },
+            {
+              "name": "Start Telegram Unlink",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the expected status\", function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([202]);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "    pm.expect(pm.response.json().status).to.equal(\"SECOND_FACTOR_REQUIRED\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/telegram-link/unlink",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "telegram-link",
+                    "unlink"
+                  ]
+                },
+                "description": "Read the distinct unlink OTP from Mailpit and verify it using the OTP request above."
+              },
+              "response": []
+            },
+            {
+              "name": "Complete Telegram Unlink",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Returns the expected status\", function () {",
+                      "    pm.expect(pm.response.code).to.be.oneOf([204]);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"verificationChallengeId\": \"{{telegramOtpChallengeId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/customers/me/telegram-link/unlink",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "customers",
+                    "me",
+                    "telegram-link",
+                    "unlink"
+                  ]
+                },
+                "description": "Use the verified unlink OTP challenge reference."
+              },
+              "response": []
+            }
+          ]
+        },
+        {
           "name": "Get Customer Preferences",
           "event": [
             {

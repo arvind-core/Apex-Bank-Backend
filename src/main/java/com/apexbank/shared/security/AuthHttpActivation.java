@@ -58,6 +58,11 @@ public final class AuthHttpActivation {
                 && "true".equalsIgnoreCase(environment.getProperty("apexbank.customer.profile.http-enabled"));
     }
 
+    public static boolean customerTelegram(Environment environment) {
+        return customerProfile(environment) && directOtp(environment)
+                && enabled(environment, "telegram.http-enabled");
+    }
+
     public static boolean customerMobileNumberChange(Environment environment) {
         return customerProfile(environment) && directOtp(environment);
     }

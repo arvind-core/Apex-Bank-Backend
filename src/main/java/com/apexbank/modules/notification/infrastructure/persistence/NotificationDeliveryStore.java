@@ -126,17 +126,23 @@ public class NotificationDeliveryStore {
     }
 
     public void completeSend(Channel channel, Receipt receipt, Outcome outcome) {
+        completeSend(channel, receipt, outcome, 0);
+    }
+
+    public void completeSend(Channel channel, Receipt receipt, Outcome outcome, long retryAfterSeconds) {
         owned("""
                 UPDATE notification_delivery d
                 SET status = CASE :outcome WHEN 'SENT' THEN 'SENT' WHEN 'SUPPRESSED' THEN 'SUPPRESSED'
-                        ELSE CASE WHEN d.attempt_count = 3 THEN 'FAILED' ELSE 'READY' END END,
+                        WHEN 'REJECTED' THEN 'FAILED' ELSE CASE WHEN d.attempt_count = 3 THEN 'FAILED' ELSE 'READY' END END,
                     sent_at = CASE WHEN :outcome = 'SENT' THEN statement_timestamp() END,
                     acceptance_uncertain = d.acceptance_uncertain OR :outcome = 'UNKNOWN',
-                    lease_owner = NULL, due_at = statement_timestamp() + interval '30 seconds' * d.attempt_count,
+                    lease_owner = NULL, due_at = statement_timestamp() + make_interval(secs =>
+                        GREATEST(30 * d.attempt_count, :retryAfterSeconds)),
                     failure_code = CASE :outcome WHEN 'UNKNOWN' THEN 'ACCEPTANCE_UNKNOWN'
-                        WHEN 'BUSY' THEN 'PROVIDER_BUSY' WHEN 'SUPPRESSED' THEN 'NO_LONGER_ELIGIBLE' END
+                        WHEN 'BUSY' THEN 'PROVIDER_BUSY' WHEN 'SUPPRESSED' THEN 'NO_LONGER_ELIGIBLE'
+                        WHEN 'REJECTED' THEN 'PROVIDER_REJECTED' WHEN 'THROTTLED' THEN 'PROVIDER_THROTTLED' END
                 WHERE d.status = 'SENDING' AND
-                """ + OWNED, channel, receipt).param("outcome", outcome.name()).update();
+                """ + OWNED, channel, receipt).param("outcome", outcome.name()).param("retryAfterSeconds", retryAfterSeconds).update();
     }
 
     private JdbcClient.StatementSpec owned(String sql, Channel channel, Receipt receipt) {

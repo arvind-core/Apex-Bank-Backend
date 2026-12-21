@@ -1,9 +1,12 @@
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.TreeMap;
@@ -21,6 +24,9 @@ class DeploymentArtifacts {
     private static final String MAIN = "com.apexbank.ApexBankBackendApplication";
     private static final String HANDLER =
             "com/apexbank/modules/account/infrastructure/scheduling/ScheduledJobsHandler.class";
+    private static final Set<String> NOTIFICATION_HANDLERS = Set.of(
+            "com/apexbank/modules/notification/infrastructure/queue/EmailNotificationHandler.class",
+            "com/apexbank/modules/notification/infrastructure/queue/TelegramNotificationHandler.class");
     private static final String LOAN_COLLECTION = "com/apexbank/modules/loan/application/LoanCollection.class";
     private static final String BRANCH_TRANSFER_EXECUTION =
             "com/apexbank/modules/account/application/branchtransfer/BranchTransferExecution.class";
@@ -47,14 +53,15 @@ class DeploymentArtifacts {
             var files = lambdaEntries(boot);
             require(files.containsKey(HANDLER) && files.containsKey(LOAN_COLLECTION)
                     && files.containsKey(BRANCH_TRANSFER_EXECUTION) && files.containsKey(BRANCH_DECOMMISSION_EXECUTION)
-                    && files.keySet().containsAll(REQUIRED_RESOURCES),
+                    && files.keySet().containsAll(REQUIRED_RESOURCES)
+                    && files.keySet().containsAll(NOTIFICATION_HANDLERS),
                     "Missing application classes or production resources");
             try (var migrations = Files.list(migrationDirectory)) {
                 require(migrations.filter(path -> path.getFileName().toString().endsWith(".sql"))
                         .allMatch(path -> files.containsKey("db/migration/" + path.getFileName())),
                         "Missing database migration");
             }
-            for (String dependency : Set.of("spring-boot-", "scheduler-", "aws-lambda-java-core-", "postgresql-",
+            for (String dependency : Set.of("spring-boot-", "scheduler-", "sns-", "aws-lambda-java-core-", "postgresql-",
                     "flyway-core-", "flyway-database-postgresql-")) {
                 require(files.keySet().stream().anyMatch(path -> path.startsWith("lib/" + dependency)),
                         "Missing Lambda runtime dependency: " + dependency);
@@ -83,6 +90,41 @@ class DeploymentArtifacts {
             System.out.printf("Verified %s (%d bytes)%n", httpJar.getFileName(), Files.size(httpJar));
             System.out.printf("Verified %s (%d bytes compressed, %d bytes extracted)%n",
                     lambdaZip.getFileName(), Files.size(lambdaZip), extractedSize);
+            if (args.length == 4 && "--load-workers".equals(args[3])) {
+                verifyWorkerLoading(lambdaZip);
+            }
+        }
+    }
+
+    private static void verifyWorkerLoading(Path archive) throws IOException {
+        Path temporary = Files.createTempDirectory(archive.toAbsolutePath().getParent(), "worker-libs-");
+        var libraries = new ArrayList<Path>();
+        try (var zip = new ZipFile(archive.toFile())) {
+            var urls = new ArrayList<URL>();
+            urls.add(archive.toAbsolutePath().toUri().toURL());
+            for (var entry : zip.stream().filter(file -> file.getName().startsWith("lib/")).toList()) {
+                Path target = temporary.resolve(Path.of(entry.getName()).getFileName());
+                libraries.add(target);
+                try (var input = zip.getInputStream(entry)) {
+                    Files.copy(input, target);
+                }
+                urls.add(target.toUri().toURL());
+            }
+            try (var loader = new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader())) {
+                Class<?> contract = loader.loadClass("com.amazonaws.services.lambda.runtime.RequestStreamHandler");
+                for (String entry : NOTIFICATION_HANDLERS.stream().sorted().toList()) {
+                    String name = entry.substring(0, entry.length() - ".class".length()).replace('/', '.');
+                    contract.cast(loader.loadClass(name).getConstructor().newInstance());
+                    System.out.println("Loaded packaged Lambda worker " + name);
+                }
+            } catch (ReflectiveOperationException | LinkageError | ClassCastException failure) {
+                throw new IOException("Could not load packaged notification Lambda workers", failure);
+            }
+        } finally {
+            for (Path library : libraries) {
+                Files.deleteIfExists(library);
+            }
+            Files.delete(temporary);
         }
     }
 

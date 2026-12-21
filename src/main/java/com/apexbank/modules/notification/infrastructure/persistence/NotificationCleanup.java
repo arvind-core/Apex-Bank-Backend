@@ -36,7 +36,14 @@ public class NotificationCleanup {
                 )
                 DELETE FROM notification n USING locked WHERE n.id = locked.id
                 """.formatted(NotificationInboxStore.PINNED)).param("limit", LIMIT).update();
-        if (deleted < LIMIT) {
+        int expiredChallenges = jdbc.sql("""
+                WITH expired AS (
+                    SELECT id FROM telegram_link_challenge WHERE expires_at <= statement_timestamp()
+                    ORDER BY expires_at, id LIMIT :limit FOR UPDATE SKIP LOCKED
+                )
+                DELETE FROM telegram_link_challenge c USING expired WHERE c.id = expired.id
+                """).param("limit", LIMIT).update();
+        if (deleted < LIMIT && expiredChallenges < LIMIT) {
             jdbc.sql("UPDATE notification_cleanup_schedule SET last_completed_at = statement_timestamp() WHERE id = 1").update();
         }
         return deleted;

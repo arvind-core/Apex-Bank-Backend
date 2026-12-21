@@ -528,7 +528,15 @@ The poller uses `limit=100` to fetch batches of up to 100 updates. `offset` is a
 
 Recognized challenge matches and advancement of the next update offset are persisted in one PostgreSQL transaction. The durable checkpoint is authoritative; Redis may cache the offset and valid token/chat matches only after the database commit. If Redis has no checkpoint or a stale value, the backend reads and reconciles the PostgreSQL checkpoint. If no checkpoint exists yet, the first poll omits `offset` and processes the earliest available unconfirmed updates. The backend never uses `offset=-1` for recovery because that can discard earlier updates.
 
-A database-backed lease serializes poll requests and permits recovery after a crashed invocation. Each API invocation drains batches only up to a fixed batch/time budget. If updates remain, the API returns a pending result and the customer may retry verification; already-committed results remain durable and are not lost. A later `getUpdates` call advances Telegram's acknowledgement using the durable `next_offset`, after the previous batch has been persisted.
+A database-backed lease serializes poll requests and permits recovery after a crashed invocation. Each API invocation drains batches only up to a fixed batch/time budget. If updates remain, the API returns a pending result and the customer may retry verification; already-committed results remain durable and are not lost. A later `getUpdates` call advances Telegram's acknowledgement using the durable
+`next_offset` after the previous batch is persisted. Telegram randomizes
+IDs after seven days without updates and retains undelivered updates for
+at most 24 hours. After 5 days and 23 hours since the last committed nonempty
+batch, omit the offset so lower new IDs cannot be acknowledged by the old
+checkpoint. The next nonempty batch atomically establishes a new checkpoint,
+which may be lower. A previously processed batch can reappear and matching
+remains idempotent. Telegram's retention still limits what can be recovered
+after an extended outage.
 
 After a valid start token is matched, the Telegram chat ID is stored against the challenge in PostgreSQL and may be cached in Redis. Only the first valid match can be associated with a pending challenge. The customer's verify request consumes the matched challenge in one transaction and sets the unique `customer.telegram_chat_id`. The challenge is single-use and expires after 30 minutes. If Redis loses the raw active token, the previous unmatched challenge is expired and a new token is generated; the database stores only the token hash. Tokens and chat IDs are never written to application logs. Telegram notification delivery remains on the existing asynchronous delivery path and does not use a second independent `getUpdates` consumer.
 
@@ -1377,7 +1385,7 @@ path which performs its own access checks.
 |---|---|---|---|
 | Password change or recovery completion, UPI PIN update, primary email or mobile replacement | Account owner | `PASSWORD_CHANGED`, `UPI_PIN_CHANGED`, `EMAIL_CHANGED`, `MOBILE_CHANGED` · security | Typed audit row UUID per successful change |
 | Nickname, preferences, profile photo, profile request decision | Customer | `PROFILE_CHANGED`, `PROFILE_REQUEST_DECIDED` · security | Typed audit row UUID per actual mutation or review |
-| Telegram linkage or unlinkage | Customer | `TELEGRAM_LINKED`, `TELEGRAM_UNLINKED` · security | Typed audit row UUID. Link confirmation also binds to the committed Telegram destination revision. Linkage producers are reserved for Part B. |
+| Telegram linkage or unlinkage | Customer | `TELEGRAM_LINKED`, `TELEGRAM_UNLINKED` · security | Typed audit row UUID. Link confirmation also binds to the committed Telegram destination revision. |
 | Suspension, reactivation and closure decision or completion | Customer | `ACCOUNT_SUSPENDED`, `ACCOUNT_REACTIVATED`, `ACCOUNT_CLOSURE_DECIDED`, `ACCOUNT_CLOSURE_COMPLETED` · financial | Typed audit row UUID per transition |
 | Transfer completion, transfer decline with a durable failed transaction | Distinct customer owners for success, source owner for failure | `TRANSACTION_SUCCESS`, `TRANSACTION_FAILED` · financial | Financial transaction UUID and typed participant rows |
 | Money request creation, approval, decline, cancellation or destination invalidation | Payer on creation, affected counterparty on resolution | `MONEY_REQUEST_CREATED`, `MONEY_REQUEST_RESOLVED`, `MONEY_REQUEST_RECIPIENT_INVALID` · financial | Typed audit row UUID per transition. It retains the audience if the request is deleted. |
@@ -1435,7 +1443,7 @@ local worker and external adapters. The queue payload from
 `reservePublication(Channel)` contains only the delivery ID and lease
 owner. Carry the channel separately and pass the result of SNS submission
 to `completePublication`. The channel-specific SQS consumer calls
-`receive(Channel, Receipt)`. An early receipt can acquire ownership before
+`acknowledgeQueued(Channel, Receipt)`. An early receipt can acquire ownership before
 publication completion. Stale receipts and prior owners cannot submit or
 complete a newer attempt. The PostgreSQL delivery row remains the retry
 source after a receipt is handled. Adapters should acknowledge a handled
@@ -1450,13 +1458,55 @@ independent of delivery to the device or inbox. Losing a provider response
 or a completion acknowledgement can result in another external submission.
 The delivery records this uncertainty and retries within the same budget.
 
-The future Telegram verify/unlink implementation reuses
-`customer.telegram_chat_id`. Its verify transaction should flush the
-binding, read the new `notification_telegram_revision`, and record
-`AuditCommunication.user(TELEGRAM_LINKED, userId, revision)` on its committed
-audit outcome. It should record `TELEGRAM_UNLINKED` on actual unlinkage.
-Link challenges, OTPs, raw tokens and chat IDs have no place in the queue
-payload. The live bot and the SNS/SQS/Lambda adapters are Part B.
+Telegram verify updates `customer.telegram_chat_id`, reads the new
+`notification_telegram_revision` and records `TELEGRAM_LINKED` in the same
+transaction. A completed unlink invalidates pending link challenges and
+the delivery revision. Actual unlinkage records `TELEGRAM_UNLINKED`.
+The only optional Telegram text is a generic confirmation of successful
+linkage for a currently opted-in customer and the original destination.
+
+### Dormant AWS notification adapters
+
+The SNS publisher uses `NOTIFICATION_AWS_PUBLISHER_ENABLED` and
+`NOTIFICATION_AWS_TOPIC_ARN`. The standard topic carries the raw JSON
+envelope `version`, `channel`, `deliveryId` and `leaseOwner`. The last two
+are opaque UUIDs used to fence the reservation. Configure message-attribute
+filtering on `channel`, raw delivery, one standard SQS queue per channel
+and a dedicated DLQ for each queue.
+
+Use the root classes in the existing Lambda archive.
+
+| Channel | Handler | Queue setting |
+|---|---|---|
+| EMAIL | `com.apexbank.modules.notification.infrastructure.queue.EmailNotificationHandler::handleRequest` | `NOTIFICATION_AWS_EMAIL_QUEUE_ARN` |
+| TELEGRAM | `com.apexbank.modules.notification.infrastructure.queue.TelegramNotificationHandler::handleRequest` | `NOTIFICATION_AWS_TELEGRAM_QUEUE_ARN` |
+
+Keep event source mappings disabled until a separate deployment. The
+handlers require `NOTIFICATION_AWS_CONSUMER_ENABLED=true` and an approved
+direct local/test configuration without `prod`. Use only disposable
+settings for verification. The Telegram handler also requires
+`NOTIFICATION_TELEGRAM_DELIVERY_ENABLED=true` and an active bot. Keep general
+local delivery off when exercising the queue workers. Use a batch size up to 10,
+`ReportBatchItemFailures`, a Lambda timeout of at least 60 seconds and
+queue visibility of at least six times the Lambda timeout plus the batch
+window. The handler starts a receipt only with at least 30 seconds
+remaining and requires 45 seconds for a cold application start. Use
+queue redrive with a bounded receive count such as five. Configure a
+queue policy allowing delivery only from the designated SNS topic.
+Scope the publisher's role to `sns:Publish` on that topic and each
+consumer's role to receive, delete and obtain attributes only from its
+designated queue. Do not add a second Telegram polling consumer.
+
+Malformed or wrong-queue records remain eligible for SQS redrive. Valid
+records held by a stale lease or already settled acknowledge without
+submission. Work that was never admitted or whose database operation
+failed is returned as a partial batch failure. A successfully handled
+provider retry is recorded in PostgreSQL and acknowledges the receipt.
+A later publisher sweep can replace a stranded publication lease. Its
+new owner fences any delayed copies, including a later DLQ redrive.
+Provider rejection ends the delivery. After a 429, the stored due time
+honors the supplied delay within the configured bound and normal retry
+budget.
 
 ---
 

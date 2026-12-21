@@ -2391,7 +2391,12 @@ POST /api/v1/customers/me/telegram-link
 
 Purpose:
 
-Start the optional Telegram account-linking flow after required email-based OTP step-up verification.
+Start the optional Telegram account-linking flow with an email OTP step-up.
+The three Telegram routes require `TELEGRAM_LINK_HTTP_ENABLED=true`,
+`CUSTOMER_PROFILE_HTTP_ENABLED=true`, `JWT_ENABLED=true` and
+`OTP_CRYPTO_ENABLED=true` on a direct local/test profile with
+`server.forward-headers-strategy=none`. Any active `prod` profile disables
+them. Responses use `Cache-Control: no-store`.
 
 Authentication:
 
@@ -2401,7 +2406,10 @@ Authorization:
 
 `CUSTOMER` only. If a Telegram account is already linked, the customer must unlink it before starting a new linkage.
 
-The first request without a verified challenge returns `202 Accepted` with `status = "SECOND_FACTOR_REQUIRED"`, `challengeId` and `expiresAt`. The backend reuses the same active pending challenge within the resend cooldown. After the customer verifies the email OTP and resubmits the request with the `verificationChallengeId`, the backend creates or reuses the customer's 30-minute Telegram link challenge.
+The first request, with an empty body or JSON object, requires an email
+OTP with purpose `TELEGRAM_LINK`. Verify or resend at the existing
+authenticated `/api/v1/auth/challenges/{challengeId}/verify` or `/resend`
+route. The request without a verified challenge returns `202 Accepted` with `status = "SECOND_FACTOR_REQUIRED"`, `challengeId` and `expiresAt`. The backend reuses the same active pending challenge within the resend cooldown. After the customer verifies the email OTP and resubmits the request with the `verificationChallengeId`, the backend creates or reuses the customer's 30-minute Telegram link challenge.
 
 Success:
 
@@ -2421,6 +2429,10 @@ Example:
 
 The deep-link start parameter contains only a cryptographically secure random token with a fixed bank prefix/suffix and remains within Telegram's 64-character limit. The raw token is short-lived and must not be logged. PostgreSQL stores its hash and expiration; Redis caches the token-to-customer mapping and a per-customer active-token lock for 30 minutes. A repeated request reuses the token while that cache is available. If Redis has lost the raw token, the backend expires the previous unmatched challenge and issues a new one because the raw token cannot be recovered from its hash.
 
+If the token cache is lost after a durable match, the start route returns
+`409 TELEGRAM_LINK_ALREADY_MATCHED`. The customer continues directly to
+Verify. The challenge retains its original expiry.
+
 The frontend explains that the customer must open the bank bot link and press **Start**, then return to the banking UI and select Verify. The bot's `/start` update does not link the Telegram account by itself.
 
 ## 33.6.1 Verify Telegram Link
@@ -2437,9 +2449,12 @@ Authentication:
 
 Required; the customer identity is taken from the verified JWT and is never accepted as a query parameter.
 
-The endpoint first checks whether the current customer's active challenge has a durably matched chat ID. If not, it attempts to acquire the global database-backed poll lease and processes up to the configured batch/time budget using Telegram `getUpdates?limit=100&offset=<next_offset>` when a checkpoint exists. The first poll omits `offset`. Only updates whose private-chat `/start` parameter exactly matches an active, unexpired bank-issued challenge are retained. Only the first valid match can set a pending challenge's matched chat ID; later `/start` messages cannot replace it. Ordinary text and unknown, malformed or expired tokens are ignored.
+The endpoint first checks whether the current customer's active challenge has a durably matched chat ID. If not, it attempts to acquire the global database-backed poll lease and processes up to the configured batch/time budget using Telegram `getUpdates?limit=100&offset=<next_offset>` when a checkpoint exists. The first poll omits `offset`. The poller also omits it after at least 5
+days and 23 hours without a committed nonempty batch, to accommodate
+Telegram's randomized update IDs after seven days without updates. The next
+nonempty batch establishes the new checkpoint. Only updates whose private-chat `/start` parameter exactly matches an active, unexpired bank-issued challenge are retained. Only the first valid match can set a pending challenge's matched chat ID; later `/start` messages cannot replace it. Ordinary text and unknown, malformed or expired tokens are ignored.
 
-Each processed batch stores challenge matches and `next_offset = highest_update_id + 1` in the same PostgreSQL transaction. A subsequent Telegram poll with the next offset acknowledges previously persisted updates. The checkpoint in PostgreSQL is authoritative. Redis caches the checkpoint and matched-chat result only after commit; if Redis is missing or stale, the backend recovers from PostgreSQL. The backend never uses `offset=-1` for checkpoint recovery.
+Each processed batch stores challenge matches and `next_offset = highest_update_id + 1` in the same PostgreSQL transaction. A subsequent Telegram poll with the next offset acknowledges previously persisted updates. The checkpoint in PostgreSQL is authoritative. Matching and polling recover directly from PostgreSQL if Redis is missing or stale. The backend never uses `offset=-1` for checkpoint recovery.
 
 After a match is found for the authenticated customer's active challenge, the backend rechecks ownership, expiry and the uniqueness of the Telegram chat, consumes the challenge and updates `customer.telegram_chat_id` in one database transaction.
 
@@ -2460,7 +2475,10 @@ Success:
 
 If no match is available or the invocation reaches its batch/time budget while updates remain, return `202 Accepted` with `status = "PENDING"` and instruct the frontend that the customer may select Verify again. If another invocation holds the global polling lease, return the same pending result rather than competing for the shared Telegram queue.
 
-Possible errors include `TELEGRAM_LINK_NOT_FOUND`, `TELEGRAM_LINK_EXPIRED`, `TELEGRAM_ACCOUNT_ALREADY_LINKED`, `TELEGRAM_CHAT_ALREADY_LINKED`, `TELEGRAM_POLL_TEMPORARILY_UNAVAILABLE` and `CONCURRENT_TELEGRAM_POLL`.
+Errors include `404 TELEGRAM_LINK_NOT_FOUND`, `410 TELEGRAM_LINK_EXPIRED`,
+`409 TELEGRAM_ACCOUNT_ALREADY_LINKED`, `409 TELEGRAM_CHAT_ALREADY_LINKED`
+and `503 TELEGRAM_POLL_TEMPORARILY_UNAVAILABLE`. Contention returns the
+same 202 pending response.
 
 ---
 
@@ -10996,8 +11014,8 @@ Notification creation and delivery are handled separately from the customer-faci
 Local reconciliation reads committed business outcomes and creates the
 inbox row and eligible delivery rows together. The local worker can submit
 email to Mailpit. Provider acceptance marks an external attempt as `SENT`.
-The delivery lease and receipt interfaces also support the planned SNS
-publisher and separate EMAIL and TELEGRAM SQS consumers.
+The separately gated SNS publisher and the EMAIL and TELEGRAM SQS consumers
+use the same delivery rows and provider-submission rules.
 
 The notification API does not wait for optional email/Telegram delivery to complete before returning a successful notification creation result from the originating business operation.
 

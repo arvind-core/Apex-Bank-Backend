@@ -12,6 +12,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.Instant;
 import java.util.UUID;
 import java.util.function.Supplier;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.http.HttpStatus;
@@ -37,6 +38,7 @@ public class OtpChallengeApplicationService {
     private final RecoveryOtpIssuer recovery;
     private final CustomerEmailChangeOperations emailChange;
     private final CustomerEmailChangeCompletion emailChangeCompletion;
+    private final ObjectProvider<TelegramOtp> telegram;
 
     OtpChallengeApplicationService(
             OtpChallengeVerifier verifier,
@@ -46,7 +48,7 @@ public class OtpChallengeApplicationService {
             OtpAbuseProtection abuse,
             RecoveryOtpIssuer recovery,
             CustomerEmailChangeOperations emailChange,
-            CustomerEmailChangeCompletion emailChangeCompletion
+            CustomerEmailChangeCompletion emailChangeCompletion, ObjectProvider<TelegramOtp> telegram
     ) {
         this.verifier = verifier;
         this.registration = registration;
@@ -56,6 +58,7 @@ public class OtpChallengeApplicationService {
         this.recovery = recovery;
         this.emailChange = emailChange;
         this.emailChangeCompletion = emailChangeCompletion;
+        this.telegram = telegram;
     }
 
     public VerificationResponse verify(
@@ -100,6 +103,20 @@ public class OtpChallengeApplicationService {
     public VerificationResponse verifyWithEmailChange(UUID challengeId, String code, String trustedClientIp,
             boolean registrationAllowed, boolean recoveryAllowed, Supplier<UUID> passwordOwner,
             Supplier<AuthenticatedIdentity> emailChangeActor) {
+        return verifyCustomerActions(challengeId, code, trustedClientIp, registrationAllowed, recoveryAllowed,
+                passwordOwner, emailChangeActor, null);
+    }
+
+    public VerificationResponse verifyWithEmailChange(UUID challengeId, String code, String trustedClientIp,
+            boolean registrationAllowed, boolean recoveryAllowed, Supplier<UUID> passwordOwner,
+            Supplier<AuthenticatedIdentity> emailChangeActor, Supplier<AuthenticatedIdentity> telegramActor) {
+        return verifyCustomerActions(challengeId, code, trustedClientIp, registrationAllowed, recoveryAllowed,
+                passwordOwner, emailChangeActor, telegramActor);
+    }
+
+    private VerificationResponse verifyCustomerActions(UUID challengeId, String code, String trustedClientIp,
+            boolean registrationAllowed, boolean recoveryAllowed, Supplier<UUID> passwordOwner,
+            Supplier<AuthenticatedIdentity> emailChangeActor, Supplier<AuthenticatedIdentity> telegramActor) {
         OtpChallengeIssuer.requireStandaloneTransaction();
         OtpVerificationContract.requireReference(challengeId);
         OtpVerificationContract.validateCode(code);
@@ -108,7 +125,10 @@ public class OtpChallengeApplicationService {
             abuse.admitVerification(context);
             var hint = challenges.findByChallengeReference(challengeId);
             OtpPurpose purpose = hint.map(OtpChallenge::getPurpose).orElse(null);
-            if (EmailChangeChallengeState.isEmailChangePurpose(purpose)) {
+            if (telegramActor != null && purpose != null && purpose.isTelegramLinkage()) {
+                return telegram.getObject().verifyAdmitted(telegramActor.get(), hint.orElseThrow(), code, context);
+            }
+            if (emailChangeActor != null && EmailChangeChallengeState.isEmailChangePurpose(purpose)) {
                 return verifyEmailChange(emailChangeActor.get(), hint.orElseThrow(), code, context);
             }
             return verified(verifier.verifyAdmittedEnabled(challengeId, code, context, registrationAllowed,
@@ -168,22 +188,30 @@ public class OtpChallengeApplicationService {
         if (!customerLoginAllowed) {
             return resend(challengeId, trustedClientIp);
         }
-        return resendEnabled(challengeId, trustedClientIp, registrationAllowed, true, false, null);
+        return resendEnabled(challengeId, trustedClientIp, registrationAllowed, true, false, null, null);
     }
 
     public ResendResponse resendWithRecovery(UUID challengeId, String trustedClientIp,
                                              boolean registrationAllowed, boolean customerLoginAllowed) {
-        return resendEnabled(challengeId, trustedClientIp, registrationAllowed, customerLoginAllowed, true, null);
+        return resendEnabled(challengeId, trustedClientIp, registrationAllowed, customerLoginAllowed, true, null, null);
     }
 
     public ResendResponse resendWithEmailChange(UUID challengeId, String trustedClientIp, boolean registrationAllowed,
             boolean customerLoginAllowed, boolean recoveryAllowed, Supplier<AuthenticatedIdentity> emailChangeActor) {
         return resendEnabled(challengeId, trustedClientIp, registrationAllowed, customerLoginAllowed,
-                recoveryAllowed, emailChangeActor);
+                recoveryAllowed, emailChangeActor, null);
+    }
+
+    public ResendResponse resendWithEmailChange(UUID challengeId, String trustedClientIp, boolean registrationAllowed,
+            boolean customerLoginAllowed, boolean recoveryAllowed, Supplier<AuthenticatedIdentity> emailChangeActor,
+            Supplier<AuthenticatedIdentity> telegramActor) {
+        return resendEnabled(challengeId, trustedClientIp, registrationAllowed, customerLoginAllowed,
+                recoveryAllowed, emailChangeActor, telegramActor);
     }
 
     private ResendResponse resendEnabled(UUID challengeId, String trustedClientIp, boolean registrationAllowed,
-            boolean customerLoginAllowed, boolean recoveryAllowed, Supplier<AuthenticatedIdentity> emailChangeActor) {
+            boolean customerLoginAllowed, boolean recoveryAllowed, Supplier<AuthenticatedIdentity> emailChangeActor,
+            Supplier<AuthenticatedIdentity> telegramActor) {
         OtpVerificationContract.requireReference(challengeId);
         OtpRequestContext context = requestContext(trustedClientIp);
         OtpChallengeIssuer.IssuedChallenge issued;
@@ -203,6 +231,8 @@ public class OtpChallengeApplicationService {
                 abuse.admitRecoveryIp(context);
                 var result = recovery.resendAdmittedCustomer(challengeId, context, hint);
                 return new ResendResponse(result.challengeId(), "RESENT", result.expiresAt());
+            } else if (telegramActor != null && purpose != null && purpose.isTelegramLinkage()) {
+                issued = telegram.getObject().resendAdmitted(telegramActor.get(), hint, context);
             } else if (emailChangeActor != null && EmailChangeChallengeState.isEmailChangePurpose(purpose)) {
                 issued = emailChange.resendAdmitted(emailChangeActor.get(), hint, context);
             } else {

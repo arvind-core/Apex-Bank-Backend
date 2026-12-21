@@ -329,6 +329,13 @@ class OtpChallengeConsumer {
         markConsumed(challenge, requireVerifiedEmail(challenge, ownerId, OtpPurpose.CUSTOMER_EMAIL_CHANGE_NEW));
     }
 
+    void consumeVerifiedTelegram(OtpChallenge challenge, UUID ownerId, OtpPurpose purpose) {
+        if (!purpose.isTelegramLinkage()) {
+            throw rejected(Rejection.INVALID_CHALLENGE);
+        }
+        markConsumed(challenge, requireVerifiedEmail(challenge, ownerId, purpose));
+    }
+
     private Instant requireVerifiedEmail(OtpChallenge challenge, UUID ownerId, OtpPurpose purpose) {
         requireWritableTransaction();
         Instant now = requireConsumable(challenge, ownerId, purpose, ConsumptionMode.OWNED_UNBOUND);

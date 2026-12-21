@@ -1555,7 +1555,10 @@ linkage rotate on changes. The prior revision stays invalid if an address
 or a chat is later reused. Delivery rows carry revisions and resolve the
 current address or chat only for a live owned attempt. The single-row
 `notification_cleanup_schedule` serializes cleanup and retains the last
-completed pass.
+completed pass. The same local cleanup pass removes expired Telegram
+challenges in a separate bounded batch. V87 permits intentional revision
+rotation on an unlink even if no chat was set. V88 adds provider rejection
+and rate-limit failure codes.
 
 ## 12.3 Reconciliation
 
@@ -1787,6 +1790,7 @@ Key fields:
 
 - `id`
 - `customer_id` — FK to `customer`
+- `proof_reference`, `auth_revision` and `linkage_revision` — the consumed proof and identity/linkage versions
 - `token_hash` — unique hash of the random Telegram deep-link token; the raw token is not stored in PostgreSQL
 - `status` — `PENDING`, `MATCHED`, `CONSUMED` or `EXPIRED`
 - `matched_telegram_chat_id` — nullable until a valid `/start` update is processed
@@ -1812,11 +1816,16 @@ Key fields:
 
 - singleton checkpoint key
 - `next_offset` — nullable until the first non-empty batch has been processed
+- `last_nonempty_at` — database time of the last committed nonempty batch
 - `lease_owner` — nullable poll-invocation identifier
 - `lease_expires_at` — nullable time after which a crashed poll invocation can be replaced
 - `updated_at`
 
-A singleton checkpoint row with a fixed singleton key is inserted during database migration/bootstrap; `next_offset` starts as `NULL`. Every poll attempt acquires the lease on this same row, including the first poll before an offset exists. Recognized link matches and the next offset are committed in the same transaction. Redis may cache the offset, but a missing/stale Redis value is recovered from PostgreSQL. The first poll omits `offset` rather than using a negative offset to jump to the newest update. Poll invocations are serialized through the database-backed lease.
+A singleton checkpoint row with a fixed singleton key is inserted during database migration/bootstrap; `next_offset` starts as `NULL`. Every poll attempt acquires the lease on this same row, including the first poll before an offset exists. Recognized link matches and the next offset are committed in the same transaction. Redis may cache the offset, but a missing/stale Redis value is recovered from PostgreSQL. The first poll and polls at least 5 days and 23 hours after the last
+committed nonempty batch omit `offset`. The next nonempty batch replaces
+the checkpoint, including when Telegram has selected a lower update ID
+after inactivity. Poll invocations are serialized through the database
+lease and use its owner to fence the batch commit.
 
 ---
 
