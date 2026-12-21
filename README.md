@@ -1901,10 +1901,18 @@ refresh credentials.
 ### Authentication cleanup
 
 `AuthenticationDataCleanup.runBatch(batchSize)` runs one transactional batch
-for expired OTP challenges, recovery delivery intents and idempotency records.
-The batch size accepts 1 through 100 rows per store. A future scheduled job
-can invoke it repeatedly as needed. Registration replay keeps its stored
-retention deadline even after the associated OTP row is deleted.
+of expired idempotency records, recovery delivery intents, eligible OTP
+challenges and employee invitations. The batch size accepts 1 through 100
+rows per store. Replay receipts keep their stored retention deadline even
+after the associated OTP row is deleted.
+
+`ScheduledAuthenticationCleanup.runDueBatch()` processes one batch per tick
+in isolated `local` or `test` with `AUTHENTICATION_CLEANUP_ENABLED=true`.
+The flag defaults to false, and an active `prod` profile vetoes execution.
+Admin can change the hour and interval in the existing authentication
+category. Defaults are 04:00 Asia/Kolkata every day. Each pass records a
+single cutoff in PostgreSQL and resumes on a later tick if a store reaches
+100 deletions. Stored expiry and replay deadlines still apply immediately.
 
 ### Refresh and logout
 

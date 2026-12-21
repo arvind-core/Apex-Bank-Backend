@@ -218,9 +218,10 @@ OTP generation and verification are rate-limited. The system also limits repeate
 For a public Forgot User ID flow, successful verification consumes the challenge and initiates the asynchronous email containing the customer's login ID. For registration, successful OTP verification marks the challenge `VERIFIED`; the following registration-completion endpoint consumes it while creating the customer records atomically. For other protected operations, the challenge is consumed by the operation it authorizes.
 
 Bounded authentication cleanup removes expired OTP rows, abandoned registration
-snapshots, expired recovery delivery intents and idempotency records after
-their retention deadlines. The application entry point is available to future
-scheduled-job infrastructure.
+snapshots, expired recovery delivery intents, expired employee invitations
+and idempotency records at their stored retention deadlines or later. Admin
+controls the India-local hour and calendar-day interval for physical cleanup.
+Each operation enforces its stored expiry even when cleanup is pending.
 
 ## 4.2 Customer profile
 

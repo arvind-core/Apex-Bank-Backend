@@ -2,6 +2,7 @@ package com.apexbank.modules.auth.application.login;
 
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.cleanup.AuthenticationDataCleanup;
+import com.apexbank.modules.auth.application.cleanup.ScheduledAuthenticationCleanup;
 import com.apexbank.modules.auth.application.identity.ManagerIdentityService;
 import com.apexbank.modules.auth.application.otp.ProvisioningStepUpOperations;
 import com.apexbank.modules.auth.application.provisioning.ProvisioningIntent;
@@ -83,6 +84,7 @@ class EmployeeCredentialLifecycleIntegrationTest extends LoginCompletionFixture 
     @Autowired ProvisioningStepUpOperations stepUp;
     @Autowired ManagerIdentityService managers;
     @Autowired AuthenticationDataCleanup cleanup;
+    @Autowired ScheduledAuthenticationCleanup scheduledCleanup;
     @MockitoSpyBean AuditRecorder auditRecorder;
     private final AtomicReference<String> mailedInvitation = new AtomicReference<>();
 
@@ -95,6 +97,7 @@ class EmployeeCredentialLifecycleIntegrationTest extends LoginCompletionFixture 
         properties.add("apexbank.auth.session.rate-limit.max-requests", () -> 30);
         properties.add("apexbank.auth.session.rate-limit.window", () -> "1m");
         properties.add("apexbank.auth.otp.http-enabled", () -> true);
+        properties.add("apexbank.auth.cleanup-enabled", () -> true);
     }
 
     @BeforeEach
@@ -273,8 +276,12 @@ class EmployeeCredentialLifecycleIntegrationTest extends LoginCompletionFixture 
         }
     }
 
-    @Test
-    void cleanupSkipsLockedInvitationThenClearsExpiryWithoutDeletingPendingIdentity() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void cleanupSkipsLockedInvitationThenClearsExpiryWithoutDeletingPendingIdentity(boolean scheduled) throws Exception {
+        if (scheduled) {
+            jdbc.sql("UPDATE bank_configuration SET authentication_cleanup_hour_ist = 0 WHERE id = 1").update();
+        }
         var created = provision(UserRole.ADMIN);
         var old = invitation();
         clock.set(clock.instant().plus(Duration.ofHours(24)));
@@ -282,7 +289,7 @@ class EmployeeCredentialLifecycleIntegrationTest extends LoginCompletionFixture 
             new TransactionTemplate(manager).executeWithoutResult(status -> {
                 jdbc.sql("SELECT reference FROM employee_invitation WHERE reference = :ref FOR UPDATE")
                         .param("ref", old.reference()).query(UUID.class).single();
-                var job = pool.submit(() -> cleanup.runBatch(100));
+                var job = pool.submit(() -> cleanupBatch(scheduled));
                 try {
                     job.get(5, TimeUnit.SECONDS);
                 } catch (Exception failure) {
@@ -292,13 +299,21 @@ class EmployeeCredentialLifecycleIntegrationTest extends LoginCompletionFixture 
             });
         }
         invalidInvitation(accept(old, REPLACEMENT));
-        assertThat(cleanup.runBatch(100).employeeInvitations()).isPositive();
+        if (scheduled) {
+            assertThat(scheduledCleanup.runDueBatch()).isEmpty();
+            clock.set(clock.instant().plus(Duration.ofDays(1)));
+        }
+        assertThat(cleanupBatch(scheduled).employeeInvitations()).isPositive();
         assertThat(count("employee_invitation", "employee_id", created.employee())).isZero();
         assertThat(count("pending_employee_provisioning", "employee_id", created.employee())).isOne();
         assertThat(account(created).getStatus()).isEqualTo(UserAccountStatus.INACTIVE);
         var admin = create(UserRole.ADMIN);
         assertNoSession(reissue(admin, created.employee(), reissueProof(admin, created.employee()), true));
         assertNoSession(accept(invitation(), REPLACEMENT));
+    }
+
+    private AuthenticationDataCleanup.Result cleanupBatch(boolean scheduled) {
+        return scheduled ? scheduledCleanup.runDueBatch().orElseThrow() : cleanup.runBatch(100);
     }
 
     @Test

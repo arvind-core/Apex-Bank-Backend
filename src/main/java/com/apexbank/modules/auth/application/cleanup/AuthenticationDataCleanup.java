@@ -45,20 +45,31 @@ public class AuthenticationDataCleanup {
         if (batchSize < 1 || batchSize > IdempotencyRetentionCleanup.MAX_BATCH_SIZE) {
             throw new IllegalArgumentException("Invalid cleanup batch size");
         }
+        requireStandaloneInvocation();
+        Instant cutoff = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        Result result = transaction.execute(status -> deleteBatch(cutoff, batchSize));
+        logCommitted(result);
+        return result;
+    }
+
+    static void requireStandaloneInvocation() {
         if (TransactionSynchronizationManager.isActualTransactionActive()
                 || TransactionSynchronizationManager.isSynchronizationActive()) {
             throw new IllegalTransactionStateException("Authentication cleanup requires a standalone invocation");
         }
-        Instant cutoff = clock.instant().truncatedTo(ChronoUnit.MICROS);
-        Result result = transaction.execute(status -> {
-            // Registration locks idempotency before the OTP. Delete delivery intents explicitly
-            // so the OTP delete never waits for a live worker or exceeds the delivery batch limit.
-            int records = idempotency.deleteExpiredBatch(cutoff, batchSize);
-            int intents = deliveries.deleteExpiredBatch(cutoff, batchSize);
-            int otp = challenges.deleteExpiredBatch(cutoff, batchSize);
-            int expiredInvitations = invitations.deleteExpiredBatch(cutoff, batchSize);
-            return new Result(otp, records, intents, expiredInvitations);
-        });
+    }
+
+    Result deleteBatch(Instant cutoff, int batchSize) {
+        // Registration locks idempotency before the OTP. Delete delivery intents explicitly
+        // so the OTP delete never waits for a live worker or exceeds the delivery batch limit.
+        int records = idempotency.deleteExpiredBatch(cutoff, batchSize);
+        int intents = deliveries.deleteExpiredBatch(cutoff, batchSize);
+        int otp = challenges.deleteExpiredBatch(cutoff, batchSize);
+        int expiredInvitations = invitations.deleteExpiredBatch(cutoff, batchSize);
+        return new Result(otp, records, intents, expiredInvitations);
+    }
+
+    static void logCommitted(Result result) {
         log.atInfo().addKeyValue("event", "AUTHENTICATION_CLEANUP_COMMITTED")
                 .addKeyValue("operation", "AUTHENTICATION_CLEANUP").addKeyValue("outcome", "SUCCEEDED")
                 .addKeyValue("otpChallenges", result.otpChallenges())
@@ -66,7 +77,6 @@ public class AuthenticationDataCleanup {
                 .addKeyValue("recoveryDeliveryIntents", result.recoveryDeliveryIntents())
                 .addKeyValue("employeeInvitations", result.employeeInvitations())
                 .log("Authentication cleanup batch committed");
-        return result;
     }
 
     public record Result(int otpChallenges, int idempotencyRecords, int recoveryDeliveryIntents, int employeeInvitations) { }

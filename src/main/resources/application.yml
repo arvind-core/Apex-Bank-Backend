@@ -132,6 +132,7 @@ apexbank:
     bot-username: ${TELEGRAM_BOT_USERNAME:}
     bot-token: ${TELEGRAM_BOT_TOKEN:}
   auth:
+    cleanup-enabled: ${AUTHENTICATION_CLEANUP_ENABLED:false}
     jwt:
       enabled: ${JWT_ENABLED:false}
       access-signing-key: ${JWT_ACCESS_SIGNING_KEY:}
