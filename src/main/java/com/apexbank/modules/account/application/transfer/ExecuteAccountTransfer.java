@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.transfer;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.application.beneficiary.Beneficiaries;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.moneyrequest.MoneyRequests;
@@ -29,6 +30,7 @@ import com.apexbank.modules.upi.application.UpiRecipients.Mapping;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.notification.NotificationType;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
@@ -255,7 +257,10 @@ public class ExecuteAccountTransfer {
 
     private void resolveMoneyRequest(AuthenticatedIdentity actor, UUID id, Account destination, String action) {
         moneyRequests.delete(id);
-        audit.recordActorEvent(actor.userId(), actor.role(), destination.getBranchId(), action, "MONEY_REQUEST", id.toString());
+        var type = "MONEY_REQUEST_RECEIVING_UPI_CHANGED".equals(action)
+                ? NotificationType.MONEY_REQUEST_RECIPIENT_INVALID : NotificationType.MONEY_REQUEST_RESOLVED;
+        audit.recordActorOutcome(actor.userId(), actor.role(), destination.getBranchId(), action, "MONEY_REQUEST",
+                id.toString(), AuditCommunication.customer(type, destination.getCustomerId(), id));
     }
 
     private Receipt finalizeRequest(AuthenticatedIdentity actor, Request request, String key, UUID proof,

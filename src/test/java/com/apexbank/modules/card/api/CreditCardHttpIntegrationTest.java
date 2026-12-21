@@ -1,5 +1,9 @@
 package com.apexbank.modules.card.api;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.account.application.scheduled.CreditCardMaintenanceRequested;
@@ -127,6 +131,7 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
     private static final Pattern OTP_CODE = Pattern.compile("verification code is: ([0-9]{6})");
     private final Map<String, String> codes = new ConcurrentHashMap<>();
 
+    @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired private BranchDecommissioning decommission;
     @Autowired private BranchDecommissionExecution decommissioning;
     @Autowired private MockMvc mvc;
@@ -235,6 +240,9 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
                 .andExpect(status().isOk()).andReturn())).isEqualTo(body(bought));
         mvc.perform(authorized(customer, purchase(card, "15.54", true, "1234", idempotency, null))).andExpect(status().isConflict());
         String reference = body(bought).get("transactionReference").asString();
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        NotificationAssertions.expect(jdbc, NotificationType.CARD_PURCHASE_SUCCEEDED,
+                NotificationAssertions.transaction(jdbc, reference), customer.userId());
         assertThat(journal(reference)).containsExactlyInAnyOrder(
                 "CREDIT_CARD_RECEIVABLES:DEBIT:15.86", "MERCHANT_SETTLEMENT_CLEARING:CREDIT:15.55", "FEE_INCOME:CREDIT:0.31");
         assertThat(protectedBalances(customer)).isEqualTo(balances);
@@ -790,8 +798,13 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
                     FROM public.user_account WHERE id IN (:owner, :admin, :manager)
                     """)
                     .param("owner", owner.userId()).param("admin", admin.userId()).param("manager", branchManager.userId()).update();
-            jdbc.sql("INSERT INTO employee SELECT * FROM public.employee WHERE id = :manager")
-                    .param("manager", branchManager.employeeId()).update();
+            jdbc.sql("""
+                    INSERT INTO employee (id, user_account_id, employee_number, full_name, email, status,
+                        deactivation_scheduled_at, created_at, updated_at, user_account_role, deactivation_schedule_id)
+                    SELECT id, user_account_id, employee_number, full_name, email, status,
+                        deactivation_scheduled_at, created_at, updated_at, user_account_role, deactivation_schedule_id
+                    FROM public.employee WHERE id = :manager
+                    """).param("manager", branchManager.employeeId()).update();
             jdbc.sql("""
                     INSERT INTO customer (id, user_account_id, full_name, date_of_birth, email, phone_number,
                         address_line1, address_line2, city, state, postal_code, country, created_at, updated_at)
@@ -1448,6 +1461,9 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         paymentBody.put("verificationChallengeId", verify(customer, card, "REPAYMENT", authorization));
         var payment = mvc.perform(authorized(customer, withBody(post(path + "/payments"), paymentBody)
                 .header("Idempotency-Key", manualKey))).andExpect(status().isOk()).andReturn();
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        NotificationAssertions.expect(jdbc, NotificationType.CARD_PAYMENT_SUCCEEDED,
+                NotificationAssertions.transaction(jdbc, body(payment).get("transactionReference").asString()), customer.userId());
         setPolicy(false, true, new CreditCardPolicy.Rewards(1, new BigDecimal("0.25"), Map.of("GENERAL", BigDecimal.ONE)));
         assertThat(journal(body(payment).get("transactionReference").asString())).containsExactlyInAnyOrder(
                 "CREDIT_CARD_RECEIVABLES:CREDIT:1.00", "CREDIT_CARD_REPAYMENT_BACKING:DEBIT:1.00",
@@ -1513,6 +1529,9 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         assertThat(scoreDecision(early.cycle())).singleElement().extracting(ScoreDecision::weight).isEqualTo(1);
         assertThat(scoreDecision(atCutoff.cycle())).singleElement().extracting(ScoreDecision::weight).isEqualTo(-5);
         assertThat(scoreDecision(afterCutoff.cycle())).singleElement().extracting(ScoreDecision::weight).isEqualTo(-5);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.CARD_PAYMENT_OVERDUE, afterCutoff.cycle(),
+                afterCutoff.customer().userId());
         mvc.perform(authorized(early.customer(), post(CARDS + "/" + early.card() + "/closure")))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CLOSED"));
         assertThat(jdbc.sql("SELECT closed_score_pending FROM credit_card_billing_cycle WHERE id = :id")
@@ -1544,6 +1563,12 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
                 .param("method", "CREDIT_CARD_AUTOMATIC_PAYMENT").param("sourceAccountId", source.toString())))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.items[0].failureCode").value("INSUFFICIENT_FUNDS"));
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        UUID declinedPayment = jdbc.sql("""
+                SELECT id FROM financial_transaction WHERE credit_card_id = :card AND credit_card_billing_cycle_id = :cycle
+                    AND transaction_type = 'CREDIT_CARD_PAYMENT' AND status = 'FAILED'
+                """).param("card", card).param("cycle", second).query(UUID.class).single();
+        NotificationAssertions.expect(jdbc, NotificationType.CARD_PAYMENT_FAILED, declinedPayment, customer.userId());
         mvc.perform(authorized(competitor, get(path + "/payments").param("sourceAccountId", raceSource.toString())))
                 .andExpect(status().isNotFound());
         mvc.perform(authorized(customer, get(path + "/payments").param("status", "WAITING")))

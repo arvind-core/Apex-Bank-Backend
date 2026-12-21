@@ -1,5 +1,6 @@
 package com.apexbank.modules.card.application;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.card.domain.CreditCard;
@@ -14,6 +15,7 @@ import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import com.apexbank.shared.notification.NotificationType;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -190,9 +192,14 @@ public class CreditCardBilling {
             }
             scoring.record(card.getCustomerId(), cycleId, outcome, cycle.cutoff());
         }
-        audit.recordSystemEvent(assessment.missedMinimum() ? "CREDIT_CARD_MINIMUM_DUE_MISSED" : "CREDIT_CARD_DUE_ASSESSED",
-                "CREDIT_CARD_BILLING_CYCLE", cycleId.toString(), AuditState.status(previous.name()),
-                AuditState.status(cycle.getStatus().name()), null);
+        var before = AuditState.status(previous.name());
+        var after = AuditState.status(cycle.getStatus().name());
+        if (assessment.missedMinimum()) {
+            audit.recordSystemOutcome("CREDIT_CARD_MINIMUM_DUE_MISSED", "CREDIT_CARD_BILLING_CYCLE", cycleId.toString(),
+                    before, after, null, AuditCommunication.customer(NotificationType.CARD_PAYMENT_OVERDUE, card.getCustomerId(), cycleId));
+        } else {
+            audit.recordSystemEvent("CREDIT_CARD_DUE_ASSESSED", "CREDIT_CARD_BILLING_CYCLE", cycleId.toString(), before, after, null);
+        }
     }
 
     void retainClosedStatementChecks(CreditCard card, Instant closedAt) {

@@ -1,5 +1,9 @@
 package com.apexbank.modules.loan.api;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.amazonaws.services.lambda.runtime.Context;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.infrastructure.scheduling.ScheduledJobsHandler;
@@ -135,6 +139,7 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
     private static final Instant NOW = Instant.parse("2028-01-01T20:00:00Z");
     private static final String CODE = "381446";
 
+    @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired private PendingRequests pending;
     @Autowired @Qualifier("loanMail") private GenericContainer<?> mail;
     @Autowired private MockMvc mvc;
@@ -698,8 +703,8 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
         var request = new ReviewRequest(Decision.REJECT, null, "Outside policy");
         var target = (AuditRecorder) AopTestUtils.getUltimateTargetObject(audit);
         doThrow(new IllegalStateException("Injected review audit failure")).doCallRealMethod().when(target)
-                .recordActorEvent(eq(branchManager.userId()), eq("MANAGER"), eq(branch), eq("LOAN_APPLICATION_REJECTED"),
-                        eq("LOAN_APPLICATION"), eq(id.toString()), any(), any(), eq(request.reason()));
+                .recordActorOutcome(eq(branchManager.userId()), eq("MANAGER"), eq(branch), eq("LOAN_APPLICATION_REJECTED"),
+                        eq("LOAN_APPLICATION"), eq(id.toString()), any(), any(), eq(request.reason()), org.mockito.ArgumentMatchers.any());
         assertThatThrownBy(() -> reviews.decide(branchManager, branch, id, request, reviewKey))
                 .hasMessageContaining("Injected review audit failure");
         assertThat(reviews.get(branchManager, branch, id).review().application().status().name()).isEqualTo("PENDING_REVIEW");
@@ -919,6 +924,9 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
                 .review().application().review().offerId();
         var secondOffer = reviews.decide(branchManager, branch, second.application(), revision, key())
                 .review().application().review().offerId();
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.LOAN_OFFER_REVISED, firstOffer, first.owner().userId());
+        NotificationAssertions.expect(jdbc, NotificationType.LOAN_OFFER_REVISED, secondOffer, second.owner().userId());
         postLoan(fundedApplication(branch, "0"), false);
         UUID firstProof = acceptAwaitingFunds(first, firstOffer);
         clock.set(start.plusSeconds(1));

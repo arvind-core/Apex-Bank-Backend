@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.scheduled;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.domain.Account;
@@ -26,6 +27,7 @@ import com.apexbank.modules.upi.application.UpiRecipients.Kind;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.notification.NotificationType;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
@@ -184,8 +186,9 @@ public class ScheduledPayments {
                 new Party(receiver.getCustomerId(), receiverId, receiverUpi.upiId(), receiverUpi.address()),
                 phone, request.amount(), fee, request.remark(), proof.revision(), proof.authRevision(),
                 otpRequired, request.scheduledAt(), now));
-        audit.recordActorEvent(actor.userId(), actor.role(), source.getBranchId(),
-                "SCHEDULED_PAYMENT_CREATED", "SCHEDULED_PAYMENT", row.getId().toString());
+        audit.recordActorOutcome(actor.userId(), actor.role(), source.getBranchId(),
+                "SCHEDULED_PAYMENT_CREATED", "SCHEDULED_PAYMENT", row.getId().toString(),
+                AuditCommunication.user(NotificationType.SCHEDULE_CREATED, actor.userId(), row.getId()));
         var view = new View(row.getId(), row.getStatus(), row.getSourceAccountId(), row.getSourceUpiSnapshot(),
                 row.getReceiverUpiSnapshot(), row.getReceiverAccountId(), row.getAmount(), row.getRemark(),
                 row.getScheduledAt(), row.getExecutionDeadline(), row.getCreatedAt());
@@ -225,8 +228,9 @@ public class ScheduledPayments {
             throw error("SCHEDULE_NOT_CANCELLABLE", HttpStatus.CONFLICT, "The scheduled payment is no longer cancellable.");
         }
         payments.delete(row);
-        audit.recordActorEvent(actor.userId(), actor.role(), null,
-                "SCHEDULED_PAYMENT_CANCELLED", "SCHEDULED_PAYMENT", id.toString());
+        audit.recordActorOutcome(actor.userId(), actor.role(), null,
+                "SCHEDULED_PAYMENT_CANCELLED", "SCHEDULED_PAYMENT", id.toString(),
+                AuditCommunication.user(NotificationType.SCHEDULE_REMOVED, actor.userId(), id));
     }
 
     static boolean eligible(Account account, Instant now) {

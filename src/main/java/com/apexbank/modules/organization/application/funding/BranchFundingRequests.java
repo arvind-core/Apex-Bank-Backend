@@ -1,5 +1,6 @@
 package com.apexbank.modules.organization.application.funding;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.auth.application.identity.CurrentIdentityService;
@@ -19,6 +20,7 @@ import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
+import com.apexbank.shared.notification.NotificationType;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -78,8 +80,9 @@ public class BranchFundingRequests {
         var request = BranchFundingRequest.submit(branchId, assignment.managerId(), assignment.assignmentId(),
                 digest, policy.version(), amount, reason, clock.instant().truncatedTo(ChronoUnit.MICROS));
         records.persist(request);
-        audit.recordActorEvent(actor, "MANAGER", branchId, CREATE, ENTITY, request.getId().toString(),
-                null, AuditState.status("PENDING"), reason);
+        audit.recordActorOutcome(actor, "MANAGER", branchId, CREATE, ENTITY, request.getId().toString(),
+                null, AuditState.status("PENDING"), reason,
+                AuditCommunication.fundingRequest(NotificationType.FUNDING_REQUEST_PENDING, assignment.managerId(), request.getId()));
         return request.getId();
     }
 

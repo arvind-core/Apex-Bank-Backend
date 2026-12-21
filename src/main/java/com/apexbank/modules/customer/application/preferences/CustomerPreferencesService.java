@@ -1,11 +1,14 @@
 package com.apexbank.modules.customer.application.preferences;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.customer.application.identity.CustomerIdentityService;
+import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.customer.application.profile.CustomerProfileIdentity;
 import com.apexbank.modules.customer.domain.preferences.CustomerPreferences;
 import com.apexbank.modules.customer.infrastructure.persistence.preferences.CustomerPreferencesRepository;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.notification.NotificationType;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
@@ -24,6 +27,7 @@ public class CustomerPreferencesService {
     private final CustomerIdentityService customers;
     private final CustomerPreferencesRepository preferences;
     private final Clock clock;
+    private final AuditRecorder audit;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Preferences read(AuthenticatedIdentity identity) {
@@ -35,12 +39,19 @@ public class CustomerPreferencesService {
     public Preferences update(AuthenticatedIdentity identity, Boolean marketingEmailEnabled,
             Boolean nonCriticalTelegramEnabled) {
         identities.lockEligibleCustomer(identity);
-        var current = preferences.findByIdForUpdate(customerId(identity)).orElseThrow(this::missingPreferences);
+        UUID customer = customerId(identity);
+        var current = preferences.findByIdForUpdate(customer).orElseThrow(this::missingPreferences);
+        var previous = snapshot(current);
         current.update(
                 marketingEmailEnabled == null ? current.isMarketingEmailEnabled() : marketingEmailEnabled,
                 nonCriticalTelegramEnabled == null ? current.isNonCriticalTelegramEnabled() : nonCriticalTelegramEnabled,
                 clock.instant().truncatedTo(ChronoUnit.MICROS));
-        return snapshot(current);
+        var updated = snapshot(current);
+        if (!previous.equals(updated)) {
+            audit.recordActorOutcome(identity.userId(), identity.role(), null, "CUSTOMER_PREFERENCES_CHANGED", "CUSTOMER",
+                    customer.toString(), AuditCommunication.user(NotificationType.PROFILE_CHANGED, identity.userId(), customer));
+        }
+        return updated;
     }
 
     private UUID customerId(AuthenticatedIdentity identity) {

@@ -1,5 +1,9 @@
 package com.apexbank.modules.auth.application.login;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.session.SessionService;
 import com.apexbank.modules.auth.application.token.TokenOperations;
@@ -47,6 +51,7 @@ class PasswordChangeHttpIntegrationTest extends LoginCompletionFixture {
     private static final String REPLACEMENT = "  Test-Only-Replacement-Password!😀  ";
     private static final String ALTERNATIVE = "A different synthetic password!";
 
+    @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired MockMvc mvc;
     @Autowired JsonMapper json;
     @Autowired TokenOperations tokens;
@@ -94,6 +99,8 @@ class PasswordChangeHttpIntegrationTest extends LoginCompletionFixture {
         assertThat(stored(reference).getStatus()).isEqualTo(OtpChallengeStatus.CONSUMED);
         assertThat(stored(reference).getContextPayload()).isNull();
         assertThat(audit("CUSTOMER_PASSWORD_CHANGED", customer.id())).isOne();
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.PASSWORD_CHANGED, customer.id(), customer.id());
         assertThat(audit("OTP_CHALLENGE_CONSUMED", pending.getId())).isOne();
         assertError("INVALID_REFRESH_TOKEN", () -> sessions.rotate(refresh, null, ip()));
         change(bearer, PASSWORD, ALTERNATIVE, null).andExpect(status().isBadRequest())
@@ -270,8 +277,8 @@ class PasswordChangeHttpIntegrationTest extends LoginCompletionFixture {
         var before = accounts.findById(customer.id()).orElseThrow();
         AuditRecorder auditTarget = AopTestUtils.getUltimateTargetObject(auditRecorder);
         doThrow(new DataAccessResourceFailureException("fixture"))
-                .when(auditTarget).recordActorEvent(eq(customer.id()), eq("CUSTOMER"), isNull(),
-                        eq("CUSTOMER_PASSWORD_CHANGED"), eq("USER_ACCOUNT"), eq(customer.id().toString()));
+                .when(auditTarget).recordActorOutcome(eq(customer.id()), eq("CUSTOMER"), isNull(),
+                        eq("CUSTOMER_PASSWORD_CHANGED"), eq("USER_ACCOUNT"), eq(customer.id().toString()), org.mockito.ArgumentMatchers.any());
         change(bearer, PASSWORD, REPLACEMENT, reference).andExpect(status().isServiceUnavailable());
         var after = accounts.findById(customer.id()).orElseThrow();
         assertThat(after.getAuthRevision()).isEqualTo(before.getAuthRevision());

@@ -427,8 +427,8 @@ class EmployeeCredentialLifecycleIntegrationTest extends LoginCompletionFixture 
             beforeCommit.countDown();
             await(releaseCommit);
             return null;
-        }).when(auditTarget).recordActorEvent(eq(employee.id()), eq("ADMIN"), isNull(), eq("EMPLOYEE_PASSWORD_CHANGED"),
-                eq("USER_ACCOUNT"), eq(employee.id().toString()));
+        }).when(auditTarget).recordActorOutcome(eq(employee.id()), eq("ADMIN"), isNull(), eq("EMPLOYEE_PASSWORD_CHANGED"),
+                eq("USER_ACCOUNT"), eq(employee.id().toString()), org.mockito.ArgumentMatchers.any());
 
         try (var pool = Executors.newFixedThreadPool(3)) {
             var change = pool.submit(() -> {

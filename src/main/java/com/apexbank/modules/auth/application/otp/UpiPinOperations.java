@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp.Challenge;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
@@ -8,6 +9,7 @@ import com.apexbank.modules.auth.infrastructure.security.ratelimit.OtpRateLimite
 import com.apexbank.modules.customer.application.identity.CustomerIdentityService;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.notification.NotificationType;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Duration;
@@ -188,8 +190,9 @@ public class UpiPinOperations {
     }
 
     private void audit(PinState state, String action) {
-        audit.recordActorEvent(state.owner().getId(), state.owner().getRole().name(), null,
-                action, "CUSTOMER_UPI_PIN", state.customerId().toString());
+        audit.recordActorOutcome(state.owner().getId(), state.owner().getRole().name(), null,
+                action, "CUSTOMER_UPI_PIN", state.customerId().toString(),
+                AuditCommunication.user(NotificationType.UPI_PIN_CHANGED, state.owner().getId(), state.customerId()));
     }
 
     private static void requireSetupState(Operation operation, PinState state) {

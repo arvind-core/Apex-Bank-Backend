@@ -378,8 +378,8 @@ class EmployeeRecoveryHttpIntegrationTest extends LoginCompletionFixture {
         long revision = accounts.findById(employee.id()).orElseThrow().getAuthRevision();
         AuditRecorder auditTarget = AopTestUtils.getUltimateTargetObject(auditRecorder);
         doThrow(new DataAccessResourceFailureException("synthetic audit outage"))
-                .when(auditTarget).recordActorEvent(eq(employee.id()), eq("MANAGER"), isNull(),
-                        eq("EMPLOYEE_PASSWORD_RESET"), eq("USER_ACCOUNT"), eq(employee.id().toString()));
+                .when(auditTarget).recordActorOutcome(eq(employee.id()), eq("MANAGER"), isNull(),
+                        eq("EMPLOYEE_PASSWORD_RESET"), eq("USER_ACCOUNT"), eq(employee.id().toString()), org.mockito.ArgumentMatchers.any());
         mvc.perform(reset(challenge)).andExpect(status().isServiceUnavailable());
         var unchanged = accounts.findById(employee.id()).orElseThrow();
         assertThat(unchanged.getAuthRevision()).isEqualTo(revision);

@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import static com.apexbank.modules.auth.application.otp.EmailChangeAccountAccess.authenticationUnavailable;
 import static com.apexbank.modules.auth.application.otp.EmailChangeAccountAccess.customerActor;
 import static com.apexbank.modules.auth.application.otp.EmailChangeAccountAccess.emailAlreadyInUse;
@@ -15,6 +16,7 @@ import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceException;
+import com.apexbank.shared.notification.NotificationType;
 import java.util.Locale;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
@@ -116,8 +118,9 @@ class CustomerEmailChangeCompletion {
         // The customer flush advances the managed account's revision through the V11 trigger.
         entities.refresh(owner.account());
         consumer.consumeVerifiedNewEmail(challenge, owner.id());
-        audit.recordActorEvent(owner.id(), UserRole.CUSTOMER.name(), null, "CUSTOMER_PRIMARY_EMAIL_CHANGED",
-                "CUSTOMER", owner.customerId().toString());
+        audit.recordActorOutcome(owner.id(), UserRole.CUSTOMER.name(), null, "CUSTOMER_PRIMARY_EMAIL_CHANGED",
+                "CUSTOMER", owner.customerId().toString(),
+                AuditCommunication.user(NotificationType.EMAIL_CHANGED, owner.id(), owner.customerId()));
         entities.flush();
     }
 

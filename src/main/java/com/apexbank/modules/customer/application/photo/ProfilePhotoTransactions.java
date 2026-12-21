@@ -1,5 +1,6 @@
 package com.apexbank.modules.customer.application.photo;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.customer.application.profile.CustomerProfileIdentity;
 import com.apexbank.modules.customer.infrastructure.persistence.identity.CustomerRepository;
@@ -11,6 +12,7 @@ import com.apexbank.modules.idempotency.application.execution.IdempotencyService
 import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerprint;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.notification.NotificationType;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -129,7 +131,8 @@ class ProfilePhotoTransactions {
     }
 
     private void audit(AuthenticatedIdentity actor, State current, String action) {
-        audit.recordActorEvent(actor.userId(), actor.role(), null, action, "CUSTOMER", current.customer().toString());
+        audit.recordActorOutcome(actor.userId(), actor.role(), null, action, "CUSTOMER", current.customer().toString(),
+                AuditCommunication.user(NotificationType.PROFILE_CHANGED, actor.userId(), current.customer()));
     }
 
     private Optional<ProfilePhotoLifecycle.Result> replay(Write write, State current) {

@@ -1,5 +1,9 @@
 package com.apexbank.modules.account.api.moneyrequest;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.branchtransfer.RelocateAccount;
 import com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi;
@@ -113,6 +117,7 @@ class MoneyRequestsIntegrationTest {
     private static final String PIN = "064751";
     private static final String NEXT_PIN = "807429";
     private static final Pattern OTP_CODE = Pattern.compile("verification code is: ([0-9]{4,8})");
+    @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired private MockMvc mvc;
     @Autowired private JdbcClient jdbc;
     @Autowired private DataSource dataSource;
@@ -402,6 +407,9 @@ class MoneyRequestsIntegrationTest {
         request(payer.actor(), delete(SCHEDULES + "/" + id)).andExpect(status().isNoContent());
 
         assertThat(body(schedule(payer, payload, key).andExpect(status().isCreated()).andReturn())).isEqualTo(created);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.SCHEDULE_CREATED, id, payer.actor().userId());
+        NotificationAssertions.expect(jdbc, NotificationType.SCHEDULE_REMOVED, id, payer.actor().userId());
         assertThat(desiredScheduleState(id)).isEqualTo("ABSENT:2");
         assertThat(financialCounts()).isEqualTo(before);
     }
@@ -466,11 +474,18 @@ class MoneyRequestsIntegrationTest {
 
         accountLifecycle.changeManager(manager, branch, owner.account(), Operation.REACTIVATE, null, null, key());
         UUID another = open(owner.actor(), "CURRENT");
-        ownTransfer(owner, owner.account(), another, "20.00").andExpect(status().isCreated());
+        var internal = body(ownTransfer(owner, owner.account(), another, "20.00").andExpect(status().isCreated()));
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        NotificationAssertions.expect(jdbc, NotificationType.TRANSACTION_SUCCESS,
+                NotificationAssertions.transaction(jdbc, internal.get("transactionReference").asString()), owner.actor().userId());
         UUID beforeClosure = scheduledId(owner, schedulePayload(owner, owner.address(), peer.address(), at));
         UUID request = accountClosures.create(owner.actor(), owner.account(), "Fixture closure", key()).requestId();
         assertThat(desiredScheduleState(beforeClosure)).isEqualTo("PRESENT:1");
         accountClosures.decide(manager, branch, request, AccountClosures.Decision.APPROVE, null, key());
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.ACCOUNT_SUSPENDED, owner.account(), owner.actor().userId());
+        NotificationAssertions.expect(jdbc, NotificationType.ACCOUNT_REACTIVATED, owner.account(), owner.actor().userId());
+        NotificationAssertions.expect(jdbc, NotificationType.ACCOUNT_CLOSURE_DECIDED, request, owner.actor().userId());
 
         assertThat(desiredScheduleState(beforeClosure)).isEqualTo("ABSENT:2");
         assertThat(desiredScheduleState(incoming)).isEqualTo("PRESENT:1");
@@ -506,6 +521,12 @@ class MoneyRequestsIntegrationTest {
                 """).param("id", incoming).query(Boolean.class).single());
         var before = financialCounts();
         scheduledExecution.execute(incoming);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.SCHEDULE_REMOVED, outgoing, payer.actor().userId());
+        NotificationAssertions.expect(jdbc, NotificationType.SCHEDULE_RECIPIENT_INVALID, incoming, payer.actor().userId());
+        assertThat(jdbc.sql("SELECT message FROM notification WHERE type = 'SCHEDULE_RECIPIENT_INVALID' AND reference_id = :id")
+                .param("id", incoming).query(String.class).single()).contains("UPI ID or phone-based address")
+                .doesNotContain(recipientAddress);
         assertThat(desiredScheduleState(incoming)).isEqualTo("ABSENT:2");
         assertThat(jdbc.sql("SELECT reason FROM audit_log WHERE entity_id = :id").param("id", incoming.toString())
                 .query(String.class).list()).contains("RECIPIENT_ADDRESS_CHANGED");
@@ -868,6 +889,9 @@ class MoneyRequestsIntegrationTest {
                 .andExpect(jsonPath("$.status").value("PAID")).andExpect(jsonPath("$.processedAt").isString())
                 .andExpect(jsonPath("$.failureReason").doesNotExist()).andExpect(jsonPath("$.upiPin").doesNotExist()));
         String transaction = paid.path("transactionId").asString();
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.MONEY_REQUEST_CREATED, id, payer.actor().userId());
+        NotificationAssertions.expect(jdbc, NotificationType.MONEY_REQUEST_RESOLVED, id, receiver.actor().userId());
         assertThat(paid.path("amount").decimalValue()).isEqualByComparingTo(amount);
         assertThat(balance(source)).isEqualByComparingTo(payerBalance.subtract(new BigDecimal(amount)).subtract(new BigDecimal(".25")));
         assertThat(balance(receiver.account())).isEqualByComparingTo(receiverBalance.add(new BigDecimal(amount)));
@@ -1148,6 +1172,8 @@ class MoneyRequestsIntegrationTest {
         }
         request(payer.actor(), get(PATH + "/" + id)).andExpect(status().isNotFound());
         assertThat(financialCounts()).isEqualTo(before);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.MONEY_REQUEST_RECIPIENT_INVALID, id, receiver.actor().userId());
     }
 
     @Test

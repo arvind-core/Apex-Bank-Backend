@@ -1,5 +1,9 @@
 package com.apexbank.modules.customer.api.profile;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi;
 import com.apexbank.modules.account.domain.AccountType;
@@ -102,6 +106,7 @@ class ProfilePhotoHttpIntegrationTest extends DebitCardFixtures {
     private static final String BOUNDARY = "apex-photo-http-test";
     private static final String MULTIPART = "multipart/form-data; boundary=" + BOUNDARY;
 
+    @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired MockMvc mvc;
     @Autowired TokenOperations tokens;
     @Autowired JsonMapper json;
@@ -155,6 +160,10 @@ class ProfilePhotoHttpIntegrationTest extends DebitCardFixtures {
         var creation = body(upload(HttpMethod.POST, bearer, createKey, "image/png", blue)
                 .andExpect(status().isCreated()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store")));
         String firstView = url(creation);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        UUID customer = jdbc.sql("SELECT id FROM customer WHERE user_account_id = :owner")
+                .param("owner", owner.userId()).query(UUID.class).single();
+        NotificationAssertions.expect(jdbc, NotificationType.PROFILE_CHANGED, customer, owner.userId());
         assertThat(creation.propertyNames()).containsExactlyInAnyOrder("available", "url", "updatedAt");
         String ownView = url(body(mvc.perform(get(PROFILE).header(HttpHeaders.AUTHORIZATION, bearer))
                 .andExpect(status().isOk())).path("profilePhoto"));

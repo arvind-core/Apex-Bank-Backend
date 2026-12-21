@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.branchtransfer;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.application.branchtransfer.BranchTransferViews.Details;
 import com.apexbank.modules.account.application.branchtransfer.BranchTransferViews.Filter;
 import com.apexbank.modules.account.application.branchtransfer.BranchTransferViews.Page;
@@ -21,6 +22,7 @@ import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerpri
 import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.notification.NotificationType;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -147,7 +149,8 @@ public class BranchTransfers {
                 case SCHEDULED -> "BRANCH_TRANSFER_SCHEDULED";
                 default -> "BRANCH_TRANSFER_SOURCE_APPROVED";
             };
-            audit.recordActorEvent(actor.userId(), actor.role(), branch, event, ENTITY, requestId.toString());
+            audit.recordActorOutcome(actor.userId(), actor.role(), branch, event, ENTITY, requestId.toString(),
+                    AuditCommunication.customer(NotificationType.BRANCH_TRANSFER_DECIDED, route.customerId(), requestId));
             return requestId;
         });
     }

@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.branchtransfer;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.domain.AccountClosureRequest;
 import com.apexbank.modules.account.domain.BranchTransferRequest;
@@ -12,6 +13,7 @@ import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.customer.application.profile.RouteProfileChangeReviews;
 import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
+import com.apexbank.shared.notification.NotificationType;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -135,8 +137,10 @@ public class BranchTransferExecution {
             throw new WindowElapsed();
         }
         request.finish(moved, finished);
-        audit.recordSystemEvent(moved ? "BRANCH_TRANSFER_COMPLETED" : "BRANCH_TRANSFER_FAILED_INELIGIBLE", ENTITY,
-                request.getId().toString());
+        audit.recordSystemOutcome(moved ? "BRANCH_TRANSFER_COMPLETED" : "BRANCH_TRANSFER_FAILED_INELIGIBLE", ENTITY,
+                request.getId().toString(), AuditCommunication.customer(
+                        moved ? NotificationType.BRANCH_TRANSFER_COMPLETED : NotificationType.BRANCH_TRANSFER_FAILED,
+                        route.customerId(), request.getId()));
     }
 
     private boolean eligibleAtSource(Account account, BranchTransferReadStore.Route route) {

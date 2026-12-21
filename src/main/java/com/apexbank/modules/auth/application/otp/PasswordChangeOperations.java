@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver.Destination;
@@ -23,6 +24,7 @@ import com.apexbank.modules.auth.infrastructure.security.otp.HmacOtpCodeHasher;
 import com.apexbank.shared.email.EmailDeliveryException;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.notification.NotificationType;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -163,7 +165,8 @@ public class PasswordChangeOperations {
                     locked.owner().replaceCustomerPasswordHash(newHash, issuer.currentTime());
                 }
                 accounts.saveAndFlush(locked.owner());
-                audit.recordActorEvent(ownerId, role.name(), null, action(role), "USER_ACCOUNT", ownerId.toString());
+                audit.recordActorOutcome(ownerId, role.name(), null, action(role), "USER_ACCOUNT", ownerId.toString(),
+                AuditCommunication.user(NotificationType.PASSWORD_CHANGED, ownerId, ownerId));
             });
             log.atInfo().addKeyValue("event", action(role))
                     .addKeyValue("operation", "PASSWORD_CHANGE").addKeyValue("outcome", "SUCCEEDED")

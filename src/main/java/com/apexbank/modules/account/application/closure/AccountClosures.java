@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.closure;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.application.branchtransfer.BranchTransferExpiry;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.lifecycle.AccountPaymentSourceCheck;
@@ -18,6 +19,7 @@ import com.apexbank.modules.organization.application.management.ManagerBranchAcc
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.apexbank.shared.notification.NotificationType;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -120,8 +122,11 @@ public class AccountClosures {
                         account.beginClosureCooling(now, deadline);
                     }
                     request.decide(approve, manager, note, now);
-                    record(actor, account, request, approve ? "ACCOUNT_CLOSURE_APPROVED" : "ACCOUNT_CLOSURE_REJECTED",
-                            AuditState.accountClosureRequest(account.getId(), "PENDING"), AuditState.accountClosureRequest(account.getId(), request.getStatus().name()), note);
+                    audit.recordActorOutcome(actor.userId(), actor.role(), branchId,
+                            approve ? "ACCOUNT_CLOSURE_APPROVED" : "ACCOUNT_CLOSURE_REJECTED",
+                            "ACCOUNT_CLOSURE_REQUEST", requestId.toString(), AuditState.accountClosureRequest(account.getId(), "PENDING"),
+                            AuditState.accountClosureRequest(account.getId(), request.getStatus().name()), note,
+                            AuditCommunication.customer(NotificationType.ACCOUNT_CLOSURE_DECIDED, account.getCustomerId(), requestId));
                     return requestId;
                 });
         return Details.from(request);

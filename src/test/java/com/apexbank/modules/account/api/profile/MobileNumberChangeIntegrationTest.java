@@ -1,5 +1,9 @@
 package com.apexbank.modules.account.api.profile;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.mapping.ChangeDefaultPhoneUpi;
 import com.apexbank.modules.account.application.mapping.ManageCustomUpis;
@@ -105,6 +109,7 @@ class MobileNumberChangeIntegrationTest extends DebitCardFixtures {
     static final GenericContainer<?> MAIL = new GenericContainer<>("axllent/mailpit:v1.33.1")
             .withExposedPorts(1025, 8025).waitingFor(Wait.forHttp("/readyz").forPort(8025));
 
+    @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired private MockMvc mvc;
     @Autowired private JsonMapper json;
     @Autowired private MobileClock clock;
@@ -213,6 +218,10 @@ class MobileNumberChangeIntegrationTest extends DebitCardFixtures {
         var renewed = verified(owner, mobile, true, key());
         complete(owner, renewed).andExpect(status().isOk()).andExpect(jsonPath("$.deletedScheduledPaymentCount").value(2))
                 .andExpect(jsonPath("$.accountId").value(source.toString()));
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.MOBILE_CHANGED, old.customerId(), owner.userId());
+        NotificationAssertions.expect(jdbc, NotificationType.SCHEDULE_REMOVED, first, owner.userId());
+        NotificationAssertions.expect(jdbc, NotificationType.SCHEDULE_REMOVED, added, owner.userId());
         assertThat(scheduleExists(first)).isFalse();
         assertThat(scheduleExists(added)).isFalse();
         assertThat(scheduleExists(customInstruction)).isTrue();
@@ -254,9 +263,9 @@ class MobileNumberChangeIntegrationTest extends DebitCardFixtures {
         UUID schedule = schedule(owner, before, upi(peer), null, pin(owner), 600);
         var proof = verified(owner, number(), true, key());
         AuditRecorder log = AopTestUtils.getUltimateTargetObject(audit);
-        doThrow(new IllegalStateException("Injected replacement audit failure")).doCallRealMethod().when(log).recordActorEvent(
+        doThrow(new IllegalStateException("Injected replacement audit failure")).doCallRealMethod().when(log).recordActorOutcome(
                 eq(owner.userId()), eq("CUSTOMER"), eq(branch), eq("CUSTOMER_MOBILE_NUMBER_REPLACED"),
-                eq("CUSTOMER"), anyString());
+                eq("CUSTOMER"), anyString(), org.mockito.ArgumentMatchers.any());
 
         complete(owner, proof).andExpect(status().isInternalServerError());
         assertThat(upi(owner)).isEqualTo(before);

@@ -1,5 +1,9 @@
 package com.apexbank.modules.auth.application.login;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import java.time.OffsetDateTime;
@@ -38,6 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class CustomerPreferencesHttpIntegrationTest extends LoginCompletionFixture {
     private static final String PATH = "/api/v1/customers/me/preferences";
 
+    @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired MockMvc mvc;
     @Autowired TokenOperations tokens;
     @Autowired JsonMapper json;
@@ -102,6 +107,8 @@ class CustomerPreferencesHttpIntegrationTest extends LoginCompletionFixture {
         clock.advance(1);
         assertPreferences(update(bearer, "{\"marketingEmailEnabled\":true}"), true, false);
         assertThat(state(owner.id())).isEqualTo(updated);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.PROFILE_CHANGED, customerId(owner), owner.id());
     }
 
     @ParameterizedTest

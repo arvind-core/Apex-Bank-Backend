@@ -670,9 +670,9 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
             doAnswer(invocation -> {
                 pauseTransaction(held, release);
                 return invocation.callRealMethod();
-            }).doCallRealMethod().when(recorder).recordActorEvent(eq(approver.userId()), eq("ADMIN"), eq(destination),
+            }).doCallRealMethod().when(recorder).recordActorOutcome(eq(approver.userId()), eq("ADMIN"), eq(destination),
                     eq("BRANCH_FUNDING_REQUEST_APPROVED"), eq("BRANCH_FUNDING_REQUEST"), eq(funding.toString()),
-                    any(AuditState.class), any(AuditState.class), isNull());
+                    any(AuditState.class), any(AuditState.class), isNull(), org.mockito.ArgumentMatchers.any());
         } else {
             doAnswer(invocation -> {
                 pauseTransaction(held, release);

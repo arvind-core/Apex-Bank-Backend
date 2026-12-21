@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.mapping;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.application.scheduled.ScheduledPaymentLifecycle;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.infrastructure.persistence.AccountRepository;
@@ -18,6 +19,7 @@ import com.apexbank.modules.upi.application.DefaultPhoneUpi;
 import com.apexbank.modules.upi.application.DefaultPhoneUpi.ReplacementMapping;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.notification.NotificationType;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
@@ -127,8 +129,9 @@ public class ReplaceMobileNumber {
         upis.retireForReplacement(prepared.customer(), prepared.defaultUpi().upiId());
         customers.replaceLockedMobileNumber(actor.userId(), prepared.customer(), proposal.mobileNumber());
         UUID replacement = upis.createReplacement(prepared.customer(), prepared.eligibleAccount());
-        audit.recordActorEvent(actor.userId(), "CUSTOMER", prepared.branch(), "CUSTOMER_MOBILE_NUMBER_REPLACED",
-                "CUSTOMER", prepared.customer().toString());
+        audit.recordActorOutcome(actor.userId(), "CUSTOMER", prepared.branch(), "CUSTOMER_MOBILE_NUMBER_REPLACED",
+                "CUSTOMER", prepared.customer().toString(),
+                AuditCommunication.user(NotificationType.MOBILE_CHANGED, actor.userId(), prepared.customer()));
         return new Result(replacement, prepared.eligibleAccount(), removed);
     }
 

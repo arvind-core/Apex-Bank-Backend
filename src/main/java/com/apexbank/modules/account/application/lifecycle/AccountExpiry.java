@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.lifecycle;
 
+import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.application.scheduled.ScheduledPaymentLifecycle;
 import com.apexbank.modules.account.domain.Account.Status;
@@ -8,6 +9,7 @@ import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.upi.application.DefaultPhoneUpi;
 import com.apexbank.shared.time.DatabaseTime;
+import com.apexbank.shared.notification.NotificationType;
 import java.time.Instant;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -54,8 +56,10 @@ public class AccountExpiry {
                 events.publishEvent(new AccountClosed(account.getId(), account.getBranchId(), now));
             }
             String event = before == Status.SUSPENDED ? "ACCOUNT_SUSPENSION_EXPIRED" : "ACCOUNT_CLOSURE_COMPLETED";
-            audit.recordSystemEvent(event, "ACCOUNT", account.getId().toString(),
-                    AuditState.status(before.name()), AuditState.status(account.getStatus().name()), null);
+            audit.recordSystemOutcome(event, "ACCOUNT", account.getId().toString(),
+                    AuditState.status(before.name()), AuditState.status(account.getStatus().name()), null,
+                    AuditCommunication.customer(before == Status.SUSPENDED ? NotificationType.ACCOUNT_REACTIVATED
+                            : NotificationType.ACCOUNT_CLOSURE_COMPLETED, account.getCustomerId(), account.getId()));
         }
     }
 

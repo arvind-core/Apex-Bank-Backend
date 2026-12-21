@@ -1,5 +1,9 @@
 package com.apexbank.modules.account.api.branchtransfer;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.branchtransfer.BranchTransferExecution;
 import com.apexbank.modules.account.application.branchtransfer.BranchTransferExpiry;
@@ -65,6 +69,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -91,6 +96,7 @@ class BranchTransferHttpIntegrationTest extends DebitCardFixtures {
     private static final String CLOSURES = "/api/v1/account-closure-requests";
     private static final Instant NOW = Instant.parse("2028-01-01T20:00:00Z");
 
+    @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired private MockMvc mvc;
     @Autowired private DataSource dataSource;
     @Autowired private PostgreSQLContainer postgres;
@@ -155,6 +161,9 @@ class BranchTransferHttpIntegrationTest extends DebitCardFixtures {
         mvc.perform(get(queue(destination) + "/" + id).with(as(destinationManager))).andExpect(status().isOk());
         var scheduled = result(decision(destinationManager, destination, id, "APPROVE", null, key()), 200);
         assertThat(scheduled.path("status").asString()).isEqualTo("SCHEDULED");
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.BRANCH_TRANSFER_DECIDED, UUID.fromString(id),
+                customer.userId(), customer.userId());
         assertThat(scheduled.path("scheduledAt").asString()).isEqualTo("2028-01-01T20:30:00Z");
         assertThat(scheduled.path("cancellationAllowed").asBoolean()).isFalse();
         assertThat(result(decision(branchManager, branch, id, "APPROVE", "Internal approval", approvalKey), 200))
@@ -271,8 +280,8 @@ class BranchTransferHttpIntegrationTest extends DebitCardFixtures {
         String id = create(customer, account(customer, AccountType.SAVINGS), key()).path("requestId").asString();
         var target = (AuditRecorder) AopTestUtils.getUltimateTargetObject(audit);
         doThrow(new IllegalStateException("Injected branch transfer audit failure")).doCallRealMethod().when(target)
-                .recordActorEvent(eq(branchManager.userId()), eq("MANAGER"), eq(branch),
-                        eq("BRANCH_TRANSFER_SOURCE_APPROVED"), eq("BRANCH_TRANSFER_REQUEST"), anyString());
+                .recordActorOutcome(eq(branchManager.userId()), eq("MANAGER"), eq(branch),
+                        eq("BRANCH_TRANSFER_SOURCE_APPROVED"), eq("BRANCH_TRANSFER_REQUEST"), anyString(), any());
         String key = key();
         mvc.perform(decision(branchManager, branch, id, "APPROVE", null, key)).andExpect(status().isInternalServerError());
         mvc.perform(get(queue(branch) + "/" + id).with(as(branchManager))).andExpect(status().isOk())
@@ -335,6 +344,8 @@ class BranchTransferHttpIntegrationTest extends DebitCardFixtures {
                 .andExpect(jsonPath("$.resolvedAt").value(next.toString()));
         assertThat(jdbc.sql("SELECT count(*) FROM account_branch_relocation WHERE request_id = CAST(:id AS uuid)")
                 .param("id", id).query(Integer.class).single()).isOne();
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.BRANCH_TRANSFER_COMPLETED, UUID.fromString(id), customer.userId());
     }
 
     @Test

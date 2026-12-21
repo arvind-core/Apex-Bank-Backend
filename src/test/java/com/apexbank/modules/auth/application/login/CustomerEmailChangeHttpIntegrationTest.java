@@ -1,5 +1,9 @@
 package com.apexbank.modules.auth.application.login;
 
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
+import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.UserRole;
@@ -73,6 +77,7 @@ class CustomerEmailChangeHttpIntegrationTest extends LoginCompletionFixture {
     private static final String AUDIT = "CUSTOMER_PRIMARY_EMAIL_CHANGED";
     private static final AtomicInteger REGISTRATION_PHONES = new AtomicInteger(100_000_000);
 
+    @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired MockMvc mvc;
     @Autowired JsonMapper json;
     @Autowired TokenOperations tokens;
@@ -112,10 +117,13 @@ class CustomerEmailChangeHttpIntegrationTest extends LoginCompletionFixture {
         assertThat(after.email()).isEqualTo(target);
         assertThat(after.revision()).isEqualTo(before.revision() + 1);
         assertThat(after.otherProfile()).isEqualTo(before.otherProfile());
+        assertThat(after.destinationRevision()).isNotEqualTo(before.destinationRevision());
         assertThat(after.preferences()).isEqualTo(before.preferences());
         assertThat(after.upi()).isEqualTo(before.upi());
         assertThat(after.updatedAt().toInstant()).isEqualTo(clock.instant());
         assertThat(audit(AUDIT, before.customerId())).isOne();
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.EMAIL_CHANGED, before.customerId(), owner.id());
         assertThat(stored(id(second))).isEqualTo(OtpChallengeStatus.CONSUMED);
 
         mvc.perform(get(PROFILE).header(HttpHeaders.AUTHORIZATION, bearer)).andExpect(status().isOk())
@@ -393,8 +401,8 @@ class CustomerEmailChangeHttpIntegrationTest extends LoginCompletionFixture {
         var before = state(owner);
         AuditRecorder auditTarget = AopTestUtils.getUltimateTargetObject(audits);
         doThrow(new DataAccessResourceFailureException("test-only-audit-failure"))
-                .when(auditTarget).recordActorEvent(eq(owner.id()), eq("CUSTOMER"), isNull(), eq(AUDIT), eq("CUSTOMER"),
-                        eq(before.customerId().toString()));
+                .when(auditTarget).recordActorOutcome(eq(owner.id()), eq("CUSTOMER"), isNull(), eq(AUDIT), eq("CUSTOMER"),
+                        eq(before.customerId().toString()), org.mockito.ArgumentMatchers.any());
         assertCompletionFailedWithoutMutation(owner, bearer, target, second, before);
     }
 
@@ -548,8 +556,8 @@ class CustomerEmailChangeHttpIntegrationTest extends LoginCompletionFixture {
 
     private ProfileState state(Fixture owner) {
         return jdbc.sql("""
-                SELECT c.id, c.email, c.updated_at, u.auth_revision,
-                       (to_jsonb(c) - ARRAY['email', 'updated_at'])::text AS other_profile,
+                SELECT c.id, c.email, c.updated_at, u.auth_revision, c.notification_email_revision,
+                       (to_jsonb(c) - ARRAY['email', 'updated_at', 'notification_email_revision'])::text AS other_profile,
                        to_jsonb(p)::text AS preferences, to_jsonb(q)::text AS upi
                 FROM customer c JOIN user_account u ON u.id = c.user_account_id
                 JOIN customer_preferences p ON p.customer_id = c.id
@@ -558,11 +566,11 @@ class CustomerEmailChangeHttpIntegrationTest extends LoginCompletionFixture {
                 """).param("owner", owner.id()).query((rs, row) -> new ProfileState(
                 rs.getObject("id", UUID.class), rs.getString("email"), rs.getLong("auth_revision"),
                 rs.getObject("updated_at", OffsetDateTime.class), rs.getString("other_profile"),
-                rs.getString("preferences"), rs.getString("upi"))).single();
+                rs.getString("preferences"), rs.getString("upi"), rs.getObject("notification_email_revision", UUID.class))).single();
     }
 
     private record ProfileState(UUID customerId, String email, long revision, OffsetDateTime updatedAt,
-                                String otherProfile, String preferences, String upi) {}
+                                String otherProfile, String preferences, String upi, UUID destinationRevision) {}
 
     private record Session(String bearer, String cookie) {
         @Override public String toString() { return "EmailChangeTestSession[REDACTED]"; }

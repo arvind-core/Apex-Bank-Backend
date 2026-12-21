@@ -472,8 +472,8 @@ class CustomerRecoveryInitiationIntegrationTest {
         var before = accounts.findById(customer.id()).orElseThrow();
         AuditRecorder auditTarget = AopTestUtils.getUltimateTargetObject(audit);
         doThrow(new org.springframework.dao.DataAccessResourceFailureException("fixture"))
-                .when(auditTarget).recordActorEvent(eq(customer.id()), eq("CUSTOMER"), isNull(),
-                        eq("CUSTOMER_PASSWORD_RESET"), eq("USER_ACCOUNT"), eq(customer.id().toString()));
+                .when(auditTarget).recordActorOutcome(eq(customer.id()), eq("CUSTOMER"), isNull(),
+                        eq("CUSTOMER_PASSWORD_RESET"), eq("USER_ACCOUNT"), eq(customer.id().toString()), org.mockito.ArgumentMatchers.any());
         resetHttp(reference, "Valid replacement password!").andExpect(status().isServiceUnavailable());
         assertThat(challenge(reference).getStatus()).isEqualTo(OtpChallengeStatus.VERIFIED);
         var after = accounts.findById(customer.id()).orElseThrow();
