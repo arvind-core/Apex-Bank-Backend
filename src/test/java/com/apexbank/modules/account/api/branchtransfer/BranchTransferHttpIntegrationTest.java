@@ -5,11 +5,13 @@ import com.apexbank.modules.account.application.branchtransfer.BranchTransferExe
 import com.apexbank.modules.account.application.branchtransfer.BranchTransferExpiry;
 import com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer;
 import com.apexbank.modules.account.domain.AccountType;
+import com.apexbank.modules.account.support.OpeningReconciliation;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.finance.application.central.TransferFunds.Method;
 import com.apexbank.modules.organization.application.management.ReplaceBranchManager;
+import com.apexbank.shared.exception.ApexBankException;
 import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -21,17 +23,20 @@ import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.postgresql.ds.PGSimpleDataSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -41,6 +46,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.context.ActiveProfiles;
@@ -52,6 +59,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -59,6 +67,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -84,6 +93,7 @@ class BranchTransferHttpIntegrationTest extends DebitCardFixtures {
 
     @Autowired private MockMvc mvc;
     @Autowired private DataSource dataSource;
+    @Autowired private PostgreSQLContainer postgres;
     @Autowired private JsonMapper json;
     @Autowired private MutableClock clock;
     @Autowired private BranchTransferExpiry expiry;
@@ -420,6 +430,113 @@ class BranchTransferHttpIntegrationTest extends DebitCardFixtures {
         assertThat(jdbc.sql("""
                 SELECT count(*) FROM account_branch_relocation WHERE request_id IN (CAST(:first AS uuid), CAST(:second AS uuid))
                 """).param("first", first).param("second", second).query(Integer.class).single()).isEqualTo(2);
+    }
+
+    @Test
+    void transferWaitingBehindRelocationRejectsTheOldIfscAndCanRetryOnTheNewRoute() throws Exception {
+        clock.instant.set(NOW.plus(Duration.ofDays(25)));
+        jdbc.sql("""
+                UPDATE bank_configuration SET transfer_minimum = 0.01, transfer_maximum = 100,
+                    transfer_daily_maximum = 100, transfer_otp_threshold = 10, account_ifsc_fee = 0 WHERE id = 1
+                """).update();
+        var owner = actor(UserRole.CUSTOMER);
+        var sender = actor(UserRole.CUSTOMER);
+        UUID receiving = account(owner, AccountType.SAVINGS, branch);
+        UUID unrelated = createBranchFor(branchManager);
+        UUID source = account(sender, AccountType.SAVINGS, unrelated);
+        UUID independentTarget = account(actor(UserRole.CUSTOMER), AccountType.SAVINGS, unrelated);
+        String number = jdbc.sql("SELECT account_number FROM account WHERE id = :id")
+                .param("id", receiving).query(String.class).single();
+        String oldIfsc = branchIfsc(branch);
+        String newIfsc = branchIfsc(destination);
+        String requestId = create(owner, receiving, key()).path("requestId").asString();
+        result(decision(branchManager, branch, requestId, "APPROVE", null, key()), 200);
+        Instant slot = Instant.parse(result(decision(destinationManager, destination, requestId,
+                "APPROVE", null, key()), 200).path("scheduledAt").asString());
+        clock.instant.set(slot);
+
+        var release = new CountDownLatch(1);
+        var workerPid = new CompletableFuture<Integer>();
+        var recorder = (AuditRecorder) AopTestUtils.getUltimateTargetObject(audit);
+        doAnswer(invocation -> {
+            workerPid.complete(jdbc.sql("SELECT pg_backend_pid()").query(Integer.class).single());
+            if (!release.await(4, TimeUnit.SECONDS)) {
+                throw new AssertionError("Timed out waiting to release the relocation transaction");
+            }
+            return invocation.callRealMethod();
+        }).doCallRealMethod().when(recorder)
+                .recordSystemEvent(eq("ACCOUNT_BRANCH_RELOCATED"), eq("ACCOUNT_BRANCH_RELOCATION"), anyString());
+
+        String paymentKey = key();
+        var observerData = new PGSimpleDataSource();
+        observerData.setUrl(postgres.getJdbcUrl());
+        observerData.setUser(postgres.getUsername());
+        observerData.setPassword(postgres.getPassword());
+        try (var connection = observerData.getConnection(); var pool = Executors.newFixedThreadPool(2)) {
+            var observer = JdbcClient.create(new SingleConnectionDataSource(connection, true));
+            observer.sql("SET statement_timeout = '2s'").update();
+            var moving = pool.submit(() -> execution.process(slot, () -> 50_000));
+            try {
+                int blocker = workerPid.get(8, TimeUnit.SECONDS);
+                // The second pool connection is still available for an unrelated posting.
+                var independent = pool.submit(() -> financialTransfers.execute(sender, source, independentTarget,
+                        Method.ACCOUNT_IFSC, BigDecimal.ONE, "Unrelated synthetic transfer", key()));
+                assertThat(independent.get(2, TimeUnit.SECONDS).status()).isEqualTo("SUCCESS");
+
+                var attempted = pool.submit(() -> assertThatThrownBy(() -> financialTransfers.submit(sender,
+                        source, null, null, number, oldIfsc, Method.ACCOUNT_IFSC, new BigDecimal("3.00"),
+                        null, paymentKey, null, "127.0.0.1")).isInstanceOfSatisfying(ApexBankException.class,
+                        failure -> assertThat(failure.getErrorCode()).isEqualTo("DESTINATION_ACCOUNT_NOT_FOUND")));
+                awaitBlockedByRelocation(observer, blocker);
+                assertThat(observer.sql("SELECT branch_id FROM account WHERE id = :id")
+                        .param("id", receiving).query(UUID.class).single()).isEqualTo(branch);
+                release.countDown();
+                attempted.get(8, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+            moving.get(8, TimeUnit.SECONDS);
+        }
+
+        assertThat(currentBranch(receiving)).isEqualTo(destination);
+        var paid = (ExecuteAccountTransfer.Finalized) financialTransfers.submit(sender, source, null, null,
+                number, newIfsc, Method.ACCOUNT_IFSC, new BigDecimal("3.00"), null, paymentKey, null, "127.0.0.1");
+        assertThat(paid.receipt().status()).isEqualTo("SUCCESS");
+        assertThat(paid.receipt().destinationIfsc()).isEqualTo(newIfsc);
+        assertThat(financialTransfers.submit(sender, source, null, null, number, newIfsc, Method.ACCOUNT_IFSC,
+                new BigDecimal("3.00"), null, paymentKey, null, "127.0.0.1")).isEqualTo(paid);
+        assertThat(jdbc.sql("SELECT balance FROM account WHERE id = :id").param("id", receiving)
+                .query(BigDecimal.class).single()).isEqualByComparingTo("23.00");
+        assertThat(jdbc.sql("SELECT balance FROM account WHERE id = :id").param("id", source)
+                .query(BigDecimal.class).single()).isEqualByComparingTo("16.00");
+        assertThat(jdbc.sql("""
+                SELECT m.branch_id FROM branch_financial_movement m
+                JOIN financial_transaction f ON f.id = m.financial_transaction_id
+                WHERE f.transaction_reference = :reference
+                """).param("reference", paid.receipt().transactionReference()).query(UUID.class).list())
+                .containsExactlyInAnyOrder(unrelated, destination);
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM audit_log
+                WHERE entity_id = :id AND action = 'BRANCH_TRANSFER_COMPLETED'
+                """).param("id", requestId).query(Long.class).single()).isOne();
+        new OpeningReconciliation(jdbc).verifyTransfers();
+    }
+
+    private String branchIfsc(UUID branchId) {
+        return jdbc.sql("SELECT ifsc FROM branch WHERE id = :id").param("id", branchId).query(String.class).single();
+    }
+
+    private static void awaitBlockedByRelocation(JdbcClient observer, int blocker) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (System.nanoTime() < deadline) {
+            if (observer.sql("""
+                    SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND :blocker = ANY(pg_blocking_pids(pid)))
+                    """).param("blocker", blocker).query(Boolean.class).single()) {
+                return;
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(15));
+        }
+        throw new AssertionError("PostgreSQL did not report a transfer waiting behind relocation");
     }
 
     private UUID currentBranch(UUID account) {

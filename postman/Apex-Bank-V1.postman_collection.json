@@ -17349,73 +17349,503 @@
           "response": []
         },
         {
-          "name": "Search Audit Logs [CONTRACT - UNIMPLEMENTED]",
-          "event": [
+          "name": "Audit Search & CSV Exports",
+          "description": "Use these requests with a current Admin bearer and synthetic local audit records. See docs/api.md §137.",
+          "item": [
             {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: returns paginated audit records\", function () {",
-                  "        pm.expect(body).to.have.property(\"items\").that.is.an(\"array\");",
-                  "        pm.expect(body).to.have.property(\"page\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"pageSize\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"totalElements\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"totalPages\").that.is.a(\"number\");",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/403/404 until Admin Audit module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ],
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Accept",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/admin/audit-logs?page=0&pageSize=20",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "admin",
-                "audit-logs"
-              ],
-              "query": [
+              "name": "Search Audit Records",
+              "event": [
                 {
-                  "key": "entityType",
-                  "value": "BRANCH",
-                  "disabled": true
-                },
-                {
-                  "key": "role",
-                  "value": "ADMIN",
-                  "disabled": true
-                },
-                {
-                  "key": "page",
-                  "value": "0"
-                },
-                {
-                  "key": "pageSize",
-                  "value": "20"
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Response is not cached\", () => pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"));",
+                      "const page = pm.response.json();",
+                      "pm.test(\"Audit metadata page\", () => {",
+                      "  pm.expect(page).to.have.all.keys(\"items\", \"page\", \"pageSize\", \"totalElements\", \"totalPages\");",
+                      "  pm.expect(page.items).to.be.an(\"array\");",
+                      "  pm.expect(page.page).to.equal(0);",
+                      "  pm.expect(page.pageSize).to.equal(20);",
+                      "  page.items.forEach(item => pm.expect(item).to.have.all.keys(\"auditLogId\", \"actorId\", \"role\", \"branchId\", \"entityType\", \"entityId\", \"action\", \"createdAt\"));",
+                      "});",
+                      "if (page.items.length) pm.environment.set(\"auditLogId\", page.items[0].auditLogId);"
+                    ]
+                  }
                 }
-              ]
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/audit-logs?sort=DESC&page=0&pageSize=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "audit-logs"
+                  ],
+                  "query": [
+                    {
+                      "key": "sort",
+                      "value": "DESC"
+                    },
+                    {
+                      "key": "page",
+                      "value": "0"
+                    },
+                    {
+                      "key": "pageSize",
+                      "value": "20"
+                    }
+                  ]
+                },
+                "description": "Search a synthetic local database. Saves the first event ID for the detail request."
+              },
+              "response": []
             },
-            "description": "`docs/api.md` Section 137.1 — Searches bank-wide audit records with pagination and dynamic filters."
-          },
-          "response": []
+            {
+              "name": "Get Audit Record",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Response is not cached\", () => pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"));",
+                      "const detail = pm.response.json();",
+                      "pm.test(\"Returns the selected event with allowed detail fields\", () => {",
+                      "  pm.expect(detail.event.auditLogId).to.equal(pm.environment.get(\"auditLogId\"));",
+                      "  pm.expect(Object.keys(detail).every(key => [\"event\", \"oldState\", \"newState\", \"reason\"].includes(key))).to.be.true;",
+                      "  [\"oldState\", \"newState\"].filter(key => detail[key]).forEach(key => pm.expect(detail[key]).to.have.all.keys(\"status\"));",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/audit-logs/{{auditLogId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "audit-logs",
+                    "{{auditLogId}}"
+                  ]
+                },
+                "description": "Run Search Audit Records first, using a database with at least one synthetic audit event."
+              },
+              "response": []
+            },
+            {
+              "name": "Request Temporary Audit CSV",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const now = Date.now();",
+                      "pm.variables.set(\"auditExportFrom\", new Date(now - 86400000).toISOString());",
+                      "pm.variables.set(\"auditExportTo\", new Date(now + 60000).toISOString());",
+                      "pm.variables.set(\"auditExportKey\", pm.variables.replaceIn(\"{{$guid}}\"));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+                      "pm.test(\"Response is not cached\", () => pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"));",
+                      "const receipt = pm.response.json();",
+                      "pm.test(\"Returns the requester-bound pending export and its relative status path\", () => {",
+                      "  pm.expect(receipt.status).to.equal(\"PENDING\");",
+                      "  pm.expect(receipt.exportId).to.match(/^[0-9a-f-]{36}$/);",
+                      "  pm.expect(receipt.statusPath).to.equal(\"/api/v1/admin/audit-logs/exports/\" + receipt.exportId);",
+                      "  pm.expect(pm.response.headers.get(\"Location\")).to.equal(receipt.statusPath);",
+                      "});",
+                      "if (pm.response.code === 202) pm.environment.set(\"auditExportId\", receipt.exportId);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{auditExportKey}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/audit-logs/export",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "audit-logs",
+                    "export"
+                  ]
+                },
+                "description": "Uses a fresh key and the last 24 hours of synthetic local audit events. The local worker must be enabled for downloads.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"format\": \"CSV\",\n  \"from\": \"{{auditExportFrom}}\",\n  \"to\": \"{{auditExportTo}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Check Audit CSV Status",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Response is not cached\", () => pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"));",
+                      "const job = pm.response.json();",
+                      "pm.test(\"Returns the requested job and a documented state\", () => {",
+                      "  pm.expect(job.exportId).to.equal(pm.environment.get(\"auditExportId\"));",
+                      "  pm.expect(job.status).to.be.oneOf([\"PENDING\", \"READY\", \"FAILED\", \"EXPIRED\"]);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/audit-logs/exports/{{auditExportId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "audit-logs",
+                    "exports",
+                    "{{auditExportId}}"
+                  ]
+                },
+                "description": "Check with the same Admin after requesting the CSV. Wait for READY before downloading."
+              },
+              "response": []
+            },
+            {
+              "name": "Download Ready Audit CSV",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Response is not cached\", () => pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\"));",
+                      "pm.test(\"Returns a UTF-8 CSV attachment with the fixed metadata columns\", () => {",
+                      "  pm.expect(pm.response.headers.get(\"Content-Type\").toLowerCase()).to.include(\"text/csv\");",
+                      "  pm.expect(pm.response.headers.get(\"Content-Type\").toLowerCase()).to.include(\"charset=utf-8\");",
+                      "  pm.expect(pm.response.headers.get(\"Content-Disposition\")).to.equal('attachment; filename=\"audit-logs.csv\"');",
+                      "  pm.expect(pm.response.text()).to.match(/^auditLogId,actorId,role,branchId,entityType,entityId,action,createdAt\\r?\\n/);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "text/csv",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/audit-logs/exports/{{auditExportId}}/download",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "audit-logs",
+                    "exports",
+                    "{{auditExportId}}",
+                    "download"
+                  ]
+                },
+                "description": "Run after status is READY, with the same eligible Admin."
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Repeated Audit Search Filter",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));",
+                      "pm.test(\"Returns a sanitized validation error\", () => pm.expect(pm.response.json().code).to.equal(\"VALIDATION_FAILED\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/audit-logs?role=ADMIN&role=SYSTEM",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "audit-logs"
+                  ],
+                  "query": [
+                    {
+                      "key": "role",
+                      "value": "ADMIN"
+                    },
+                    {
+                      "key": "role",
+                      "value": "SYSTEM"
+                    }
+                  ]
+                },
+                "description": "An audit search accepts only one value per filter."
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Audit Search Without Authentication",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/audit-logs",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "audit-logs"
+                  ]
+                },
+                "description": "Overrides inherited authorization for this request.",
+                "auth": {
+                  "type": "noauth"
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Audit Export Without Idempotency Key",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const now = Date.now();",
+                      "pm.variables.set(\"auditExportFrom\", new Date(now - 86400000).toISOString());",
+                      "pm.variables.set(\"auditExportTo\", new Date(now + 60000).toISOString());"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));",
+                      "pm.test(\"Idempotency key is required\", () => pm.expect(pm.response.json().code).to.equal(\"VALIDATION_FAILED\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/audit-logs/export",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "audit-logs",
+                    "export"
+                  ]
+                },
+                "description": "A new audit export requires an Idempotency-Key.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"format\": \"CSV\",\n  \"from\": \"{{auditExportFrom}}\",\n  \"to\": \"{{auditExportTo}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "Reject Cross-Origin Audit Export",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const now = Date.now();",
+                      "pm.variables.set(\"auditExportFrom\", new Date(now - 86400000).toISOString());",
+                      "pm.variables.set(\"auditExportTo\", new Date(now + 60000).toISOString());"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));",
+                      "pm.test(\"Cross-origin request is denied\", () => pm.expect(pm.response.json().code).to.equal(\"ACCESS_DENIED\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Origin",
+                    "value": "https://other.example.test",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "synthetic-cross-origin-audit",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/audit-logs/export",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "audit-logs",
+                    "export"
+                  ]
+                },
+                "description": "The Admin bearer still requires the same direct browser origin.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"format\": \"CSV\",\n  \"from\": \"{{auditExportFrom}}\",\n  \"to\": \"{{auditExportTo}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            }
+          ]
         },
         {
           "name": "Admin Configuration Catalog",

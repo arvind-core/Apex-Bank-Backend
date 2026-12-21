@@ -105,6 +105,22 @@ delivery, rollback under contention and post-closure Manager access. Durable
 audit records retain the operation and settlement references. External
 notification delivery remains unintegrated.
 
+## Verify critical write isolation locally
+
+Run the focused tests with local Docker and synthetic fixtures. They exercise
+both closure and transfer lock orders, scheduled credit after closure,
+relocation versus posting, and settlement versus destination opening, funding
+approval and individual relocation.
+
+```sh
+./mvnw -B -Dtest=AccountTransferIntegrationTest,BranchTransferHttpIntegrationTest,BranchSettlementIntegrationTest test
+```
+
+The tests check committed reads during contention, the existing business
+errors, and reconciliation after a retry. The loan servicing integration
+tests cover collection that waits on an account lock past its scheduled
+cutoff.
+
 ## Email Infrastructure
 
 The backend provides a reusable, provider-independent `EmailSender`
@@ -1822,6 +1838,27 @@ supports an explicit `status=FAILED` filter for stored declines. See the
 
 ```sh
 ./mvnw -B -Dtest=FinancialDashboardHttpTest,FinancialDashboardHttpActivationTest test
+```
+
+### Verify Admin audit search and temporary CSV exports
+
+Use a synthetic local database, a current eligible Admin bearer, and the
+direct `local` profile. Set `JWT_ENABLED=true`,
+`ORGANIZATION_HTTP_ENABLED=true` and `server.forward-headers-strategy=none`.
+Enable the local worker with the application argument
+`--apexbank.audit.export-worker-enabled=true` when checking downloads.
+
+In Postman, open **Admin Portal (Bank-Wide) → Audit Search & CSV Exports**.
+Search and open a synthetic audit event. Request a CSV with a fresh
+idempotency key and a date range around the synthetic events. Check the
+returned status path until it is `READY`, then download with the same Admin.
+Access expires 15 minutes after acceptance. See the
+[Admin Audit APIs](docs/api.md#137-admin-audit-apis) for filters and errors.
+
+Run the focused PostgreSQL 17 integration and CSV tests with local Docker.
+
+```sh
+./mvnw -B -Dtest=AuditSearchIntegrationTest,AuditExportHttpIntegrationTest,AuditExportMigrationIntegrationTest,AuditCsvTest test
 ```
 
 ### Verify branch funding requests locally

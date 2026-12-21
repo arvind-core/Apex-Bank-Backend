@@ -1,7 +1,11 @@
 package com.apexbank.modules.account.application.branchtransfer;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.account.application.opening.OpenCustomerAccount;
 import com.apexbank.modules.account.domain.AccountType;
+import com.apexbank.modules.account.support.OpeningReconciliation;
+import com.apexbank.modules.audit.application.AuditRecorder;
+import com.apexbank.modules.audit.application.AuditState;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.finance.application.dashboard.ReadFinancialDashboard;
@@ -11,6 +15,8 @@ import com.apexbank.modules.finance.domain.transaction.FinancialTransaction.Type
 import com.apexbank.modules.finance.application.central.DepositRelocationPosting.Consolidated;
 import com.apexbank.modules.organization.application.decommission.BranchDecommissioning;
 import com.apexbank.modules.organization.application.decommission.BranchDecommissionExecution;
+import com.apexbank.modules.organization.application.funding.BranchFundingRequests;
+import com.apexbank.modules.organization.application.funding.DecideBranchFunding;
 import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
 import com.apexbank.modules.organization.application.management.ReplaceBranchManager;
 import com.apexbank.modules.organization.application.decommission.BranchDecommissioning.Accepted;
@@ -26,12 +32,17 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.postgresql.ds.PGSimpleDataSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -39,11 +50,21 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 
 @SpringBootTest(properties = {
         "apexbank.finance.central-ledger.injection-retention=PT1H", "apexbank.organization.branch-creation-retention=PT1H",
@@ -54,7 +75,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class BranchSettlementIntegrationTest extends DebitCardFixtures {
     @Autowired private BranchDecommissioning decommission;
+    @Autowired private OpenCustomerAccount opening;
+    @Autowired private PostgreSQLContainer postgres;
+    @MockitoSpyBean private AuditRecorder audit;
     @Autowired private RelocateAccount relocation;
+    @Autowired private BranchTransfers transfers;
+    @Autowired private BranchTransferExecution transferExecution;
+    @Autowired private BranchFundingRequests fundingRequests;
+    @Autowired private DecideBranchFunding fundingDecisions;
     @Autowired private MutableClock clock;
     @Autowired private BranchDecommissionExecution execution;
     @Autowired private ManagerBranchAccess branches;
@@ -424,6 +452,329 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
         assertThat(decommission.status(admin, source, request.operationId()).status()).isEqualTo("COMPLETED");
         assertThat(snapshot(account)).isEqualTo(suspended);
         assertThat(currentBranch(account)).isEqualTo(destination);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void decommissionAndAccountOpeningUseTheSameBranchLock(boolean openingFirst) throws Exception {
+        UUID source = createBranchFor(actor(UserRole.MANAGER));
+        UUID destination = createBranchFor(actor(UserRole.MANAGER));
+        UUID existing = account(actor(UserRole.CUSTOMER), AccountType.SAVINGS, source);
+        var customer = actor(UserRole.CUSTOMER);
+        var request = schedule(source, destination);
+        clock.now = request.scheduledAt();
+        String openingKey = key();
+        assertThatThrownBy(() -> opening.open(customer, openingKey, AccountType.SAVINGS, source))
+                .isInstanceOfSatisfying(ApexBankException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo("BRANCH_NOT_AVAILABLE"));
+        assertThat(accountOpeningCount(jdbc, customer)).isZero();
+
+        var locked = new CompletableFuture<Integer>();
+        var release = new CountDownLatch(1);
+        var recorder = (AuditRecorder) AopTestUtils.getUltimateTargetObject(audit);
+
+        try (var connection = observerDataSource().getConnection(); var pool = Executors.newFixedThreadPool(2)) {
+            var observer = JdbcClient.create(new SingleConnectionDataSource(connection, true));
+            observer.sql("SET statement_timeout = '2s'").update();
+            if (openingFirst) {
+                doAnswer(invocation -> {
+                    pauseTransaction(locked, release);
+                    return invocation.callRealMethod();
+                }).doCallRealMethod().when(recorder).recordActorEvent(eq(customer.userId()), eq("CUSTOMER"), eq(destination),
+                        eq("ACCOUNT_CREATION"), eq("ACCOUNT"), anyString(), isNull(), any(AuditState.class), isNull());
+                var opened = pool.submit(() -> {
+                    try {
+                        return opening.open(customer, openingKey, AccountType.SAVINGS, destination);
+                    } catch (RuntimeException | Error failure) {
+                        locked.completeExceptionally(failure);
+                        throw failure;
+                    }
+                });
+                try {
+                    locked.get(8, TimeUnit.SECONDS);
+                    execution.process(request.scheduledAt(), () -> 60_000);
+                    var status = decommission.status(admin, source, request.operationId());
+                    assertThat(status.status()).isEqualTo("PROCESSING");
+                    assertThat(currentBranch(existing)).isEqualTo(source);
+                    assertThat(accountOpeningCount(observer, customer)).isZero();
+                    assertThat(settlementAudit(request, "BRANCH_DECOMMISSION_ATTEMPT_CONTENDED")).isOne();
+                } finally {
+                    release.countDown();
+                }
+                UUID newAccount = opened.get(8, TimeUnit.SECONDS).accountId();
+                assertThat(currentBranch(newAccount)).isEqualTo(destination);
+                clock.now = clock.now.plusSeconds(31);
+                execution.process(request.scheduledAt(), () -> 60_000);
+                assertThat(opening.open(customer, openingKey, AccountType.SAVINGS, destination).accountId())
+                        .isEqualTo(newAccount);
+                assertThat(accountOpeningCount(jdbc, customer)).isOne();
+            } else {
+                doAnswer(invocation -> {
+                    pauseTransaction(locked, release);
+                    return invocation.callRealMethod();
+                }).doCallRealMethod().when(recorder)
+                        .recordSystemEvent(eq("BRANCH_ACCOUNTS_RELOCATED"), eq("BRANCH_DECOMMISSION"), eq(request.operationId().toString()));
+                var moving = pool.submit(() -> execution.process(request.scheduledAt(), () -> 60_000));
+                try {
+                    int blocker = locked.get(8, TimeUnit.SECONDS);
+                    var refused = pool.submit(() -> assertThatThrownBy(() ->
+                            opening.open(customer, openingKey, AccountType.SAVINGS, source))
+                            .isInstanceOfSatisfying(ApexBankException.class,
+                                    failure -> assertThat(failure.getErrorCode()).isEqualTo("BRANCH_NOT_AVAILABLE")));
+                    awaitBlockedBySettlement(observer, blocker);
+                    assertThat(observer.sql("SELECT branch_id FROM account WHERE id = :id")
+                            .param("id", existing).query(UUID.class).single()).isEqualTo(source);
+                    release.countDown();
+                    refused.get(8, TimeUnit.SECONDS);
+                } finally {
+                    release.countDown();
+                }
+                moving.get(8, TimeUnit.SECONDS);
+                assertThat(accountOpeningCount(jdbc, customer)).isZero();
+                var retried = opening.open(customer, openingKey, AccountType.SAVINGS, destination);
+                assertThat(opening.open(customer, openingKey, AccountType.SAVINGS, destination)).isEqualTo(retried);
+                assertThat(accountOpeningCount(jdbc, customer)).isOne();
+            }
+        }
+
+        execution.process(request.scheduledAt(), () -> 60_000);
+        assertThat(decommission.status(admin, source, request.operationId()).status()).isEqualTo("COMPLETED");
+        assertThat(currentBranch(existing)).isEqualTo(destination);
+        assertThat(settlementAudit(request, "BRANCH_DECOMMISSION_COMPLETED")).isOne();
+        assertThat(jdbc.sql("SELECT count(*) FROM branch_decommission_settlement WHERE operation_id = :id")
+                .param("id", request.operationId()).query(Long.class).single()).isOne();
+        var reconciliation = new OpeningReconciliation(jdbc);
+        assertThat(reconciliation.state(source).deposits()).isZero();
+        assertThat(reconciliation.state(destination).deposits()).isEqualByComparingTo("40.00");
+        reconciliation.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void relocationAndSettlementSerializeOnTheirSharedDestinationBranch(boolean moveFirst) throws Exception {
+        var destinationManager = actor(UserRole.MANAGER);
+        var thirdManager = actor(UserRole.MANAGER);
+        UUID source = createBranchFor(actor(UserRole.MANAGER));
+        UUID destination = createBranchFor(destinationManager);
+        UUID third = createBranchFor(thirdManager);
+        UUID existing = account(actor(UserRole.CUSTOMER), AccountType.SAVINGS, source);
+        var owner = actor(UserRole.CUSTOMER);
+        UUID movingAccount = account(owner, AccountType.SAVINGS, destination);
+        var transfer = transfers.create(owner, movingAccount, third, "Synthetic individual relocation", key());
+        transfers.decide(destinationManager, destination, transfer.requestId(), BranchTransfers.Decision.APPROVE, null, key());
+        var approved = transfers.decide(thirdManager, third, transfer.requestId(), BranchTransfers.Decision.APPROVE, null, key());
+        var settlement = schedule(source, destination);
+        assertThat(approved.scheduledAt()).isEqualTo(settlement.scheduledAt());
+        Instant slot = settlement.scheduledAt();
+        clock.now = slot;
+        var held = new CompletableFuture<Integer>();
+        var release = new CountDownLatch(1);
+        var recorder = (AuditRecorder) AopTestUtils.getUltimateTargetObject(audit);
+
+        if (moveFirst) {
+            doAnswer(invocation -> {
+                pauseTransaction(held, release);
+                return invocation.callRealMethod();
+            }).doCallRealMethod().when(recorder)
+                    .recordSystemEvent(eq("ACCOUNT_BRANCH_RELOCATED"), eq("ACCOUNT_BRANCH_RELOCATION"), anyString());
+        } else {
+            doAnswer(invocation -> {
+                pauseTransaction(held, release);
+                return invocation.callRealMethod();
+            }).doCallRealMethod().when(recorder)
+                    .recordSystemEvent(eq("BRANCH_ACCOUNTS_RELOCATED"), eq("BRANCH_DECOMMISSION"),
+                            eq(settlement.operationId().toString()));
+        }
+
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            var first = worker.submit(() -> {
+                try {
+                    if (moveFirst) {
+                        transferExecution.process(slot, () -> 60_000);
+                    } else {
+                        execution.process(slot, () -> 60_000);
+                    }
+                } catch (RuntimeException | Error failure) {
+                    held.completeExceptionally(failure);
+                    throw failure;
+                }
+            });
+            try {
+                held.get(8, TimeUnit.SECONDS);
+                if (moveFirst) {
+                    execution.process(slot, () -> 60_000);
+                    assertThat(decommission.status(admin, source, settlement.operationId()).status()).isEqualTo("PROCESSING");
+                    assertThat(settlementAudit(settlement, "BRANCH_DECOMMISSION_ATTEMPT_CONTENDED")).isOne();
+                } else {
+                    transferExecution.process(slot, () -> 60_000);
+                    assertThat(transfers.customerDetails(owner, transfer.requestId()).status().name()).isEqualTo("SCHEDULED");
+                }
+                assertThat(currentBranch(existing)).isEqualTo(source);
+                assertThat(currentBranch(movingAccount)).isEqualTo(destination);
+            } finally {
+                release.countDown();
+            }
+            first.get(8, TimeUnit.SECONDS);
+        }
+
+        if (moveFirst) {
+            clock.now = slot.plusSeconds(31);
+            execution.process(slot, () -> 60_000);
+        } else {
+            transferExecution.process(slot, () -> 60_000);
+        }
+        execution.process(slot, () -> 60_000);
+        transferExecution.process(slot, () -> 60_000);
+
+        assertThat(decommission.status(admin, source, settlement.operationId()).status()).isEqualTo("COMPLETED");
+        assertThat(transfers.customerDetails(owner, transfer.requestId()).status().name()).isEqualTo("COMPLETED");
+        assertThat(currentBranch(existing)).isEqualTo(destination);
+        assertThat(currentBranch(movingAccount)).isEqualTo(third);
+        assertThat(settlementAudit(settlement, "BRANCH_DECOMMISSION_COMPLETED")).isOne();
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM audit_log WHERE entity_id = :id AND action = 'BRANCH_TRANSFER_COMPLETED'
+                """).param("id", transfer.requestId().toString()).query(Long.class).single()).isOne();
+        var reconciliation = new OpeningReconciliation(jdbc);
+        assertThat(reconciliation.state(source).deposits()).isZero();
+        assertThat(reconciliation.state(destination).deposits()).isEqualByComparingTo("20.00");
+        assertThat(reconciliation.state(third).deposits()).isEqualByComparingTo("20.00");
+        reconciliation.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void fundingApprovalAndSettlementSerializeOnTheDestination(boolean fundingFirst) throws Exception {
+        var sourceManager = actor(UserRole.MANAGER);
+        var destinationManager = actor(UserRole.MANAGER);
+        var approver = actor(UserRole.ADMIN);
+        UUID source = createBranchFor(sourceManager);
+        UUID destination = createBranchFor(destinationManager);
+        UUID existing = account(actor(UserRole.CUSTOMER), AccountType.SAVINGS, source);
+        BigDecimal amount = new BigDecimal("30.00");
+        UUID funding = fundingRequests.create(destinationManager, destination, key(), amount, null).requestId();
+        var settlement = schedule(source, destination);
+        assertThatThrownBy(() -> fundingRequests.create(sourceManager, source, key(), amount, null))
+                .isInstanceOfSatisfying(ApexBankException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo("BRANCH_DECOMMISSION_CONFLICT"));
+        Instant slot = settlement.scheduledAt();
+        clock.now = slot;
+        var reconciliation = new OpeningReconciliation(jdbc);
+        var before = reconciliation.state(destination);
+        BigDecimal returned = reconciliation.state(source).branchFunds();
+
+        var held = new CompletableFuture<Integer>();
+        var release = new CountDownLatch(1);
+        String decisionKey = key();
+        var recorder = (AuditRecorder) AopTestUtils.getUltimateTargetObject(audit);
+        if (fundingFirst) {
+            doAnswer(invocation -> {
+                pauseTransaction(held, release);
+                return invocation.callRealMethod();
+            }).doCallRealMethod().when(recorder).recordActorEvent(eq(approver.userId()), eq("ADMIN"), eq(destination),
+                    eq("BRANCH_FUNDING_REQUEST_APPROVED"), eq("BRANCH_FUNDING_REQUEST"), eq(funding.toString()),
+                    any(AuditState.class), any(AuditState.class), isNull());
+        } else {
+            doAnswer(invocation -> {
+                pauseTransaction(held, release);
+                return invocation.callRealMethod();
+            }).doCallRealMethod().when(recorder).recordSystemEvent(eq("BRANCH_ACCOUNTS_RELOCATED"),
+                    eq("BRANCH_DECOMMISSION"), eq(settlement.operationId().toString()));
+        }
+
+        try (var connection = observerDataSource().getConnection(); var pool = Executors.newFixedThreadPool(2)) {
+            var observer = JdbcClient.create(new SingleConnectionDataSource(connection, true));
+            observer.sql("SET statement_timeout = '2s'").update();
+            var first = pool.submit(() -> {
+                try {
+                    if (fundingFirst) {
+                        fundingDecisions.decide(approver, funding, decisionKey, DecideBranchFunding.Decision.APPROVE, amount, null);
+                    } else {
+                        execution.process(slot, () -> 60_000);
+                    }
+                } catch (RuntimeException | Error failure) {
+                    held.completeExceptionally(failure);
+                    throw failure;
+                }
+            });
+            try {
+                int blocker = held.get(8, TimeUnit.SECONDS);
+                if (fundingFirst) {
+                    execution.process(slot, () -> 60_000);
+                    assertThat(settlementAudit(settlement, "BRANCH_DECOMMISSION_ATTEMPT_CONTENDED")).isOne();
+                    assertThat(decommission.status(admin, source, settlement.operationId()).status()).isEqualTo("PROCESSING");
+                } else {
+                    var decision = pool.submit(() ->
+                            fundingDecisions.decide(approver, funding, decisionKey, DecideBranchFunding.Decision.APPROVE, amount, null));
+                    awaitBlockedBySettlement(observer, blocker);
+                    assertThat(observer.sql("SELECT status FROM branch_funding_request WHERE id = :id")
+                            .param("id", funding).query(String.class).single()).isEqualTo("PENDING");
+                    release.countDown();
+                    assertThat(decision.get(8, TimeUnit.SECONDS).request().status().name()).isEqualTo("APPROVED");
+                }
+            } finally {
+                release.countDown();
+            }
+            first.get(8, TimeUnit.SECONDS);
+        }
+
+        if (fundingFirst) {
+            clock.now = slot.plusSeconds(31);
+            execution.process(slot, () -> 60_000);
+        }
+        var replay = fundingDecisions.decide(approver, funding, decisionKey, DecideBranchFunding.Decision.APPROVE, amount, null);
+        assertThat(replay.request().status().name()).isEqualTo("APPROVED");
+        assertThat(replay.request().transactionReference()).isNotBlank();
+        assertThat(decommission.status(admin, source, settlement.operationId()).status()).isEqualTo("COMPLETED");
+        assertThat(currentBranch(existing)).isEqualTo(destination);
+        assertThat(settlementAudit(settlement, "BRANCH_DECOMMISSION_COMPLETED")).isOne();
+        assertThat(jdbc.sql("SELECT count(*) FROM branch_funding_attempt WHERE request_id = :id")
+                .param("id", funding).query(Long.class).single()).isOne();
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM audit_log WHERE entity_id = :id AND action = 'BRANCH_FUNDING_REQUEST_APPROVED'
+                """).param("id", funding.toString()).query(Long.class).single()).isOne();
+        var after = reconciliation.state(destination);
+        assertThat(after.central()).isEqualByComparingTo(before.central().add(returned).subtract(amount));
+        assertThat(after.branchFunds()).isEqualByComparingTo(before.branchFunds().add(amount));
+        assertThat(after.deposits()).isEqualByComparingTo("20.00");
+        reconciliation.verify();
+    }
+
+    private PGSimpleDataSource observerDataSource() {
+        var dataSource = new PGSimpleDataSource();
+        dataSource.setUrl(postgres.getJdbcUrl());
+        dataSource.setUser(postgres.getUsername());
+        dataSource.setPassword(postgres.getPassword());
+        return dataSource;
+    }
+
+    private long settlementAudit(Accepted request, String action) {
+        return jdbc.sql("SELECT count(*) FROM audit_log WHERE entity_id = :id AND action = :action")
+                .param("id", request.operationId().toString()).param("action", action).query(Long.class).single();
+    }
+
+    private static long accountOpeningCount(JdbcClient connection, Actor actor) {
+        return connection.sql("SELECT count(*) FROM audit_log WHERE user_account_id = :actor AND action = 'ACCOUNT_CREATION'")
+                .param("actor", actor.userId()).query(Long.class).single();
+    }
+
+    private void pauseTransaction(CompletableFuture<Integer> locked, CountDownLatch release) throws InterruptedException {
+        locked.complete(jdbc.sql("SELECT pg_backend_pid()").query(Integer.class).single());
+        if (!release.await(4, TimeUnit.SECONDS)) {
+            throw new AssertionError("Timed out waiting to release the branch transaction");
+        }
+    }
+
+    private static void awaitBlockedBySettlement(JdbcClient observer, int blocker) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (System.nanoTime() < deadline) {
+            if (observer.sql("""
+                    SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND :blocker = ANY(pg_blocking_pids(pid)))
+                    """).param("blocker", blocker).query(Boolean.class).single()) {
+                return;
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(15));
+        }
+        throw new AssertionError("PostgreSQL did not report the competing write waiting behind settlement");
     }
 
     private String employeeState(UUID id) {

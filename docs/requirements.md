@@ -2319,11 +2319,17 @@ Audit records are not silently changed when an operational record changes later.
 
 ## 37.1 Audit Log Export
 
-Admin users can export audit information across the bank-wide scope.
+Eligible Admins can search and inspect audit records bank-wide under direct
+local and test activation. Lists expose safe metadata. Detail may include
+explicitly allowlisted historical values and fixed reason codes. Audit records
+have no edit or deletion API.
 
-- Audit log export is restricted to the Admin role.
-- Export itself is audited.
-- Export does not modify the source records.
+A CSV export seals a temporary ordered selection of audit event IDs without
+changing the source records. Export requests are idempotent, and acceptance
+and download authorization are audited. Only the eligible requesting Admin
+may check the status or download the file. Access expires after 15 minutes.
+Local verification uses synthetic records. See [Admin Audit APIs](api.md#137-admin-audit-apis)
+for limits, status and activation.
 
 ## 37.2 Application Logging
 

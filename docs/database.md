@@ -1860,6 +1860,25 @@ rather than adding a nullable foreign-key column for every possible audited tabl
 
 Audit logs and application logs are separate concerns.
 
+V82 adds an index on `(created_at, id)` for timestamp bounds and stable
+ordering. Search and detail use JDBC projections and preserve the historical
+actor, branch and entity references.
+
+## 14.6 `audit_export` and `audit_export_selection`
+
+V82 stores a temporary job with the requester UUID, expiry, row count,
+processing state, attempt count, optional lease deadline and fixed failure code.
+The selection stores up to 5,000 ordered references to `audit_log.id`. Its
+foreign key protects referenced audit events while selected. The job,
+selection, idempotency result and acceptance audit commit atomically.
+
+The worker atomically claims one pending job using `FOR UPDATE SKIP LOCKED`.
+The attempt number and lease deadline fence completion. Bounded cleanup
+deletes expired job rows and cascades only to their selections. Source audit
+events and accepted idempotency results follow their existing lifecycle.
+The durable audit receipt provides requester-scoped expiry status after job
+cleanup. Export byte generation uses the selected events in ordinal order.
+
 ---
 
 # 15. Administration Tables
@@ -2122,6 +2141,16 @@ The general rule is:
 > Re-read and validate the authoritative state inside the transaction before applying a critical state change.
 
 Do not rely on a value read earlier in the request if another transaction could have changed it.
+
+The account and ordered branch locks used for closure, relocation and
+decommission settlement protect the rows until commit or rollback. The
+recording-transaction checks and deferred journal and settlement constraints
+verify matching account effects, routing, branch positions and balanced
+ledger entries. A final closure requires zero balance. Decommission manifest
+rows record the moved accounts and preserve their pre-move balance and
+lifecycle state. A rollback discards the associated postings and audit
+events. A decommission claim can outlive its rolled-back settlement
+transaction and be recovered after its lease expires.
 
 ---
 

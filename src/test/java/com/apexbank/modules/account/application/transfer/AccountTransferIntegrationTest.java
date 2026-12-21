@@ -1,6 +1,7 @@
 package com.apexbank.modules.account.application.transfer;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.opening.OpenCustomerAccount;
 import com.apexbank.modules.account.application.scheduled.ExecuteScheduledPayment;
 import com.apexbank.modules.account.application.scheduled.ScheduledPaymentRecovery;
@@ -9,6 +10,7 @@ import com.apexbank.modules.account.application.scheduled.ScheduledPayments;
 import com.apexbank.modules.account.infrastructure.persistence.ScheduledPaymentReadStore;
 import com.apexbank.modules.account.infrastructure.persistence.ScheduledPaymentSyncStore;
 import com.apexbank.modules.account.infrastructure.persistence.ScheduledPaymentSyncStore.DesiredState;
+import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.account.domain.ScheduledPayment;
 import com.apexbank.modules.account.domain.ScheduledPayment.Party;
@@ -39,9 +41,12 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
@@ -49,14 +54,18 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.postgresql.ds.PGSimpleDataSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -73,6 +82,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class AccountTransferIntegrationTest {
     @Autowired private JdbcClient jdbc;
     @Autowired private DataSource dataSource;
+    @Autowired private PostgreSQLContainer postgres;
     @Autowired private EntityManager entities;
     @Autowired private CustomerIdentityService customers;
     @Autowired private DefaultUpiReservationService upis;
@@ -81,6 +91,7 @@ class AccountTransferIntegrationTest {
     @Autowired private CreateBranch createBranch;
     @Autowired private InjectCentralFunds inject;
     @Autowired private ExecuteAccountTransfer transfers;
+    @Autowired private AccountExpiry accountExpiry;
     @Autowired private ExecuteScheduledPayment scheduledExecution;
     @Autowired private ScheduledPaymentRepository scheduledPayments;
     @Autowired private ScheduledPayments scheduledPaymentCommands;
@@ -307,6 +318,151 @@ class AccountTransferIntegrationTest {
                 () -> submit(sender, secondSource, source, Method.OWN_ACCOUNT));
         assertThat(aggregate).containsExactlyInAnyOrder("SUCCESS", "TRANSFER_LIMIT_EXCEEDED");
         new OpeningReconciliation(jdbc).verify();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void finalClosureAndTransfersSerializeInBothOrders(boolean closesFirst, boolean incoming) throws Exception {
+        Principal owner = createUser(UserRole.CUSTOMER);
+        Principal counterparty = createUser(UserRole.CUSTOMER);
+        UUID closing = open(owner, AccountType.SAVINGS, branch);
+        UUID other = open(counterparty, AccountType.SAVINGS, anotherBranch);
+        assertThat(transfer(owner, closing, other, "25.00", key()).status()).isEqualTo("SUCCESS");
+        Cooling due = markDueForClosure(closing);
+
+        String key = key();
+        String error = incoming ? "DESTINATION_ACCOUNT_NOT_FOUND" : "SOURCE_ACCOUNT_NOT_ELIGIBLE";
+        Runnable attempt = incoming ? () -> transfer(counterparty, other, closing, "1.00", key)
+                : () -> transfer(owner, closing, other, "1.00", key);
+        Runnable reject = () -> rejects(error, attempt);
+        Runnable finalizeClosure = () ->
+                accountExpiry.expire(due.account(), Account.Status.CLOSURE_COOLING, due.deadline(), due.generation());
+
+        var reconciliation = new OpeningReconciliation(jdbc);
+        var before = reconciliation.state(branch);
+        var leaderPid = new CompletableFuture<Integer>();
+        var waitingPid = new CompletableFuture<Integer>();
+        var release = new CountDownLatch(1);
+        try (var connection = observerDataSource().getConnection(); var pool = Executors.newFixedThreadPool(2)) {
+            var observer = JdbcClient.create(new SingleConnectionDataSource(connection, true));
+            observer.sql("SET statement_timeout = '3s'").update();
+            var first = pool.submit(() -> new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                int pid = backendPid();
+                if (closesFirst) {
+                    finalizeClosure.run();
+                } else {
+                    reject.run();
+                    tx.setRollbackOnly();
+                }
+                leaderPid.complete(pid);
+                awaitRelease(release);
+            }));
+            try {
+                int blocker = leaderPid.get(8, TimeUnit.SECONDS);
+                var second = pool.submit(() -> new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                    waitingPid.complete(backendPid());
+                    if (closesFirst) {
+                        reject.run();
+                        tx.setRollbackOnly();
+                    } else {
+                        finalizeClosure.run();
+                    }
+                }));
+                int waiter = waitingPid.get(8, TimeUnit.SECONDS);
+                awaitAccountLock(() -> observer.sql("SELECT :blocker = ANY(pg_blocking_pids(:waiter))")
+                        .param("blocker", blocker).param("waiter", waiter).query(Boolean.class).single());
+                assertThat(accountStatus(observer, closing)).isEqualTo("CLOSURE_COOLING");
+                assertThat(accountBalance(observer, closing)).isEqualByComparingTo("0.00");
+                assertThat(accountBalance(observer, other)).isEqualByComparingTo("50.00");
+                release.countDown();
+                second.get(8, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+            first.get(8, TimeUnit.SECONDS);
+        }
+
+        finalizeClosure.run();
+        reject.run();
+        assertThat(accountStatus(jdbc, closing)).isEqualTo("CLOSED");
+        assertThat(balance(closing)).isEqualByComparingTo("0.00");
+        assertThat(balance(other)).isEqualByComparingTo("50.00");
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM audit_log
+                WHERE action = 'ACCOUNT_CLOSURE_COMPLETED' AND entity_type = 'ACCOUNT' AND entity_id = :id
+                """).param("id", closing.toString()).query(Long.class).single()).isOne();
+        var after = reconciliation.state(branch);
+        assertThat(after.successfulEvents()).isEqualTo(before.successfulEvents());
+        assertThat(after.ledgerEntries()).isEqualTo(before.ledgerEntries());
+        assertThat(after.accountEffects()).isEqualTo(before.accountEffects());
+        assertThat(after.branchMovements()).isEqualTo(before.branchMovements());
+        reconciliation.verifyTransfers();
+    }
+
+    @Test
+    void dueScheduledCreditWaitingBehindFinalClosureIsRejectedOnce() throws Exception {
+        Principal sender = createUser(UserRole.CUSTOMER);
+        Principal recipient = createUser(UserRole.CUSTOMER);
+        UUID source = open(sender, AccountType.SAVINGS, anotherBranch);
+        UUID closing = open(recipient, AccountType.SAVINGS, branch);
+        assertThat(transfer(recipient, closing, source, "25.00", key()).status()).isEqualTo("SUCCESS");
+        UUID scheduled = insertDueSchedule(sender, source, closing, seedScheduledPin(source), "5.00", "0");
+        Cooling due = markDueForClosure(closing);
+        var release = new CountDownLatch(1);
+        var locked = new CompletableFuture<Integer>();
+        try (var connection = observerDataSource().getConnection(); var pool = Executors.newFixedThreadPool(2)) {
+            var observer = JdbcClient.create(new SingleConnectionDataSource(connection, true));
+            observer.sql("SET statement_timeout = '2s'").update();
+            var finalizer = pool.submit(() -> new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                int pid = backendPid();
+                accountExpiry.expire(due.account(), Account.Status.CLOSURE_COOLING, due.deadline(), due.generation());
+                locked.complete(pid);
+                awaitRelease(release);
+            }));
+            try {
+                int blocker = locked.get(8, TimeUnit.SECONDS);
+                var worker = pool.submit(() -> scheduledExecution.execute(scheduled));
+                awaitAccountLock(() -> observer.sql("""
+                        SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND :blocker = ANY(pg_blocking_pids(pid)))
+                        """).param("blocker", blocker).query(Boolean.class).single());
+                assertThat(accountStatus(observer, closing)).isEqualTo("CLOSURE_COOLING");
+                release.countDown();
+                worker.get(8, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+            finalizer.get(8, TimeUnit.SECONDS);
+        }
+
+        scheduledExecution.execute(scheduled);
+        assertThat(scheduledAuditReason(scheduled)).isEqualTo("RECIPIENT_ADDRESS_CHANGED");
+        assertThat(accountStatus(jdbc, closing)).isEqualTo("CLOSED");
+        assertThat(balance(closing)).isEqualByComparingTo("0.00");
+        assertThat(balance(source)).isEqualByComparingTo("50.00");
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM financial_transaction f
+                JOIN transaction_party p ON p.financial_transaction_id = f.id
+                WHERE p.account_id = :source AND f.payment_method = 'UPI'
+                """).param("source", source).query(Long.class).single()).isZero();
+        new OpeningReconciliation(jdbc).verifyTransfers();
+    }
+
+    private Cooling markDueForClosure(UUID closing) {
+        return jdbc.sql("""
+                UPDATE account SET status = 'CLOSURE_COOLING', closure_cooling_ends_at = clock_timestamp()
+                WHERE id = :id
+                RETURNING closure_cooling_ends_at, updated_at
+                """).param("id", closing).query((row, index) -> new Cooling(closing,
+                        row.getObject("closure_cooling_ends_at", OffsetDateTime.class).toInstant(),
+                        row.getObject("updated_at", OffsetDateTime.class).toInstant())).single();
+    }
+
+    private PGSimpleDataSource observerDataSource() {
+        var dataSource = new PGSimpleDataSource();
+        dataSource.setUrl(postgres.getJdbcUrl());
+        dataSource.setUser(postgres.getUsername());
+        dataSource.setPassword(postgres.getPassword());
+        return dataSource;
     }
 
     @Test
@@ -685,7 +841,12 @@ class AccountTransferIntegrationTest {
     }
 
     private BigDecimal balance(UUID account) {
-        return jdbc.sql("SELECT balance FROM account WHERE id = :id").param("id", account).query(BigDecimal.class).single();
+        return accountBalance(jdbc, account);
+    }
+
+    private static BigDecimal accountBalance(JdbcClient connection, UUID account) {
+        return connection.sql("SELECT balance FROM account WHERE id = :id")
+                .param("id", account).query(BigDecimal.class).single();
     }
 
     private BigDecimal ledgerBalance(String code) {
@@ -729,6 +890,40 @@ class AccountTransferIntegrationTest {
             return List.of(left.get(10, TimeUnit.SECONDS), right.get(10, TimeUnit.SECONDS));
         }
     }
+
+    private static String accountStatus(JdbcClient connection, UUID account) {
+        return connection.sql("SELECT status FROM account WHERE id = :id")
+                .param("id", account).query(String.class).single();
+    }
+
+    private int backendPid() {
+        jdbc.sql("SET LOCAL statement_timeout = '8s'").update();
+        return jdbc.sql("SELECT pg_backend_pid()").query(Integer.class).single();
+    }
+
+    private static void awaitAccountLock(BooleanSupplier blocked) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+        while (System.nanoTime() < deadline) {
+            if (blocked.getAsBoolean()) {
+                return;
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(15));
+        }
+        throw new AssertionError("PostgreSQL did not report the expected account lock wait");
+    }
+
+    private static void awaitRelease(CountDownLatch release) {
+        try {
+            if (!release.await(8, TimeUnit.SECONDS)) {
+                throw new AssertionError("Timed out waiting to release the account lock");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while holding the fixture account lock", interrupted);
+        }
+    }
+
+    private record Cooling(UUID account, Instant deadline, Instant generation) {}
 
     private record Principal(UUID userId, String role) implements AuthenticatedIdentity {
         @Override

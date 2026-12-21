@@ -227,6 +227,12 @@ policy before resubmission.
 
 Keep audit logs and audit exports in a dedicated section separate from ordinary configuration and financial operations.
 
+For direct local and test activation, store temporary ordered audit event
+references in PostgreSQL. A bounded local opt-in worker preflights CSV size
+and format. Stream the sealed metadata for the same currently eligible
+requester within 15 minutes. Store the acceptance and download authorization
+as permanent audit events. The CSV itself has no retained artifact.
+
 ## 7. Global responsive/UI requirements (applies throughout Phase 8)
 
 - The application must be responsive for mobile, laptop, desktop, and other display sizes.
