@@ -426,6 +426,15 @@ public class SecurityConfig {
                             "/api/v1/manager/**"
                     ).hasRole("MANAGER");
 
+                    String notifications = "/api/v1/notifications";
+                    if (AuthHttpActivation.notifications(environment)) {
+                        auth.requestMatchers(HttpMethod.GET, notifications, notifications + "/{notificationId}")
+                                .hasAnyRole("CUSTOMER", "MANAGER", "ADMIN");
+                        auth.requestMatchers(HttpMethod.POST, notifications + "/read-all", notifications + "/{notificationId}/read")
+                                .hasAnyRole("CUSTOMER", "MANAGER", "ADMIN");
+                    }
+                    auth.requestMatchers(notifications, notifications + "/**").denyAll();
+
                     String pendingRequests = "/api/v1/customers/me/pending-requests";
                     String dashboard = "/api/v1/customers/me/dashboard";
                     if (AuthHttpActivation.customerDashboard(environment)) {

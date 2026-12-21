@@ -81,6 +81,11 @@ public final class AuthHttpActivation {
                 && "true".equalsIgnoreCase(environment.getProperty("apexbank.account.http-enabled"));
     }
 
+    public static boolean notifications(Environment environment) {
+        return directConnection(environment) && enabled(environment, "jwt.enabled")
+                && environment.getProperty("apexbank.notification.http-enabled", boolean.class, false);
+    }
+
     public static boolean customerDashboard(Environment environment) {
         return customerProfile(environment) && customerAccounts(environment);
     }

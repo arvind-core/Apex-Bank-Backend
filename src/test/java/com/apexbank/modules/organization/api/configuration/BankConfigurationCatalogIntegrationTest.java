@@ -118,6 +118,7 @@ class BankConfigurationCatalogIntegrationTest {
                 Map.entry("scheduled-payments", List.of("scheduledPaymentPolicy")),
                 Map.entry("beneficiaries", List.of("maxBeneficiaries")),
                 Map.entry("upi", List.of("maxCustomUpisPerAccount")),
+                Map.entry("notifications", List.of("notificationRetentionDays", "notificationCleanupIntervalHours")),
                 Map.entry("transactions", List.of("transferPolicy")));
         var categories = ok(admin, get(ROOT + "/categories"));
         assertThat(categories.valueStream().map(category -> category.get("category").asString()).toList())
@@ -148,6 +149,12 @@ class BankConfigurationCatalogIntegrationTest {
                 .andExpect(jsonPath("$.fields[1].unit").value("seconds"))
                 .andExpect(jsonPath("$.fields[1].minimum").value(30))
                 .andExpect(jsonPath("$.fields[1].maximum").value(900));
+        read(admin, get(SETTINGS + "notificationRetentionDays"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.value").value(10))
+                .andExpect(jsonPath("$.fields[0].minimum").value(1)).andExpect(jsonPath("$.fields[0].maximum").value(365));
+        read(admin, get(SETTINGS + "notificationCleanupIntervalHours"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.value").value(24))
+                .andExpect(jsonPath("$.fields[0].minimum").value(1)).andExpect(jsonPath("$.fields[0].maximum").value(168));
         read(admin, get(SETTINGS + "managerDeactivationGraceDays"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("UNCONFIGURED"))
                 .andExpect(jsonPath("$.value").doesNotExist()).andExpect(jsonPath("$.fields[0].minimum").value(15))
