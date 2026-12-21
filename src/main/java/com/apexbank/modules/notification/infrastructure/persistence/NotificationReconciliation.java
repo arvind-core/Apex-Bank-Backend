@@ -22,6 +22,8 @@ public class NotificationReconciliation {
                 a.communication_audience AS audience, a.communication_subject AS subject
             FROM audit_log a
             WHERE a.communication_transaction_id IS NOT NULL
+                AND (a.communication_type <> 'UPI_PIN_CHANGED'
+                    OR a.action IN ('UPI_PIN_SETUP', 'UPI_PIN_CHANGE', 'UPI_PIN_RESET'))
                 AND a.communication_transaction_id < pg_snapshot_xmin(pg_current_snapshot())
                 AND (a.communication_transaction_id, a.id)
             """ + AFTER_CURSOR + "ORDER BY a.communication_transaction_id, a.id LIMIT 32";

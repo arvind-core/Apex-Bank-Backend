@@ -198,6 +198,18 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         UUID shortProof = provePayment(shortFixture.owner(), shortLoan, shortRequest, shortKey);
         assertThatThrownBy(() -> servicing.pay(shortFixture.owner(), shortLoan, shortRequest, shortKey, shortProof))
                 .isInstanceOf(ApexBankException.class).hasMessageContaining("cannot cover");
+        UUID declined = jdbc.sql("SELECT financial_transaction_id FROM loan_payment WHERE loan_id = :loan")
+                .param("loan", shortLoan).query(UUID.class).single();
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expectAuditEmail(jdbc, "LOAN_PAYMENT_DECLINED", NotificationType.LOAN_PAYMENT_FAILED,
+                declined, shortFixture.owner().userId());
+        assertThatThrownBy(() -> servicing.pay(shortFixture.owner(), shortLoan, shortRequest, shortKey, shortProof))
+                .isInstanceOf(ApexBankException.class).hasMessageContaining("cannot cover");
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        NotificationAssertions.expectAuditEmail(jdbc, "LOAN_PAYMENT_DECLINED", NotificationType.LOAN_PAYMENT_FAILED,
+                declined, shortFixture.owner().userId());
+        NotificationAssertions.expect(jdbc, NotificationType.LOAN_PAYMENT_SUCCEEDED, declined);
         assertThat(accountBalance(ownedShortSource)).isEqualByComparingTo("99.99");
         assertThat(jdbc.sql("""
                 SELECT f.status = 'FAILED' AND NOT EXISTS (SELECT FROM ledger_entry WHERE financial_transaction_id = f.id)

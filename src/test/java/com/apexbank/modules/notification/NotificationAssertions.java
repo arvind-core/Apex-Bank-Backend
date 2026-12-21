@@ -31,6 +31,29 @@ public final class NotificationAssertions {
         assertThat(recipients(jdbc, type, reference)).containsExactlyInAnyOrder(recipients);
     }
 
+    public static void expectAuditEmail(JdbcClient jdbc, String action, NotificationType type, UUID reference,
+            UUID recipient) {
+        UUID event = jdbc.sql("""
+                SELECT id FROM audit_log WHERE action = :action AND communication_type = :type
+                    AND communication_reference = :reference
+                """).param("action", action).param("type", type.name()).param("reference", reference)
+                .query(UUID.class).single();
+        expectEmail(jdbc, event, type, reference, recipient);
+    }
+
+    public static void expectEmail(JdbcClient jdbc, UUID event, NotificationType type, UUID reference,
+            UUID... recipients) {
+        expect(jdbc, type, reference, recipients);
+        assertThat(jdbc.sql("""
+                SELECT n.recipient_id || ':' || coalesce(d.channel, 'missing') FROM notification n
+                LEFT JOIN notification_delivery d ON d.notification_id = n.id
+                WHERE n.event_id = :event AND n.type = :type AND n.reference_id = :reference
+                """).param("event", event).param("type", type.name()).param("reference", reference)
+                .query(String.class).list())
+                .containsExactlyInAnyOrder(java.util.Arrays.stream(recipients)
+                        .map(id -> id + ":EMAIL").toArray(String[]::new));
+    }
+
     public static UUID transaction(JdbcClient jdbc, String reference) {
         return jdbc.sql("SELECT id FROM financial_transaction WHERE transaction_reference = :ref")
                 .param("ref", reference).query(UUID.class).single();

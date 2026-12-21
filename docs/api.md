@@ -2454,7 +2454,7 @@ days and 23 hours without a committed nonempty batch, to accommodate
 Telegram's randomized update IDs after seven days without updates. The next
 nonempty batch establishes the new checkpoint. Only updates whose private-chat `/start` parameter exactly matches an active, unexpired bank-issued challenge are retained. Only the first valid match can set a pending challenge's matched chat ID; later `/start` messages cannot replace it. Ordinary text and unknown, malformed or expired tokens are ignored.
 
-Each processed batch stores challenge matches and `next_offset = highest_update_id + 1` in the same PostgreSQL transaction. A subsequent Telegram poll with the next offset acknowledges previously persisted updates. The checkpoint in PostgreSQL is authoritative. Matching and polling recover directly from PostgreSQL if Redis is missing or stale. The backend never uses `offset=-1` for checkpoint recovery.
+Each processed batch stores challenge matches and `next_offset = highest_update_id + 1` in the same PostgreSQL transaction. A subsequent Telegram poll with the next offset acknowledges previously persisted updates. The checkpoint and each valid first match are cached in Redis on a best-effort basis after the fenced PostgreSQL commit. Match entries carry an opaque challenge marker. If the cache is missing, stale, or unavailable, polling and link verification use PostgreSQL. A later poll can rebuild the cache from committed state. The backend never uses `offset=-1` for checkpoint recovery.
 
 After a match is found for the authenticated customer's active challenge, the backend rechecks ownership, expiry and the uniqueness of the Telegram chat, consumes the challenge and updates `customer.telegram_chat_id` in one database transaction.
 

@@ -1,10 +1,15 @@
 package com.apexbank.modules.auth.application.login;
 
 import com.apexbank.modules.auth.domain.identity.UserRole;
+import com.apexbank.modules.notification.NotificationAssertions;
+import com.apexbank.modules.notification.application.NotificationDelivery;
+import com.apexbank.modules.notification.application.NotificationTelegramSender;
+import com.apexbank.shared.notification.NotificationType;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
 import com.apexbank.shared.redis.RedisStringStore;
 import com.apexbank.shared.telegram.TelegramBot;
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -43,6 +48,8 @@ class CustomerTelegramHttpIntegrationTest extends LoginCompletionFixture {
     @Autowired private JsonMapper json;
     @Autowired private RedisStringStore redis;
     @Autowired private NotificationReconciliation reconciliation;
+    @Autowired private NotificationDelivery delivery;
+    @MockitoBean private NotificationTelegramSender telegramSender;
     @MockitoBean private TelegramBot bot;
 
     @BeforeEach
@@ -70,8 +77,8 @@ class CustomerTelegramHttpIntegrationTest extends LoginCompletionFixture {
         verifyCode(bearer, proof).andExpect(status().isOk()).andExpect(jsonPath("$.purpose").value("TELEGRAM_LINK"));
 
         String link = pending(bearer, proof);
-        assertThat(pending(bearer, proof)).isEqualTo(link);
-        assertThat(link).startsWith("https://t.me/synthetic_test_bot?start=");
+        assertThat(pending(bearer, proof).equals(link)).isTrue();
+        assertThat(link.startsWith("https://t.me/synthetic_test_bot?start=")).isTrue();
         when(bot.getUpdates(isNull(), any())).thenReturn(List.of(new TelegramBot.Update(10, raw(link), 8_101L)));
         postJson(bearer, LINK + "/verify", null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("LINKED")).andExpect(jsonPath("$.telegram.linked").value(true));
@@ -92,7 +99,23 @@ class CustomerTelegramHttpIntegrationTest extends LoginCompletionFixture {
         clearInvocations(bot);
         postJson(bearer, LINK + "/unlink", Map.of("verificationChallengeId", unlink)).andExpect(status().isNoContent());
         verifyNoInteractions(bot);
+        NotificationAssertions.reconcile(reconciliation, NotificationReconciliation.Source.AUDIT);
+        UUID revision = jdbc.sql("SELECT notification_telegram_revision FROM customer WHERE id = :customer")
+                .param("customer", customer(owner)).query(UUID.class).single();
+        NotificationAssertions.expectAuditEmail(jdbc, "TELEGRAM_UNLINKED", NotificationType.TELEGRAM_UNLINKED,
+                revision, owner.id());
+        var receipt = delivery.reservePublication(NotificationDelivery.Channel.TELEGRAM).orElseThrow();
+        delivery.completePublication(NotificationDelivery.Channel.TELEGRAM, receipt, true);
+        assertThat(delivery.receive(NotificationDelivery.Channel.TELEGRAM, receipt)).isTrue();
+        assertThat(jdbc.sql("""
+                SELECT d.status FROM notification_delivery d JOIN notification n ON n.id = d.notification_id
+                WHERE n.recipient_id = :owner AND n.type = 'TELEGRAM_LINKED' AND d.channel = 'TELEGRAM'
+                """).param("owner", owner.id()).query(String.class).single()).isEqualTo("SUPPRESSED");
+        verifyNoInteractions(telegramSender);
         postJson(bearer, LINK + "/unlink", Map.of("verificationChallengeId", unlink)).andExpect(status().isBadRequest());
+        NotificationAssertions.reconcile(reconciliation, NotificationReconciliation.Source.AUDIT);
+        NotificationAssertions.expectAuditEmail(jdbc, "TELEGRAM_UNLINKED", NotificationType.TELEGRAM_UNLINKED,
+                revision, owner.id());
         mvc.perform(get("/api/v1/customers/me").header(HttpHeaders.AUTHORIZATION, bearer))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.telegram.linked").value(false));
     }
@@ -110,23 +133,31 @@ class CustomerTelegramHttpIntegrationTest extends LoginCompletionFixture {
         String old = pending(one, proofOne);
         deleteRaw(first);
         String refreshed = pending(one, proofOne);
-        assertThat(refreshed).isNotEqualTo(old);
+        assertThat(refreshed.equals(old)).isFalse();
         String proofTwo = factor(two, LINK);
         verifyCode(two, proofTwo).andExpect(status().isOk());
         String linkTwo = pending(two, proofTwo);
+        UUID firstChallenge = activeChallenge(first);
+        UUID secondChallenge = activeChallenge(second);
         when(bot.getUpdates(any(), any())).thenReturn(List.of(
                 new TelegramBot.Update(22, raw(refreshed), 8_202L),
                 new TelegramBot.Update(19, raw(old), 99L),
                 new TelegramBot.Update(20, raw(refreshed), 8_201L),
                 new TelegramBot.Update(21, raw(linkTwo), 8_203L)));
         postJson(one, LINK + "/verify", null).andExpect(status().isOk());
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            assertThat(redis.get(matchKey(firstChallenge))).contains("MATCHED");
+            assertThat(redis.get(matchKey(secondChallenge))).contains("MATCHED");
+        });
+        redis.set(matchKey(secondChallenge), "stale", Duration.ofMinutes(1));
+        redis.delete("apexbank:telegram:{poll}:checkpoint");
         deleteRaw(second);
         postJson(two, LINK, Map.of("verificationChallengeId", proofTwo)).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("TELEGRAM_LINK_ALREADY_MATCHED"));
         postJson(two, LINK + "/verify", null).andExpect(status().isOk());
         verify(bot, times(1)).getUpdates(any(), any());
-        assertThat(chat(first)).isEqualTo(8_201L);
-        assertThat(chat(second)).isEqualTo(8_203L);
+        assertThat(java.util.Objects.equals(chat(first), 8_201L)).isTrue();
+        assertThat(java.util.Objects.equals(chat(second), 8_203L)).isTrue();
     }
 
     @Test
@@ -249,10 +280,17 @@ class CustomerTelegramHttpIntegrationTest extends LoginCompletionFixture {
     }
 
     private void deleteRaw(Fixture owner) {
-        UUID challenge = jdbc.sql("""
+        redis.delete("apexbank:telegram:link:raw:" + activeChallenge(owner));
+    }
+
+    private UUID activeChallenge(Fixture owner) {
+        return jdbc.sql("""
                 SELECT id FROM telegram_link_challenge WHERE customer_id = :customer AND status IN ('PENDING', 'MATCHED')
                 """).param("customer", customer(owner)).query(UUID.class).single();
-        redis.delete("apexbank:telegram:link:raw:" + challenge);
+    }
+
+    private static String matchKey(UUID challenge) {
+        return "apexbank:telegram:{poll}:match:" + challenge;
     }
 
     private static String raw(String link) {

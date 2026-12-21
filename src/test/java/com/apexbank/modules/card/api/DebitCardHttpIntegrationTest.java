@@ -420,6 +420,12 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
         mvc.perform(authorized(owner, purchase(card, "1", "Store", false, false, "8014", null, key())))
                 .andExpect(status().isTooManyRequests());
         assertThat(totalPurchases(card)).isEqualTo(1);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        // Debit rejections happen before posting. The only committed purchase is the successful one.
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM notification WHERE recipient_id = :owner AND type = 'CARD_PURCHASE_FAILED'
+                """).param("owner", owner.userId()).query(Long.class).single()).isZero();
     }
 
     @Test

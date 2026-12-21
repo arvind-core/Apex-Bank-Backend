@@ -87,7 +87,7 @@ public class UpiPinOperations {
                 otp.consumePin(state.owner(), state.customerId(), state.generation(),
                         intent(state, operation, newPin), operation.name(), verification);
                 replace(state, newPin);
-                audit(state, "UPI_PIN_" + operation.name());
+                recordPinChange(state, operation);
             }
             return new Submission(check, state.customerId(), state.generation(), state.owner().getAuthRevision());
         });
@@ -164,9 +164,9 @@ public class UpiPinOperations {
             return PinCheck.ACCEPTED;
         }
         boolean blocked = attempts.recordUpiPinFailure(owner, attemptRule);
-        audit(state, "UPI_PIN_ATTEMPT_FAILED");
+        recordPinAttempt(state, "UPI_PIN_ATTEMPT_FAILED");
         if (blocked) {
-            audit(state, "UPI_PIN_TEMPORARILY_BLOCKED");
+            recordPinAttempt(state, "UPI_PIN_TEMPORARILY_BLOCKED");
         }
         return blocked ? PinCheck.BLOCKED : PinCheck.INVALID;
     }
@@ -189,10 +189,15 @@ public class UpiPinOperations {
         }
     }
 
-    private void audit(PinState state, String action) {
+    private void recordPinChange(PinState state, Operation operation) {
         audit.recordActorOutcome(state.owner().getId(), state.owner().getRole().name(), null,
-                action, "CUSTOMER_UPI_PIN", state.customerId().toString(),
+                "UPI_PIN_" + operation.name(), "CUSTOMER_UPI_PIN", state.customerId().toString(),
                 AuditCommunication.user(NotificationType.UPI_PIN_CHANGED, state.owner().getId(), state.customerId()));
+    }
+
+    private void recordPinAttempt(PinState state, String action) {
+        audit.recordActorEvent(state.owner().getId(), state.owner().getRole().name(), null,
+                action, "CUSTOMER_UPI_PIN", state.customerId().toString());
     }
 
     private static void requireSetupState(Operation operation, PinState state) {

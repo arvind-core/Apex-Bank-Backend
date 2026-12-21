@@ -526,7 +526,7 @@ V1 uses client-triggered Telegram `getUpdates` polling instead of a webhook or a
 
 The poller uses `limit=100` to fetch batches of up to 100 updates. `offset` is a Telegram update-ID checkpoint, not a count of messages. For each batch, the backend filters private-chat `/start` messages and accepts a token only when it matches an active, unexpired bank-issued link challenge. Ordinary messages, malformed parameters and unknown/expired tokens are ignored.
 
-Recognized challenge matches and advancement of the next update offset are persisted in one PostgreSQL transaction. The durable checkpoint is authoritative; Redis may cache the offset and valid token/chat matches only after the database commit. If Redis has no checkpoint or a stale value, the backend reads and reconciles the PostgreSQL checkpoint. If no checkpoint exists yet, the first poll omits `offset` and processes the earliest available unconfirmed updates. The backend never uses `offset=-1` for recovery because that can discard earlier updates.
+Recognized challenge matches and advancement of the next update offset are persisted in one PostgreSQL transaction. A bounded write queue mirrors the offset and opaque first-match markers in Redis after a successful fenced commit. Redis expires the checkpoint within 30 minutes and each marker by its challenge expiry. The checkpoint cache compares database write timestamps so a late writer cannot replace a newer checkpoint with an older one. An empty poll can restore the checkpoint and still-active match markers from PostgreSQL. Provider offsets and link decisions always come from PostgreSQL. If no checkpoint exists yet, the first poll omits `offset` and processes the earliest available unconfirmed updates. The backend never uses `offset=-1` for recovery because that can discard earlier updates.
 
 A database-backed lease serializes poll requests and permits recovery after a crashed invocation. Each API invocation drains batches only up to a fixed batch/time budget. If updates remain, the API returns a pending result and the customer may retry verification; already-committed results remain durable and are not lost. A later `getUpdates` call advances Telegram's acknowledgement using the durable
 `next_offset` after the previous batch is persisted. Telegram randomizes
@@ -538,7 +538,7 @@ which may be lower. A previously processed batch can reappear and matching
 remains idempotent. Telegram's retention still limits what can be recovered
 after an extended outage.
 
-After a valid start token is matched, the Telegram chat ID is stored against the challenge in PostgreSQL and may be cached in Redis. Only the first valid match can be associated with a pending challenge. The customer's verify request consumes the matched challenge in one transaction and sets the unique `customer.telegram_chat_id`. The challenge is single-use and expires after 30 minutes. If Redis loses the raw active token, the previous unmatched challenge is expired and a new token is generated; the database stores only the token hash. Tokens and chat IDs are never written to application logs. Telegram notification delivery remains on the existing asynchronous delivery path and does not use a second independent `getUpdates` consumer.
+After a valid start token is matched, the Telegram chat ID is stored against the challenge in PostgreSQL. The Redis marker identifies the matched challenge and carries no chat ID. Only the first valid match can be associated with a pending challenge. The customer's verify request consumes the matched challenge in one transaction and sets the unique `customer.telegram_chat_id`. The challenge is single-use and expires after 30 minutes. If Redis loses the raw active token, the previous unmatched challenge is expired and a new token is generated; the database stores only the token hash. Tokens and chat IDs are never written to application logs. Telegram notification delivery remains on the existing asynchronous delivery path and does not use a second independent `getUpdates` consumer.
 
 ---
 
@@ -1394,6 +1394,18 @@ path which performs its own access checks.
 | Loan payment success or decline, overdue assessment, failed automatic collection, application decision or revised offer | Borrower or applicant | `LOAN_PAYMENT_SUCCEEDED`, `LOAN_PAYMENT_FAILED`, `LOAN_PAYMENT_OVERDUE`, `LOAN_COLLECTION_FAILED`, `LOAN_APPLICATION_DECIDED`, `LOAN_OFFER_REVISED` · financial | Financial transaction UUID and repayment row for success, typed audit row UUID for the committed decline, installment/slot outcome or review |
 | Branch transfer review, completion or terminal failure | Customer | `BRANCH_TRANSFER_DECIDED`, `BRANCH_TRANSFER_COMPLETED`, `BRANCH_TRANSFER_FAILED` · financial | Typed audit row UUID per decision or execution result |
 | Funding request pending or decided | Eligible Admins and responsible Manager with current branch authority | `FUNDING_REQUEST_PENDING`, `FUNDING_REQUEST_RESOLVED` · financial | Typed audit row UUID plus permanent funding request UUID. Admin notices are pinned only while the request is pending. |
+
+Debit-card purchase validation, PIN or balance rejections occur before
+posting and leave no durable purchase to notify on. Persisted credit-card
+declines and failed transfers can generate a notice. A transient deferral
+does not produce a notice until a durable outcome is recorded.
+
+UPI PIN change notices are emitted after successful setup, change or reset.
+Failed PIN attempts and throttling remain audit-only. Previously mistyped
+attempt and block audits are excluded from reconciliation, and eligible
+delivery workers suppress any queued notice tied to those exact audit IDs.
+Existing inbox history and messages already accepted by a provider remain
+as recorded.
 
 ### Recovery and retention
 

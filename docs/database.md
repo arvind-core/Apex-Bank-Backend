@@ -1821,7 +1821,7 @@ Key fields:
 - `lease_expires_at` — nullable time after which a crashed poll invocation can be replaced
 - `updated_at`
 
-A singleton checkpoint row with a fixed singleton key is inserted during database migration/bootstrap; `next_offset` starts as `NULL`. Every poll attempt acquires the lease on this same row, including the first poll before an offset exists. Recognized link matches and the next offset are committed in the same transaction. Redis may cache the offset, but a missing/stale Redis value is recovered from PostgreSQL. The first poll and polls at least 5 days and 23 hours after the last
+A singleton checkpoint row with a fixed singleton key is inserted during database migration/bootstrap; `next_offset` starts as `NULL`. Every poll attempt acquires the lease on this same row, including the first poll before an offset exists. Recognized link matches and the next offset are committed in the same transaction. Redis mirrors the offset and first-match markers after commit with bounded expiry. PostgreSQL remains authoritative when the cache is missing, stale or unavailable. The first poll and polls at least 5 days and 23 hours after the last
 committed nonempty batch omit `offset`. The next nonempty batch replaces
 the checkpoint, including when Telegram has selected a lower update ID
 after inactivity. Poll invocations are serialized through the database
@@ -2351,7 +2351,7 @@ Acquire global polling lease
 + advance checkpoint to max(update_id) + 1
 ```
 
-Challenge matches and checkpoint advancement occur in the same PostgreSQL transaction. Redis is updated only after commit and is not authoritative.
+Challenge matches and checkpoint advancement occur in the same fenced PostgreSQL transaction. A best-effort Redis write follows commit and mirrors the checkpoint and opaque first-match markers. A later poll can rebuild the cache from the checkpoint and active matches without using cached offsets to select Telegram updates.
 
 ### Registration completion
 

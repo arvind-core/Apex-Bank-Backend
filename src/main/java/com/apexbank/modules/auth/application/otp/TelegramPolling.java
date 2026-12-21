@@ -1,6 +1,8 @@
 package com.apexbank.modules.auth.application.otp;
 
 import com.apexbank.modules.auth.infrastructure.persistence.telegram.TelegramLinkStore;
+import com.apexbank.modules.auth.infrastructure.persistence.telegram.TelegramLinkStore.CachedMatch;
+import com.apexbank.modules.auth.infrastructure.persistence.telegram.TelegramLinkStore.Checkpoint;
 import com.apexbank.shared.telegram.TelegramBot;
 import java.time.Duration;
 import java.util.Comparator;
@@ -16,10 +18,12 @@ class TelegramPolling {
     private static final Duration BUDGET = Duration.ofSeconds(5);
     private static final Duration TRANSPORT_LIMIT = Duration.ofMillis(1400);
     private final TelegramLinkStore store;
+    private final TelegramPollingCache cache;
     private final TransactionTemplate transaction;
 
-    TelegramPolling(TelegramLinkStore store, PlatformTransactionManager transactions) {
+    TelegramPolling(TelegramLinkStore store, TelegramPollingCache cache, PlatformTransactionManager transactions) {
         this.store = store;
+        this.cache = cache;
         this.transaction = new TransactionTemplate(transactions);
         this.transaction.setTimeout(1);
     }
@@ -49,27 +53,35 @@ class TelegramPolling {
                 List<TelegramBot.Update> updates = bot.getUpdates(requestOffset,
                         Duration.ofNanos(Math.min(remaining, TRANSPORT_LIMIT.toNanos())));
                 if (updates.isEmpty()) {
+                    // Rebuild a missing mirror from committed state within the same fenced polling boundary.
+                    if (deadline - System.nanoTime() > Duration.ofSeconds(1).toNanos()) {
+                        var repair = transaction.execute(status -> store.fence(owner)
+                                ? new CacheBatch(store.checkpoint().orElse(null), store.matchesForCache()) : null);
+                        updateCache(repair);
+                    }
                     return;
                 }
                 offset = checkpoint(updates, requestOffset);
                 long nextOffset = offset;
-                if (!Boolean.TRUE.equals(transaction.execute(status -> {
+                var committed = transaction.execute(status -> {
                     if (!store.fence(owner)) {
-                        return false;
+                        return null;
                     }
-                    updates.stream().sorted(Comparator.comparingLong(TelegramBot.Update::id))
+                    var matches = updates.stream().sorted(Comparator.comparingLong(TelegramBot.Update::id))
                             .filter(update -> update.privateChatId() != null && update.privateChatId() > 0
                                     && TelegramLinkTokens.valid(update.privateStartToken()))
-                            .forEach(update ->
-                                    store.match(TelegramLinkTokens.hash(update.privateStartToken()), update.privateChatId()));
+                            .flatMap(update -> store.match(TelegramLinkTokens.hash(update.privateStartToken()),
+                                    update.privateChatId()).stream()).toList();
                     if (!store.advance(owner, nextOffset)) {
                         status.setRollbackOnly();
-                        return false;
+                        return null;
                     }
-                    return true;
-                }))) {
+                    return new CacheBatch(store.checkpoint().orElseThrow(), matches);
+                });
+                if (committed == null) {
                     return;
                 }
+                updateCache(committed);
                 if (updates.size() < 100) {
                     return;
                 }
@@ -78,6 +90,14 @@ class TelegramPolling {
             transaction.executeWithoutResult(status -> store.release(owner));
         }
     }
+
+    private void updateCache(CacheBatch batch) {
+        if (batch != null) {
+            cache.refresh(batch.checkpoint(), batch.matches());
+        }
+    }
+
+    private record CacheBatch(Checkpoint checkpoint, List<CachedMatch> matches) {}
 
     private long checkpoint(List<TelegramBot.Update> updates, Long requested) {
         if (updates.size() > 100) {

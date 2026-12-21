@@ -110,6 +110,11 @@ public class NotificationDeliveryStore {
                 FROM notification_delivery d JOIN notification n ON n.id = d.notification_id
                 """ + RECIPIENT_JOINS + """
                 WHERE d.status = 'SENDING' AND n.valid_until > statement_timestamp()
+                    AND (n.type <> 'UPI_PIN_CHANGED' OR NOT EXISTS (
+                        SELECT 1 FROM audit_log a WHERE a.id = n.event_id
+                            AND a.communication_type = 'UPI_PIN_CHANGED'
+                            AND a.action IN ('UPI_PIN_ATTEMPT_FAILED', 'UPI_PIN_TEMPORARILY_BLOCKED')
+                    ))
                     AND (n.type <> 'FUNDING_REQUEST_PENDING' OR (%s))
                     AND (u.role <> 'MANAGER' OR (%s))
                     AND (%s)

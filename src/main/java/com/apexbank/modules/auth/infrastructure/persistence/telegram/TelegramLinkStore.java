@@ -3,6 +3,7 @@ package com.apexbank.modules.auth.infrastructure.persistence.telegram;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -70,12 +71,31 @@ public class TelegramLinkStore {
                 """).param("customer", customer).update();
     }
 
-    public boolean match(String hash, long chatId) {
+    public Optional<CachedMatch> match(String hash, long chatId) {
         return jdbc.sql("""
                 UPDATE telegram_link_challenge SET status = 'MATCHED', matched_telegram_chat_id = :chat,
                     updated_at = statement_timestamp()
                 WHERE token_hash = :hash AND status = 'PENDING' AND expires_at > statement_timestamp()
-                """).param("hash", hash).param("chat", chatId).update() == 1;
+                RETURNING id, expires_at
+                """).param("hash", hash).param("chat", chatId)
+                .query((row, index) -> new CachedMatch(row.getObject(1, UUID.class),
+                        row.getObject(2, OffsetDateTime.class).toInstant())).optional();
+    }
+
+    public List<CachedMatch> matchesForCache() {
+        return jdbc.sql("""
+                SELECT id, expires_at FROM telegram_link_challenge
+                WHERE status = 'MATCHED' AND expires_at > statement_timestamp()
+                ORDER BY expires_at, id LIMIT 100
+                """).query((row, index) -> new CachedMatch(row.getObject(1, UUID.class),
+                        row.getObject(2, OffsetDateTime.class).toInstant())).list();
+    }
+
+    public Optional<Checkpoint> checkpoint() {
+        return jdbc.sql("""
+                SELECT next_offset, last_nonempty_at FROM telegram_update_checkpoint WHERE id = 1 AND next_offset IS NOT NULL
+                """).query((row, index) -> new Checkpoint(row.getLong(1),
+                        row.getObject(2, OffsetDateTime.class).toInstant())).optional();
     }
 
     public boolean claimChat(long chatId) {
@@ -145,6 +165,8 @@ public class TelegramLinkStore {
 
     public record Linkage(UUID revision, boolean linked) {}
     public record Lease(UUID owner, Long offset) {}
+    public record Checkpoint(long offset, Instant recordedAt) {}
+    public record CachedMatch(UUID challengeId, Instant expiresAt) {}
     public record Challenge(UUID id, UUID proof, long authRevision, UUID linkageRevision, String hash, Long chat,
                             Instant expiresAt, boolean expired) {
         @Override public String toString() { return "TelegramLinkChallenge[REDACTED]"; }

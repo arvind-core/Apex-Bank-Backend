@@ -122,6 +122,50 @@ class NotificationDeliveryIntegrationTest {
     }
 
     @Test
+    void ignoresLegacyPinFailureOutcomesAndSuppressesAnAlreadyQueuedFalseEmail() {
+        var customer = customer();
+        new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            for (String action : List.of("UPI_PIN_ATTEMPT_FAILED", "UPI_PIN_TEMPORARILY_BLOCKED", "UPI_PIN_SETUP")) {
+                audit.recordActorOutcome(customer.userId(), "CUSTOMER", null, action, "CUSTOMER_UPI_PIN",
+                        customer.id().toString(), AuditCommunication.user(NotificationType.UPI_PIN_CHANGED,
+                                customer.userId(), customer.id()));
+            }
+        });
+        UUID stale = jdbc.sql("""
+                WITH notice AS (
+                    INSERT INTO notification (id, event_id, recipient_id, category, type, priority, title, message,
+                        reference_type, reference_id, created_at, valid_until)
+                    SELECT gen_random_uuid(), a.id, :owner, 'SECURITY', 'UPI_PIN_CHANGED', 'HIGH',
+                        'UPI PIN updated', 'Your UPI PIN was updated.', 'BUSINESS_OUTCOME', :customer,
+                        now(), now() + interval '1 day'
+                    FROM audit_log a WHERE a.user_account_id = :owner AND a.action = 'UPI_PIN_ATTEMPT_FAILED'
+                    RETURNING id
+                )
+                INSERT INTO notification_delivery (id, notification_id, channel, destination_revision, due_at)
+                SELECT gen_random_uuid(), n.id, 'EMAIL', c.notification_email_revision, now()
+                FROM notice n JOIN customer c ON c.id = :customer
+                RETURNING id
+                """).param("owner", customer.userId()).param("customer", customer.id()).query(UUID.class).single();
+
+        var receipt = delivery.reservePublication(Channel.EMAIL).orElseThrow();
+        assertThat(receipt.deliveryId()).isEqualTo(stale);
+        delivery.completePublication(Channel.EMAIL, receipt, true);
+        assertThat(delivery.receive(Channel.EMAIL, receipt)).isTrue();
+        assertThat(state(stale)).isEqualTo("SUPPRESSED:1:1:false");
+        for (int replay = 0; replay < 2; replay++) {
+            NotificationAssertions.reconcile(reconciliation, NotificationReconciliation.Source.AUDIT);
+            assertThat(jdbc.sql("""
+                    SELECT a.action FROM notification n JOIN audit_log a ON a.id = n.event_id
+                    WHERE n.recipient_id = :owner AND n.type = 'UPI_PIN_CHANGED'
+                    """).param("owner", customer.userId()).query(String.class).list())
+                    .containsExactlyInAnyOrder("UPI_PIN_ATTEMPT_FAILED", "UPI_PIN_SETUP");
+        }
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM audit_log WHERE user_account_id = :owner AND communication_type = 'UPI_PIN_CHANGED'
+                """).param("owner", customer.userId()).query(Long.class).single()).isEqualTo(3);
+    }
+
+    @Test
     void competingClaimsAndAbandonmentPreserveAttemptAndOwnership() throws Exception {
         UUID row = createDelivery(customer(), Channel.TELEGRAM, false);
         var barrier = new CountDownLatch(2);

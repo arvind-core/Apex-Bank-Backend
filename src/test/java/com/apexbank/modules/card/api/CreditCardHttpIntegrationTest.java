@@ -255,13 +255,28 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
     void competingPurchasesCannotSpendTheSameAvailableCredit() throws Exception {
         var customer = customerInBranch(75);
         var card = activeCard(customer);
-        var results = race(authorized(customer, purchase(card, "70", false, "1234", key(), null)),
-                authorized(customer, purchase(card, "70", false, "1234", key(), null)));
+        String firstKey = key();
+        String secondKey = key();
+        var results = race(authorized(customer, purchase(card, "70", false, "1234", firstKey, null)),
+                authorized(customer, purchase(card, "70", false, "1234", secondKey, null)));
         assertThat(results).extracting(result -> result.getResponse().getStatus()).containsExactlyInAnyOrder(200, 422);
         assertThat(jdbc.sql("SELECT outstanding_amount FROM credit_card WHERE id = :card").param("card", card)
                 .query(BigDecimal.class).single()).isEqualByComparingTo("70.00");
         assertThat(jdbc.sql("SELECT status FROM financial_transaction WHERE credit_card_id = :card").param("card", card)
                 .query(String.class).list()).containsExactlyInAnyOrder("SUCCESS", "FAILED");
+        UUID declined = jdbc.sql("""
+                SELECT id FROM financial_transaction WHERE credit_card_id = :card AND status = 'FAILED'
+                """).param("card", card).query(UUID.class).single();
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        NotificationAssertions.expectEmail(jdbc, declined, NotificationType.CARD_PURCHASE_FAILED, declined,
+                customer.userId());
+        mvc.perform(authorized(customer, purchase(card, "70", false, "1234",
+                results.getFirst().getResponse().getStatus() == 422 ? firstKey : secondKey, null)))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.code").value("INSUFFICIENT_AVAILABLE_CREDIT"));
+        NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
+        NotificationAssertions.expectEmail(jdbc, declined, NotificationType.CARD_PURCHASE_FAILED, declined,
+                customer.userId());
     }
 
     @Test
@@ -1884,6 +1899,13 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         assertThat(payments.automatic(fixture.card(), fixture.cycle())).isEqualTo(CreditCardPayments.AutomaticRun.COMPLETED);
         mvc.perform(authorized(fixture.customer(), get(CARDS + "/" + fixture.card() + "/billing-cycles/" + fixture.cycle())))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.automaticPaymentOutcome").value("INVALID_PAYMENT_ACCOUNT"));
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expectAuditEmail(jdbc, "CREDIT_CARD_AUTOMATIC_PAYMENT_INVALID_PAYMENT_ACCOUNT",
+                NotificationType.CARD_PAYMENT_SOURCE_UNAVAILABLE, fixture.cycle(), fixture.customer().userId());
+        assertThat(payments.automatic(fixture.card(), fixture.cycle())).isEqualTo(CreditCardPayments.AutomaticRun.COMPLETED);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expectAuditEmail(jdbc, "CREDIT_CARD_AUTOMATIC_PAYMENT_INVALID_PAYMENT_ACCOUNT",
+                NotificationType.CARD_PAYMENT_SOURCE_UNAVAILABLE, fixture.cycle(), fixture.customer().userId());
         assertThat(jdbc.sql("""
                 SELECT count(*) FROM financial_transaction WHERE credit_card_id = :card AND transaction_type = 'CREDIT_CARD_PAYMENT'
                 """).param("card", fixture.card()).query(Long.class).single()).isZero();

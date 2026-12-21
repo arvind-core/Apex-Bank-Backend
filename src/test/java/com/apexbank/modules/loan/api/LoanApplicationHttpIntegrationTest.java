@@ -708,8 +708,17 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
         assertThatThrownBy(() -> reviews.decide(branchManager, branch, id, request, reviewKey))
                 .hasMessageContaining("Injected review audit failure");
         assertThat(reviews.get(branchManager, branch, id).review().application().status().name()).isEqualTo("PENDING_REVIEW");
-        assertThat(reviews.decide(branchManager, branch, id, request, reviewKey).review().application().status().name())
-                .isEqualTo("REJECTED");
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expect(jdbc, NotificationType.LOAN_APPLICATION_DECIDED, id);
+        var decision = reviews.decide(branchManager, branch, id, request, reviewKey);
+        assertThat(decision.review().application().status().name()).isEqualTo("REJECTED");
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expectAuditEmail(jdbc, "LOAN_APPLICATION_REJECTED",
+                NotificationType.LOAN_APPLICATION_DECIDED, id, owner.userId());
+        assertThat(reviews.decide(branchManager, branch, id, request, reviewKey)).isEqualTo(decision);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expectAuditEmail(jdbc, "LOAN_APPLICATION_REJECTED",
+                NotificationType.LOAN_APPLICATION_DECIDED, id, owner.userId());
     }
 
     @Test

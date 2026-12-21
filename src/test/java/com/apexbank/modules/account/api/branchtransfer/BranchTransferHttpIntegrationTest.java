@@ -365,6 +365,10 @@ class BranchTransferHttpIntegrationTest extends DebitCardFixtures {
         assertThat(currentBranch(account)).isEqualTo(branch);
         mvc.perform(get(REQUESTS + "/" + id).with(as(customer))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("SCHEDULED"));
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        UUID request = UUID.fromString(id);
+        NotificationAssertions.expect(jdbc, NotificationType.BRANCH_TRANSFER_FAILED, request);
+        NotificationAssertions.expect(jdbc, NotificationType.BRANCH_TRANSFER_COMPLETED, request);
         jdbc.sql("""
                 UPDATE account SET status = 'SUSPENDED', suspended_until = greatest(created_at, :slot) + interval '1 day'
                 WHERE id = :id
@@ -372,6 +376,13 @@ class BranchTransferHttpIntegrationTest extends DebitCardFixtures {
         execution.process(slot, () -> 50_000);
         mvc.perform(get(REQUESTS + "/" + id).with(as(customer))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("FAILED")).andExpect(jsonPath("$.outcome").value("INELIGIBLE"));
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expectAuditEmail(jdbc, "BRANCH_TRANSFER_FAILED_INELIGIBLE",
+                NotificationType.BRANCH_TRANSFER_FAILED, request, customer.userId());
+        execution.process(slot, () -> 50_000);
+        NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
+        NotificationAssertions.expectAuditEmail(jdbc, "BRANCH_TRANSFER_FAILED_INELIGIBLE",
+                NotificationType.BRANCH_TRANSFER_FAILED, request, customer.userId());
         assertThat(currentBranch(account)).isEqualTo(branch);
         jdbc.sql("UPDATE account SET status = 'ACTIVE', suspended_until = NULL WHERE id = :id").param("id", account).update();
         assertThat(create(customer, account, key()).path("requestId").asString()).isNotEqualTo(id);
