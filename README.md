@@ -1906,13 +1906,28 @@ challenges and employee invitations. The batch size accepts 1 through 100
 rows per store. Replay receipts keep their stored retention deadline even
 after the associated OTP row is deleted.
 
-`ScheduledAuthenticationCleanup.runDueBatch()` processes one batch per tick
-in isolated `local` or `test` with `AUTHENTICATION_CLEANUP_ENABLED=true`.
-The flag defaults to false, and an active `prod` profile vetoes execution.
-Admin can change the hour and interval in the existing authentication
-category. Defaults are 04:00 Asia/Kolkata every day. Each pass records a
-single cutoff in PostgreSQL and resumes on a later tick if a store reaches
-100 deletions. Stored expiry and replay deadlines still apply immediately.
+Set `AUTHENTICATION_CLEANUP_ENABLED=true` only against disposable local data.
+An explicitly opted-in `local` servlet application checks PostgreSQL
+eligibility once a minute. The flag defaults to false. Tests and non-web
+processes have no automatic tick. An isolated `local` or `test` process can
+invoke the existing scheduled handler with exactly
+`{"type":"AUTHENTICATION_CLEANUP"}` and at least 15 seconds remaining.
+An active `prod` profile vetoes execution.
+
+The Admin authentication category exposes `authenticationCleanupHourIst`
+(0–23, default 4) and `authenticationCleanupIntervalDays` (1–30, default 1).
+The first pass is due at today's configured Asia/Kolkata hour. Later slots
+are calculated from the last completed slot date with the current settings.
+After a gap, one pass covers the latest due slot. The pass uses the UTC
+cutoff captured on its first batch. A store that reaches 100 deletions leaves
+the pass active for a later tick. Locked rows may wait for a future pass.
+Database failures roll back both the deletions and progress. Stored expiry
+and replay deadlines still apply immediately.
+
+Use the Maven tests for synthetic fixtures and the local Postman Admin
+Configuration Catalog to inspect or edit the timing settings. This workflow
+requires no cloud resources. A future cloud trigger would incur invocation
+and database costs even when it finds no eligible work.
 
 ### Refresh and logout
 

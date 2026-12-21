@@ -1752,6 +1752,12 @@ slot date and, during a pass that needs another batch, the active slot date
 and frozen UTC cutoff at microsecond precision. Schedule progress and the
 ordered deletes commit in the same transaction. Stored expiry deadlines
 remain authoritative for OTP, recovery delivery, invitations and idempotency.
+Cleanup deletes in this order: expired idempotency records, expired recovery
+delivery intents, eligible expired OTP challenges, then expired invitations.
+A remaining delivery intent protects its challenge. Batches skip locked
+rows. A short batch across all stores completes the slot even when locks
+left some rows for a later pass. A database failure leaves the schedule and
+eligible data in their pre-batch state.
 
 ### Employee password-change challenges
 

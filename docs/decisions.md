@@ -1028,6 +1028,20 @@ First Admin bootstrap and real employee password and Mailpit OTP verification.
 Production activation still requires a verified ingress chain, trusted
 client-IP extraction, and HTTP framing and request-size validation.
 
+### Scheduled authentication cleanup (Milestone 43)
+
+Use the existing scheduled-job handler and a dedicated PostgreSQL progress
+row for authentication cleanup. The Admin authentication category controls
+when rows are physically removed. The domains retain ownership of their
+expiry deadlines and replay rules. Idempotency cleanup includes expired
+receipts from non-authentication workflows.
+
+Enable the runner explicitly for isolated local or test work. Any active
+production profile vetoes it. Only the opted-in local servlet application
+ticks automatically. This preserves the zero-spend development setup.
+Cloud activation requires a separate decision about the trigger, invocation
+and database costs, including idle ticks.
+
 ### Employee recovery policy (Milestone 35, Part A)
 
 Employee ID and password recovery have a separate default-off direct local/test

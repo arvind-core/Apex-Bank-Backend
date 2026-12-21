@@ -2117,6 +2117,16 @@ and cutoff for continuation. A short batch in all stores advances the completed
 slot and clears active progress. Deletes and progress commit together in one
 READ COMMITTED transaction per tick.
 
+The existing scheduled-job handler accepts the single-field event
+`{"type":"AUTHENTICATION_CLEANUP"}`. It publishes a typed application event
+with a live remaining-time supplier. The handler checks for at least 15 seconds
+both before and after obtaining the application context. The runner checks
+again immediately before beginning its five-second transaction. A database
+failure propagates from the handler so a later eligible tick can retry.
+An opted-in local servlet scheduler uses the same runner once a minute.
+The activation flag defaults to false. Explicit local or test profiles are
+required, and any active prod profile vetoes the runner.
+
 ### Authenticated password change
 
 Before Argon2id work, the service admits the request through distributed IP and

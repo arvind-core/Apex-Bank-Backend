@@ -27,6 +27,7 @@ import com.apexbank.shared.time.DatabaseTime;
 import com.apexbank.shared.email.AttachmentEmailSender;
 import com.apexbank.shared.redis.RedisStringStore;
 import com.apexbank.shared.scheduling.StatementJobRequested;
+import com.apexbank.shared.scheduling.AuthenticationCleanupRequested;
 import com.apexbank.shared.scheduling.StatementJobRequested.Kind;
 import jakarta.mail.Multipart;
 import jakarta.mail.Session;
@@ -66,6 +67,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -107,6 +109,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = {
     "apexbank.auth.jwt.enabled=true",
+    "apexbank.auth.cleanup-enabled=true",
     "apexbank.account.http-enabled=true",
     "apexbank.statement.http-enabled=true",
     "apexbank.statement.generation-enabled=true",
@@ -143,6 +146,7 @@ class StatementIntegrationTest {
     @Autowired private TokenOperations tokens;
     @Autowired private StatementWorkStore work;
     @Autowired private StatementWorker worker;
+    @Autowired private ApplicationEventPublisher events;
     @Autowired private StatementS3Fixture storage;
     @Autowired private RedisStringStore redis;
     @Autowired private MailProbe mail;
@@ -203,7 +207,10 @@ class StatementIntegrationTest {
         mail.override = null;
         mail.count = 0;
         jdbc.sql("DELETE FROM statement_request").update();
-        jdbc.sql("UPDATE bank_configuration SET statement_generation_hour_ist = 0, statement_request_retention_days = 7").update();
+        jdbc.sql("""
+                UPDATE bank_configuration SET statement_generation_hour_ist = 0, statement_request_retention_days = 7,
+                    authentication_cleanup_hour_ist = 0
+                """).update();
     }
 
     @Test
@@ -509,7 +516,11 @@ class StatementIntegrationTest {
         UUID account = open(owner, AccountType.SAVINGS);
         Instant requested = postedCutoff(account);
         at(requested);
-        UUID request = submitFormat(owner, account, format, requested);
+        String createKey = key();
+        var day = requested.atZone(StatementRequest.BUSINESS_ZONE).toLocalDate();
+        String createPayload = reportPayload(day, format.name(), "ALL", account);
+        var create = authorized(owner, postRequest(createKey, createPayload)).andExpect(status().isAccepted()).andReturn();
+        UUID request = requestId(create);
         String file = ROOT + "/" + request + "/file";
         String resend = ROOT + "/" + request + "/resend";
         authorized(owner, get(file)).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("STATEMENT_NOT_READY"));
@@ -568,9 +579,28 @@ class StatementIntegrationTest {
         assertThat(latestAttachment(ready.object().filename(), ready.object().mediaType())).isEqualTo(download);
         authorized(owner, post(resend)).andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.details.retryAfterSeconds").value(60));
+        jdbc.sql("""
+                UPDATE authentication_cleanup_schedule
+                SET last_completed_slot = NULL, active_slot = NULL, active_cutoff = NULL
+                """).update();
+        var receipts = """
+                SELECT operation_type, result_reference, expires_at FROM idempotency_record
+                WHERE user_account_id = :owner AND operation_type IN ('STATEMENT_CREATE', 'STATEMENT_RESEND')
+                ORDER BY operation_type
+                """;
+        var beforeCleanup = jdbc.sql(receipts).param("owner", owner.userId()).query().listOfRows();
+        assertThat(beforeCleanup).hasSize(2);
+        events.publishEvent(new AuthenticationCleanupRequested(() -> 60_000));
+        assertThat(jdbc.sql("SELECT last_completed_slot IS NOT NULL FROM authentication_cleanup_schedule")
+                .query(Boolean.class).single()).isTrue();
+        assertThat(jdbc.sql(receipts).param("owner", owner.userId()).query().listOfRows()).isEqualTo(beforeCleanup);
+        var replayedCreate = authorized(owner, postRequest(createKey, createPayload)).andExpect(status().isAccepted()).andReturn();
+        assertThat(replayedCreate.getResponse().getContentAsString()).isEqualTo(create.getResponse().getContentAsString());
         storage.failGet = true;
         int calls = storage.calls().size();
-        authorized(owner, post(resend).header("Idempotency-Key", command)).andExpect(status().isAccepted());
+        var replayedResend = authorized(owner, post(resend).header("Idempotency-Key", command))
+                .andExpect(status().isAccepted()).andReturn();
+        assertThat(replayedResend.getResponse().getContentAsString()).isEqualTo(replies.getFirst().getResponse().getContentAsString());
         assertThat(storage.calls()).hasSize(calls);
         authorized(owner, get(file).accept(MediaType.parseMediaType(ready.object().mediaType()))).andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.code").value("STATEMENT_SERVICE_UNAVAILABLE"));

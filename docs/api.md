@@ -10405,6 +10405,11 @@ values. Cent amounts accept at most two fractional digits.
 | `statementGenerationHourIst` | Whole local hour 0–5 in Asia/Kolkata. Defaults to 0. Used to determine the generation slot for new customer account statements. |
 | `statementRequestRetentionDays` | Whole days 2–30 from terminal state. Defaults to 7. Snapshotted at request creation and applies to temporary metadata. |
 
+The authentication cleanup settings share the configuration version, history
+and idempotency rules with other Admin PATCH operations. An active cleanup pass
+keeps its recorded slot and cutoff when either setting changes. The standard
+Admin catalog is the HTTP surface for these settings.
+
 The transfer minimum must fit the global maximum, daily maximum and each
 explicit rail maximum. A null rail maximum uses the global maximum. A null
 daily count lifts the count cap while the daily amount cap still applies.

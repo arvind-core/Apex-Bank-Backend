@@ -5,12 +5,15 @@ import com.apexbank.modules.auth.infrastructure.persistence.cleanup.Authenticati
 import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.modules.configuration.domain.BankPolicyValues.AuthenticationCleanupPolicy;
 import com.apexbank.modules.idempotency.application.cleanup.IdempotencyRetentionCleanup;
+import com.apexbank.shared.scheduling.AuthenticationCleanupRequested;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
+import java.util.function.IntSupplier;
+import org.springframework.context.event.EventListener;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -20,6 +23,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class ScheduledAuthenticationCleanup {
+    private static final String ENABLED_PROPERTY = "apexbank.auth.cleanup-enabled";
     private static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
     private static final int BATCH_SIZE = IdempotencyRetentionCleanup.MAX_BATCH_SIZE;
     private static final int TIMEOUT_SECONDS = 5;
@@ -47,14 +51,30 @@ public class ScheduledAuthenticationCleanup {
 
     /** Runs at most one batch. An empty result means this tick processed no batch. */
     public Optional<Result> runDueBatch() {
-        if (!environment.matchesProfiles("(local | test) & !prod")
-                || !environment.getProperty("apexbank.auth.cleanup-enabled", Boolean.class, false)) {
+        return runDueBatch(() -> Integer.MAX_VALUE);
+    }
+
+    @EventListener
+    public void process(AuthenticationCleanupRequested event) {
+        runDueBatch(event.remainingMillis());
+    }
+
+    private Optional<Result> runDueBatch(IntSupplier remainingMillis) {
+        if (!enabled(environment)) {
             return Optional.empty();
         }
         AuthenticationDataCleanup.requireStandaloneInvocation();
+        if (remainingMillis.getAsInt() < AuthenticationCleanupRequested.MIN_REMAINING_MILLIS) {
+            return Optional.empty();
+        }
         var result = transaction.execute(status -> runLockedBatch());
         result.ifPresent(AuthenticationDataCleanup::logCommitted);
         return result;
+    }
+
+    static boolean enabled(Environment environment) {
+        return environment.getActiveProfiles().length != 0 && environment.matchesProfiles("(local | test) & !prod")
+                && environment.getProperty(ENABLED_PROPERTY, Boolean.class, false);
     }
 
     private Optional<Result> runLockedBatch() {

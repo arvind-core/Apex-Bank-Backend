@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import java.util.jar.JarFile;
 import java.util.zip.CRC32;
 import java.util.zip.CheckedInputStream;
@@ -38,6 +39,9 @@ class DeploymentArtifacts {
             "com/apexbank/modules/notification/infrastructure/queue/EmailNotificationHandler.class",
             "com/apexbank/modules/notification/infrastructure/queue/TelegramNotificationHandler.class");
     private static final String STATEMENT_WORKER = "com/apexbank/modules/statement/application/StatementWorker.class";
+    private static final String CLEANUP_WORKER =
+            "com/apexbank/modules/auth/application/cleanup/ScheduledAuthenticationCleanup.class";
+    private static final String CLEANUP_EVENT = "com/apexbank/shared/scheduling/AuthenticationCleanupRequested.class";
     private static final String LOAN_COLLECTION = "com/apexbank/modules/loan/application/LoanCollection.class";
     private static final String BRANCH_TRANSFER_EXECUTION =
             "com/apexbank/modules/account/application/branchtransfer/BranchTransferExecution.class";
@@ -63,6 +67,7 @@ class DeploymentArtifacts {
                     && MAIN.equals(manifest.getValue("Start-Class")), "Invalid executable HTTP JAR");
             var files = lambdaEntries(boot);
             require(files.containsKey(HANDLER) && files.containsKey(STATEMENT_WORKER) && files.containsKey(LOAN_COLLECTION)
+                    && files.containsKey(CLEANUP_WORKER) && files.containsKey(CLEANUP_EVENT)
                     && files.containsKey(BRANCH_TRANSFER_EXECUTION) && files.containsKey(BRANCH_DECOMMISSION_EXECUTION)
                     && files.keySet().containsAll(REQUIRED_RESOURCES)
                     && files.keySet().containsAll(NOTIFICATION_HANDLERS),
@@ -128,10 +133,10 @@ class DeploymentArtifacts {
                     contract.cast(loader.loadClass(name).getConstructor().newInstance());
                     System.out.println("Loaded packaged Lambda worker " + name);
                 }
-                verifyStatementEvents(loader, contract);
+                verifyScheduledEvents(loader, contract);
                 verifyStatementAttachment(loader);
             } catch (ReflectiveOperationException | LinkageError | ClassCastException failure) {
-                throw new IOException("Could not exercise packaged Lambda statement and notification code", failure);
+                throw new IOException("Could not exercise packaged Lambda scheduled jobs and notification code", failure);
             }
         } finally {
             for (Path library : libraries) {
@@ -141,14 +146,18 @@ class DeploymentArtifacts {
         }
     }
 
-    private static void verifyStatementEvents(ClassLoader loader, Class<?> contract)
+    private static void verifyScheduledEvents(ClassLoader loader, Class<?> contract)
             throws ReflectiveOperationException, IOException {
         var application = loader.loadClass("org.springframework.context.support.GenericApplicationContext")
                 .getConstructor().newInstance();
         var listener = loader.loadClass("org.springframework.context.ApplicationListener");
         var payloadEvent = loader.loadClass("org.springframework.context.PayloadApplicationEvent");
         var statementJob = loader.loadClass("com.apexbank.shared.scheduling.StatementJobRequested");
+        var cleanupEvent = loader.loadClass(CLEANUP_EVENT.substring(0, CLEANUP_EVENT.length() - 6).replace('/', '.'));
+        var cleanupWorker = loader.loadClass(CLEANUP_WORKER.substring(0, CLEANUP_WORKER.length() - 6).replace('/', '.'));
+        cleanupWorker.getMethod("process", cleanupEvent);
         var received = new ArrayList<String>();
+        var cleanupBudgets = new ArrayList<Integer>();
         Object observe = Proxy.newProxyInstance(loader, new Class<?>[] {listener}, (proxy, method, args) -> {
             return switch (method.getName()) {
                 case "onApplicationEvent" -> {
@@ -157,13 +166,17 @@ class DeploymentArtifacts {
                         if (statementJob.isInstance(payload)) {
                             received.add(statementJob.getMethod("kind").invoke(payload).toString());
                         }
+                        if (cleanupEvent.isInstance(payload)) {
+                            var remaining = (IntSupplier) cleanupEvent.getMethod("remainingMillis").invoke(payload);
+                            cleanupBudgets.add(remaining.getAsInt());
+                        }
                     }
                     yield null;
                 }
                 case "supportsAsyncExecution" -> true;
                 case "hashCode" -> System.identityHashCode(proxy);
                 case "equals" -> proxy == args[0];
-                case "toString" -> "Packaged statement event probe";
+                case "toString" -> "Packaged scheduled job event probe";
                 default -> null;
             };
         });
@@ -187,6 +200,12 @@ class DeploymentArtifacts {
             }
             require(received.equals(List.of("GENERATION", "MAINTENANCE")), "Packaged statement job dispatch failed");
             System.out.println("Dispatched packaged statement events with an isolated application context");
+            byte[] cleanup = "{\"type\":\"AUTHENTICATION_CLEANUP\"}".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            var result = new ByteArrayOutputStream();
+            invoke.invoke(handler, new ByteArrayInputStream(cleanup), result, budget);
+            require("null".equals(result.toString(java.nio.charset.StandardCharsets.US_ASCII))
+                    && cleanupBudgets.equals(List.of(90_000)), "Packaged authentication cleanup dispatch failed");
+            System.out.println("Dispatched packaged authentication cleanup event with an isolated application context");
         } finally {
             application.getClass().getMethod("close").invoke(application);
         }

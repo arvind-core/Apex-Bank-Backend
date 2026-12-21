@@ -2279,6 +2279,15 @@ Cleanup may happen later than the configured validity period. This is acceptable
 Funding requests are excluded from automatic request cleanup because they remain pending until Admin resolves them.
 
 Running the cleanup job again must be safe.
+
+Authentication cleanup uses an independent PostgreSQL schedule. Admin sets
+the Asia/Kolkata hour and interval in calendar days. A tick checks if the
+latest slot is eligible and performs at most one bounded batch. If a batch
+fills a store's limit, later ticks continue the same pass using its original
+cutoff. Duplicate or competing ticks cannot complete the same slot twice.
+The local/test implementation is opt-in. Any production activation requires
+separate approval.
+
 # 37. Audit Logging
 
 Critical operations create audit records.

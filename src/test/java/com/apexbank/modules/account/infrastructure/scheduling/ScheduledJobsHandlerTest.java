@@ -1,6 +1,7 @@
 package com.apexbank.modules.account.infrastructure.scheduling;
 
 import com.amazonaws.services.lambda.runtime.Context;
+import com.apexbank.shared.scheduling.AuthenticationCleanupRequested;
 import com.apexbank.shared.scheduling.StatementJobRequested;
 import com.apexbank.shared.scheduling.StatementJobRequested.Kind;
 import java.io.ByteArrayInputStream;
@@ -90,6 +91,52 @@ class ScheduledJobsHandlerTest {
 
     private static ByteArrayInputStream stream(String value) {
         return new ByteArrayInputStream(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void authenticationCleanupAcceptsOnlyATypedBudgetedTick() throws Exception {
+        String request = "{\"type\":\"AUTHENTICATION_CLEANUP\"}";
+        var received = new ArrayList<AuthenticationCleanupRequested>();
+        try (var application = new AnnotationConfigApplicationContext()) {
+            application.addApplicationListener(event -> {
+                if (event instanceof org.springframework.context.PayloadApplicationEvent<?> payload
+                        && payload.getPayload() instanceof AuthenticationCleanupRequested cleanup) {
+                    received.add(cleanup);
+                }
+            });
+            application.refresh();
+            var handler = new ScheduledJobsHandler();
+            var context = mock(Context.class);
+            when(context.getRemainingTimeInMillis()).thenReturn(14_999);
+            var low = new ByteArrayOutputStream();
+            handler.handleRequest(stream(request), low, context);
+            assertThat(low.toString(StandardCharsets.UTF_8)).isEqualTo("null");
+            assertThat(ReflectionTestUtils.getField(handler, "applicationContext")).isNull();
+            ReflectionTestUtils.setField(handler, "applicationContext", application);
+            when(context.getRemainingTimeInMillis()).thenReturn(15_000, 14_999);
+            handler.handleRequest(stream(request), new ByteArrayOutputStream(), context);
+            assertThat(received).isEmpty();
+            when(context.getRemainingTimeInMillis()).thenReturn(16_500, 15_000, 13_000);
+            var success = new ByteArrayOutputStream();
+            handler.handleRequest(stream(request), success, context);
+            assertThat(success.toString(StandardCharsets.UTF_8)).isEqualTo("null");
+            assertThat(received).hasSize(1);
+            assertThat(received.getFirst().remainingMillis().getAsInt()).isEqualTo(13_000);
+            assertThatThrownBy(() -> handler.handleRequest(stream(request), new ByteArrayOutputStream(), null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            for (String invalid : java.util.List.of(request + "{}", "{\"type\":\"AUTHENTICATION_CLEANUP\",\"type\":\"AUTHENTICATION_CLEANUP\"}",
+                    "{\"type\":\"AUTHENTICATION_CLEANUP\",\"cutoff\":null}",
+                    "{\"type\":\"AUTHENTICATION_CLEANUP\",\"batchSize\":100}",
+                    "{\"type\":\"AUTHENTICATION_CLEANUP\",\"target\":\"otp\"}",
+                    "{\"type\":\"AUTHENTICATION_CLEANUP\",\"id\":1}",
+                    "{\"type\":\"AUTHENTICATION_CLEANUP\",\"plannedSlot\":\"2026-12-01\"}",
+                    "{\"type\":\"AUTHENTICATION_CLEANUP\",\"unknown\":true}",
+                    "{\"type\":\"AUTH_CLEANUP\"}", request + " ".repeat(1024), "[", "null")) {
+                assertThatThrownBy(() -> handler.handleRequest(stream(invalid), new ByteArrayOutputStream(), context))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+            assertThat(received).hasSize(1);
+        }
     }
 
     @Test

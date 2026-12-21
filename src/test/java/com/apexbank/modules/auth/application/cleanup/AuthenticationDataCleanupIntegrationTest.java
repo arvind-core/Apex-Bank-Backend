@@ -1,6 +1,8 @@
 package com.apexbank.modules.auth.application.cleanup;
 
+import com.amazonaws.services.lambda.runtime.Context;
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.account.infrastructure.scheduling.ScheduledJobsHandler;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
@@ -15,6 +17,10 @@ import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
 import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerprint;
 import com.apexbank.shared.exception.ApexBankException;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -39,19 +45,23 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
-@SpringBootTest
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "apexbank.auth.cleanup-enabled=true")
 @Import({TestcontainersConfiguration.class, AuthenticationDataCleanupIntegrationTest.FixedTime.class})
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -65,7 +75,7 @@ class AuthenticationDataCleanupIntegrationTest {
             .text("operation", ACTION).build();
 
     @Autowired AuthenticationDataCleanup cleanup;
-    @Autowired ScheduledAuthenticationCleanup scheduled;
+    @Autowired ConfigurableApplicationContext application;
     @Autowired AuthenticationCleanupScheduleStore schedule;
     @Autowired BankConfigurationService configuration;
     @Autowired IdempotencyService idempotency;
@@ -323,12 +333,60 @@ class AuthenticationDataCleanupIntegrationTest {
         var expired = challenge(OtpPurpose.REGISTER_CUSTOMER, null, OtpChallengeStatus.PENDING, NOW);
         assertThat(runner(NOW).runDueBatch()).isEmpty();
         configureSchedule(4, 1);
-        assertThat(scheduled.runDueBatch()).isEmpty();
         assertThat(runner(NOW, "test", "prod").runDueBatch()).isEmpty();
         assertThat(runner(NOW, "dev").runDueBatch()).isEmpty();
         assertThat(completedSlot()).isNull();
         assertThat(challenges.existsById(expired.getId())).isTrue();
         assertThat(runner(NOW, "local").runDueBatch()).contains(new AuthenticationDataCleanup.Result(1, 0, 0, 0));
+    }
+
+    @Test
+    void wireTickRechecksBudgetAndBatchesAndPropagatesRetryableDatabaseFailure() throws Exception {
+        configureSchedule(4, 1);
+        for (int index = 0; index < 101; index++) {
+            challenge(OtpPurpose.REGISTER_CUSTOMER, null, OtpChallengeStatus.PENDING, NOW);
+        }
+        var handler = new ScheduledJobsHandler();
+        ReflectionTestUtils.setField(handler, "applicationContext", application);
+        var context = mock(Context.class);
+        when(context.getRemainingTimeInMillis()).thenReturn(18_000, 15_000, 14_999);
+        assertThat(wireTick(handler, context)).isEqualTo("null");
+        assertThat(challenges.count()).isEqualTo(101);
+        assertThat(completedSlot()).isNull();
+        assertThat(jdbc.sql("SELECT active_slot IS NULL FROM authentication_cleanup_schedule")
+                .query(Boolean.class).single()).isTrue();
+
+        when(context.getRemainingTimeInMillis()).thenReturn(15_000);
+        assertThat(wireTick(handler, context)).isEqualTo("null");
+        assertThat(challenges.count()).isOne();
+        assertThat(completedSlot()).isNull();
+        jdbc.sql("""
+                ALTER TABLE authentication_cleanup_schedule ADD CONSTRAINT fixture_reject_wire_completion
+                CHECK (last_completed_slot IS NULL)
+                """).update();
+        try {
+            assertThatThrownBy(() -> wireTick(handler, context)).isInstanceOf(DataAccessException.class);
+            assertThat(challenges.count()).isOne();
+            assertThat(jdbc.sql("SELECT active_slot FROM authentication_cleanup_schedule")
+                    .query(LocalDate.class).single()).isEqualTo(FIRST_DATE);
+            assertThat(completedSlot()).isNull();
+        } finally {
+            jdbc.sql("ALTER TABLE authentication_cleanup_schedule DROP CONSTRAINT fixture_reject_wire_completion").update();
+        }
+        assertThat(wireTick(handler, context)).isEqualTo("null");
+        assertThat(challenges.count()).isZero();
+        assertThat(completedSlot()).isEqualTo(FIRST_DATE);
+        challenge(OtpPurpose.REGISTER_CUSTOMER, null, OtpChallengeStatus.PENDING, NOW);
+        assertThat(wireTick(handler, context)).isEqualTo("null");
+        assertThat(challenges.count()).isOne();
+        assertThat(completedSlot()).isEqualTo(FIRST_DATE);
+    }
+
+    private static String wireTick(ScheduledJobsHandler handler, Context context) throws IOException {
+        var output = new ByteArrayOutputStream();
+        handler.handleRequest(new ByteArrayInputStream(
+                "{\"type\":\"AUTHENTICATION_CLEANUP\"}".getBytes(StandardCharsets.UTF_8)), output, context);
+        return output.toString(StandardCharsets.UTF_8);
     }
 
     @Test
