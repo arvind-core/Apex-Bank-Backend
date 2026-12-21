@@ -30,10 +30,15 @@ class AuditExportMigrationIntegrationTest {
         var flyway = Flyway.configure().dataSource(dataSource).load();
         flyway.validate();
         assertThat(flyway.info().pending()).isEmpty();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("92");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("93");
         assertThat(flyway.info().applied()).anyMatch(migration -> "82".equals(migration.getVersion().getVersion())
                 && migration.getState().isApplied());
         assertThat(jdbc.sql("SELECT count(*) FROM audit_export").query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("SELECT count(*) FROM bank_configuration").query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("""
+                SELECT id FROM request_cleanup_schedule WHERE last_completed_slot IS NULL AND active_slot IS NULL
+                    AND active_database_cutoff IS NULL AND active_application_cutoff IS NULL
+                """).query(Integer.class).list()).containsExactly(1);
     }
 
     @Test

@@ -56,6 +56,7 @@ public final class PolicyCatalog {
     private static final Category STATEMENTS = new Category("statements", "Statements");
     private static final Category NOTIFICATIONS = new Category("notifications", "Notifications");
     private static final Category AUTHENTICATION = new Category("authentication", "Authentication");
+    private static final Category REQUEST_CLEANUP = new Category("request-cleanup", "Request Cleanup");
     private static final Category ACCOUNTS = new Category("accounts", "Accounts");
 
     private static final List<Definition<?>> POLICIES = List.of(
@@ -107,6 +108,14 @@ public final class PolicyCatalog {
                     BankConfiguration::getAuthenticationCleanupIntervalDays, BankConfiguration::updateAuthenticationCleanupIntervalDays,
                     "Authentication cleanup interval", "Calendar days between cleanup passes.",
                     "Applies to future cleanup passes. Stored expiry deadlines are preserved.", integer("days", 1, 30)),
+            scalar("requestCleanupHourIst", REQUEST_CLEANUP, Integer.class,
+                    BankConfiguration::getRequestCleanupHourIst, BankConfiguration::updateRequestCleanupHourIst,
+                    "Request cleanup hour", "Hour of day in Asia/Kolkata.",
+                    "Applies to future cleanup passes. Stored request deadlines are preserved.", integer("hour-of-day", 0, 23)),
+            scalar("requestCleanupIntervalDays", REQUEST_CLEANUP, Integer.class,
+                    BankConfiguration::getRequestCleanupIntervalDays, BankConfiguration::updateRequestCleanupIntervalDays,
+                    "Request cleanup interval", "Calendar days between cleanup passes.",
+                    "Applies to future cleanup passes. Stored request deadlines are preserved.", integer("days", 1, 30)),
             scalar("initialTrustScore", TRUST, Integer.class, BankConfiguration::getInitialTrustScore, BankConfiguration::updateInitialTrustScore,
                     "Initial Trust Score", "Starting score assigned at registration.", "Existing customers keep their scores.",
                     integer("points", 1, 100)),

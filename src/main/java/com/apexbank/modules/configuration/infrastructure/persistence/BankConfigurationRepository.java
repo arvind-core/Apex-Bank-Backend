@@ -22,10 +22,21 @@ public interface BankConfigurationRepository
             """)
     Optional<AuthenticationCleanupSettings> findAuthenticationCleanupSettings();
 
+    @Query("""
+            select c.requestCleanupHourIst as hourIst, c.requestCleanupIntervalDays as intervalDays
+            from BankConfiguration c where c.id = 1
+            """)
+    Optional<RequestCleanupSettings> findRequestCleanupSettings();
+
     @Transactional(readOnly = true)
     Optional<BankConfiguration> findById(Short id);
 
     interface AuthenticationCleanupSettings {
+        Integer getHourIst();
+        Integer getIntervalDays();
+    }
+
+    interface RequestCleanupSettings {
         Integer getHourIst();
         Integer getIntervalDays();
     }
