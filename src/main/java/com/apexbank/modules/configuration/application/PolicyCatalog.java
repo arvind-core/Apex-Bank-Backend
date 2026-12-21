@@ -53,6 +53,7 @@ public final class PolicyCatalog {
     private static final Category BRANCH_TRANSFERS = new Category(BRANCH_TRANSFER_CATEGORY, "Branch Transfers");
     private static final Category FUNDING = new Category(BRANCH_FUNDING_CATEGORY, "Branch Funding");
     private static final Category PROFILE = new Category(PROFILE_CHANGE_CATEGORY, "Profile Changes");
+    private static final Category STATEMENTS = new Category("statements", "Statements");
     private static final Category NOTIFICATIONS = new Category("notifications", "Notifications");
     private static final Category ACCOUNTS = new Category("accounts", "Accounts");
 
@@ -133,6 +134,14 @@ public final class PolicyCatalog {
             scalar("maxCustomUpisPerAccount", new Category("upi", "UPI"), Integer.class,
                     BankConfiguration::getMaxCustomUpisPerAccount, BankConfiguration::updateMaxCustomUpisPerAccount, "Maximum custom UPIs", "Maximum custom UPI identities per account.",
                     "Applies when creating a custom UPI identity. Existing identities are preserved.", COUNT),
+            scalar("statementGenerationHourIst", STATEMENTS, Integer.class,
+                    BankConfiguration::getStatementGenerationHourIst, BankConfiguration::updateStatementGenerationHourIst,
+                    "Statement generation hour", "Nightly generation hour in Asia/Kolkata.",
+                    "New requests use this hour when storing their generation slot.", integer("hour-of-day", 0, 5)),
+            scalar("statementRequestRetentionDays", STATEMENTS, Integer.class,
+                    BankConfiguration::getStatementRequestRetentionDays, BankConfiguration::updateStatementRequestRetentionDays,
+                    "Statement request retention", "Days to retain temporary request metadata after completion.",
+                    "New requests snapshot this duration. File expiry and cooldown are fixed.", integer("days", 2, 30)),
             scalar("notificationRetentionDays", NOTIFICATIONS, Integer.class,
                     BankConfiguration::getNotificationRetentionDays, BankConfiguration::updateNotificationRetentionDays,
                     "Notification retention", "Retention in whole days for newly created notifications.",

@@ -1157,6 +1157,60 @@ update within one day. Complete PATCH values can initialize unset policies
 after singleton setup. See the
 [Admin configuration API](docs/api.md#136-admin-configuration-center-apis).
 
+### Customer account statements
+
+The five statement routes require `STATEMENT_HTTP_ENABLED=true`,
+`CUSTOMER_ACCOUNT_HTTP_ENABLED=true` and `JWT_ENABLED=true` with direct
+`local` or `test` and `server.forward-headers-strategy=none`. Any active
+`prod` profile vetoes statement activation. Generation, delivery, cleanup and storage have separate opt-ins.
+Redis accelerates access when available. The Admin
+`statements` category sets the India-local generation hour and the
+temporary metadata retention for future requests.
+
+Use a distinct set of owned account IDs, a create idempotency key, and ISO
+dates in Asia/Kolkata with inclusive `from` and exclusive `until`. The persisted
+cutoff filters posted event timestamps. Each effect uses its posted
+amount and balances. The 24-hour execution window starts at the saved
+slot, and the separate download and cooldown window starts at READY.
+Resends preserve the bytes and expiry. See the
+[statement API](docs/api.md#153-statement-api-overview) for safe errors and
+replay rules.
+
+#### Isolated statement smoke
+
+Run this from the repository root with Java 25 and local Docker.
+
+```sh
+./mvnw -B '-Dtest=StatementIntegrationTest#deliversDownloadsAndResendsTheSamePrivateBytes' test
+```
+
+[StatementIntegrationTest](src/test/java/com/apexbank/modules/statement/StatementIntegrationTest.java)
+creates synthetic customers, opens and funds an account through the real
+posting path, invokes both worker events, parses Mailpit MIME and checks
+PDF and CSV downloads and resends byte-for-byte. It enables HTTP,
+generation, delivery and cleanup in the `test` profile. PostgreSQL
+17, Redis (6379), and Mailpit (SMTP 1025 and HTTP 8025) use Docker-assigned
+host ports. The S3-compatible stub binds `127.0.0.1` on an ephemeral port
+and MockMvc opens no listening socket. A test-scoped clock advances to the
+stored slot. The fixture and Testcontainers close the stub and containers.
+Run the entire `StatementIntegrationTest` suite for retry, ambiguity and
+cleanup recovery.
+
+#### Optional private development check
+
+Use a disposable local database, synthetic recipients, the existing loopback
+Mailpit, and the private development R2 bucket. In direct `local`, configure
+the existing `R2_ENABLED` and R2 account, bucket and credential settings
+through your local secret configuration. Enable the HTTP prerequisites
+above with `STATEMENT_STORAGE_ENABLED=true`,
+`STATEMENT_GENERATION_ENABLED=true`, `STATEMENT_DELIVERY_ENABLED=true` and
+`STATEMENT_CLEANUP_ENABLED=true`. The local worker scans once per minute
+and honors each saved slot. Check the attachment through the authenticated routes and
+Mailpit. Let cleanup finish deleting synthetic expired artifacts before
+shutting down the local dependencies. See the
+[local development R2 configuration](#local-r2-configuration) and
+[local email setup](#email-infrastructure).
+
 ### Credit-card billing and scheduled jobs
 
 Repay an issued card from any eligible active account you own. Manual

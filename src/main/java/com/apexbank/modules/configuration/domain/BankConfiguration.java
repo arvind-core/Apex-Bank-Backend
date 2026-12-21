@@ -133,6 +133,12 @@ public class BankConfiguration {
     private int notificationCleanupIntervalHours = 24;
 
     @Column(nullable = false)
+    private int statementGenerationHourIst;
+
+    @Column(nullable = false)
+    private int statementRequestRetentionDays = 7;
+
+    @Column(nullable = false)
     private long configurationVersion;
 
     @Column(name = "created_at", nullable = false, updatable = false)
@@ -185,6 +191,18 @@ public class BankConfiguration {
     public void updateNotificationCleanupIntervalHours(int hours, Instant now) {
         BankPolicyValues.range(hours, 1, 168);
         notificationCleanupIntervalHours = hours;
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateStatementGenerationHourIst(int hour, Instant now) {
+        BankPolicyValues.range(hour, 0, 5);
+        statementGenerationHourIst = hour;
+        advanceConfigurationVersion(now);
+    }
+
+    public void updateStatementRequestRetentionDays(int days, Instant now) {
+        BankPolicyValues.range(days, 2, 30);
+        statementRequestRetentionDays = days;
         advanceConfigurationVersion(now);
     }
 

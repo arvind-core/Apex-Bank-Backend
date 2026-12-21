@@ -1947,7 +1947,7 @@ Admin has a centralized configuration area for bank-wide policies.
 The live Admin catalog groups supported business policies by operation.
 See [the Admin configuration API](api.md#136-admin-configuration-center-apis)
 for the setting keys, availability and workflow effects. Existing writes
-retain their policy-specific contracts. The eleven scalar-backed policies
+retain their policy-specific contracts. The typed catalog policies
 can be initialized and updated through complete, typed, versioned Admin
 requests with one-day idempotency.
 
@@ -2386,7 +2386,12 @@ Account statements support:
 
 Combined statements are chronological and identify the source account.
 
-Statement generation is asynchronous and runs during the Admin-configured low-load night schedule.
+Statement generation is asynchronous and runs during the Admin-configured
+low-load night schedule. New requests snapshot the configured whole hour
+(0–5 in Asia/Kolkata, default 0) and temporary metadata retention (2–30 days
+after terminal state, default 7). The next India-local slot is persisted
+when the request is accepted. The heavy-job execution window, file lifetime
+and customer cooldown are fixed at 24 hours and have separate start times.
 
 Statement lifecycle:
 
@@ -2399,7 +2404,7 @@ Cloudflare R2 stores binary objects in separate folders/prefixes by purpose:
 - `profile-photos/` for customer profile pictures
 - `statements/` for generated account statement files (PDF/CSV)
 
-Keeping statements in a dedicated `statements/` folder allows an R2 lifecycle rule or background cleanup worker to automatically delete generated statement files 24 hours after generation without affecting customer profile pictures.
+Keeping statements in a dedicated `statements/` folder allows an R2 lifecycle rule or background cleanup worker to delete generated statement files after the 24-hour READY window without affecting customer profile pictures.
 
 The system does not keep a statement fingerprint in V1.
 
@@ -2417,10 +2422,23 @@ To avoid any mismatch between when a customer requests a statement (for example,
 4. **After the 24-hour `READY` window expires:** The Redis keys expire, the R2 file is automatically deleted, and the customer can request a new statement.
 
 A statement request is marked successful after the generated statement has been stored in R2 and accepted by the email delivery provider for sending.
+Cooldown and access end at the stored expiry even during a cache outage or
+delayed deletion. A resend reuses the same bytes, preserves the deadlines
+and has a separate one-minute interval for new sends. Changes to the
+destination email revision suppress queued delivery. An uncertain SMTP
+acceptance is terminal for its attempt to avoid duplicate sends.
 
 Statements require authenticated access and use the fixed bank identity/branding.
 
 Statement data comes from permanent financial transaction history and includes the previous balance before a transaction and the updated balance after a transaction. The batch generator queries and streams these records using Spring JDBC projections rather than loading full JPA entity graphs into memory. These balance snapshots are not shown in the normal customer transaction history view.
+
+A statement row presents the successful posting's permanent account effect
+with its original amount, direction, previous and resulting balance. The
+posted event timestamp must fall in the selected India-local date range and
+be at or before the persisted UTC request cutoff. Combined statements show
+each selected leg of a transfer and use distinguishable masked account
+labels. A report that exceeds 5,000 effects or 4 MiB fails as a whole and
+the customer can choose a shorter range.
 
 The statement request is separate from the resulting financial transactions. Transaction records do not contain a field saying that the transaction came from a statement request, money request or scheduled payment.
 
@@ -2715,7 +2733,7 @@ Redis is not a source of financial truth.
 
 Redis is used for caching, rate limiting and other short-lived accelerator behaviour. If Redis is unavailable, the application treats the relevant lookup as a cache miss where possible.
 
-Cloudflare R2 stores profile pictures under `profile-photos/` and temporary generated statement files under `statements/`. Statement files are automatically deleted 24 hours after generation and are not permanent financial records.
+Cloudflare R2 stores profile pictures under `profile-photos/` and temporary generated statement files under `statements/`. Statement files are deleted by cleanup after the 24-hour READY window and are not permanent financial records.
 
 If R2 is unavailable while a profile picture or statement file is requested, the related operation may fail or show an appropriate fallback while unrelated APIs and other application functions continue working.
 

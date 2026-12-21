@@ -588,9 +588,11 @@ Profile pictures are binary objects stored through the backend/R2 path.
 
 The frontend should not treat R2 as the business data source.
 
-Statements are generated through a temporary workflow.
+The local statement API accepts requests, shows request history and status,
+and serves private downloads and asynchronous resends. The backend resolves
+and validates attachments before sending bytes to the caller.
 
-Generated PDF/CSV files are stored temporarily in Cloudflare R2 under the dedicated `statements/` folder, separate from `profile-photos/`, and are automatically deleted 24 hours after generation. When a statement becomes `READY`, Redis stores the R2 file address and the customer's 24-hour request cooldown with a 24-hour TTL starting from `readyAt`; PostgreSQL retains `ready_at`, `expires_at` and `r2_object_key` as the fallback source of truth.
+Generated PDF/CSV files are stored temporarily in Cloudflare R2 under the dedicated `statements/` folder, separate from `profile-photos/`, and expire 24 hours after READY and are deleted by cleanup. When a statement becomes `READY`, Redis stores the R2 file address and the customer's 24-hour request cooldown with a 24-hour TTL starting from `readyAt`; PostgreSQL retains `ready_at`, `expires_at` and the private object reference as the fallback source of truth.
 
 The API contract should distinguish between:
 
@@ -10317,6 +10319,8 @@ the following live policies.
 | `beneficiaries` | `maxBeneficiaries` |
 | `upi` | `maxCustomUpisPerAccount` |
 | `transactions` | `transferPolicy` |
+| `notifications` | `notificationRetentionDays`, `notificationCleanupIntervalHours` |
+| `statements` | `statementGenerationHourIst`, `statementRequestRetentionDays` |
 
 All routes in §136 require an eligible Admin bearer and
 `apexbank.organization.http-enabled=true` and `apexbank.auth.jwt.enabled=true`
@@ -10377,9 +10381,8 @@ PATCH /api/v1/admin/configuration/settings/{settingKey}
 ```
 
 The existing seven policy keys retain their individual value shapes
-and idempotency requirements. The eleven scalar-backed settings below
-require an `Idempotency-Key`, a complete typed `value`, the integral
-`expectedVersion` from GET, and a nonblank `reason` of at most 500 characters.
+and idempotency requirements. The typed updates below require an `Idempotency-Key`, a complete typed `value`, the
+integral `expectedVersion` from GET, and a nonblank `reason` of at most 500 characters.
 Reasons must be single-line text without control or formatting characters.
 Use the units returned by discovery and JSON number literals for numeric
 values. Cent amounts accept at most two fractional digits.
@@ -10397,6 +10400,8 @@ values. Cent amounts accept at most two fractional digits.
 | `maxBeneficiaries` | Positive integer per customer. Adding a new beneficiary checks the current cap. Existing beneficiaries and the fixed cooling period are preserved. |
 | `maxCustomUpisPerAccount` | Positive integer per account for custom identities. Creation checks the current cap. Existing identities and default UPI addresses are preserved. |
 | `transferPolicy` | Object with positive INR `minimum`, `maximum` and `dailyMaximum`, nonnegative INR `otpThreshold`, and `dailyCount` as a positive integer or explicit null. Include `accountIfsc`, `ownAccount` and `upi`, each with a nonnegative INR `fee` and positive INR `maximum` or explicit null. |
+| `statementGenerationHourIst` | Whole local hour 0–5 in Asia/Kolkata. Defaults to 0. Used to determine the generation slot for new customer account statements. |
+| `statementRequestRetentionDays` | Whole days 2–30 from terminal state. Defaults to 7. Snapshotted at request creation and applies to temporary metadata. |
 
 The transfer minimum must fit the global maximum, daily maximum and each
 explicit rail maximum. A null rail maximum uses the global maximum. A null
@@ -10632,8 +10637,11 @@ The live catalog in §136.1 is the source of HTTP availability. Loan
 products use their dedicated endpoints. The `notifications` category contains
 `notificationRetentionDays` and `notificationCleanupIntervalHours`. Both
 use whole numbers and the shared expected version, reason, idempotency and
-history rules. Other cleanup schedules, support contacts, statement retention,
-capital ratios and branch lending limits remain outside this catalog.
+history rules. The `statements` category uses those same rules. It governs
+the generation hour and temporary request retention. File expiry, cooldown
+and the heavy-job execution window are each fixed at 24 hours. Other cleanup
+schedules, support contacts, capital ratios and branch lending limits remain
+outside this catalog.
 
 Settings must be individually recognized by the backend so that type checking, allowed ranges and cross-setting validation are enforceable.
 
@@ -11056,7 +11064,12 @@ The API never exposes provider credentials, raw queue errors, internal exception
 
 # 153. Statement API Overview
 
-Statements are generated from permanent financial transaction history using read-only Spring JDBC queries to stream matching transaction and balance-snapshot rows into the file generator.
+Statements are generated from permanent financial transaction history using
+a read-only Spring JDBC projection of account effects. The local request API
+requires `STATEMENT_HTTP_ENABLED=true`, customer-account HTTP and JWT
+activation, and direct `local` or `test` with forwarding disabled. Any active
+`prod` profile vetoes activation. The five routes use the authenticated
+customer as their sole ownership scope.
 
 They are not a second financial data store.
 
@@ -11082,7 +11095,7 @@ PROCESSING
 READY / FAILED
 ```
 
-The generated statement file (PDF or CSV) is stored temporarily in Cloudflare R2 under the dedicated `statements/` folder (separate from `profile-photos/`) and is automatically deleted 24 hours after generation. When generation completes (`READY`), the R2 file address and the customer's 24-hour request cooldown are stored in Redis with a 24-hour TTL (`readyAt + 24 hours`).
+The generated statement file (PDF or CSV) is stored temporarily in Cloudflare R2 under the dedicated `statements/` folder (separate from `profile-photos/`) and expires 24 hours after READY and is deleted by cleanup. When generation completes (`READY`), the R2 file address and the customer's 24-hour request cooldown are stored in Redis with a 24-hour TTL (`readyAt + 24 hours`).
 
 
 ## 153.1 List Statement Requests
@@ -11108,6 +11121,15 @@ page
 pageSize
 sort
 ```
+
+`from` is inclusive and `until` is exclusive. Both are UTC timestamps ending
+in `Z` and filter `requestedAt`. `status` accepts `REQUESTED`, `PROCESSING`,
+`READY` and `FAILED`. `format` accepts `PDF` and `CSV`. Use page 0–1000 and
+pageSize 1–100, with defaults of 0 and 20. Sort is `requestedAt,desc` by
+default or `requestedAt,asc`, with UUID as the tie-breaker in the same
+direction. Response fields are `items`, `page`, `pageSize`, `totalElements`
+and `totalPages`. Items have the same metadata as the detail endpoint.
+Terminal request metadata is visible until its snapshotted retention deadline.
 
 This is a request-history view only. It does not create a second copy of the financial history or permanently retain generated statement files.
 
@@ -11152,13 +11174,22 @@ The backend validates:
 - The requested filters are valid.
 - The customer has not exceeded the 24-hour statement-request rule.
 
+Body dates are ISO local dates in Asia/Kolkata. The range includes `from`
+and excludes `until`, which can be at most tomorrow. Each account UUID may
+appear once. The selection can include owned suspended and closed accounts
+with readable history. Direction defaults to `ALL` and also accepts
+`INCOMING` or `OUTGOING`. Unknown or duplicate JSON fields are invalid.
+Downloadable reports include successful effects whose posted event
+`transaction_at` falls within the range and is at or before the stored request
+cutoff. Both selected sides of an owned transfer produce separate rows.
+
 The frontend may perform the same checks for usability, but the backend is authoritative.
 
 ### Cooldown and pending-request validation
 
 - If the customer already has a statement request in `REQUESTED` or `PROCESSING` state (for example, requested at 4:00 PM and waiting for the night generation schedule at 12:00 AM), a new request is rejected with `409 Conflict` (`STATEMENT_ALREADY_PENDING`).
 - Once the statement is generated at night (`READY`), a 24-hour cooldown key (`statement:cooldown:{customerId}`) and the R2 file address key (`statement:file:{statementRequestId}`) are written to Redis with the same 24-hour TTL (`readyAt + 24 hours`).
-- If the customer attempts to create a new statement request during that 24-hour `READY` window, the backend returns `429 Too Many Requests` (`STATEMENT_REQUEST_LIMIT_REACHED`) along with `retryAfterSeconds` / `nextAllowedAt` so the UI can display the exact remaining time.
+- If the customer attempts to create a new statement request during that 24-hour `READY` window, the backend returns `429 Too Many Requests` (`STATEMENT_REQUEST_LIMIT_REACHED`) along with `retryAfterSeconds` (rounded up) and `nextAllowedAt` in the error details. The next request is allowed at equality. A failed request starts no cooldown.
 
 ### New request response
 
@@ -11182,7 +11213,11 @@ The request has been accepted for asynchronous generation. It does not mean the 
 
 # 155. Statement Request Idempotency
 
-`POST /statements` should use `Idempotency-Key` for a critical state-changing submission.
+`POST /statements` requires `Idempotency-Key`. After rechecking eligibility
+and selection ownership, the API replays a retained identical request before
+checking pending work or cooldown. Equivalent account sets and omitted
+versus explicit `ALL` are normalized. The original `202` snapshot is retained
+for 24 hours through the authenticated idempotency store.
 
 The same authenticated customer using the same key with the same request body must not create multiple statement-request records.
 
@@ -11222,7 +11257,8 @@ For a ready statement:
   "status": "READY",
   "format": "PDF",
   "requestedAt": "2026-10-06T10:15:00Z",
-  "readyAt": "2026-10-06T10:16:10Z"
+  "readyAt": "2026-10-06T10:16:10Z",
+  "expiresAt": "2026-10-07T10:16:10Z"
 }
 ```
 
@@ -11252,16 +11288,17 @@ The endpoint is available only when the request is in `READY` state and `now < e
 ### Behaviour
 
 ```text
-READY + valid R2 object address
+Authorize owner and read READY metadata and expiry from PostgreSQL
         ↓
-Resolve R2 object address from Redis
+Fetch and validate the privately bound object
         ↓
-Fall back to statement_request.r2_object_key in PostgreSQL if Redis is unavailable
-        ↓
-Stream/fetch file from Cloudflare R2
+Recheck owner, object and expiry, then return the attachment
 ```
 
-When supported by the selected format, the response uses the appropriate content type and file download headers.
+The response carries `application/pdf` or `text/csv`, an attachment filename,
+`Cache-Control: no-store, private`, and `X-Content-Type-Options: nosniff`.
+Cache absence, corruption or unavailability leaves the durable access path
+in effect.
 
 Possible responses:
 
@@ -11270,7 +11307,8 @@ Possible responses:
 | File ready and available | `200 OK` |
 | Request still processing | `409 Conflict` |
 | Generation failed | `409 Conflict` |
-| R2 file has expired or is unavailable | `410 Gone` |
+| File expired or R2 confirms the object is missing | `410 Gone` |
+| A required capability is temporarily unavailable | `503 Service Unavailable` |
 | Request not accessible | `404 Not Found` |
 
 A missing R2 file does not mean the underlying financial history is missing.
@@ -11285,7 +11323,13 @@ POST /api/v1/statements/{statementRequestId}/resend
 
 This operation allows the customer to send an already-generated statement again while the R2 file is still available and `now < expires_at`.
 
-The backend resolves the R2 object address from Redis (falling back to `statement_request.r2_object_key` in PostgreSQL if Redis is unavailable) and streams/fetches the file from Cloudflare R2 (`statements/` folder). The system reuses the existing file instead of regenerating the statement.
+Send an empty body. An optional `Idempotency-Key` retains the original
+`202` receipt for 24 hours for the eligible owner. The receipt contains
+`statementRequestId` and `resendRequestId`. A new resend validates the
+artifact, then rechecks validity and enqueues under the customer lock.
+Concurrent pending resends coalesce. New sends can be queued once per
+minute per statement. A resend reuses the same bytes and preserves the
+original file and cooldown deadlines.
 
 A resend is not treated as a new statement-generation job.
 
@@ -11348,11 +11392,17 @@ Common errors include:
 | `STATEMENT_INVALID_REQUEST` | `400` | Statement criteria are invalid |
 | `STATEMENT_ACCOUNT_NOT_ALLOWED` | `403` | One or more selected accounts are outside the caller's scope |
 | `STATEMENT_NOT_FOUND` | `404` | Statement request does not exist or is outside the caller's scope |
+| `STATEMENT_ALREADY_PENDING` | `409` | A request is scheduled or processing |
 | `STATEMENT_NOT_READY` | `409` | File cannot be downloaded because generation is not complete |
 | `STATEMENT_FILE_EXPIRED` | `410` | Generated file is no longer available in the short-lived cache |
 | `STATEMENT_REQUEST_LIMIT_REACHED` | `429` | Customer is inside the 24-hour request window |
+| `STATEMENT_RESEND_LIMIT_REACHED` | `429` | A new resend is inside the one-minute resend interval |
 | `STATEMENT_GENERATION_FAILED` | `500` | Statement generation failed |
 | `STATEMENT_SERVICE_UNAVAILABLE` | `503` | Required statement-generation capability is temporarily unavailable |
+
+A failed request can also carry `STATEMENT_LIMIT_EXCEEDED` in its metadata.
+Both formats allow up to 5,000 effects and 4 MiB per complete file. The
+customer can request a shorter range after a limit failure.
 
 ---
 
@@ -11427,7 +11477,7 @@ The API now covers all client-visible business capabilities defined for the curr
 | Admin configuration/history | Complete |
 | Audit search/details/export | Complete |
 | Notifications | Complete |
-| Statements | Complete |
+| Statements | Complete in direct local/test mode |
 
 ## 164.2 Profile-photo flow
 

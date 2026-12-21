@@ -97,7 +97,8 @@ class BankConfigurationCatalogIntegrationTest {
                     transfer_daily_count = NULL, transfer_otp_threshold = NULL, upi_maximum = NULL,
                     account_ifsc_maximum = NULL, own_account_maximum = NULL,
                     account_ifsc_fee = 0, upi_fee = 0, own_account_fee = 0,
-                    notification_retention_days = 10, notification_cleanup_interval_hours = 24
+                    notification_retention_days = 10, notification_cleanup_interval_hours = 24,
+                    statement_generation_hour_ist = 0, statement_request_retention_days = 7
                 """).update();
     }
 
@@ -119,6 +120,7 @@ class BankConfigurationCatalogIntegrationTest {
                 Map.entry("scheduled-payments", List.of("scheduledPaymentPolicy")),
                 Map.entry("beneficiaries", List.of("maxBeneficiaries")),
                 Map.entry("upi", List.of("maxCustomUpisPerAccount")),
+                Map.entry("statements", List.of("statementGenerationHourIst", "statementRequestRetentionDays")),
                 Map.entry("notifications", List.of("notificationRetentionDays", "notificationCleanupIntervalHours")),
                 Map.entry("transactions", List.of("transferPolicy")));
         var categories = ok(admin, get(ROOT + "/categories"));
@@ -496,6 +498,33 @@ class BankConfigurationCatalogIntegrationTest {
         var history = ok(admin, get(HISTORY).param("category", "notifications"));
         assertThat(history.get(0).get("previousValue").asInt()).isEqualTo(24);
         assertThat(history.get(1).get("previousValue").asInt()).isEqualTo(10);
+        assertThat(auditCount(before + 1)).isOne();
+        assertThat(auditCount(before + 2)).isOne();
+    }
+
+    @Test
+    void statementPoliciesUseSharedVersionAndPreserveOtherSettings() throws Exception {
+        var admin = actor(UserRole.ADMIN);
+        long before = version();
+        String hour = "statementGenerationHourIst";
+        String retention = "statementRequestRetentionDays";
+        assertThat(ok(admin, get(SETTINGS + hour)).get("value").asInt()).isZero();
+        assertThat(ok(admin, get(SETTINGS + retention)).get("value").asInt()).isEqualTo(7);
+        read(admin, change(hour, "-1", before, UUID.randomUUID().toString())).andExpect(status().isUnprocessableContent());
+        read(admin, change(hour, "6", before, UUID.randomUUID().toString())).andExpect(status().isUnprocessableContent());
+        read(admin, change(retention, "1", before, UUID.randomUUID().toString())).andExpect(status().isUnprocessableContent());
+        read(admin, change(retention, "31", before, UUID.randomUUID().toString())).andExpect(status().isUnprocessableContent());
+        read(actor(UserRole.CUSTOMER), change(hour, "5", before, UUID.randomUUID().toString())).andExpect(status().isForbidden());
+        String key = UUID.randomUUID().toString();
+        var updated = ok(admin, change(hour, "5", before, key));
+        assertThat(updated.get("value").asInt()).isEqualTo(5);
+        read(admin, change(retention, "2", before, UUID.randomUUID().toString())).andExpect(status().isConflict());
+        read(admin, change(retention, "2", before + 1, UUID.randomUUID().toString())).andExpect(status().isOk());
+        assertThat(ok(admin, change(hour, "5", before, key))).isEqualTo(updated);
+        assertThat(ok(admin, get(SETTINGS + "notificationRetentionDays")).get("value").asInt()).isEqualTo(10);
+        var history = ok(admin, get(HISTORY).param("category", "statements"));
+        assertThat(history.get(0).get("previousValue").asInt()).isEqualTo(7);
+        assertThat(history.get(1).get("previousValue").asInt()).isZero();
         assertThat(auditCount(before + 1)).isOne();
         assertThat(auditCount(before + 2)).isOne();
     }

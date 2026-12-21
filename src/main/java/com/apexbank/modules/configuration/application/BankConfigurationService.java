@@ -245,6 +245,15 @@ public class BankConfigurationService {
     ) {
     }
 
+    public StatementPolicy getStatementPolicy() {
+        var row = readConfiguration(() -> new ApexBankException("STATEMENT_SERVICE_UNAVAILABLE",
+                HttpStatus.SERVICE_UNAVAILABLE, "Statement policy is temporarily unavailable."));
+        return new StatementPolicy(row.getStatementGenerationHourIst(), row.getStatementRequestRetentionDays(),
+                row.getConfigurationVersion());
+    }
+
+    public record StatementPolicy(int generationHourIst, int retentionDays, long version) {}
+
     private BankConfiguration readConfiguration(Supplier<ApexBankException> unavailable) {
         return findConfiguration(unavailable).orElseThrow(unavailable);
     }

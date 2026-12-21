@@ -29,6 +29,12 @@ class EmailConfig {
         );
     }
 
+    @Bean
+    AttachmentEmailSender attachmentEmailSender(JavaMailSender sender, EmailProperties properties, Environment environment) {
+        return new SmtpAttachmentEmailSender(sender, properties.from(),
+                environment.matchesProfiles("local & !prod", "test & !prod"));
+    }
+
     private static void validateProductionConfiguration(
             JavaMailSender javaMailSender
     ) {

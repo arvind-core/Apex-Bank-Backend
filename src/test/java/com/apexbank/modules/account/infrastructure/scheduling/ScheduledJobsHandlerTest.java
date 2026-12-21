@@ -1,6 +1,8 @@
 package com.apexbank.modules.account.infrastructure.scheduling;
 
 import com.amazonaws.services.lambda.runtime.Context;
+import com.apexbank.shared.scheduling.StatementJobRequested;
+import com.apexbank.shared.scheduling.StatementJobRequested.Kind;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -51,6 +53,39 @@ class ScheduledJobsHandlerTest {
         assertThatThrownBy(() -> handler.handleRequest(stream(" ".repeat(1025)), output, null))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(executed).containsExactly(id);
+    }
+
+    @Test
+    void statementEventsDispatchOnlyStrictBudgetedScans() throws Exception {
+        var received = new ArrayList<Kind>();
+        try (var application = new AnnotationConfigApplicationContext()) {
+            application.addApplicationListener(event -> {
+                if (event instanceof org.springframework.context.PayloadApplicationEvent<?> payload
+                        && payload.getPayload() instanceof StatementJobRequested requested) {
+                    received.add(requested.kind());
+                }
+            });
+            application.refresh();
+            var handler = new ScheduledJobsHandler();
+            ReflectionTestUtils.setField(handler, "applicationContext", application);
+            var context = mock(Context.class);
+            var output = new ByteArrayOutputStream();
+            String generation = "{\"type\":\"STATEMENT_GENERATION\"}";
+            String maintenance = "{\"type\":\"STATEMENT_MAINTENANCE\"}";
+            when(context.getRemainingTimeInMillis()).thenReturn(100, 90_000, 90_000);
+            handler.handleRequest(stream(generation), output, context);
+            assertThat(received).isEmpty();
+            handler.handleRequest(stream(generation), output, context);
+            handler.handleRequest(stream(maintenance), output, context);
+            assertThat(received).containsExactly(Kind.GENERATION, Kind.MAINTENANCE);
+            assertThatThrownBy(() -> handler.handleRequest(stream(generation), output, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> handler.handleRequest(stream(generation + "{}"), output, context))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> handler.handleRequest(stream(
+                    "{\"type\":\"STATEMENT_MAINTENANCE\",\"requestId\":\"foreign\"}"), output, context))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
     }
 
     private static ByteArrayInputStream stream(String value) {
