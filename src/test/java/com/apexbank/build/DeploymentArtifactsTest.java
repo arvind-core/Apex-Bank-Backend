@@ -32,6 +32,9 @@ class DeploymentArtifactsTest {
     private static final String CLEANUP_WORKER =
             "com/apexbank/modules/auth/application/cleanup/ScheduledAuthenticationCleanup.class";
     private static final String CLEANUP_EVENT = "com/apexbank/shared/scheduling/AuthenticationCleanupRequested.class";
+    private static final String REQUEST_CLEANUP_WORKER =
+            "com/apexbank/modules/account/application/cleanup/ScheduledRequestCleanup.class";
+    private static final String REQUEST_CLEANUP_EVENT = "com/apexbank/shared/scheduling/RequestCleanupRequested.class";
     private static final String MIGRATION = "V1__fixture.sql";
     private static final byte[] FIXTURE = {1, 2, 3};
     @TempDir private Path directory;
@@ -47,7 +50,8 @@ class DeploymentArtifactsTest {
         assertThat(Files.mismatch(first, second)).isEqualTo(-1);
         try (var zip = new ZipFile(first.toFile())) {
             assertThat(zip.stream().map(entry -> entry.getName()).toList())
-                    .contains(HANDLER, STATEMENT_WORKER, CLEANUP_WORKER, CLEANUP_EVENT, EMAIL_HANDLER,
+                    .contains(HANDLER, STATEMENT_WORKER, CLEANUP_WORKER, CLEANUP_EVENT, REQUEST_CLEANUP_WORKER,
+                            REQUEST_CLEANUP_EVENT, EMAIL_HANDLER,
                             TELEGRAM_HANDLER, LOAN_COLLECTION, BRANCH_TRANSFER_EXECUTION, BRANCH_DECOMMISSION_EXECUTION,
                             "application.yml", "application-prod.yml",
                             "db/migration/" + MIGRATION, "lib/scheduler-fixture.jar")
@@ -79,9 +83,10 @@ class DeploymentArtifactsTest {
         assertThat(run(jar, directory.resolve("scheduled-jobs.zip"))).isNotZero();
     }
 
-    @Test
-    void rejectsAnArtifactWithoutTheAuthenticationCleanupWorker() throws Exception {
-        var jar = writeHttpFixture(null, false);
+    @ParameterizedTest
+    @ValueSource(strings = {CLEANUP_WORKER, REQUEST_CLEANUP_WORKER, REQUEST_CLEANUP_EVENT})
+    void rejectsAnArtifactWithoutRequiredCleanupClasses(String omittedClass) throws Exception {
+        var jar = writeHttpFixture(null, omittedClass);
         assertThat(run(jar, directory.resolve("scheduled-jobs.zip"))).isNotZero();
     }
 
@@ -92,10 +97,10 @@ class DeploymentArtifactsTest {
     }
 
     private Path writeHttpFixture(String forbidden) throws IOException {
-        return writeHttpFixture(forbidden, true);
+        return writeHttpFixture(forbidden, null);
     }
 
-    private Path writeHttpFixture(String forbidden, boolean includeCleanupWorker) throws IOException {
+    private Path writeHttpFixture(String forbidden, String omittedClass) throws IOException {
         Files.createFile(directory.resolve(MIGRATION));
         var manifest = new Manifest();
         manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
@@ -103,16 +108,16 @@ class DeploymentArtifactsTest {
         manifest.getMainAttributes().putValue("Start-Class", "com.apexbank.ApexBankBackendApplication");
         var jar = directory.resolve("http.jar");
         try (var output = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
-            if (includeCleanupWorker) {
-                write(output, "BOOT-INF/classes/" + CLEANUP_WORKER);
-            }
-            for (String file : List.of(HANDLER, STATEMENT_WORKER, CLEANUP_EVENT, EMAIL_HANDLER, TELEGRAM_HANDLER,
+            for (String file : List.of(HANDLER, STATEMENT_WORKER, CLEANUP_WORKER, CLEANUP_EVENT,
+                    REQUEST_CLEANUP_WORKER, REQUEST_CLEANUP_EVENT, EMAIL_HANDLER, TELEGRAM_HANDLER,
                     LOAN_COLLECTION, BRANCH_TRANSFER_EXECUTION, BRANCH_DECOMMISSION_EXECUTION,
                     "com/apexbank/ApexBankBackendApplication.class",
                     "application.yml", "application-prod.yml", "logback-spring.xml", "db/migration/" + MIGRATION,
                     "redis/login-rate-limit.lua", "redis/otp-rate-limit.lua", "redis/refresh-token-state.lua",
                     "redis/debit-card-pin-attempts.lua")) {
-                write(output, "BOOT-INF/classes/" + file);
+                if (!file.equals(omittedClass)) {
+                    write(output, "BOOT-INF/classes/" + file);
+                }
             }
             for (String library : List.of("spring-boot", "scheduler", "sns", "aws-lambda-java-core", "postgresql",
                     "flyway-core", "flyway-database-postgresql")) {

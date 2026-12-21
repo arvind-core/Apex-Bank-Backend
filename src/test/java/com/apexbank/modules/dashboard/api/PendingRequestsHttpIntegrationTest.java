@@ -1,6 +1,7 @@
 package com.apexbank.modules.dashboard.api;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.account.application.cleanup.ScheduledRequestCleanup;
 import com.apexbank.modules.account.application.branchtransfer.BranchTransfers;
 import com.apexbank.modules.account.application.closure.AccountClosures;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
@@ -89,6 +90,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = {
         "apexbank.auth.jwt.enabled=true", "apexbank.customer.profile.http-enabled=true",
         "apexbank.account.http-enabled=true", "apexbank.organization.http-enabled=true",
+        "apexbank.account.request-cleanup-enabled=true",
         "apexbank.finance.central-ledger.injection-retention=PT1H", "apexbank.organization.branch-creation-retention=PT1H",
         "apexbank.account.opening-retention=PT1H", "apexbank.upi.bank-suffix=pending.test",
         "server.forward-headers-strategy=none"
@@ -113,6 +115,7 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private CustomerDashboard dashboard;
     @Autowired private ExecuteAccountTransfer payments;
     @Autowired private AccountClosures closures;
+    @Autowired private ScheduledRequestCleanup requestCleanup;
     @Autowired private BranchTransfers transfers;
     @Autowired private CustomerProfileChanges profiles;
     @Autowired private ScheduledPayments schedules;
@@ -154,7 +157,7 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
         UUID closure = closure(current);
         var branchRequest = transfers.create(owner, savings, target, "Private transfer reason", key());
         var profile = profiles.submit(owner, branch, new ProfileChanges("Private proposed name", null), "Profile reason", key());
-        profiles.submit(peer, branch, new ProfileChanges("Private proposed name", null), "Profile reason", key());
+        var peerProfile = profiles.submit(peer, branch, new ProfileChanges("Private proposed name", null), "Profile reason", key());
         UUID loan = loan(owner, savings);
         cards(owner, savings);
         UUID outward = money(savings, peer);
@@ -243,6 +246,28 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
         }
         clock.instant = branchRequest.validTill();
         check(row(page(owner, "?requestType=BRANCH_TRANSFER"), branchRequest.requestId()), "SCHEDULED", false);
+
+        clock.instant = clock.instant.isBefore(peerProfile.validTill()) ? peerProfile.validTill() : clock.instant;
+        doReturn(START.plus(Duration.ofHours(1))).when(databaseTime).now();
+        var excluded = List.of("account", "upi", "financial_transaction", "ledger_entry", "loan_application",
+                "credit_card_application", "card_limit_request", "debit_card", "credit_card", "otp_challenge",
+                "authentication_cleanup_schedule", "scheduled_payment", "branch_funding_request", "notification",
+                "idempotency_record");
+        var beforeCleanup = excluded.stream().map(this::storedRows).toList();
+        assertThat(requestCleanup.runDueBatch(() -> 20_000)).isPresent();
+        assertThat(jdbc.sql("SELECT count(*) FROM money_request WHERE id = :id")
+                .param("id", inward).query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("SELECT count(*) FROM customer_profile_change_request WHERE id = :id")
+                .param("id", peerProfile.requestId()).query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("SELECT count(*) FROM audit_log WHERE action = 'CUSTOMER_PROFILE_CHANGE_EXPIRED' AND entity_id = :id")
+                .param("id", peerProfile.requestId().toString()).query(Long.class).single()).isOne();
+        assertThat(excluded.stream().map(this::storedRows).toList()).isEqualTo(beforeCleanup);
+        assertThat(page(owner, "?requestType=MONEY_REQUEST").path("totalElements").asLong()).isZero();
+        check(row(page(owner, "?requestType=BRANCH_TRANSFER"), branchRequest.requestId()), "SCHEDULED", false);
+    }
+
+    private List<String> storedRows(String table) {
+        return jdbc.sql("SELECT to_jsonb(row)::text FROM " + table + " row ORDER BY 1").query(String.class).list();
     }
 
     @Test

@@ -9,6 +9,7 @@ import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.modules.configuration.domain.BankPolicyValues.RequestCleanupPolicy;
 import com.apexbank.modules.customer.application.profile.ProfileChangeExpiry;
 import com.apexbank.shared.scheduling.RequestCleanupActivation;
+import com.apexbank.shared.scheduling.RequestCleanupRequested;
 import com.apexbank.shared.time.DatabaseTime;
 import java.time.Clock;
 import java.time.Instant;
@@ -18,6 +19,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.function.IntSupplier;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.event.EventListener;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -30,7 +32,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 @Slf4j
 public class ScheduledRequestCleanup {
-    public static final int MIN_REMAINING_MILLIS = 20_000;
     private static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
     private static final int BATCH_SIZE = 25;
     private static final int TIMEOUT_SECONDS = 5;
@@ -66,6 +67,11 @@ public class ScheduledRequestCleanup {
         transaction.setTimeout(TIMEOUT_SECONDS);
     }
 
+    @EventListener
+    public void process(RequestCleanupRequested event) {
+        runDueBatch(event.remainingMillis());
+    }
+
     /** Runs at most one batch. An empty result means this tick processed no batch. */
     public Optional<Result> runDueBatch(IntSupplier remainingMillis) {
         if (!RequestCleanupActivation.enabled(environment)) {
@@ -75,7 +81,7 @@ public class ScheduledRequestCleanup {
                 || TransactionSynchronizationManager.isSynchronizationActive()) {
             throw new IllegalTransactionStateException("Request cleanup requires a standalone invocation");
         }
-        if (remainingMillis.getAsInt() < MIN_REMAINING_MILLIS) {
+        if (remainingMillis.getAsInt() < RequestCleanupRequested.MIN_REMAINING_MILLIS) {
             return Optional.empty();
         }
         var result = transaction.execute(status -> runLockedBatch(remainingMillis));
@@ -92,7 +98,7 @@ public class ScheduledRequestCleanup {
         }
         var policy = configuration.findRequestCleanupPolicy();
         if (policy.isEmpty() || !RequestCleanupActivation.enabled(environment)
-                || remainingMillis.getAsInt() < MIN_REMAINING_MILLIS) {
+                || remainingMillis.getAsInt() < RequestCleanupRequested.MIN_REMAINING_MILLIS) {
             return Optional.empty();
         }
 

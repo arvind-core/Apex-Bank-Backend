@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.cleanup;
 
+import com.amazonaws.services.lambda.runtime.Context;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.branchtransfer.BranchTransferExpiry;
 import com.apexbank.modules.account.application.cleanup.ScheduledRequestCleanup.Result;
@@ -7,6 +8,7 @@ import com.apexbank.modules.account.application.closure.AccountClosures;
 import com.apexbank.modules.account.application.moneyrequest.MoneyRequests;
 import com.apexbank.modules.account.infrastructure.persistence.RequestCleanupScheduleStore;
 import com.apexbank.modules.account.infrastructure.persistence.RequestCleanupScheduleStore.Progress;
+import com.apexbank.modules.account.infrastructure.scheduling.ScheduledJobsHandler;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.card.support.DebitCardFixtures;
@@ -14,7 +16,11 @@ import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.modules.customer.application.profile.ProfileChangeExpiry;
 import com.apexbank.modules.organization.application.funding.BranchFundingRequests;
 import com.apexbank.shared.time.DatabaseTime;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -42,16 +48,20 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.dao.DataAccessException;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
         "apexbank.account.request-cleanup-enabled=true", "apexbank.upi.bank-suffix=cleanup.test",
@@ -86,6 +96,7 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
     @Autowired private ProfileChangeExpiry profileChanges;
     @Autowired private AuditRecorder audit;
     @Autowired private BranchFundingRequests fundingRequests;
+    @Autowired private ConfigurableApplicationContext application;
 
     private UUID destination;
     private Actor destinationManager;
@@ -276,30 +287,91 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
     }
 
     @Test
+    void wireEventChecksTheLiveBudgetRollsBackAndRetriesOneDurableBatchAtATime() throws Exception {
+        var requests = allTypes();
+        Instant expired = databaseTime.now().minusSeconds(120);
+        for (int i = 0; i < 25; i++) {
+            money(expired);
+        }
+        var context = mock(Context.class);
+        var handler = wireHandler();
+        when(context.getRemainingTimeInMillis()).thenReturn(30_000, 20_000, 19_999);
+        assertThat(wireTick(handler, context)).isEqualTo("null");
+        assertAllExist(requests, true);
+        assertThat(progress()).isEqualTo(new Progress(null, null));
+
+        when(context.getRemainingTimeInMillis()).thenReturn(20_000);
+        jdbc.sql("""
+                ALTER TABLE audit_log ADD CONSTRAINT reject_wire_cleanup
+                CHECK (action <> 'CUSTOMER_PROFILE_CHANGE_EXPIRED') NOT VALID
+                """).update();
+        try {
+            assertThatThrownBy(() -> wireTick(handler, context)).isInstanceOf(DataAccessException.class);
+            assertAllExist(requests, true);
+            assertThat(jdbc.sql("SELECT count(*) FROM money_request").query(Integer.class).single()).isEqualTo(26);
+            assertThat(audits(BRANCH_AUDIT, requests.get(2))).isZero();
+            assertThat(progress()).isEqualTo(new Progress(null, null));
+        } finally {
+            jdbc.sql("ALTER TABLE audit_log DROP CONSTRAINT reject_wire_cleanup").update();
+        }
+        assertThat(wireTick(handler, context)).isEqualTo("null");
+        assertThat(jdbc.sql("SELECT id FROM money_request").query(UUID.class).list()).containsExactly(requests.getFirst());
+        assertThat(progress().activePass().slot()).isEqualTo(FIRST_DATE);
+        assertExpiryAudits(requests);
+        assertThat(wireTick(wireHandler(), context)).isEqualTo("null");
+        assertAllExist(requests, false);
+        assertThat(progress()).isEqualTo(new Progress(FIRST_DATE, null));
+        UUID later = money(expired);
+        assertThat(wireTick(handler, context)).isEqualTo("null");
+        assertThat(exists(MONEY, later)).isTrue();
+        assertExpiryAudits(requests);
+    }
+
+    @Test
     void competingTickSkipsLockedProgressAndDuplicateTickDoesNothing() throws Exception {
-        money(databaseTime.now().minusSeconds(60));
+        UUID expired = money(databaseTime.now().minusSeconds(60));
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var calls = new AtomicInteger();
+        var context = mock(Context.class);
+        when(context.getRemainingTimeInMillis()).thenAnswer(invocation -> {
+            if (calls.incrementAndGet() == 4) {
+                entered.countDown();
+                await(release);
+            }
+            return 20_000;
+        });
+        var competitor = mock(Context.class);
+        when(competitor.getRemainingTimeInMillis()).thenReturn(20_000);
+        var handler = wireHandler();
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
-            var first = pool.submit(() -> runner.runDueBatch(() -> {
-                if (calls.incrementAndGet() == 2) {
-                    entered.countDown();
-                    await(release);
-                }
-                return 20_000;
-            }));
+            var first = pool.submit(() -> wireTick(handler, context));
             try {
                 await(entered);
-                var second = pool.submit(() -> runner.runDueBatch(() -> 20_000));
-                assertThat(second.get(2, TimeUnit.SECONDS)).isEmpty();
+                var second = pool.submit(() -> wireTick(handler, competitor));
+                assertThat(second.get(2, TimeUnit.SECONDS)).isEqualTo("null");
+                assertThat(exists(MONEY, expired)).isTrue();
             } finally {
                 release.countDown();
             }
-            assertThat(first.get(5, TimeUnit.SECONDS)).contains(new Result(1, 0, 0, 0));
+            assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo("null");
         }
-        assertThat(runner.runDueBatch(() -> 20_000)).isEmpty();
+        assertThat(exists(MONEY, expired)).isFalse();
+        assertThat(wireTick(handler, competitor)).isEqualTo("null");
         assertThat(progress()).isEqualTo(new Progress(FIRST_DATE, null));
+    }
+
+    private ScheduledJobsHandler wireHandler() {
+        var handler = new ScheduledJobsHandler();
+        ReflectionTestUtils.setField(handler, "applicationContext", application);
+        return handler;
+    }
+
+    private static String wireTick(ScheduledJobsHandler handler, Context context) throws IOException {
+        var response = new ByteArrayOutputStream();
+        var payload = "{\"type\":\"REQUEST_CLEANUP\"}".getBytes(StandardCharsets.UTF_8);
+        handler.handleRequest(new ByteArrayInputStream(payload), response, context);
+        return response.toString(StandardCharsets.UTF_8);
     }
 
     @Test
