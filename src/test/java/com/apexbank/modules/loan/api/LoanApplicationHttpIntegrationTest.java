@@ -1,6 +1,8 @@
 package com.apexbank.modules.loan.api;
 
+import com.amazonaws.services.lambda.runtime.Context;
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.account.infrastructure.scheduling.ScheduledJobsHandler;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.dashboard.application.PendingRequests;
@@ -27,11 +29,14 @@ import com.apexbank.modules.auth.infrastructure.security.otp.SecureRandomOtpGene
 import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.trustscore.application.initialization.TrustScoreInitializationService;
 import com.apexbank.shared.exception.ApexBankException;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -63,6 +68,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -76,6 +82,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.util.AopTestUtils;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -95,6 +102,8 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -140,6 +149,7 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private LoanApplicationReadStore applicationReads;
     @Autowired private LoanContracts contracts;
     @Autowired private LoanOfferRecovery recovery;
+    @Autowired private ConfigurableApplicationContext context;
     @Autowired private InjectCentralFunds centralFunds;
     @Autowired private AccountAccess accountAccess;
     @Autowired private LoanDisbursementPosting posting;
@@ -895,6 +905,131 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
                     = (SELECT sum(outstanding_principal) FROM loan)
                 """).query(Boolean.class).single()).isTrue();
     }
+
+    @Test
+    void recoveryRollsBackACommitFailureAndContinuesThroughSpringDispatch() throws Exception {
+        Instant latest = jdbc.sql("SELECT max(updated_at) FROM ledger_account").query(OffsetDateTime.class).single().toInstant();
+        Instant start = latest.isAfter(NOW) ? latest : NOW;
+        clock.set(start);
+        UUID branch = lendingBranch("1200.00");
+        var first = fundedApplication(branch, "0");
+        var second = fundedApplication(branch, "0");
+        var revision = new ReviewRequest(Decision.APPROVE_WITH_DIFFERENT_AMOUNT, new BigDecimal("1000.00"), null);
+        var firstOffer = reviews.decide(branchManager, branch, first.application(), revision, key())
+                .review().application().review().offerId();
+        var secondOffer = reviews.decide(branchManager, branch, second.application(), revision, key())
+                .review().application().review().offerId();
+        postLoan(fundedApplication(branch, "0"), false);
+        UUID firstProof = acceptAwaitingFunds(first, firstOffer);
+        clock.set(start.plusSeconds(1));
+        UUID secondProof = acceptAwaitingFunds(second, secondOffer);
+        clock.set(recoveryDue(first));
+        assertThat(recovery.recover(() -> 45_000)).isPositive();
+        clock.set(recoveryDue(second));
+        assertThat(recovery.recover(() -> 45_000)).isPositive();
+        assertThat(originationCount(first.application())).isZero();
+        assertThat(originationCount(second.application())).isZero();
+        var firstDue = recoveryDue(first);
+        var secondDue = recoveryDue(second);
+        assertThat(firstDue).isBefore(secondDue);
+        clock.set(secondDue);
+        grantBranchFunding(submitBranchFunding(branch, 2000), 2000);
+
+        assertThat(recovery.recover(() -> 14_999)).isZero();
+        assertThatThrownBy(() -> new TransactionTemplate(transactions)
+                .execute(tx -> recovery.recover(() -> 45_000)))
+                .hasMessage("Loan origination recovery must run outside a transaction");
+        assertThat(recoveryDue(first)).isEqualTo(firstDue);
+        assertThat(recoveryDue(second)).isEqualTo(secondDue);
+        var before = recoveryPostingCounts();
+        var handler = new ScheduledJobsHandler();
+        ReflectionTestUtils.setField(handler, "applicationContext", context);
+        var lambda = mock(Context.class);
+        when(lambda.getRemainingTimeInMillis()).thenReturn(15_000);
+        byte[] event = "{\"type\":\"LOAN_ORIGINATION_RECOVERY\"}".getBytes(StandardCharsets.UTF_8);
+        var output = new ByteArrayOutputStream();
+        jdbc.sql("""
+                CREATE FUNCTION reject_first_recovery_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    RAISE EXCEPTION 'Synthetic recovery commit rejection' USING ERRCODE = '23514';
+                END;
+                $$
+                """).update();
+        try {
+            jdbc.sql("""
+                    CREATE CONSTRAINT TRIGGER reject_first_recovery_commit
+                    AFTER INSERT ON loan_origination DEFERRABLE INITIALLY DEFERRED
+                    FOR EACH ROW WHEN (NEW.application_id = '%s')
+                    EXECUTE FUNCTION reject_first_recovery_commit()
+                    """.formatted(first.application())).update();
+            assertThatThrownBy(() -> handler.handleRequest(new ByteArrayInputStream(event), output, lambda))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Loan origination recovery incomplete (failed candidates: 1)")
+                    .hasNoCause();
+        } finally {
+            jdbc.sql("DROP FUNCTION reject_first_recovery_commit() CASCADE").update();
+        }
+        assertThat(output.size()).isZero();
+        assertThat(recoveryDue(first)).isEqualTo(firstDue);
+        assertThat(originationCount(first.application())).isZero();
+        assertThat(originationCount(second.application())).isOne();
+        assertThat(accountBalance(first.account())).isEqualByComparingTo("20");
+        assertThat(accountBalance(second.account())).isEqualByComparingTo("1020");
+        assertThat(branchFunds(branch)).isEqualByComparingTo("1000");
+        assertRecoveryPostingDelta(before, 1);
+        assertThat(proofStatus(firstProof)).isEqualTo("CONSUMED");
+        assertThat(proofStatus(secondProof)).isEqualTo("CONSUMED");
+
+        handler.handleRequest(new ByteArrayInputStream(event), output, lambda);
+        assertThat(output.toString(StandardCharsets.UTF_8)).isEqualTo("null");
+        assertThat(recovery.recover(() -> 45_000)).isZero();
+        assertThat(originationCount(first.application())).isOne();
+        assertThat(originationCount(second.application())).isOne();
+        assertThat(accountBalance(first.account())).isEqualByComparingTo("1020");
+        assertThat(accountBalance(second.account())).isEqualByComparingTo("1020");
+        assertThat(branchFunds(branch)).isEqualByComparingTo("0");
+        assertRecoveryPostingDelta(before, 2);
+    }
+
+    private UUID acceptAwaitingFunds(PostingFixture fixture, UUID offer) {
+        String acceptanceKey = key();
+        var acceptance = new OfferResponse(fixture.application(), offer, LoanOffers.Response.ACCEPT, fixture.account(), true);
+        UUID proof = offers.startProof(fixture.owner(), acceptance, acceptanceKey, "127.0.0.1").challengeId();
+        offers.verifyProof(fixture.owner(), acceptance, acceptanceKey, proof, CODE, "127.0.0.1");
+        assertThat(offers.respond(fixture.owner(), acceptance, acceptanceKey, proof).status().name())
+                .isEqualTo("ACCEPTED_AWAITING_FUNDS");
+        return proof;
+    }
+
+    private Instant recoveryDue(PostingFixture fixture) {
+        return jdbc.sql("""
+                SELECT next_origination_attempt_at FROM loan_application WHERE id = :id AND status = 'ACCEPTED_AWAITING_FUNDS'
+                """).param("id", fixture.application()).query(OffsetDateTime.class).single().toInstant();
+    }
+
+    private BigDecimal accountBalance(UUID account) {
+        return jdbc.sql("SELECT balance FROM account WHERE id = :id").param("id", account).query(BigDecimal.class).single();
+    }
+
+    private RecoveryPostingCounts recoveryPostingCounts() {
+        return jdbc.sql("""
+                SELECT (SELECT count(*) FROM loan) AS contracts,
+                       (SELECT count(*) FROM loan_emi) AS installments,
+                       (SELECT count(*) FROM audit_log WHERE action = 'LOAN_DISBURSED') AS audits,
+                       (SELECT count(*) FROM financial_transaction WHERE transaction_type = 'LOAN_DISBURSEMENT') AS postings,
+                       (SELECT count(*) FROM ledger_entry e JOIN financial_transaction f ON f.id = e.financial_transaction_id
+                          WHERE f.transaction_type = 'LOAN_DISBURSEMENT') AS entries
+                """).query((row, index) -> new RecoveryPostingCounts(row.getLong("contracts"), row.getLong("installments"),
+                row.getLong("audits"), row.getLong("postings"), row.getLong("entries"))).single();
+    }
+
+    private void assertRecoveryPostingDelta(RecoveryPostingCounts before, int funded) {
+        assertThat(recoveryPostingCounts()).isEqualTo(new RecoveryPostingCounts(before.contracts() + funded,
+                before.installments() + 12L * funded, before.audits() + funded,
+                before.postings() + funded, before.entries() + 4L * funded));
+    }
+
+    private record RecoveryPostingCounts(long contracts, long installments, long audits, long postings, long entries) {}
 
     @Test
     void ordinaryShortageRequiresNewReviewWhileAcceptedOfferRecoversWithoutManager() throws Exception {

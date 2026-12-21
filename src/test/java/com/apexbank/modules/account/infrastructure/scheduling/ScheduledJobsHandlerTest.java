@@ -5,6 +5,8 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -136,6 +138,22 @@ class ScheduledJobsHandlerTest {
         assertThatThrownBy(() -> handler.handleRequest(Map.of("type", "LOAN_ORIGINATION_RECOVERY", "id", "extra"), context))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(executed).isEmpty();
+    }
+
+    @Test
+    void rejectsProductionLoanRecoveryEvenWhenLocalProfileIsAlsoActive() {
+        try (var application = new AnnotationConfigApplicationContext()) {
+            application.getEnvironment().setActiveProfiles("prod", "local");
+            application.refresh();
+            var handler = new ScheduledJobsHandler();
+            ReflectionTestUtils.setField(handler, "applicationContext", application);
+            var context = mock(Context.class);
+            var output = new ByteArrayOutputStream();
+
+            assertThatThrownBy(() -> handler.handleRequest(stream("{\"type\":\"LOAN_ORIGINATION_RECOVERY\"}"), output, context))
+                    .isInstanceOf(IllegalStateException.class).hasMessage("Loan origination recovery is not active");
+            assertThat(output.size()).isZero();
+        }
     }
 
     @Test

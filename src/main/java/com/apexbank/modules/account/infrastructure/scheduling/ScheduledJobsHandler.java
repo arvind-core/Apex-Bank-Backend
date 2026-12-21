@@ -12,6 +12,7 @@ import com.apexbank.modules.account.application.scheduled.ScheduledPaymentRecove
 import com.apexbank.modules.organization.application.decommission.BranchDecommissionExecution;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.type.TypeReference;
@@ -55,7 +56,7 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
         this.execution = this::executeInSpring;
         this.recovery = this::recoverInSpring;
         this.creditCards = remaining -> applicationContext().publishEvent(new CreditCardMaintenanceRequested(remaining));
-        this.loanRecovery = remaining -> applicationContext().publishEvent(new LoanOriginationRecoveryRequested(remaining));
+        this.loanRecovery = remaining -> dispatchLoanRecovery(applicationContext(), remaining);
         this.loanCollections = remaining -> applicationContext().publishEvent(new LoanCollectionRequested(remaining));
         this.branchTransfers = (slot, remaining) -> applicationContext().getBean(BranchTransferExecution.class).process(slot, remaining);
         this.branchDecommission = (slot, remaining) -> applicationContext().getBean(BranchDecommissionExecution.class)
@@ -263,5 +264,12 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
         applicationContext()
                 .getBean(ScheduledPaymentRecovery.class)
                 .recover(remainingMillis);
+    }
+
+    private static void dispatchLoanRecovery(ApplicationContext application, IntSupplier remainingMillis) {
+        if (!application.getEnvironment().matchesProfiles(LoanOriginationRecoveryRequested.WORKER_PROFILE)) {
+            throw new IllegalStateException("Loan origination recovery is not active");
+        }
+        application.publishEvent(new LoanOriginationRecoveryRequested(remainingMillis));
     }
 }
