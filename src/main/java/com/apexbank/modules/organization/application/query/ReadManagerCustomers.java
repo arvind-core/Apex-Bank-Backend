@@ -8,6 +8,7 @@ import com.apexbank.modules.organization.infrastructure.persistence.ManagerCusto
 import com.apexbank.modules.organization.infrastructure.persistence.ManagerWorkQueueReadStore;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.time.DatabaseTime;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -26,6 +27,7 @@ public class ReadManagerCustomers {
     private final ManagerCustomerReadStore reads;
     private final ManagerWorkQueueReadStore queue;
     private final Clock clock;
+    private final DatabaseTime databaseTime;
 
     public Page<Customer> list(AuthenticatedIdentity actor, UUID branch, String search, PageRequest page) {
         branches.requireAuthorizedBranch(actor, branch);
@@ -36,7 +38,7 @@ public class ReadManagerCustomers {
         branches.requireAuthorizedBranch(actor, branch);
         Instant now = clock.instant();
         var summary = reads.customer(branch, customer, now).orElseThrow(ReadManagerCustomers::notFound);
-        var pending = queue.forCustomer(branch, customer, now).stream()
+        var pending = queue.forCustomer(branch, customer, now, databaseTime.now()).stream()
                 .map(item -> new PendingReference(item.type().name(), item.requestId(), item.status(), item.detailPath())).toList();
         return new Detail(summary, reads.accounts(branch, customer, now), pending);
     }

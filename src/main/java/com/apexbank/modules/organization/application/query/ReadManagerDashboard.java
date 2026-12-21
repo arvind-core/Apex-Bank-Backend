@@ -10,6 +10,7 @@ import com.apexbank.modules.organization.infrastructure.persistence.ManagerWorkQ
 import com.apexbank.modules.organization.infrastructure.persistence.OrganizationReadStore;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.time.DatabaseTime;
 import java.time.Clock;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -27,13 +28,16 @@ public class ReadManagerDashboard {
     private final ManagerWorkQueueReadStore queue;
     private final ReadBranchMovements movements;
     private final Clock clock;
+    private final DatabaseTime databaseTime;
 
     public WorkQueue workQueue(AuthenticatedIdentity actor, UUID branch, WorkType type, PageRequest requestedPage) {
         access.requireAuthorizedBranch(actor, branch);
         var now = clock.instant();
-        var counts = queue.counts(branch, now);
+        var closureCutoff = databaseTime.now();
+        var counts = queue.counts(branch, now, closureCutoff);
         long total = counts.values().stream().mapToLong(Long::longValue).sum();
-        var page = requestedPage.result(queue.items(branch, now, type, requestedPage), type == null ? total : counts.get(type));
+        var page = requestedPage.result(queue.items(branch, now, closureCutoff, type, requestedPage),
+                type == null ? total : counts.get(type));
         return new WorkQueue(page.items(), page.page(), page.pageSize(), page.totalElements(), page.totalPages(), total, counts);
     }
 
@@ -46,8 +50,9 @@ public class ReadManagerDashboard {
         access.requireAuthorizedBranch(actor, branch);
         var now = clock.instant();
         var view = branchView(branch);
-        var counts = queue.counts(branch, now);
-        var preview = queue.items(branch, now, null, new PageRequest(0, 3, true));
+        var closureCutoff = databaseTime.now();
+        var counts = queue.counts(branch, now, closureCutoff);
+        var preview = queue.items(branch, now, closureCutoff, null, new PageRequest(0, 3, true));
         var recent = movements.list(branch, new ReadBranchMovements.Query(0, 5, null, null, null, false)).items();
         var selected = new BranchSummary(view.branchId(), view.branchCode(), view.ifsc(), view.name(), view.status());
         String path = "/api/v1/manager/branches/" + branch;

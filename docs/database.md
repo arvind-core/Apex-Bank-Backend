@@ -1372,6 +1372,12 @@ When a Manager approves a modified loan offer and the customer accepts that offe
 
 The local expiry use case deletes up to 100 expired pending reviews or open offers per call. It locks rows in deadline and ID order with `SKIP LOCKED` and records the expiry audit event in the same transaction. Resolved rows, accepted applications, product versions and any retained idempotency receipts remain available under their own retention rules.
 
+Accepted-offer recovery selects up to 100 due rows ordered by next attempt time and application ID.
+Each item uses a separate 10-second transaction after the 15-second remaining-time check. A rolled-back
+candidate remains due for the next pass. Successful postings, contracts, installments
+and audit events commit together. Discovery failure, cancellation or loss of database availability
+stops the pass.
+
 ## 10.2A `loan_origination`
 
 One immutable row ties the successful disbursement event to a unique application and loan ID.

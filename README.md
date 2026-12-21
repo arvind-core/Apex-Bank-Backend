@@ -23,6 +23,13 @@ Backend application for **Apex Bank**, a simulated banking platform modeling cus
 - **Containers:** Docker and Docker Compose (required for local PostgreSQL, Redis, Mailpit and Testcontainers integration tests)
 - **Build Tool:** Use the committed Maven Wrapper (`./mvnw`)
 
+## Verify application liveness locally
+
+On a running local backend, run `curl -fsS http://localhost:8080/actuator/health/liveness`
+or use **Actuator Liveness (Root Context)** in the Postman infrastructure
+folder. A healthy instance returns HTTP 200 with `{"status":"UP"}`.
+See the [liveness route and frontend startup contract](docs/api.md#21-application-liveness).
+
 ## Repository Structure
 
 This repository is the root of the Spring Boot Maven project:
@@ -1185,9 +1192,14 @@ and response requests in Postman with the same key to accept. Read the loan and 
 the owner’s bearer token. Review the customer transaction to see gross principal, fee and net credit.
 
 The local recovery job retries accepted offers awaiting funds. Ordinary shortages remain pending
-for a new Manager review. The scheduled-jobs handler accepts a local `LOAN_ORIGINATION_RECOVERY`
-event. Branch funding leaves ordinary applications in the Manager review queue and accepted offers in their independent recovery workflow. This feature uses
-local and test activation.
+for a new Manager review. Each recovery candidate commits independently. If an item fails, the pass
+continues within its time budget and reports a failed-candidate count. A later pass can retry the
+failed item. Repeated failures among the first 100 due offers can delay later offers because each
+pass starts with the same ordered scan.
+
+The scheduled-jobs handler dispatches `LOAN_ORIGINATION_RECOVERY` only with local or test
+activation. Production scheduling stays disabled pending approval of production worker activation,
+the recovery cadence and retries, and end-to-end delivery verification in staging.
 
 To replace an active loan's automatic payment account, use the loan mandate requests in Postman.
 Choose an active owned account, start the challenge, verify the Mailpit code and submit the account

@@ -55,6 +55,30 @@ PostgreSQL / supporting services
 
 The frontend never calls PostgreSQL, Redis, R2 or other backend infrastructure directly.
 
+## 2.1 Application liveness
+
+`GET /actuator/health/liveness` is a public Spring Boot Actuator endpoint
+at the application root. A healthy application returns `200 OK` with
+`{"status":"UP"}`. The response carries no session cookie or internal
+component details. The probe checks application liveness and leaves
+business state and dependency readiness checks to their own flows.
+
+The future frontend should start this request asynchronously from common
+app startup on any route. Set a `sessionStorage` marker before calling
+`fetch` with `credentials: "omit"`, `cache: "no-store"`, and no custom
+headers. If storage is blocked, set and check an in-memory marker for the
+current app instance. Ignore failures and let login and rendering continue
+immediately. With session storage available, refresh and navigation
+reuse the marker. The in-memory fallback applies for the life of the
+current app instance. A fresh tab normally starts a new session, while
+restored or copied sessions can inherit the marker. Use a single startup
+attempt with no timer or automatic retry.
+
+At deployment, verify that the real gateway routes this root path and
+check browser CORS, caching, and measured cold-start latency. Liveness
+reports application availability. Dependency readiness, reuse of the
+execution environment, and cost depend on the deployment.
+
 ---
 
 # 3. API Versioning
@@ -2563,6 +2587,10 @@ account or card by the final four digits. `navigation.detailPath` is a
 relative backend GET path. `navigation.cardId` applies to limit requests.
 Inapplicable fields may be absent or null. The existing detail APIs retain
 their authorization rules, including their scoped `404`.
+
+Account closure requests appear in this list and the dashboard preview only
+while their deadline is strictly later than the PostgreSQL cutoff sampled for
+the read. The same clock governs cancellation and Manager decisions.
 
 | `requestType` | Owned pending states and deadline | Detail GET (relative to `/api/v1`) | Cancellation |
 | --- | --- | --- | --- |
@@ -8921,6 +8949,10 @@ for account, loan and card workflows also require the existing account HTTP
 activation. Admin funding decisions, customer offer responses, scheduled
 execution and expired or settled work are excluded.
 
+The Manager queue, dashboard preview, and customer detail use a PostgreSQL
+cutoff for closure requests. Each response uses the same cutoff for its rows
+and totals. A closure request is excluded at its deadline.
+
 ## 121.2 Branch dashboard
 
 ```http
@@ -8929,7 +8961,7 @@ GET /api/v1/manager/branches/{branchId}/dashboard
 
 Uses the same activation, scope and cache policy and accepts no query
 parameters. `branch` identifies the selected branch. `asOf` is the UTC instant
-used for the read. `totalPending`, `countsByType`, and `workQueue` match the
+from the application clock. `totalPending`, `countsByType`, and `workQueue` match the
 queue's branch totals and first three available rows. `financialPosition`
 matches §119.1. `recentMovements` contains up to five rows from §119.2, newest
 first. `workQueuePath` and `financialMovementsPath` link to the full lists.

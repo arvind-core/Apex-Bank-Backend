@@ -11,6 +11,10 @@ spring:
 server:
   forward-headers-strategy: none
 
+logging:
+  level:
+    org.flywaydb.core.internal.command.DbMigrate: WARN
+
 apexbank:
   email:
     from: no-reply@apexbank.example

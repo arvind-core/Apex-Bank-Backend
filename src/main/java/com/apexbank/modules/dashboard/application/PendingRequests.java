@@ -3,6 +3,7 @@ package com.apexbank.modules.dashboard.application;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.dashboard.infrastructure.PendingRequestReadStore;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.apexbank.shared.time.DatabaseTime;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -20,6 +21,7 @@ public class PendingRequests {
     private final AccountAccess access;
     private final PendingRequestReadStore reads;
     private final Clock clock;
+    private final DatabaseTime databaseTime;
 
     public Page list(AuthenticatedIdentity actor, Filter filter) {
         return read(actor, filter, clock.instant().truncatedTo(ChronoUnit.MICROS));
@@ -33,9 +35,10 @@ public class PendingRequests {
 
     private Page read(AuthenticatedIdentity actor, Filter filter, Instant asOf) {
         UUID owner = access.requireReadableCustomer(actor);
-        long total = reads.count(owner, filter.type(), asOf);
+        Instant closureCutoff = databaseTime.now();
+        long total = reads.count(owner, filter.type(), asOf, closureCutoff);
         int offset = filter.page() * filter.pageSize();
-        var rows = offset < total ? reads.list(owner, filter, asOf) : List.<Item>of();
+        var rows = offset < total ? reads.list(owner, filter, asOf, closureCutoff) : List.<Item>of();
         return new Page(rows, filter.page(), filter.pageSize(), total, Math.ceilDiv(total, filter.pageSize()));
     }
 

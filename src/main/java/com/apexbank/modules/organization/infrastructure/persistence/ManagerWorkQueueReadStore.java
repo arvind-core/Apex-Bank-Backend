@@ -61,31 +61,33 @@ public class ManagerWorkQueueReadStore {
                   AND NOT EXISTS (SELECT FROM employee e WHERE e.user_account_id = u.id)
             )
             """;
-    private static final String ROWS = " FROM pending WHERE valid_till > :now";
+    private static final String ROWS = """
+             FROM pending WHERE valid_till > CASE WHEN type = 'ACCOUNT_CLOSURE' THEN :closureCutoff ELSE :now END
+            """;
     private static final String SELECT = "SELECT type, id, customer_id, status, created_at, valid_till";
     private static final String ORDER = " ORDER BY created_at, type, id";
 
     private final JdbcClient jdbc;
 
-    public Map<WorkType, Long> counts(UUID branch, Instant now) {
+    public Map<WorkType, Long> counts(UUID branch, Instant now, Instant closureCutoff) {
         var counts = new EnumMap<WorkType, Long>(WorkType.class);
         for (WorkType type : WorkType.values()) {
             counts.put(type, 0L);
         }
-        bind("SELECT type, count(*) AS total" + ROWS + " GROUP BY type", branch, now)
+        bind("SELECT type, count(*) AS total" + ROWS + " GROUP BY type", branch, now, closureCutoff)
                 .query((row, index) -> Map.entry(WorkType.valueOf(row.getString("type")), row.getLong("total")))
                 .list().forEach(entry -> counts.put(entry.getKey(), entry.getValue()));
         return Collections.unmodifiableMap(counts);
     }
 
-    public List<WorkItem> items(UUID branch, Instant now, WorkType type, PageRequest page) {
+    public List<WorkItem> items(UUID branch, Instant now, Instant closureCutoff, WorkType type, PageRequest page) {
         return map(bind(SELECT + ROWS + " AND (CAST(:type AS text) IS NULL OR type = :type)"
-                + ORDER + " LIMIT :limit OFFSET :offset", branch, now).param("type", type == null ? null : type.name())
+                + ORDER + " LIMIT :limit OFFSET :offset", branch, now, closureCutoff).param("type", type == null ? null : type.name())
                 .param("limit", page.pageSize()).param("offset", page.offset()), branch);
     }
 
-    public List<WorkItem> forCustomer(UUID branch, UUID customer, Instant now) {
-        return map(bind(SELECT + ROWS + " AND customer_id = :customer" + ORDER, branch, now)
+    public List<WorkItem> forCustomer(UUID branch, UUID customer, Instant now, Instant closureCutoff) {
+        return map(bind(SELECT + ROWS + " AND customer_id = :customer" + ORDER, branch, now, closureCutoff)
                 .param("customer", customer), branch);
     }
 
@@ -99,7 +101,8 @@ public class ManagerWorkQueueReadStore {
         }).list();
     }
 
-    private JdbcClient.StatementSpec bind(String sql, UUID branch, Instant now) {
-        return jdbc.sql(PENDING + sql).param("branch", branch).param("now", now.atOffset(ZoneOffset.UTC));
+    private JdbcClient.StatementSpec bind(String sql, UUID branch, Instant now, Instant closureCutoff) {
+        return jdbc.sql(PENDING + sql).param("branch", branch).param("now", now.atOffset(ZoneOffset.UTC))
+                .param("closureCutoff", closureCutoff.atOffset(ZoneOffset.UTC));
     }
 }

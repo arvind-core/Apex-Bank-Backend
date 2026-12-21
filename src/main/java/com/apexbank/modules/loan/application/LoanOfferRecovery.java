@@ -16,19 +16,24 @@ import com.apexbank.modules.organization.application.management.ManagerBranchAcc
 import com.apexbank.modules.trustscore.application.query.CurrentTrustScore;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.concurrent.CancellationException;
 import java.util.function.IntSupplier;
 import lombok.RequiredArgsConstructor;
-import org.springframework.context.event.EventListener;
 import org.springframework.context.annotation.Profile;
+import org.springframework.context.event.EventListener;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
-@Profile("(local | test) & !prod")
+@Profile(LoanOriginationRecoveryRequested.WORKER_PROFILE)
 @RequiredArgsConstructor
 public class LoanOfferRecovery {
     private static final int BATCH_SIZE = 100;
@@ -51,17 +56,68 @@ public class LoanOfferRecovery {
     }
 
     public int recover(IntSupplier remainingMillis) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Loan origination recovery must run outside a transaction");
+        }
+        requireNotInterrupted();
         int processed = 0;
+        int failures = 0;
         var transaction = new TransactionTemplate(transactions);
         transaction.setTimeout(10);
         for (var candidate : reads.recoveryCandidates(now(), BATCH_SIZE)) {
+            requireNotInterrupted();
             if (remainingMillis.getAsInt() < MIN_REMAINING_MILLIS) {
                 break;
             }
-            transaction.executeWithoutResult(ignored -> process(candidate));
-            processed++;
+            try {
+                transaction.executeWithoutResult(ignored -> process(candidate));
+                processed++;
+            } catch (RuntimeException failure) {
+                // TransactionTemplate has already handled rollback or commit failure here.
+                failures++;
+                if (stopAfter(failure)) {
+                    break;
+                }
+            }
+        }
+        requireNotInterrupted();
+        if (failures > 0) {
+            throw new IllegalStateException("Loan origination recovery incomplete (failed candidates: " + failures + ")");
         }
         return processed;
+    }
+
+    private static boolean stopAfter(RuntimeException failure) {
+        boolean databaseUnavailable = false;
+        requireNotInterrupted();
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            if (cause instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+                requireNotInterrupted();
+            }
+            if (cause instanceof CancellationException
+                    || cause instanceof SQLException sql && "57014".equals(sql.getSQLState())) {
+                throw new CancellationException("Loan origination recovery cancelled");
+            }
+            databaseUnavailable |= cause instanceof CannotCreateTransactionException
+                    || cause instanceof DataAccessResourceFailureException
+                    || cause instanceof SQLException sql && postgresUnavailable(sql.getSQLState());
+        }
+        return databaseUnavailable;
+    }
+
+    private static boolean postgresUnavailable(String state) {
+        return state != null && (state.startsWith("08") || state.equals("57P01")
+                || state.equals("57P02") || state.equals("57P03") || state.equals("53300"));
+    }
+
+    private static void requireNotInterrupted() {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new CancellationException("Loan origination recovery interrupted");
+        }
     }
 
     private void process(RecoveryCandidate candidate) {

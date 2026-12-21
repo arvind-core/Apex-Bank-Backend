@@ -27,6 +27,7 @@ import com.apexbank.modules.loan.application.LoanProducts;
 import com.apexbank.modules.loan.domain.LoanApplication;
 import com.apexbank.modules.loan.domain.LoanProduct;
 import com.apexbank.shared.money.Money;
+import com.apexbank.shared.time.DatabaseTime;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.security.SecureRandom;
@@ -71,6 +72,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -120,6 +122,7 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
     @MockitoSpyBean private JdbcClient dashboardJdbc;
     @MockitoSpyBean private CustomerDashboardReadStore dashboardReads;
     @MockitoSpyBean private AccountExpiry accountExpiry;
+    @MockitoSpyBean private DatabaseTime databaseTime;
 
     @DynamicPropertySource
     static void signingKeys(DynamicPropertyRegistry registry) {
@@ -396,6 +399,89 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
     }
 
     @Test
+    void closureDeadlinesAgreeAcrossReadSnapshotsAndWritesUnderClockSkew() throws Exception {
+        Actor owner = actor(UserRole.CUSTOMER);
+        Actor peer = actor(UserRole.CUSTOMER);
+        UUID savings = account(owner, AccountType.SAVINGS);
+        UUID closingAccount = zeroBalanceAccount(owner, AccountType.CURRENT);
+        UUID reviewBranch = createBranchFor(branchManager);
+        relocate(closingAccount, branch, reviewBranch);
+        var closure = closures.create(owner, closingAccount, "Synthetic closure", key());
+        UUID id = closure.requestId();
+        Instant deadline = closure.validTill();
+        UUID money = money(savings, peer, deadline.minusSeconds(3600), deadline);
+        String manager = "/api/v1/manager/branches/" + reviewBranch;
+        String customerDetail = manager + "/customers/" + customer(owner);
+        String review = manager + "/account-closure-requests/" + id;
+        long auditBefore = auditCount();
+
+        for (Instant cutoff : List.of(deadline.minusNanos(1000), deadline, deadline.plusNanos(1000))) {
+            boolean eligible = cutoff.isBefore(deadline);
+            int expected = eligible ? 1 : 0;
+            clock.instant = eligible ? deadline.plusSeconds(60) : deadline.minusSeconds(60);
+            doReturn(cutoff).when(databaseTime).now();
+            clearInvocations(databaseTime);
+
+            var filtered = page(owner, "?requestType=ACCOUNT_CLOSURE&pageSize=1");
+            assertThat(filtered.path("totalElements").asInt()).isEqualTo(expected);
+            assertThat(filtered.path("items").size()).isEqualTo(expected);
+            verify(databaseTime).now();
+            if (eligible) {
+                check(row(filtered, id), "PENDING", true);
+            }
+            var pageTwo = page(owner, "?requestType=ACCOUNT_CLOSURE&pageSize=1&page=1");
+            assertThat(pageTwo.path("totalElements").asInt()).isEqualTo(expected);
+            assertThat(pageTwo.path("items").isEmpty()).isTrue();
+            var board = dashboardPage(owner);
+            assertThat(board.path("asOf").asString()).isEqualTo(clock.instant.toString());
+            var preview = board.path("pendingRequests");
+            assertThat(preview.path("totalElements").asInt()).isOne();
+            check(row(preview, eligible ? id : money), "PENDING", true);
+            assertThat(page(owner, "?requestType=MONEY_REQUEST").path("totalElements").asInt()).isEqualTo(1 - expected);
+
+            clearInvocations(databaseTime);
+            mvc.perform(get(manager + "/work-queue").param("type", "ACCOUNT_CLOSURE").param("pageSize", "1")
+                            .header(HttpHeaders.AUTHORIZATION, bearer(branchManager)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(expected))
+                    .andExpect(jsonPath("$.totalPending").value(expected))
+                    .andExpect(jsonPath("$.countsByType.ACCOUNT_CLOSURE").value(expected))
+                    .andExpect(jsonPath("$.items.length()").value(expected));
+            verify(databaseTime).now();
+            var managerBoard = json.readTree(mvc.perform(get(manager + "/dashboard")
+                            .header(HttpHeaders.AUTHORIZATION, bearer(branchManager)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.totalPending").value(expected))
+                    .andExpect(jsonPath("$.countsByType.ACCOUNT_CLOSURE").value(expected))
+                    .andExpect(jsonPath("$.workQueue.length()").value(expected))
+                    .andReturn().getResponse().getContentAsString());
+            assertThat(managerBoard.path("asOf").asString()).isEqualTo(clock.instant.toString());
+            var detail = json.readTree(mvc.perform(get(customerDetail).header(HttpHeaders.AUTHORIZATION, bearer(branchManager)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.pendingRequests.length()").value(expected))
+                    .andReturn().getResponse().getContentAsString());
+            if (eligible) {
+                assertThat(managerBoard.at("/workQueue/0/requestId").asString()).isEqualTo(id.toString());
+                assertThat(detail.at("/pendingRequests/0/detailPath").asString()).isEqualTo(review);
+            }
+            mvc.perform(get(review).header(HttpHeaders.AUTHORIZATION, bearer(branchManager)))
+                    .andExpect(eligible ? status().isOk() : status().isNotFound());
+            if (!eligible) {
+                mvc.perform(delete("/api/v1/account-closure-requests/" + id).header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+                        .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CLOSURE_REQUEST_NOT_CANCELLABLE"));
+                mvc.perform(post(review + "/decision").header(HttpHeaders.AUTHORIZATION, bearer(branchManager))
+                                .header("Idempotency-Key", key()).contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"decision\":\"REJECT\",\"reason\":\"Synthetic review\"}"))
+                        .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("REQUEST_ALREADY_EXPIRED"));
+            }
+        }
+        assertThat(auditCount()).isEqualTo(auditBefore);
+        assertThat(jdbc.sql("SELECT status FROM account_closure_request WHERE id = :id")
+                .param("id", id).query(String.class).single()).isEqualTo("PENDING");
+        doReturn(deadline.minusNanos(1000)).when(databaseTime).now();
+        clock.instant = deadline.plusSeconds(60);
+        mvc.perform(delete("/api/v1/account-closure-requests/" + id).header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+                .andExpect(status().isNoContent());
+    }
+
+    @Test
     void dashboardUsesOneSnapshotAndBoundsProjectionQueriesAsHistoryGrows() {
         Actor owner = actor(UserRole.CUSTOMER);
         UUID savings = account(owner, AccountType.SAVINGS);
@@ -403,7 +489,7 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
         profiles.submit(owner, branch, new ProfileChanges("Fixture change", null), "Fixture reason", key());
         clearInvocations(dashboardJdbc);
         var small = dashboard.get(owner);
-        verify(dashboardJdbc, times(8)).sql(anyString());
+        verifyDashboardQueries();
         var snapshot = new TransactionTemplate(transactions);
         snapshot.setReadOnly(true);
         snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
@@ -432,12 +518,17 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
         }
         clearInvocations(dashboardJdbc);
         var large = dashboard.get(owner);
-        verify(dashboardJdbc, times(8)).sql(anyString());
+        verifyDashboardQueries();
         assertThat(large.recentActivity()).hasSize(5).doesNotHaveDuplicates();
         assertThat(large.recentActivity()).allMatch(activity -> activity.transactionAt().equals(tiedAt));
         assertThat(large.recentActivity().stream().map(activity -> activity.transactionReference()).toList())
                 .containsExactlyElementsOf(tiedReferences.stream().sorted(Comparator.reverseOrder()).limit(5).toList());
         assertThat(dashboard.get(owner).recentActivity()).isEqualTo(large.recentActivity());
+    }
+
+    private void verifyDashboardQueries() {
+        verify(dashboardJdbc, times(8)).sql(argThat(sql -> !sql.equals("select clock_timestamp()")));
+        verify(dashboardJdbc).sql("select clock_timestamp()");
     }
 
     @Test
@@ -550,6 +641,10 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
     }
 
     private UUID money(UUID account, Actor payer) {
+        return money(account, payer, START, START.plusSeconds(3600));
+    }
+
+    private UUID money(UUID account, Actor payer, Instant createdAt, Instant deadline) {
         return jdbc.sql("""
                 INSERT INTO money_request (id, requester_customer_id, payer_customer_id, requester_account_id,
                     requester_upi_snapshot, requester_account_number_snapshot, requester_display_name_snapshot,
@@ -559,7 +654,7 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
                        'PENDING', :now, :deadline
                 FROM account WHERE id = :account RETURNING id
                 """).param("payer", customer(payer)).param("account", account)
-                .param("now", START.atOffset(ZoneOffset.UTC)).param("deadline", START.plusSeconds(3600).atOffset(ZoneOffset.UTC))
+                .param("now", createdAt.atOffset(ZoneOffset.UTC)).param("deadline", deadline.atOffset(ZoneOffset.UTC))
                 .query(UUID.class).single();
     }
 

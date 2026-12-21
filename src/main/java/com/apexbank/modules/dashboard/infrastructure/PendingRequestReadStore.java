@@ -26,7 +26,7 @@ public class PendingRequestReadStore {
                        NULL::text, NULL::uuid, '****' || right(a.account_number, 4)
                   FROM account_closure_request r
                   JOIN account a ON (a.id, a.customer_id) = (r.account_id, r.customer_id)
-                 WHERE r.customer_id = :owner AND r.status = 'PENDING' AND r.valid_till > :asOf
+                 WHERE r.customer_id = :owner AND r.status = 'PENDING' AND r.valid_till > :closureCutoff
                 UNION ALL
                 SELECT 'BRANCH_TRANSFER', r.id, r.status, r.created_at,
                        CASE WHEN r.status IN ('SCHEDULED', 'PROCESSING') THEN NULL ELSE r.valid_till END,
@@ -85,23 +85,23 @@ public class PendingRequestReadStore {
     private static final String SCOPE = " FROM pending WHERE (cast(:type AS text) IS NULL OR request_type = :type)";
     private final JdbcClient jdbc;
 
-    public long count(UUID owner, Type type, Instant asOf) {
-        return query("SELECT count(*)" + SCOPE, owner, type, asOf).query(Long.class).single();
+    public long count(UUID owner, Type type, Instant asOf, Instant closureCutoff) {
+        return query("SELECT count(*)" + SCOPE, owner, type, asOf, closureCutoff).query(Long.class).single();
     }
 
-    public List<Item> list(UUID owner, Filter filter, Instant asOf) {
+    public List<Item> list(UUID owner, Filter filter, Instant asOf, Instant closureCutoff) {
         String order = filter.ascending() ? "ASC" : "DESC";
         return query("SELECT request_type, id, status, created_at, valid_till, cancellable, direction, card_id, hint"
                 + SCOPE + " ORDER BY created_at " + order + ", request_type COLLATE \"C\", id LIMIT :size OFFSET :offset",
-                owner, filter.type(), asOf)
+                owner, filter.type(), asOf, closureCutoff)
                 .param("size", filter.pageSize()).param("offset", filter.page() * filter.pageSize())
                 .query((row, index) -> item(row)).list();
     }
 
-    private JdbcClient.StatementSpec query(String statement, UUID owner, Type type, Instant asOf) {
+    private JdbcClient.StatementSpec query(String statement, UUID owner, Type type, Instant asOf, Instant closureCutoff) {
         return jdbc.sql(ACTIVE_REQUESTS + statement)
                 .param("owner", owner).param("type", type == null ? null : type.name())
-                .param("asOf", asOf.atOffset(ZoneOffset.UTC));
+                .param("asOf", asOf.atOffset(ZoneOffset.UTC)).param("closureCutoff", closureCutoff.atOffset(ZoneOffset.UTC));
     }
 
     private static Item item(ResultSet row) throws SQLException {
