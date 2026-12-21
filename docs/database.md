@@ -1525,48 +1525,47 @@ The score row serializes concurrent decisions for that customer.
 
 ## 12.1 `notification`
 
-Purpose: logical notification record for a recipient.
+V83 adds the temporary inbox. `recipient_id` references `user_account.id`.
+`event_id` identifies the committed outcome, and the constraint on
+`(event_id, recipient_id, type)` prevents a duplicate logical notice.
+Category, priority, safe title and message, and an optional allowlisted
+relative link are stored with `created_at`, `read_at` and `valid_until`.
+`reference_type`, `reference_id` and `branch_id` are internal.
 
-Key fields:
+Indexes cover a recipient's newest-first page, unread items and expiry.
+The retained Admin funding notice joins the durable funding request by
+its internal reference. The notification retains its original expiry
+when the request is decided. Cleanup leaves the funding history intact.
 
-- `id`
-- recipient `user_account_id`
-- notification type
-- title/message/template data
-- business reference where applicable
-- read/unread state
-- `valid_until`
-- created timestamp
-
-This table does not contain fixed columns such as `email_status` or `telegram_status`.
-
----
+`bank_configuration.notification_retention_days` (default 10, range 1–365)
+and `notification_cleanup_interval_hours` (default 24, range 1–168) use
+the existing shared Admin version and audited change history.
 
 ## 12.2 `notification_delivery`
 
-Purpose: delivery state for one notification through one external channel.
+V84 adds one delivery per `(notification_id, channel)` for `EMAIL` or
+`TELEGRAM`. The indexed channel queue stores status, a destination
+revision, next due time or lease deadline, lease owner, publication and
+submission counts, the last submission attempt and provider acceptance
+timestamps, an ambiguity flag, and a bounded failure code. Deleting a
+notification cascades only to its deliveries.
 
-Key fields:
+New UUID revisions on customer and employee email and customer Telegram
+linkage rotate on changes. The prior revision stays invalid if an address
+or a chat is later reused. Delivery rows carry revisions and resolve the
+current address or chat only for a live owned attempt. The single-row
+`notification_cleanup_schedule` serializes cleanup and retains the last
+completed pass.
 
-- `id`
-- `notification_id`
-- `channel` — `EMAIL`, `TELEGRAM`, and future channels
-- delivery status
-- attempt count
-- last attempt timestamp
-- provider identifier/status where useful
-- error information where useful
-- timestamps
+## 12.3 Reconciliation
 
-Constraint:
-
-```text
-UNIQUE(notification_id, channel)
-```
-
-This keeps delivery channels independent. Adding WhatsApp, SMS, push, or another supported channel does not require adding new columns to `notification`.
-
-A failed Telegram delivery must not roll back a successful financial transaction or block an independent Email delivery.
+V85 adds typed optional communication fields to the existing `audit_log`
+and indexes the marked subset and relevant financial transaction types.
+Each `notification_reconciliation_cursor` row stores the last committed
+transaction-ID/UUID pair for a source. Its initial position is the
+migration transaction. The checkpoint and generated notices are part of
+one short database transaction. The checkpoint survives inbox expiry so
+an old business outcome does not recreate a deleted notice.
 
 ---
 

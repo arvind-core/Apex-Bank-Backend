@@ -2260,8 +2260,8 @@ The existing scheduled-payment worker processes deletion intent after commit.
 Other senders' instructions retain their saved recipient identity and fail
 if the old address is retired, including when another customer reuses the
 number. A money request with a retired receiving UPI fails its original-mapping
-check. Scheduled-payment failure facts remain in the audit trail for the
-deferred notification integration.
+check. The committed scheduled-payment outcome produces a notice to the sender
+through the local notification reconciliation boundary.
 
 ---
 
@@ -8363,7 +8363,7 @@ Rules:
 - A reason is required.
 - Required security checks are performed by the backend.
 - The operation creates the required audit record.
-- The planned notification module must deliver the Manager suspension event after commit.
+- Local notification reconciliation creates the notice from the committed Manager suspension outcome.
 - Manager suspension deletes unexpired outgoing schedules whose scheduled
   time is earlier than the suspension end. Incoming instructions remain
   with their senders.
@@ -8767,8 +8767,8 @@ After a move, use the new branch IFSC with the existing account number.
 Saved beneficiaries resolve the new IFSC from their original account ID.
 An unused proof bound to the former routing must be verified again.
 
-Delivery of customer notifications for the durable outcomes requires
-separate integration.
+The local notification worker reconciles committed branch-transfer decisions
+and terminal results. See [Notification Architecture](architecture.md#13-notification-architecture).
 
 ---
 
@@ -10611,10 +10611,11 @@ PATCH /api/v1/admin/configuration
 with an unrestricted JSON object that allows arbitrary keys.
 
 The live catalog in §136.1 is the source of HTTP availability. Loan
-products use their dedicated endpoints. Support contacts, notification and
-statement retention, cleanup schedules, capital ratios and branch lending
-limits have no control in this catalog. Deployment and employee security
-settings are outside Admin configuration.
+products use their dedicated endpoints. The `notifications` category contains
+`notificationRetentionDays` and `notificationCleanupIntervalHours`. Both
+use whole numbers and the shared expected version, reason, idempotency and
+history rules. Other cleanup schedules, support contacts, statement retention,
+capital ratios and branch lending limits remain outside this catalog.
 
 Settings must be individually recognized by the backend so that type checking, allowed ranges and cross-setting validation are enforceable.
 
@@ -10817,7 +10818,17 @@ A failed optional external delivery must not remove or invalidate the in-app not
 
 Notification records use their stored `validUntil` value for retention. Cleanup may happen later than the expiry time.
 
-Funding-request notifications are the exception: they remain available while the related funding request is pending.
+An Admin's pending funding notice remains visible while its durable request
+is pending, including after the stored expiry or a Manager replacement. On
+decision, the stored expiry applies again. A Manager's branch-scoped notice
+also requires a current assignment to the branch.
+
+The routes require `apexbank.notification.http-enabled=true`, JWT enabled
+and a direct `local` or `test` profile with `server.forward-headers-strategy=none`.
+Any active `prod` profile disables the routes. Responses use `Cache-Control:
+no-store`. Each request validates the current identity and role. A deep link
+is an allowlisted relative application path and its target authorizes its
+own request.
 
 ---
 
@@ -10845,9 +10856,16 @@ from
 until
 ```
 
-`read` may be used to retrieve only unread or only read notifications.
+`page` defaults to 0 and accepts 0–1000. `pageSize` defaults to 20 and accepts
+1–100. `read` accepts `true` or `false`. `priority` accepts `LOW`, `NORMAL`
+or `HIGH`. `notificationType` accepts a case-sensitive event type from the
+[notification event matrix](architecture.md#13-notification-architecture).
+`from` is inclusive and `until` is exclusive. Use UTC timestamps with a `Z`
+suffix and put `from` before `until` when both are present. Unknown,
+duplicate, empty, and malformed query values return `INVALID_NOTIFICATION_FILTER`.
 
-Results are ordered newest first unless another ordering option is explicitly added later.
+Rows are ordered by `createdAt` descending, then by UUID descending.
+The page and total are read from the same database snapshot.
 
 ### Response
 
@@ -10894,7 +10912,8 @@ Possible responses:
 | Notification found and accessible | `200 OK` |
 | Notification does not exist or is outside the user's scope | `404 Not Found` |
 
-A notification that has already been cleaned up is treated as not found.
+Missing, foreign and expired items use the same `NOTIFICATION_NOT_FOUND`
+response. The detail, read and count routes accept no filters.
 
 ---
 
@@ -10974,21 +10993,11 @@ The count is based on retained notification records available to the authenticat
 
 Notification creation and delivery are handled separately from the customer-facing API response.
 
-The normal flow is:
-
-```text
-Business event
-      ↓
-Create Notification
-      ↓
-Create NotificationDelivery rows
-      ↓
-SNS
-      ↓
-SQS
-      ↓
-Email / Telegram provider
-```
+Local reconciliation reads committed business outcomes and creates the
+inbox row and eligible delivery rows together. The local worker can submit
+email to Mailpit. Provider acceptance marks an external attempt as `SENT`.
+The delivery lease and receipt interfaces also support the planned SNS
+publisher and separate EMAIL and TELEGRAM SQS consumers.
 
 The notification API does not wait for optional email/Telegram delivery to complete before returning a successful notification creation result from the originating business operation.
 
@@ -11019,9 +11028,9 @@ Common errors include:
 | Code | HTTP Status | Meaning |
 |---|---:|---|
 | `NOTIFICATION_NOT_FOUND` | `404` | Notification does not exist or is outside the caller's scope |
-| `NOTIFICATION_ACCESS_DENIED` | `403` | Caller is not allowed to access the notification |
-| `INVALID_NOTIFICATION_FILTER` | `400` | Query/filter value is invalid |
-| `NOTIFICATION_OPERATION_FAILED` | `500` | Unexpected internal failure |
+| `NOTIFICATION_ACCESS_DENIED` | `403` | The notification route denied the request |
+| `INVALID_NOTIFICATION_FILTER` | `400` | Invalid query, identifier or input |
+| `NOTIFICATION_OPERATION_FAILED` | `500` | The notification storage operation failed |
 
 The API never exposes provider credentials, raw queue errors, internal exception traces or infrastructure identifiers.
 

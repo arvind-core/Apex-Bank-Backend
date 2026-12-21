@@ -541,8 +541,9 @@ The account itself is not physically deleted. The final state is CLOSED and the 
 
 In local operation a bounded worker uses stored PostgreSQL deadlines for
 suspension expiry, closure and request cleanup. The test profile can invoke
-the same processor. Production EventBridge and customer notifications will
-be integrated with the planned infrastructure. Scheduled payment conflict
+the same processor. Local notification reconciliation uses committed lifecycle
+outcomes. Production EventBridge and external notification adapters are separate.
+Scheduled payment conflict
 checks are implemented. Automatic card payment conflict checks remain
 deferred to the card workflow. Loan and credit-card obligations will add
 closure checks at request and approval time.
@@ -1027,7 +1028,8 @@ Scheduler adapter, dedicated handler and durable registration, deletion and
 recovery are verified locally. The deployment-stage review covers live AWS
 verification, production HTTP activation, recovery cadence and its Neon
 compute impact, artifact delivery, Flyway ownership and asynchronous retry
-settings. Notification delivery remains pending.
+settings. Local payment outcomes feed the notification inbox and the opt-in
+Mailpit delivery worker.
 
 ---
 
@@ -2503,9 +2505,14 @@ Each external delivery channel has its own queue/consumer path and dead-letter q
 
 Notification processing must be idempotent because asynchronous delivery may be retried or delivered more than once.
 
-The notification record is created as part of the relevant database operation where applicable, but notification publication/delivery must not determine whether the underlying financial transaction succeeds or fails. A notification failure must not roll back a successful financial transaction.
+The business transaction commits its financial or audited outcome first.
+Notification creation uses a short independent transaction that reconciles those
+durable outcomes. Notification and delivery failures cannot change a committed
+business result.
 
-A separate transactional outbox is not used in V1. The notification and its delivery records provide the persistent state needed for retry and recovery. A retry process can find delivery records that still need channel delivery and attempt publication again.
+The notification and delivery records provide the persistent retry state.
+Reconciliation checkpoints advance with notification creation and survive
+notification cleanup. See the [event matrix and delivery rules](architecture.md#13-notification-architecture).
 
 Notification delivery is considered successful when the relevant delivery provider accepts the message for sending. Final inbox/device delivery is not required for the delivery record to be marked successful.
 
@@ -2537,7 +2544,11 @@ This keeps existing notifications on their old expiry without requiring policy-v
 
 Notification deletion does not need to happen exactly at the expiry moment.
 
-A scheduled cleanup job can run at an Admin-defined interval suitable for this low-volume learning project.
+The Admin catalog exposes `notificationRetentionDays` (1–365 days, default 10)
+and `notificationCleanupIntervalHours` (1–168 hours, default 24). The local
+cleanup worker serializes runs and deletes expired rows in batches of 250.
+The interval is measured from completion of the last pass. If a full batch
+was removed, the next worker tick can continue the pass.
 
 The cleanup query removes notifications whose `validUntil` date has passed, except notifications tied to funding requests that are still pending.
 

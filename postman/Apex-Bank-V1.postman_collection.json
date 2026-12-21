@@ -18936,30 +18936,57 @@
     },
     {
       "name": "14 - Notifications",
-      "description": "**Domain Group:** Logical In-App Notifications (`docs/api.md` Sections 144–152)\n**Part of Planning Group:** Notifications / Statements (10 total endpoints in `api.md` Section 164.15; 5 concrete Notification endpoints).\n**Required Role:** Authenticated (`CUSTOMER`, `MANAGER`, or `ADMIN`)\n\n### Documented V1 Endpoints (5)\n1. `GET /api/v1/notifications` (145 — Paginated)\n2. `GET /api/v1/notifications/{notificationId}` (146)\n3. `POST /api/v1/notifications/{notificationId}/read` (147)\n4. `POST /api/v1/notifications/read-all` (148)\n5. `GET /api/v1/notifications/unread-count` (149)",
+      "description": "API §§144–152. Enable direct local notification HTTP and reconciliation, then create a synthetic business outcome. Set notificationRole to CUSTOMER, MANAGER or ADMIN and sign in using the corresponding local request. Set notificationId to an item from that same inbox before running detail or mark-read.",
+      "auth": {
+        "type": "bearer",
+        "bearer": [
+          {
+            "key": "token",
+            "value": "{{notificationAccessToken}}",
+            "type": "string"
+          }
+        ]
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const tokenKeyByRole = {",
+              "    CUSTOMER: \"customerAccessToken\",",
+              "    MANAGER: \"managerAccessToken\",",
+              "    ADMIN: \"adminAccessToken\"",
+              "};",
+              "const role = pm.variables.get(\"notificationRole\") || \"CUSTOMER\";",
+              "const key = tokenKeyByRole[role];",
+              "if (!key) throw new Error(\"Set notificationRole to CUSTOMER, MANAGER or ADMIN.\");",
+              "const token = pm.variables.get(key);",
+              "if (!token) throw new Error(\"Sign in locally as the selected role first.\");",
+              "pm.variables.set(\"notificationAccessToken\", token);"
+            ]
+          }
+        }
+      ],
       "item": [
         {
-          "name": "List Notifications [CONTRACT - UNIMPLEMENTED]",
+          "name": "List Notifications",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: returns paginated notifications\", function () {",
-                  "        pm.expect(body).to.have.property(\"items\").that.is.an(\"array\");",
-                  "        pm.expect(body).to.have.property(\"page\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"pageSize\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"totalElements\").that.is.a(\"number\");",
-                  "        pm.expect(body).to.have.property(\"totalPages\").that.is.a(\"number\");",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Notifications module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.test(\"Returns 200 with cache disabled\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "});",
+                  "pm.test(\"Returns the documented page and item fields\", function () {",
+                  "    const page = pm.response.json();",
+                  "    pm.expect(page).to.have.all.keys(\"items\", \"page\", \"pageSize\", \"totalElements\", \"totalPages\");",
+                  "    pm.expect(page.items).to.be.an(\"array\");",
+                  "    page.items.forEach(item => pm.expect(item).to.have.all.keys(\"id\", \"priority\", \"read\", \"type\", \"title\", \"message\", \"createdAt\", \"validUntil\", \"deepLink\"));",
+                  "});"
                 ]
               }
             }
@@ -18983,6 +19010,14 @@
               ],
               "query": [
                 {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                },
+                {
                   "key": "read",
                   "value": "false",
                   "disabled": true
@@ -18993,37 +19028,169 @@
                   "disabled": true
                 },
                 {
-                  "key": "page",
-                  "value": "0"
+                  "key": "notificationType",
+                  "value": "TRANSACTION_SUCCESS",
+                  "disabled": true
                 },
                 {
-                  "key": "pageSize",
-                  "value": "20"
+                  "key": "from",
+                  "value": "2026-10-01T00:00:00Z",
+                  "disabled": true
+                },
+                {
+                  "key": "until",
+                  "value": "2026-11-01T00:00:00Z",
+                  "disabled": true
                 }
               ]
             },
-            "description": "`docs/api.md` Section 145 — Returns paginated logical notifications for the authenticated user (`CUSTOMER`, `MANAGER`, or `ADMIN`)."
+            "description": "API §145. Only retained notifications from the current inbox."
           },
           "response": []
         },
         {
-          "name": "Get Unread Notification Count [CONTRACT - UNIMPLEMENTED]",
+          "name": "Get Notification",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: returns numeric unread count\", function () {",
-                  "        pm.expect(body).to.have.property(\"count\").that.is.a(\"number\");",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Notifications module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.test(\"Returns 200 with cache disabled\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "});",
+                  "pm.test(\"Returns the documented item fields\", function () {",
+                  "    const item = pm.response.json();",
+                  "    pm.expect(item).to.have.all.keys(\"id\", \"priority\", \"read\", \"type\", \"title\", \"message\", \"createdAt\", \"validUntil\", \"deepLink\");",
+                  "    pm.expect(item.id).to.equal(pm.variables.get(\"notificationId\"));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/notifications/{{notificationId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications",
+                "{{notificationId}}"
+              ]
+            },
+            "description": "API §146. Use a retained item from the current inbox."
+          },
+          "response": []
+        },
+        {
+          "name": "Mark Notification as Read",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns 200 with cache disabled\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "});",
+                  "pm.test(\"Returns the documented item fields\", function () {",
+                  "    const item = pm.response.json();",
+                  "    pm.expect(item).to.have.all.keys(\"id\", \"priority\", \"read\", \"type\", \"title\", \"message\", \"createdAt\", \"validUntil\", \"deepLink\");",
+                  "    pm.expect(item.id).to.equal(pm.variables.get(\"notificationId\"));",
+                  "});",
+                  "pm.test(\"Item is read\", () => pm.expect(pm.response.json().read).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/notifications/{{notificationId}}/read",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications",
+                "{{notificationId}}",
+                "read"
+              ]
+            },
+            "description": "API §147. Repeat with the same item to verify idempotency."
+          },
+          "response": []
+        },
+        {
+          "name": "Mark All Notifications as Read",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns 200 with cache disabled\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "});",
+                  "pm.test(\"Counts updated unread items\", () => pm.expect(pm.response.json()).to.have.property(\"updatedCount\").that.is.a(\"number\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/notifications/read-all",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications",
+                "read-all"
+              ]
+            },
+            "description": "API §148. Repeat to receive updatedCount 0 when no newer items exist."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Unread Notification Count",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns 200 with cache disabled\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "});",
+                  "pm.test(\"Returns the unread count\", () => pm.expect(pm.response.json()).to.have.property(\"count\").that.is.a(\"number\"));"
                 ]
               }
             }
@@ -19047,7 +19214,7 @@
                 "unread-count"
               ]
             },
-            "description": "`docs/api.md` Section 149 — Returns the count of retained unread notifications for the authenticated user."
+            "description": "API §149. Counts unread items currently visible to this signed-in user."
           },
           "response": []
         }

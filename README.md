@@ -50,6 +50,32 @@ Apex-Bank-Backend/
 └── README.md
 ```
 
+## Local notifications
+
+From a direct `local` profile with JWT enabled and
+`server.forward-headers-strategy=none`, opt in to the features you are
+testing. These settings also work under `test` and are disabled when
+`prod` is active.
+
+| Setting | Local behavior |
+|---|---|
+| `apexbank.notification.http-enabled=true` | Enables the five authenticated inbox routes. |
+| `apexbank.notification.reconciliation-enabled=true` | Creates notices and eligible deliveries from committed outcomes. |
+| `apexbank.notification.delivery-enabled=true` | Processes email deliveries using local loopback Mailpit SMTP. |
+| `apexbank.notification.cleanup-enabled=true` | Runs bounded expiration cleanup at the Admin-configured interval. |
+| `apexbank.notification.telegram-delivery-enabled=true` | Allows processing optional Telegram deliveries when the general delivery flag is on and an adapter supplies a sender. |
+
+Generate a synthetic business outcome and use **14 - Notifications** in the
+Postman collection. Use the access token for the role selected in
+`notificationRole`. Copy an item ID from that inbox into `notificationId`
+for detail and mark-read. Open local Mailpit to verify mandatory email.
+OTP and account proof traffic continue through their existing flows.
+
+The Admin configuration category `notifications` exposes retention
+and cleanup settings using the existing policy controls. See the
+[API](docs/api.md#144-notification-api-overview) and the
+[event matrix and delivery contracts](docs/architecture.md#13-notification-architecture).
+
 ## Account Branch Transfer Requests
 
 With the account and organization HTTP features enabled in the local profile,
@@ -73,7 +99,7 @@ waiting for wall-clock time.
 The scheduled-jobs ZIP recognizes
 `{"type":"BRANCH_TRANSFER_EXECUTION","plannedSlot":"2028-01-01T20:30:00Z"}`.
 `plannedSlot` is the UTC instant of a 02:00 Asia/Kolkata opening. Production
-schedule creation, permissions, and customer notification delivery require
+schedule creation, permissions and external notification adapters require
 separate deployment setup.
 
 ## Branch decommissioning
@@ -855,8 +881,8 @@ as its complete value.
 
 The local worker polls stored PostgreSQL deadlines for suspension expiry,
 final closure, and closure request cleanup. Tests can invoke the same
-processor directly. Production EventBridge and customer notification
-delivery are deferred. Account closure also checks the existing card, loan,
+processor directly. The local inbox uses committed lifecycle outcomes.
+Production EventBridge delivery is separate. Account closure also checks the existing card, loan,
 scheduled-payment and branch-transfer obligations.
 
 ## Core Transfers and Beneficiaries
@@ -896,7 +922,7 @@ midnight in Asia/Kolkata.
 
 The Mailpit-backed integration test above covers same-branch, cross-branch
 and own-account transfers, exact OTP binding, cooling and reconciliation.
-Transaction notification delivery is deferred and remains outside posting.
+Local transfer notifications are reconciled from committed transactions.
 
 ## Custom UPI Management
 
@@ -944,8 +970,7 @@ history with `transferMethod=UPI` to see both types of payment.
 
 The genuine-login test exercises account, own-account, UPI and phone
 payments, beneficiary cooling, and reconciliation across accounts and branches.
-Production scheduling and external transaction notification delivery remain
-deferred.
+Production scheduling and external delivery adapters require separate setup.
 
 ## Money Requests
 
@@ -980,8 +1005,8 @@ can still read `active=false` until cleanup, and attempted resolution
 returns `409 MONEY_REQUEST_EXPIRED`. With direct Account HTTP enabled in
 the `local` profile, the lifecycle worker runs every 30 seconds and removes
 up to 100 expired money requests per pass. The application cleanup operation
-is also available for future scheduler integration. Cloud scheduling and
-external notifications are deferred.
+is also available for future scheduler integration. Creation and resolution
+feed local notifications. Cloud scheduling is separate.
 
 The Mailpit-backed `LoginHttpLifecycleIntegrationTest` covers genuine
 sign-in, UPI PIN setup, threshold OTP, both parties' history, reconciliation,
@@ -1176,7 +1201,7 @@ Patch the product with its `expectedVersion`, a fresh idempotency key and `{"act
 
 To verify applications, sign in as a customer with an active account in an active managed branch and an eligible Trust Score. Submit the selected product, branch, amount and term to `POST /api/v1/loan-applications` with an idempotency key. To verify a destination on submission, enable local OTP, Redis and Mailpit and follow the challenge and verification requests in [the application API](docs/api.md#991-create-loan-application). The same key is used for the challenge and final submission. The pending request can be read by its owner and cancelled before its deadline.
 
-To set a destination later, run the destination challenge, verify the Mailpit code and submit the account change with the original key. Open a fresh proof for a different account or changed terms. The direct `local` profile runs loan application expiry every 30 seconds when customer account HTTP and JWT are enabled. Tests and later scheduling can call `LoanApplicationExpiry.removeExpiredBatch()` directly. The production cleanup trigger and application notification delivery are deferred. The database retains the audit outcomes.
+To set a destination later, run the destination challenge, verify the Mailpit code and submit the account change with the original key. Open a fresh proof for a different account or changed terms. The direct `local` profile runs loan application expiry every 30 seconds when customer account HTTP and JWT are enabled. Tests and later scheduling can call `LoanApplicationExpiry.removeExpiredBatch()` directly. Local notification reconciliation uses the committed review outcomes. Production cleanup scheduling is separate.
 
 A Manager with a current branch assignment can open the loan review queue using
 `GET /api/v1/manager/branches/{branchId}/loan-applications`. Append the application UUID to view its

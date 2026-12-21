@@ -1361,26 +1361,102 @@ before posting in the current one.
 
 # 13. Notification Architecture
 
-Notifications are split into a logical notification and channel-specific delivery records.
+The inbox stores one notice per durable event, recipient and type. Each
+external channel has its own delivery row. Customers and employees see their
+own inbox. A branch-scoped Manager item requires the current assignment.
+Read state lives on the inbox row and has no effect on delivery.
 
-```text
-Business event
-      │
-      ▼
-Notification
-      │
-      ├── Email NotificationDelivery
-      │
-      └── Telegram NotificationDelivery
-```
+### Event matrix
 
-Delivery is asynchronous.
+Audience is evaluated when reconciliation creates the notification. Each
+security or financial notice creates a mandatory email delivery. The titles
+and bodies use fixed templates. The inbox may link to a relative application
+path which performs its own access checks.
 
-The financial operation must not wait for external notification delivery to succeed.
+| Committed outcome | Audience | Type and sensitivity | Durable identity |
+|---|---|---|---|
+| Password change or recovery completion, UPI PIN update, primary email or mobile replacement | Account owner | `PASSWORD_CHANGED`, `UPI_PIN_CHANGED`, `EMAIL_CHANGED`, `MOBILE_CHANGED` · security | Typed audit row UUID per successful change |
+| Nickname, preferences, profile photo, profile request decision | Customer | `PROFILE_CHANGED`, `PROFILE_REQUEST_DECIDED` · security | Typed audit row UUID per actual mutation or review |
+| Telegram linkage or unlinkage | Customer | `TELEGRAM_LINKED`, `TELEGRAM_UNLINKED` · security | Typed audit row UUID. Link confirmation also binds to the committed Telegram destination revision. Linkage producers are reserved for Part B. |
+| Suspension, reactivation and closure decision or completion | Customer | `ACCOUNT_SUSPENDED`, `ACCOUNT_REACTIVATED`, `ACCOUNT_CLOSURE_DECIDED`, `ACCOUNT_CLOSURE_COMPLETED` · financial | Typed audit row UUID per transition |
+| Transfer completion, transfer decline with a durable failed transaction | Distinct customer owners for success, source owner for failure | `TRANSACTION_SUCCESS`, `TRANSACTION_FAILED` · financial | Financial transaction UUID and typed participant rows |
+| Money request creation, approval, decline, cancellation or destination invalidation | Payer on creation, affected counterparty on resolution | `MONEY_REQUEST_CREATED`, `MONEY_REQUEST_RESOLVED`, `MONEY_REQUEST_RECIPIENT_INVALID` · financial | Typed audit row UUID per transition. It retains the audience if the request is deleted. |
+| Scheduled creation, success, failure, missed execution, changed recipient or removal | Sender. A distinct receiver gets the committed transfer notice on success. | `SCHEDULE_CREATED`, `SCHEDULE_SUCCEEDED`, `SCHEDULE_FAILED`, `SCHEDULE_MISSED`, `SCHEDULE_RECIPIENT_INVALID`, `SCHEDULE_REMOVED` · financial | Typed audit row UUID and schedule UUID. The schedule can be deleted in the same business transaction. |
+| Card purchase or payment success or decline, minimum due missed, automatic source unavailable | Cardholder | `CARD_PURCHASE_SUCCEEDED`, `CARD_PURCHASE_FAILED`, `CARD_PAYMENT_SUCCEEDED`, `CARD_PAYMENT_FAILED`, `CARD_PAYMENT_OVERDUE`, `CARD_PAYMENT_SOURCE_UNAVAILABLE` · financial | Financial transaction UUID for posted attempts, typed audit row UUID for billing and unposted automatic outcomes |
+| Loan payment success or decline, overdue assessment, failed automatic collection, application decision or revised offer | Borrower or applicant | `LOAN_PAYMENT_SUCCEEDED`, `LOAN_PAYMENT_FAILED`, `LOAN_PAYMENT_OVERDUE`, `LOAN_COLLECTION_FAILED`, `LOAN_APPLICATION_DECIDED`, `LOAN_OFFER_REVISED` · financial | Financial transaction UUID and repayment row for success, typed audit row UUID for the committed decline, installment/slot outcome or review |
+| Branch transfer review, completion or terminal failure | Customer | `BRANCH_TRANSFER_DECIDED`, `BRANCH_TRANSFER_COMPLETED`, `BRANCH_TRANSFER_FAILED` · financial | Typed audit row UUID per decision or execution result |
+| Funding request pending or decided | Eligible Admins and responsible Manager with current branch authority | `FUNDING_REQUEST_PENDING`, `FUNDING_REQUEST_RESOLVED` · financial | Typed audit row UUID plus permanent funding request UUID. Admin notices are pinned only while the request is pending. |
 
-A notification delivery can therefore move independently through states such as pending, sent or failed without changing the financial result that originally caused the notification.
+### Recovery and retention
 
-Adding another channel later should be possible by adding another delivery path rather than adding fixed status columns to the main notification table.
+The ledger supplies immutable transfer and repayment identities. For
+workflows whose rows can change or disappear, the existing audit write
+carries a typed communication outcome and internal recipient/reference UUIDs.
+Reconciliation reads those fields directly. It does not interpret audit
+reason, state JSON, transaction descriptions, OTP events or provider data.
+
+Each source has an indexed transaction-ID/UUID cursor and a PostgreSQL
+snapshot lower bound that holds the cursor behind any potentially late
+commit. A pass examines up to 32 outcomes per source. The cursor,
+notifications and delivery rows commit together in their own transaction.
+A failed pass retains its checkpoint, and restart resumes from that
+checkpoint. An old open database transaction can delay scan progress.
+The migration initializes the cursors at rollout so older business history
+does not generate notices. The cursor persists when inbox records expire.
+
+Creation snapshots the retention days and eligible destination revisions.
+Financial and security email ignores optional preferences. A linked,
+opted-in customer can receive a generic Telegram link confirmation bound to
+that exact link revision. Marketing email eligibility uses the existing
+marketing preference, and the event matrix includes no marketing producer.
+Optional preference changes affect eligibility, while existing notices
+retain their content and expiry. The sender checks active identity, current
+branch authority, destination revision and optional opt-in immediately
+before provider submission. Changing an address or chat never redirects
+queued work. Email and Telegram proof messages use the existing auth flows.
+
+When an Admin notice is pinned, its inbox visibility survives expiry and
+Manager replacement. The delivery still observes its original deadline and
+is suppressed if the request has been decided. Cleanup holds a durable
+schedule row while deleting up to 250 expired notices and cascading their
+deliveries. The stored expiry becomes authoritative again after a decision.
+
+### Local delivery and external adapter contract
+
+Inbox HTTP, reconciliation, delivery, and cleanup are independent opt-ins in
+direct local or test operation. Any active production profile excludes the
+new HTTP routes and workers. The local email worker uses the existing
+`EmailSender` with loopback SMTP for Mailpit. Optional Telegram delivery
+requires a separate switch and an installed sender. There is no default
+Telegram sender. See the [local flags](../README.md#local-notifications).
+
+`NotificationDelivery` exposes the same claim and submission path for the
+local worker and external adapters. The queue payload from
+`reservePublication(Channel)` contains only the delivery ID and lease
+owner. Carry the channel separately and pass the result of SNS submission
+to `completePublication`. The channel-specific SQS consumer calls
+`receive(Channel, Receipt)`. An early receipt can acquire ownership before
+publication completion. Stale receipts and prior owners cannot submit or
+complete a newer attempt. The PostgreSQL delivery row remains the retry
+source after a receipt is handled. Adapters should acknowledge a handled
+or stale receipt, and allow retry if a database operation cannot settle it.
+
+Claims use `FOR UPDATE SKIP LOCKED`. Publication and send leases last one
+minute, and an accepted publication allows three minutes for receipt.
+Publication has a five-attempt budget, provider submission a three-attempt
+budget, and backoff starts at 30 seconds. The caller bounds the provider wait
+at 12 seconds. `SENT` means acceptance by the final provider, which is
+independent of delivery to the device or inbox. Losing a provider response
+or a completion acknowledgement can result in another external submission.
+The delivery records this uncertainty and retries within the same budget.
+
+The future Telegram verify/unlink implementation reuses
+`customer.telegram_chat_id`. Its verify transaction should flush the
+binding, read the new `notification_telegram_revision`, and record
+`AuditCommunication.user(TELEGRAM_LINKED, userId, revision)` on its committed
+audit outcome. It should record `TELEGRAM_UNLINKED` on actual unlinkage.
+Link challenges, OTPs, raw tokens and chat IDs have no place in the queue
+payload. The live bot and the SNS/SQS/Lambda adapters are Part B.
 
 ---
 
