@@ -23,6 +23,13 @@ Backend application for **Apex Bank**, a simulated banking platform modeling cus
 - **Containers:** Docker and Docker Compose (required for local PostgreSQL, Redis, Mailpit and Testcontainers integration tests)
 - **Build Tool:** Use the committed Maven Wrapper (`./mvnw`)
 
+## Verify application liveness locally
+
+On a running local backend, run `curl -fsS http://localhost:8080/actuator/health/liveness`
+or use **Actuator Liveness (Root Context)** in the Postman infrastructure
+folder. A healthy instance returns HTTP 200 with `{"status":"UP"}`.
+See the [liveness route and frontend startup contract](docs/api.md#21-application-liveness).
+
 ## Repository Structure
 
 This repository is the root of the Spring Boot Maven project:

@@ -4,6 +4,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.system.CapturedOutput;
 import java.util.Map;
+import javax.sql.DataSource;
 
 import com.apexbank.TestcontainersConfiguration;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,7 @@ import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,6 +25,11 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -41,12 +48,36 @@ class SecurityFoundationTest {
     @Autowired
     private MockMvc mockMvc;
 
+    @MockitoSpyBean
+    private DataSource dataSource;
+
     @Test
     void actuatorHealthIsPubliclyAccessibleWithoutAuthentication() throws Exception {
         mockMvc.perform(get("/actuator/health"))
                 .andExpect(status().isOk())
                 .andExpect(header().exists("X-Trace-Id"))
                 .andExpect(jsonPath("$.status").value("UP"));
+    }
+
+    @Test
+    void livenessIsPublicAndWarmRequestsSkipProviderChecks() throws Exception {
+        clearInvocations(dataSource);
+        mockMvc.perform(get("/actuator/health")).andExpect(status().isOk());
+        verify(dataSource, atLeastOnce()).getConnection();
+        clearInvocations(dataSource);
+
+        for (int request = 0; request < 2; request++) {
+            mockMvc.perform(get("/actuator/health/liveness"))
+                    .andExpect(status().isOk())
+                    .andExpect(header().exists("X-Trace-Id"))
+                    .andExpect(header().string("Cache-Control", containsString("no-store")))
+                    .andExpect(header().doesNotExist("Set-Cookie"))
+                    .andExpect(content().string("{\"status\":\"UP\"}"))
+                    .andExpect(result -> assertThat(result.getRequest().getSession(false)).isNull());
+        }
+        verifyNoInteractions(dataSource);
+        mockMvc.perform(get("/actuator/metrics")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/actuator/info")).andExpect(status().isUnauthorized());
     }
 
     @Test

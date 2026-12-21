@@ -55,6 +55,30 @@ PostgreSQL / supporting services
 
 The frontend never calls PostgreSQL, Redis, R2 or other backend infrastructure directly.
 
+## 2.1 Application liveness
+
+`GET /actuator/health/liveness` is a public Spring Boot Actuator endpoint
+at the application root. A healthy application returns `200 OK` with
+`{"status":"UP"}`. The response carries no session cookie or internal
+component details. The probe checks application liveness and leaves
+business state and dependency readiness checks to their own flows.
+
+The future frontend should start this request asynchronously from common
+app startup on any route. Set a `sessionStorage` marker before calling
+`fetch` with `credentials: "omit"`, `cache: "no-store"`, and no custom
+headers. If storage is blocked, set and check an in-memory marker for the
+current app instance. Ignore failures and let login and rendering continue
+immediately. With session storage available, refresh and navigation
+reuse the marker. The in-memory fallback applies for the life of the
+current app instance. A fresh tab normally starts a new session, while
+restored or copied sessions can inherit the marker. Use a single startup
+attempt with no timer or automatic retry.
+
+At deployment, verify that the real gateway routes this root path and
+check browser CORS, caching, and measured cold-start latency. Liveness
+reports application availability. Dependency readiness, reuse of the
+execution environment, and cost depend on the deployment.
+
 ---
 
 # 3. API Versioning
