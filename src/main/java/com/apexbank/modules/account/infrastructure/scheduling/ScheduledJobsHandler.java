@@ -10,6 +10,8 @@ import com.apexbank.modules.account.application.scheduled.LoanOriginationRecover
 import com.apexbank.modules.account.application.scheduled.LoanCollectionRequested;
 import com.apexbank.modules.account.application.scheduled.ScheduledPaymentRecovery;
 import com.apexbank.modules.organization.application.decommission.BranchDecommissionExecution;
+import com.apexbank.shared.scheduling.StatementJobRequested;
+import com.apexbank.shared.scheduling.StatementJobRequested.Kind;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ApplicationContext;
@@ -141,6 +143,18 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
             Map<String, Object> event,
             Context context
     ) {
+        if (event != null && ("STATEMENT_GENERATION".equals(event.get("type"))
+                || "STATEMENT_MAINTENANCE".equals(event.get("type")))) {
+            if (event.size() != 1 || context == null) {
+                throw new IllegalArgumentException("Invalid scheduled statement event");
+            }
+            if (context.getRemainingTimeInMillis() >= 6_000) {
+                Kind kind = "STATEMENT_GENERATION".equals(event.get("type")) ? Kind.GENERATION : Kind.MAINTENANCE;
+                applicationContext().publishEvent(new StatementJobRequested(kind, context::getRemainingTimeInMillis));
+            }
+            return;
+        }
+
         if (event != null && ("BRANCH_TRANSFER_EXECUTION".equals(event.get("type"))
                 || "BRANCH_DECOMMISSION_EXECUTION".equals(event.get("type")))) {
             if (event.size() != 2 || context == null || !(event.get("plannedSlot") instanceof String value)) {

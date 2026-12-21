@@ -111,6 +111,10 @@ apexbank:
     branch-creation-retention: ${ORGANIZATION_BRANCH_CREATION_RETENTION:}
   statement:
     http-enabled: ${STATEMENT_HTTP_ENABLED:false}
+    storage-enabled: ${STATEMENT_STORAGE_ENABLED:false}
+    generation-enabled: ${STATEMENT_GENERATION_ENABLED:false}
+    delivery-enabled: ${STATEMENT_DELIVERY_ENABLED:false}
+    cleanup-enabled: ${STATEMENT_CLEANUP_ENABLED:false}
   notification:
     http-enabled: ${NOTIFICATION_HTTP_ENABLED:false}
     reconciliation-enabled: ${NOTIFICATION_RECONCILIATION_ENABLED:false}

@@ -30,7 +30,7 @@ class AuditExportMigrationIntegrationTest {
         var flyway = Flyway.configure().dataSource(dataSource).load();
         flyway.validate();
         assertThat(flyway.info().pending()).isEmpty();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("90");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("91");
         assertThat(flyway.info().applied()).anyMatch(migration -> "82".equals(migration.getVersion().getVersion())
                 && migration.getState().isApplied());
         assertThat(jdbc.sql("SELECT count(*) FROM audit_export").query(Long.class).single()).isZero();

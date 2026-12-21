@@ -121,6 +121,19 @@ public class Statements {
         return new ApexBankException("STATEMENT_NOT_FOUND", HttpStatus.NOT_FOUND, "Statement request was not found.");
     }
 
+    public static ApexBankException fileExpired() {
+        return new ApexBankException("STATEMENT_FILE_EXPIRED", HttpStatus.GONE,
+                "The statement file is no longer available.");
+    }
+
+    public static ApexBankException resendLimited(Instant next, Instant now) {
+        Duration remaining = Duration.between(now, next);
+        long seconds = remaining.getSeconds() + (remaining.getNano() == 0 ? 0 : 1);
+        return new ApexBankException("STATEMENT_RESEND_LIMIT_REACHED", HttpStatus.TOO_MANY_REQUESTS,
+                "Wait before requesting another statement resend.",
+                Map.of("nextAllowedAt", next, "retryAfterSeconds", seconds));
+    }
+
     public static ApexBankException unavailable() {
         return new ApexBankException("STATEMENT_SERVICE_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
                 "Statement capability is temporarily unavailable.");

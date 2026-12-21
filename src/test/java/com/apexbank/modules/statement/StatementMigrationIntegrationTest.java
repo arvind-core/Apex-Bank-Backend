@@ -42,7 +42,7 @@ class StatementMigrationIntegrationTest {
         String history = jdbc.sql(historySql).query(String.class).single();
 
         var latest = Flyway.configure().dataSource(dataSource).schemas(schema).load();
-        assertThat(latest.migrate().migrationsExecuted).isEqualTo(2);
+        assertThat(latest.migrate().migrationsExecuted).isEqualTo(3);
         latest.validate();
         assertThat(jdbc.sql("""
                 SELECT (to_jsonb(c) - 'statement_generation_hour_ist' - 'statement_request_retention_days')::text

@@ -4,6 +4,8 @@ import static com.apexbank.modules.statement.infrastructure.StatementRequestStor
 import static com.apexbank.modules.statement.infrastructure.StatementRequestStore.utc;
 
 import com.apexbank.modules.audit.application.AuditRecorder;
+import com.apexbank.modules.statement.application.Statements;
+import com.apexbank.modules.statement.domain.StatementObject;
 import com.apexbank.modules.statement.domain.StatementRequest.Failure;
 import com.apexbank.modules.statement.domain.StatementRequest.Format;
 import java.time.Clock;
@@ -29,75 +31,115 @@ public class StatementWorkStore {
             """;
     private static final String EXHAUSTED = """
             r.status IN ('REQUESTED', 'PROCESSING') AND (r.lease_until IS NULL OR r.lease_until <= :now)
-            AND (r.execution_deadline <= :now OR r.attempts = 3 OR r.email_state = 'SENDING')
+            AND (r.execution_deadline <= :now OR (r.artifact_id IS NULL AND r.attempts = 3)
+                OR r.delivery_attempts = 3 OR r.email_state = 'SENDING')
             """;
+
+    private static final String OBJECT_FIELDS = """
+            o.id AS object_id, o.request_id, o.format, o.object_key, o.expected_size, o.storage_account, o.storage_bucket
+            """;
+    private static final String ELIGIBLE = """
+            u.status = 'ACTIVE' AND u.role = 'CUSTOMER'
+                AND NOT EXISTS (SELECT 1 FROM employee e WHERE e.user_account_id = u.id)
+                AND EXISTS (SELECT 1 FROM statement_request_account a WHERE a.statement_request_id = r.id
+                    AND a.customer_id = c.id)
+            """;
+    private static final String RETRY_DELAY = "make_interval(mins => CASE WHEN %s = 1 THEN 1 ELSE 5 END)";
 
     private final JdbcClient jdbc;
     private final Clock clock;
     private final AuditRecorder audit;
 
     public Optional<Lease> claimGeneration() {
-        Instant now = now();
-        var lease = jdbc.sql("""
+        return claimRequestWork(false);
+    }
+
+    public Optional<Lease> claimInitialDelivery() {
+        return claimRequestWork(true);
+    }
+
+    private Optional<Lease> claimRequestWork(boolean delivery) {
+        String phase = delivery ? "artifact_id IS NOT NULL AND delivery_attempts < 3" : "artifact_id IS NULL AND attempts < 3";
+        String counter = delivery ? "delivery_attempts" : "attempts";
+        return jdbc.sql("""
                 WITH candidate AS (
                     SELECT id FROM statement_request
                     WHERE status IN ('REQUESTED', 'PROCESSING') AND email_state = 'WAITING'
-                        AND due_at <= :now AND execution_deadline > :now AND attempts < 3
+                        AND due_at <= :now AND execution_deadline > :now AND %s
                         AND (lease_until IS NULL OR lease_until <= :now)
                     ORDER BY due_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
                 )
-                UPDATE statement_request r SET status = 'PROCESSING', attempts = r.attempts + 1,
+                UPDATE statement_request r SET status = 'PROCESSING', %s = r.%s + 1,
                     lease_token = gen_random_uuid(), lease_until = least(r.execution_deadline, :now + interval '2 minutes')
                 FROM candidate WHERE r.id = candidate.id
                 RETURNING r.id, r.lease_token, r.lease_until
-                """).param("now", utc(now)).query((row, index) -> new Lease(row.getObject("id", UUID.class),
-                        row.getObject("lease_token", UUID.class), instant(row, "lease_until"))).optional();
-        lease.ifPresent(receipt -> abandonUploads(receipt.id()));
-        return lease;
+                """.formatted(phase, counter, counter)).param("now", utc(now())).query(StatementWorkStore::lease).optional();
     }
 
-    public Optional<Artifact> startUpload(Lease lease) {
+    public Optional<StatementObject> startUpload(Lease lease, StatementObject.Destination destination, int size) {
         Instant now = now();
         if (!lockLiveRequest(lease, now, "AND r.artifact_id IS NULL AND r.email_state = 'WAITING'")) {
             return Optional.empty();
         }
         return live("""
-                INSERT INTO statement_object (id, request_id, format, upload_token, created_at, state, delete_after)
-                SELECT gen_random_uuid(), r.id, r.format, r.lease_token, :now, 'INTENT', r.lease_until + interval '2 minutes'
-                FROM statement_request r WHERE
-                """ + LIVE + """
-                 ON CONFLICT (request_id, upload_token) DO NOTHING
-                RETURNING id, format, object_key, byte_count
-                """, lease, now).query(StatementWorkStore::artifact).optional();
+                INSERT INTO statement_object AS o (id, request_id, format, upload_token, created_at, state, delete_after,
+                    storage_account, storage_bucket, expected_size)
+                SELECT gen_random_uuid(), r.id, r.format, r.lease_token, :now, 'INTENT', r.lease_until + interval '2 minutes',
+                    :account, :bucket, :size
+                FROM statement_request r WHERE NOT EXISTS (
+                    SELECT 1 FROM statement_object prior WHERE prior.request_id = r.id AND prior.state = 'INTENT')
+                    AND
+                """ + LIVE + " ON CONFLICT (request_id, upload_token) DO NOTHING RETURNING " + OBJECT_FIELDS, lease, now)
+                .param("account", destination.account()).param("bucket", destination.bucket()).param("size", size)
+                .query(StatementWorkStore::artifact).optional();
     }
 
-    public boolean confirmUpload(Lease lease, UUID objectId, int size) {
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW, timeout = 5)
+    public Optional<StatementObject> pendingUpload(Lease lease) {
+        return live("SELECT " + OBJECT_FIELDS + """
+                 FROM statement_object o JOIN statement_request r ON r.id = o.request_id
+                WHERE o.state = 'INTENT' AND
+                """ + LIVE + " ORDER BY o.created_at DESC, o.id LIMIT 1", lease, now()).query(StatementWorkStore::artifact).optional();
+    }
+
+    public boolean retireUpload(Lease lease, UUID objectId) {
+        Instant now = now();
+        return lockLiveRequest(lease, now, "AND r.artifact_id IS NULL AND r.email_state = 'WAITING'")
+                && jdbc.sql("""
+                        UPDATE statement_object SET state = 'ABANDONED'
+                        WHERE id = :object AND request_id = :id AND state = 'INTENT'
+                        """).param("object", objectId).param("id", lease.id()).update() == 1;
+    }
+
+    public boolean confirmUpload(Lease lease, UUID objectId) {
         Instant now = now();
         if (!lockLiveRequest(lease, now, "AND r.artifact_id IS NULL AND r.email_state = 'WAITING'")) {
             return false;
         }
         boolean stored = jdbc.sql("""
-                UPDATE statement_object SET state = 'STORED', byte_count = :size, delete_after = NULL
-                WHERE id = :object AND request_id = :id AND upload_token = :token AND state = 'INTENT'
-                """).param("object", objectId).param("id", lease.id()).param("token", lease.token()).param("size", size).update() == 1;
+                UPDATE statement_object SET state = 'STORED', byte_count = expected_size, delete_after = NULL
+                WHERE id = :object AND request_id = :id AND state = 'INTENT' AND expected_size IS NOT NULL
+                """).param("object", objectId).param("id", lease.id()).update() == 1;
         if (stored) {
-            live("UPDATE statement_request r SET artifact_id = :object WHERE " + LIVE, lease, now)
-                    .param("object", objectId).update();
+            live("""
+                    UPDATE statement_request r SET artifact_id = :object, lease_token = NULL, lease_until = NULL, due_at = :now
+                    WHERE
+                    """ + LIVE, lease, now).param("object", objectId).update();
+            abandonUploads(lease.id());
         }
         return stored;
     }
 
     @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW, timeout = 5)
-    public Optional<Artifact> storedForGeneration(Lease lease) {
-        return live("""
-                SELECT o.id, o.format, o.object_key, o.byte_count
-                FROM statement_request r JOIN statement_object o ON o.id = r.artifact_id
+    public Optional<StatementObject> storedForDelivery(Lease lease) {
+        return live("SELECT " + OBJECT_FIELDS + """
+                 FROM statement_request r JOIN statement_object o ON o.id = r.artifact_id
                 WHERE o.state = 'STORED' AND
                 """ + LIVE, lease, now()).query(StatementWorkStore::artifact).optional();
     }
 
     public Optional<Destination> startInitialSend(Lease lease) {
-        if (!lockCustomer(lease.id())) {
+        if (!lockDeliveryOwner(lease.id())) {
             return Optional.empty();
         }
         Instant now = now();
@@ -108,8 +150,8 @@ public class StatementWorkStore {
                 SELECT c.email, c.notification_email_revision
                 FROM statement_request r JOIN customer c ON c.id = r.customer_id
                 JOIN user_account u ON u.id = c.user_account_id
-                WHERE u.status = 'ACTIVE' AND r.destination_revision = c.notification_email_revision AND
-                """ + LIVE, lease, now).query((row, index) -> new Destination(row.getString("email"),
+                WHERE r.destination_revision = c.notification_email_revision AND
+                """ + ELIGIBLE + " AND " + LIVE, lease, now).query((row, index) -> new Destination(row.getString("email"),
                         row.getObject("notification_email_revision", UUID.class))).optional();
         if (destination.isEmpty()) {
             failed(lease.id(), now, Failure.STATEMENT_GENERATION_FAILED, "REJECTED");
@@ -141,7 +183,7 @@ public class StatementWorkStore {
                         """ + LIVE, lease, now).update();
                 audit.recordSystemEvent("STATEMENT_READY", "STATEMENT_REQUEST", lease.id().toString());
             }
-            case RETRYABLE_REJECTION -> retryOrFail(lease, now);
+            case RETRYABLE_REJECTION -> retryOrFail(lease, now, true);
             case REJECTED -> failed(lease.id(), now, Failure.STATEMENT_GENERATION_FAILED, "REJECTED");
             case AMBIGUOUS -> failed(lease.id(), now, Failure.STATEMENT_GENERATION_FAILED, "AMBIGUOUS");
         }
@@ -157,7 +199,7 @@ public class StatementWorkStore {
             return false;
         }
         if (retryable && failure == Failure.STATEMENT_GENERATION_FAILED) {
-            retryOrFail(lease, now);
+            retryOrFail(lease, now, false);
         } else {
             failed(lease.id(), now, failure, "WAITING");
         }
@@ -187,15 +229,32 @@ public class StatementWorkStore {
         return expired;
     }
 
-    private void retryOrFail(Lease lease, Instant now) {
-        int retried = live("""
-                UPDATE statement_request r SET email_state = 'WAITING', due_at = :now + interval '30 seconds',
-                    lease_token = NULL, lease_until = NULL
-                WHERE r.attempts < 3 AND r.execution_deadline > :now + interval '30 seconds' AND
-                """ + LIVE, lease, now).update();
-        abandonUploads(lease.id());
-        if (retried == 0) {
+    public boolean finishDeliveryPreflightFailure(Lease lease, boolean retryable) {
+        if (!lockCustomer(lease.id())) {
+            return false;
+        }
+        Instant now = now();
+        if (!lockLiveRequest(lease, now, "AND r.email_state = 'WAITING' AND r.artifact_id IS NOT NULL")) {
+            return false;
+        }
+        if (retryable) {
+            retryOrFail(lease, now, true);
+        } else {
             failed(lease.id(), now, Failure.STATEMENT_GENERATION_FAILED, "REJECTED");
+        }
+        return true;
+    }
+
+    private void retryOrFail(Lease lease, Instant now, boolean delivery) {
+        String attempts = delivery ? "delivery_attempts" : "attempts";
+        String delay = RETRY_DELAY.formatted(attempts);
+        int retried = live("""
+                UPDATE statement_request r SET email_state = 'WAITING', due_at = :now + %s,
+                    lease_token = NULL, lease_until = NULL
+                WHERE r.%s < 3 AND r.execution_deadline > :now + %s AND
+                """.formatted(delay, attempts, delay) + LIVE, lease, now).update();
+        if (retried == 0) {
+            failed(lease.id(), now, Failure.STATEMENT_GENERATION_FAILED, delivery ? "REJECTED" : "WAITING");
         }
     }
 
@@ -213,47 +272,62 @@ public class StatementWorkStore {
                 .param("id", id).update();
     }
 
-    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW, timeout = 5)
-    public Optional<Artifact> availableArtifact(UUID customer, UUID request) {
-        return jdbc.sql("""
-                SELECT o.id, o.format, o.object_key, o.byte_count
-                FROM statement_request r JOIN statement_object o ON o.id = r.artifact_id
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public Optional<StatementObject> availableArtifact(UUID customer, UUID request, Instant now) {
+        return jdbc.sql("SELECT " + OBJECT_FIELDS + """
+                 FROM statement_request r JOIN statement_object o ON o.id = r.artifact_id
                 WHERE r.customer_id = :customer AND r.id = :id AND r.status = 'READY'
                     AND r.expires_at > :now AND o.state = 'STORED'
-                """).param("customer", customer).param("id", request).param("now", utc(now()))
+                """).param("customer", customer).param("id", request).param("now", utc(now))
                 .query(StatementWorkStore::artifact).optional();
     }
 
-    /** Caller authorizes and locks the requester before enqueueing an opaque operation ID. */
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW, timeout = 5)
+    public Optional<ReadyCache> readyCache(UUID request) {
+        return jdbc.sql("SELECT " + OBJECT_FIELDS + """
+                , r.customer_id, r.expires_at
+                FROM statement_request r JOIN statement_object o ON o.id = r.artifact_id
+                WHERE r.id = :id AND r.status = 'READY' AND r.expires_at > :now AND o.state = 'STORED'
+                """).param("id", request).param("now", utc(now())).query((row, index) ->
+                        new ReadyCache(row.getObject("customer_id", UUID.class), artifact(row, index),
+                                instant(row, "expires_at"))).optional();
+    }
+
+    /** The caller holds the eligible customer lock. The request and confirmed artifact are rechecked by the caller. */
     @Transactional(propagation = Propagation.MANDATORY)
-    public Optional<UUID> enqueueResend(UUID customer, UUID request, UUID deliveryId) {
-        if (jdbc.sql("""
-                SELECT id FROM statement_request WHERE id = :id AND customer_id = :customer FOR UPDATE
-                """).param("id", request).param("customer", customer).query(UUID.class).optional().isEmpty()) {
-            return Optional.empty();
+    public UUID enqueueResend(UUID customer, UUID request, UUID artifact, UUID deliveryId, Instant now) {
+        jdbc.sql("SELECT id FROM statement_request WHERE id = :id AND customer_id = :customer FOR UPDATE")
+                .param("id", request).param("customer", customer).query(UUID.class).single();
+        var latest = jdbc.sql("""
+                SELECT id, created_at, status FROM statement_resend WHERE request_id = :id
+                ORDER BY (id = :delivery) DESC, (status IN ('QUEUED', 'SENDING')) DESC, created_at DESC, id DESC LIMIT 1
+                """).param("id", request).param("delivery", deliveryId).query((row, index) -> new ResendStatus(
+                        row.getObject("id", UUID.class), instant(row, "created_at"), row.getString("status"))).optional();
+        if (latest.isPresent()) {
+            var previous = latest.orElseThrow();
+            if (previous.id().equals(deliveryId) || "QUEUED".equals(previous.status()) || "SENDING".equals(previous.status())) {
+                return previous.id();
+            }
+            Instant next = previous.createdAt().plusSeconds(60);
+            if (now.isBefore(next)) {
+                throw Statements.resendLimited(next, now);
+            }
         }
-        var now = utc(now());
-        var inserted = jdbc.sql("""
+        return jdbc.sql("""
                 INSERT INTO statement_resend (id, request_id, artifact_id, destination_revision, created_at, send_before, due_at, status)
-                SELECT :delivery, r.id, r.artifact_id, c.notification_email_revision, :now, r.expires_at, :now, 'QUEUED'
+                SELECT :delivery, r.id, o.id, c.notification_email_revision, :now, r.expires_at, :now, 'QUEUED'
                 FROM statement_request r JOIN customer c ON r.customer_id = c.id
                 JOIN statement_object o ON o.id = r.artifact_id
-                WHERE r.id = :id AND r.status = 'READY' AND r.expires_at > :now AND o.state = 'STORED'
-                ON CONFLICT DO NOTHING RETURNING id
-                """).param("id", request).param("delivery", deliveryId).param("now", now).query(UUID.class).optional();
-        return inserted.or(() -> jdbc.sql("""
-                SELECT s.id FROM statement_resend s JOIN statement_request r ON r.id = s.request_id
-                JOIN statement_object o ON o.id = r.artifact_id
-                WHERE s.request_id = :id AND r.status = 'READY' AND r.expires_at > :now AND o.state = 'STORED'
-                    AND (s.id = :delivery OR s.status IN ('QUEUED', 'SENDING'))
-                ORDER BY (s.id = :delivery) DESC LIMIT 1
-                """).param("id", request).param("delivery", deliveryId).param("now", now).query(UUID.class).optional());
+                WHERE r.id = :id AND r.status = 'READY' AND r.expires_at > :now AND o.state = 'STORED' AND o.id = :object
+                RETURNING id
+                """).param("id", request).param("delivery", deliveryId).param("now", utc(now)).param("object", artifact)
+                .query(UUID.class).optional().orElseThrow(Statements::fileExpired);
     }
 
     public Optional<Resend> claimResend() {
         return jdbc.sql("""
                 WITH candidate AS (
-                    SELECT s.id, o.id AS object_id, o.format, o.object_key, o.byte_count
+                    SELECT s.id AS resend_id, %s
                     FROM statement_resend s JOIN statement_object o ON o.id = s.artifact_id
                     WHERE s.status = 'QUEUED' AND s.due_at <= :now AND s.send_before > :now AND s.attempts < 3
                         AND o.state = 'STORED'
@@ -261,36 +335,55 @@ public class StatementWorkStore {
                 )
                 UPDATE statement_resend s SET status = 'SENDING', attempts = s.attempts + 1, lease_token = gen_random_uuid(),
                     lease_until = least(s.send_before, :now + interval '2 minutes')
-                FROM candidate c WHERE s.id = c.id
-                RETURNING s.id, s.lease_token, s.lease_until, c.object_id, c.format, c.object_key, c.byte_count
-                """).param("now", utc(now())).query((row, index) -> new Resend(
-                        new Lease(row.getObject("id", UUID.class), row.getObject("lease_token", UUID.class),
-                                instant(row, "lease_until")),
-                        new Artifact(row.getObject("object_id", UUID.class), Format.valueOf(row.getString("format")),
-                                row.getString("object_key"), row.getInt("byte_count")))).optional();
+                FROM candidate c WHERE s.id = c.resend_id
+                RETURNING s.id, s.lease_token, s.lease_until, c.*
+                """.formatted(OBJECT_FIELDS)).param("now", utc(now())).query((row, index) ->
+                        new Resend(lease(row, index), artifact(row, index))).optional();
     }
 
-    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW, timeout = 5)
-    public Optional<Destination> resendDestination(Lease lease) {
-        return live("""
-                SELECT c.email, s.destination_revision
-                FROM statement_resend s JOIN statement_request r ON r.id = s.request_id
-                JOIN customer c ON c.id = r.customer_id JOIN user_account u ON u.id = c.user_account_id
-                WHERE s.status = 'SENDING' AND u.status = 'ACTIVE' AND c.notification_email_revision = s.destination_revision
+    public Optional<Destination> startResendSend(Lease lease) {
+        var request = jdbc.sql("SELECT request_id FROM statement_resend WHERE id = :id")
+                .param("id", lease.id()).query(UUID.class).optional();
+        if (request.isEmpty() || !lockDeliveryOwner(request.orElseThrow())) {
+            return Optional.empty();
+        }
+        Instant now = now();
+        var destination = live("""
+                UPDATE statement_resend s SET submission_started = TRUE
+                FROM statement_request r JOIN customer c ON c.id = r.customer_id
+                JOIN user_account u ON u.id = c.user_account_id
+                WHERE s.request_id = r.id AND s.status = 'SENDING' AND NOT s.submission_started
+                    AND c.notification_email_revision = s.destination_revision AND
+                """ + ELIGIBLE + """
                     AND s.id = :id AND s.lease_token = :token AND s.lease_until > :now
-                """, lease, now()).query((row, index) -> new Destination(row.getString("email"),
+                RETURNING c.email, s.destination_revision
+                """, lease, now).query((row, index) -> new Destination(row.getString("email"),
                         row.getObject("destination_revision", UUID.class))).optional();
+        if (destination.isEmpty()) {
+            finishResend(lease, SendOutcome.REJECTED, now, false);
+        }
+        return destination;
     }
 
     public boolean finishResend(Lease lease, SendOutcome outcome) {
+        return finishResend(lease, outcome, now(), true);
+    }
+
+    public boolean finishResendPreflightFailure(Lease lease, boolean retryable) {
+        return finishResend(lease, retryable ? SendOutcome.RETRYABLE_REJECTION : SendOutcome.REJECTED, now(), false);
+    }
+
+    private boolean finishResend(Lease lease, SendOutcome outcome, Instant now, boolean submitted) {
+        String delay = RETRY_DELAY.formatted("attempts");
         return live("""
                 UPDATE statement_resend SET status = CASE :outcome
                     WHEN 'ACCEPTED' THEN 'ACCEPTED' WHEN 'AMBIGUOUS' THEN 'AMBIGUOUS'
-                    WHEN 'RETRYABLE_REJECTION' THEN CASE WHEN attempts < 3 AND send_before > :now + interval '30 seconds'
+                    WHEN 'RETRYABLE_REJECTION' THEN CASE WHEN attempts < 3 AND send_before > :now + %s
                         THEN 'QUEUED' ELSE 'FAILED' END ELSE 'FAILED' END,
-                    due_at = :now + interval '30 seconds', lease_token = NULL, lease_until = NULL
+                    due_at = :now + %s, lease_token = NULL, lease_until = NULL, submission_started = FALSE
                 WHERE status = 'SENDING' AND id = :id AND lease_token = :token AND lease_until > :now
-                """, lease, now()).param("outcome", outcome.name()).update() == 1;
+                    AND submission_started = :submitted
+                """.formatted(delay, delay), lease, now).param("outcome", outcome.name()).param("submitted", submitted).update() == 1;
     }
 
     public int expireResends() {
@@ -300,8 +393,10 @@ public class StatementWorkStore {
                         AND coalesce(lease_until, send_before) <= :now
                     ORDER BY coalesce(lease_until, send_before), id LIMIT 32 FOR UPDATE SKIP LOCKED
                 )
-                UPDATE statement_resend s SET status = CASE WHEN s.status = 'SENDING' THEN 'AMBIGUOUS' ELSE 'FAILED' END,
-                    lease_token = NULL, lease_until = NULL FROM candidate WHERE s.id = candidate.id
+                UPDATE statement_resend s SET status = CASE WHEN s.submission_started THEN 'AMBIGUOUS'
+                        WHEN s.status = 'SENDING' AND s.send_before > :now AND s.attempts < 3 THEN 'QUEUED' ELSE 'FAILED' END,
+                    lease_token = NULL, lease_until = NULL, submission_started = FALSE
+                FROM candidate WHERE s.id = candidate.id
                 """).param("now", utc(now())).update();
     }
 
@@ -316,9 +411,9 @@ public class StatementWorkStore {
                     ORDER BY o.delete_after, o.id LIMIT 1 FOR UPDATE SKIP LOCKED
                 )
                 UPDATE statement_object o SET cleanup_token = gen_random_uuid(), cleanup_until = :now + interval '1 minute'
-                FROM candidate WHERE o.id = candidate.id RETURNING o.id, o.cleanup_token, o.object_key
-                """).param("now", utc(now())).query((row, index) -> new Cleanup(row.getObject("id", UUID.class),
-                        row.getObject("cleanup_token", UUID.class), row.getString("object_key"))).optional();
+                FROM candidate WHERE o.id = candidate.id RETURNING o.cleanup_token,
+                """ + OBJECT_FIELDS).param("now", utc(now())).query((row, index) ->
+                        new Cleanup(artifact(row, index), row.getObject("cleanup_token", UUID.class))).optional();
     }
 
     public boolean confirmObjectDeleted(Cleanup cleanup) {
@@ -346,6 +441,14 @@ public class StatementWorkStore {
                 lease, now).query(UUID.class).optional().isPresent();
     }
 
+    private boolean lockDeliveryOwner(UUID request) {
+        return jdbc.sql("""
+                SELECT u.id FROM user_account u JOIN customer c ON c.user_account_id = u.id
+                JOIN statement_request r ON r.customer_id = c.id
+                WHERE r.id = :id FOR UPDATE OF u
+                """).param("id", request).query(UUID.class).optional().isPresent() && lockCustomer(request);
+    }
+
     private boolean lockCustomer(UUID request) {
         return lockCustomer(request, "");
     }
@@ -369,21 +472,26 @@ public class StatementWorkStore {
         return clock.instant().truncatedTo(ChronoUnit.MICROS);
     }
 
-    private static Artifact artifact(java.sql.ResultSet row, int index) throws java.sql.SQLException {
-        return new Artifact(row.getObject("id", UUID.class), Format.valueOf(row.getString("format")),
-                row.getString("object_key"), row.getInt("byte_count"));
+    private static StatementObject artifact(java.sql.ResultSet row, int index) throws java.sql.SQLException {
+        return new StatementObject(row.getObject("object_id", UUID.class), row.getObject("request_id", UUID.class),
+                Format.valueOf(row.getString("format")), row.getString("object_key"), row.getInt("expected_size"),
+                new StatementObject.Destination(row.getString("storage_account"), row.getString("storage_bucket")));
     }
+
+    private static Lease lease(java.sql.ResultSet row, int index) throws java.sql.SQLException {
+        return new Lease(row.getObject("id", UUID.class), row.getObject("lease_token", UUID.class), instant(row, "lease_until"));
+    }
+
+    private record ResendStatus(UUID id, Instant createdAt, String status) {}
+    public record ReadyCache(UUID customerId, StatementObject object, Instant expiresAt) {}
 
     public enum SendOutcome { ACCEPTED, RETRYABLE_REJECTION, REJECTED, AMBIGUOUS }
     public record Lease(UUID id, UUID token, Instant until) {}
-    public record Artifact(UUID id, Format format, String objectKey, int byteCount) {
-        @Override public String toString() { return "StatementArtifact[REDACTED]"; }
-    }
     public record Destination(String email, UUID revision) {
         @Override public String toString() { return "StatementDestination[REDACTED]"; }
     }
-    public record Resend(Lease lease, Artifact artifact) {}
-    public record Cleanup(UUID id, UUID token, String objectKey) {
-        @Override public String toString() { return "StatementCleanup[REDACTED]"; }
+    public record Resend(Lease lease, StatementObject artifact) {}
+    public record Cleanup(StatementObject artifact, UUID token) {
+        public UUID id() { return artifact.id(); }
     }
 }

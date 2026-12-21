@@ -118,6 +118,12 @@ The history UI should support filters where the API/resource model allows them, 
 - A specific debit or credit card.
 - Applicable status and transaction-type categories.
 
+**Statement delivery:** The statements page uses the local customer request
+API and private attachments. The cutoff applies to posted event timestamps.
+Selected account legs and balance snapshots appear in the attachment.
+Customer account statements and credit-card billing use separate policy
+settings.
+
 **API alignment:** the existing API contract defines a unified customer transaction-history endpoint and common filters. Exact card/payment-method filter names must agree with `API.md`; do not invent unsupported query parameters. A user should not have to load every transaction at once; the frontend architecture separately specifies infinite scrolling backed by paginated API requests.
 
 ### 8.9 — Cards

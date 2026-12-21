@@ -308,7 +308,7 @@ If Redis is unavailable:
 R2 is used for binary object storage separated into dedicated folders/prefixes:
 
 - `profile-photos/` for customer profile pictures.
-- `statements/` for temporary generated account statement files (PDF/CSV), which are automatically deleted 24 hours after generation via R2 lifecycle rules or background cleanup.
+- `statements/` for temporary generated account statement files (PDF/CSV), with access ending 24 hours after READY and deletion by the exact-key cleanup worker.
 
 R2 failure should not make unrelated banking operations fail.
 
@@ -1204,34 +1204,43 @@ Important scheduled operations include:
 - Scheduled UPI payment execution.
 - Cleanup jobs for temporary records.
 
-The customer statement foundation records the next India-local generation
-slot and permits a bounded claim during the following 24 hours. PostgreSQL
-row locks and expiring tokens govern claim, finalization and cleanup.
-Generation reads a repeatable-read snapshot using a JDBC cursor, joining
-selected owned accounts to successful financial account effects. Each
-output has the same row model and applies the same 5,000-effect and 4 MiB
-limits. PDF uses PDFBox and an embedded font from its packaged resources.
+The statement worker uses the next India-local generation slot and claims
+work during the following 24 hours. PostgreSQL row locks and expiring tokens
+govern claim, finalization and cleanup. A repeatable-read Spring JDBC
+cursor streams successful financial account effects for the owned selection.
+PDF and CSV share the same row model and enforce the 5,000-effect and 4 MiB
+limits. PDF uses PDFBox with its bundled font.
 
-The delivery milestone connects `StatementWorkStore` to the scheduled worker.
-Use `claimGeneration` and `GenerateStatement.generate` to render a fresh file.
-Commit `startUpload` before calling storage and record `confirmUpload` after
-a confirmed upload. Reuse `storedForGeneration` when a retry already has a
-confirmed artifact. Load the attachment before `startInitialSend`, which
-checks the current customer and V84 destination revision and records the
-send intent. Invoke the email provider after that transaction ends, then
-pass the acceptance outcome to `finishInitialSend`. Only known retryable
-rejections are automatically retried. An acceptance timeout or expired
-sending lease must be treated as ambiguous. Bound provider calls to the
-lease time left. Abandoned upload intent cleanup allows a two-minute
-quarantine after lease expiration.
+The non-web handler accepts exactly `{"type":"STATEMENT_GENERATION"}` or
+`{"type":"STATEMENT_MAINTENANCE"}`. Each invocation scans a bounded batch
+using stored due times and checks the remaining invocation and lease budget
+before external work. The direct local profile has separate minute ticks.
+A future generation schedule can scan periodically across all six eligible
+India-local hours. Maintenance cadence determines how promptly retry
+deadlines are observed. Each tick costs an invocation and a database scan
+even when no work is due. Subsequent ticks can recover missed slots within
+the stored 24-hour window.
 
-The remaining HTTP routes use the same customer scope and persisted expiry.
-The resend queue uses the same stored artifact through `enqueueResend`,
-`claimResend`, `resendDestination` and `finishResend`. Cleanup expires both
-work queues, claims individual known object references, confirms deletion
-and then purges eligible metadata. R2, email and Redis calls run outside
-database transactions. Production activation and scheduling are outside
-the local foundation.
+The storage adapter validates destination, key, MIME type, binding metadata
+and size before confirming the object. Recovery examines a persisted intent
+before allocating a new opaque key. Abandoned intent cleanup starts after a
+two-minute quarantine beyond its upload lease. Cleanup deletes only exact
+stored references and confirms deletion before purging metadata.
+
+Initial attachments and resends have separate delivery attempts. Immediately
+before SMTP submission the delivery transaction checks the eligible owner,
+selection and V84 email revision, then commits the send intent. An explicit
+temporary rejection can retry after one and then five minutes, for at most
+three attempts. Uncertain acceptance or a lost lease after starting
+submission is terminal and ambiguous. Email can change after the final
+database check, and an SMTP acceptance can precede a crash before it is
+recorded. The workflow cannot guarantee exactly-once delivery. A failed
+resend preserves the original file and cooldown.
+
+R2, SMTP and Redis calls run outside database transactions. Redis expiry
+uses the database deadline. PostgreSQL governs each owner's key and
+deadline. No external schedules are installed. Any active `prod` profile
+vetoes statement activation.
 
 The scheduler itself is not treated as the source of truth. If a schedule fires late, twice or after a related request has been cancelled, the backend must safely evaluate the current database state.
 

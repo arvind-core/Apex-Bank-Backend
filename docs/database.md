@@ -1578,7 +1578,8 @@ an old business outcome does not recreate a deleted notice.
 
 V89 adds `statement_generation_hour_ist` and `statement_request_retention_days`
 to the existing `bank_configuration` singleton. V90 adds temporary statement
-work tables. A request stores its owner, format, India-local half-open date
+work tables. V91 binds storage destination and expected size to upload
+intents, with separate initial email attempts and resend submission state. A request stores its owner, format, India-local half-open date
 range, direction, UTC request time and cutoff, next slot, fixed execution
 deadline, configuration version, hour and retention days. Criteria and
 terminal state are immutable. A partial unique index permits one
@@ -1604,7 +1605,9 @@ with the request and can be removed through request cleanup.
 
 An object intent is committed before an upload. The key is generated from an
 opaque UUID and the format inside the `statements/` prefix. A later lease can
-recover a confirmed artifact or retire an abandoned intent. Object references
+validate and recover an interrupted upload or retire an abandoned intent.
+A legacy reference without a storage destination cannot be fetched or
+used as a deletion target. Object references
 remain available for deletion until a matching cleanup lease confirms it.
 Customers' email addresses and attachment bytes are outside these tables.
 
@@ -1613,8 +1616,9 @@ lease, attempt state, and an exact reference to the READY artifact and expiry.
 Only one resend per request can be active. A lease lost during a mail attempt
 is terminal and ambiguous. The same rule applies to the initial attachment.
 Metadata purge requires terminal delivery handling, completed object deletion,
-and the stored retention boundary. R2 operations and Redis caching are
-delivery-milestone integrations.
+and the stored retention boundary. Confirmed missing keys count as completed
+deletions. An unavailable or changed storage destination leaves the durable
+cleanup record eligible for later retry.
 
 ---
 

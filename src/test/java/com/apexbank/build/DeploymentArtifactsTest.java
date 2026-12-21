@@ -28,6 +28,7 @@ class DeploymentArtifactsTest {
     private static final String TELEGRAM_HANDLER =
             "com/apexbank/modules/notification/infrastructure/queue/TelegramNotificationHandler.class";
     private static final String LOAN_COLLECTION = "com/apexbank/modules/loan/application/LoanCollection.class";
+    private static final String STATEMENT_WORKER = "com/apexbank/modules/statement/application/StatementWorker.class";
     private static final String MIGRATION = "V1__fixture.sql";
     private static final byte[] FIXTURE = {1, 2, 3};
     @TempDir private Path directory;
@@ -43,7 +44,7 @@ class DeploymentArtifactsTest {
         assertThat(Files.mismatch(first, second)).isEqualTo(-1);
         try (var zip = new ZipFile(first.toFile())) {
             assertThat(zip.stream().map(entry -> entry.getName()).toList())
-                    .contains(HANDLER, EMAIL_HANDLER, TELEGRAM_HANDLER, LOAN_COLLECTION, BRANCH_TRANSFER_EXECUTION, BRANCH_DECOMMISSION_EXECUTION,
+                    .contains(HANDLER, STATEMENT_WORKER, EMAIL_HANDLER, TELEGRAM_HANDLER, LOAN_COLLECTION, BRANCH_TRANSFER_EXECUTION, BRANCH_DECOMMISSION_EXECUTION,
                             "application.yml", "application-prod.yml",
                             "db/migration/" + MIGRATION, "lib/scheduler-fixture.jar")
                     .noneMatch(name -> name.startsWith("BOOT-INF/"));
@@ -88,7 +89,7 @@ class DeploymentArtifactsTest {
         manifest.getMainAttributes().putValue("Start-Class", "com.apexbank.ApexBankBackendApplication");
         var jar = directory.resolve("http.jar");
         try (var output = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
-            for (String file : List.of(HANDLER, EMAIL_HANDLER, TELEGRAM_HANDLER, LOAN_COLLECTION, BRANCH_TRANSFER_EXECUTION, BRANCH_DECOMMISSION_EXECUTION,
+            for (String file : List.of(HANDLER, STATEMENT_WORKER, EMAIL_HANDLER, TELEGRAM_HANDLER, LOAN_COLLECTION, BRANCH_TRANSFER_EXECUTION, BRANCH_DECOMMISSION_EXECUTION,
                     "com/apexbank/ApexBankBackendApplication.class",
                     "application.yml", "application-prod.yml", "logback-spring.xml", "db/migration/" + MIGRATION,
                     "redis/login-rate-limit.lua", "redis/otp-rate-limit.lua", "redis/refresh-token-state.lua",

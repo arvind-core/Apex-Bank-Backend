@@ -2,6 +2,8 @@ package com.apexbank.modules.statement.api;
 
 import static com.apexbank.modules.statement.application.Statements.invalidRequest;
 
+import com.apexbank.modules.statement.application.StatementFileAccess;
+import com.apexbank.modules.statement.application.StatementFileAccess.ResendAccepted;
 import com.apexbank.modules.statement.application.Statements;
 import com.apexbank.modules.statement.domain.StatementRequest.Accepted;
 import com.apexbank.modules.statement.domain.StatementRequest.Criteria;
@@ -35,6 +37,8 @@ import org.springframework.context.annotation.Conditional;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -65,6 +69,7 @@ class StatementsController {
     private static final Pattern UTC = Pattern.compile(
             "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z");
     private final Statements statements;
+    private final StatementFileAccess files;
     private final JsonMapper json;
     private final GlobalExceptionHandler problems;
 
@@ -100,6 +105,37 @@ class StatementsController {
             throw invalidRequest();
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(statements.detail(actor, id(statementRequestId)));
+    }
+
+    @GetMapping(path = "/{statementRequestId}/file", produces = {MediaType.APPLICATION_PDF_VALUE, "text/csv"})
+    ResponseEntity<byte[]> download(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request,
+                                    @PathVariable String statementRequestId) {
+        noParameters(request);
+        var file = files.download(actor, id(statementRequestId));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore().cachePrivate())
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(file.filename()).build().toString())
+                .contentType(MediaType.parseMediaType(file.mediaType()))
+                .contentLength(file.bytes().length).body(file.bytes());
+    }
+
+    @PostMapping("/{statementRequestId}/resend")
+    ResponseEntity<ResendAccepted> resend(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request,
+                                         @PathVariable String statementRequestId) {
+        noParameters(request);
+        var keys = Collections.list(request.getHeaders("Idempotency-Key"));
+        if (keys.size() > 1 || !keys.isEmpty() && !keys.getFirst().matches("[A-Za-z0-9._~-]{1,128}")) {
+            throw invalidRequest();
+        }
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore().cachePrivate())
+                .body(files.resend(actor, id(statementRequestId), keys.isEmpty() ? null : keys.getFirst()));
+    }
+
+    private static void noParameters(HttpServletRequest request) {
+        AuthBrowserOrigin.requireSameOrigin(request);
+        if (request.getQueryString() != null || request.getContentLengthLong() > 0 || request.getHeader("Transfer-Encoding") != null) {
+            throw invalidRequest();
+        }
     }
 
     @ExceptionHandler({DataAccessException.class, TransactionException.class})

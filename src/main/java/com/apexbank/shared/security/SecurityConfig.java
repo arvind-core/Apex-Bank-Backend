@@ -429,9 +429,10 @@ public class SecurityConfig {
 
                     String statements = "/api/v1/statements";
                     if (AuthHttpActivation.statements(environment)) {
-                        auth.requestMatchers(HttpMethod.GET, statements, statements + "/{statementRequestId}")
+                        auth.requestMatchers(HttpMethod.GET, statements, statements + "/{statementRequestId}",
+                                statements + "/{statementRequestId}/file").hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.POST, statements, statements + "/{statementRequestId}/resend")
                                 .hasRole("CUSTOMER");
-                        auth.requestMatchers(HttpMethod.POST, statements).hasRole("CUSTOMER");
                     }
                     auth.requestMatchers(statements, statements + "/**").denyAll();
 

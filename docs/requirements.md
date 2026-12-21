@@ -2404,7 +2404,7 @@ Cloudflare R2 stores binary objects in separate folders/prefixes by purpose:
 - `profile-photos/` for customer profile pictures
 - `statements/` for generated account statement files (PDF/CSV)
 
-Keeping statements in a dedicated `statements/` folder allows an R2 lifecycle rule or background cleanup worker to automatically delete generated statement files 24 hours after generation without affecting customer profile pictures.
+Keeping statements in a dedicated `statements/` folder allows an R2 lifecycle rule or background cleanup worker to delete generated statement files after the 24-hour READY window without affecting customer profile pictures.
 
 The system does not keep a statement fingerprint in V1.
 
@@ -2422,6 +2422,11 @@ To avoid any mismatch between when a customer requests a statement (for example,
 4. **After the 24-hour `READY` window expires:** The Redis keys expire, the R2 file is automatically deleted, and the customer can request a new statement.
 
 A statement request is marked successful after the generated statement has been stored in R2 and accepted by the email delivery provider for sending.
+Cooldown and access end at the stored expiry even during a cache outage or
+delayed deletion. A resend reuses the same bytes, preserves the deadlines
+and has a separate one-minute interval for new sends. Changes to the
+destination email revision suppress queued delivery. An uncertain SMTP
+acceptance is terminal for its attempt to avoid duplicate sends.
 
 Statements require authenticated access and use the fixed bank identity/branding.
 
@@ -2728,7 +2733,7 @@ Redis is not a source of financial truth.
 
 Redis is used for caching, rate limiting and other short-lived accelerator behaviour. If Redis is unavailable, the application treats the relevant lookup as a cache miss where possible.
 
-Cloudflare R2 stores profile pictures under `profile-photos/` and temporary generated statement files under `statements/`. Statement files are automatically deleted 24 hours after generation and are not permanent financial records.
+Cloudflare R2 stores profile pictures under `profile-photos/` and temporary generated statement files under `statements/`. Statement files are deleted by cleanup after the 24-hour READY window and are not permanent financial records.
 
 If R2 is unavailable while a profile picture or statement file is requested, the related operation may fail or show an appropriate fallback while unrelated APIs and other application functions continue working.
 

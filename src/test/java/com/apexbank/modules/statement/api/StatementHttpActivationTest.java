@@ -1,5 +1,6 @@
 package com.apexbank.modules.statement.api;
 
+import com.apexbank.modules.statement.application.StatementFileAccess;
 import com.apexbank.modules.statement.application.Statements;
 import com.apexbank.shared.exception.GlobalExceptionHandler;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -12,6 +13,7 @@ import static org.mockito.Mockito.mock;
 class StatementHttpActivationTest {
     private final WebApplicationContextRunner web = new WebApplicationContextRunner()
             .withBean(Statements.class, () -> mock(Statements.class))
+            .withBean(StatementFileAccess.class, () -> mock(StatementFileAccess.class))
             .withUserConfiguration(StatementsController.class, GlobalExceptionHandler.class)
             .withPropertyValues("server.forward-headers-strategy=none", "apexbank.auth.jwt.enabled=true", "apexbank.account.http-enabled=true")
             .withBean(tools.jackson.databind.json.JsonMapper.class, tools.jackson.databind.json.JsonMapper::new);

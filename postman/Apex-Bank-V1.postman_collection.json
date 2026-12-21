@@ -19620,10 +19620,10 @@
     },
     {
       "name": "15 - Statements",
-      "description": "**Domain Group:** Asynchronous Account Statements (`docs/api.md` Sections 153–163)\n**Part of Planning Group:** Notifications / Statements (10 total endpoints in `api.md` Section 164.15; 5 concrete Statement endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (5)\n1. `GET /api/v1/statements` (153.1 — Paginated)\n2. `POST /api/v1/statements` (154 — `Idempotency-Key` required, returns `202 Accepted`)\n3. `GET /api/v1/statements/{statementRequestId}` (156)\n4. `GET /api/v1/statements/{statementRequestId}/file` (157 — Streams PDF/CSV from Cloudflare R2 `statements/` folder)\n5. `POST /api/v1/statements/{statementRequestId}/resend` (158 — returns `202 Accepted`)",
+      "description": "Eligible CUSTOMER in direct local or test with statement HTTP enabled. Use ISO local dates in Asia/Kolkata. File and resend require READY and an unexpired private attachment.",
       "item": [
         {
-          "name": "Create Statement Request (Async 202) [CONTRACT - UNIMPLEMENTED]",
+          "name": "Create Statement Request (Async 202)",
           "event": [
             {
               "listen": "prerequest",
@@ -19644,20 +19644,15 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 202) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 202 Accepted: statement request queued in REQUESTED state\", function () {",
-                  "        pm.expect(body).to.have.property(\"statementRequestId\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"status\", \"REQUESTED\");",
-                  "        pm.expect(body).to.have.property(\"format\").that.is.oneOf([\"PDF\", \"CSV\"]);",
-                  "        pm.expect(body).to.have.property(\"requestedAt\").that.is.a(\"string\");",
-                  "    });",
-                  "    pm.environment.set(\"statementRequestId\", body.statementRequestId);",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Statements module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.response.to.have.status(202);",
+                  "const body = pm.response.json();",
+                  "pm.test(\"Contract 202 Accepted: statement request queued in REQUESTED state\", function () {",
+                  "    pm.expect(body).to.have.property(\"statementRequestId\").that.is.a(\"string\");",
+                  "    pm.expect(body).to.have.property(\"status\", \"REQUESTED\");",
+                  "    pm.expect(body).to.have.property(\"format\").that.is.oneOf([\"PDF\", \"CSV\"]);",
+                  "    pm.expect(body).to.have.property(\"requestedAt\").that.is.a(\"string\");",
+                  "});",
+                  "pm.environment.set(\"statementRequestId\", body.statementRequestId);"
                 ]
               }
             }
@@ -19683,7 +19678,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"accountIds\": [\n    \"{{accountId}}\"\n  ],\n  \"format\": \"PDF\",\n  \"from\": \"2026-10-01\",\n  \"until\": \"2026-11-01\",\n  \"direction\": \"ALL\"\n}"
+              "raw": "{\n  \"accountIds\": [\n    \"{{accountId}}\"\n  ],\n  \"format\": \"PDF\",\n  \"from\": \"{{statementFrom}}\",\n  \"until\": \"{{statementUntil}}\",\n  \"direction\": \"ALL\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/statements",
@@ -19699,25 +19694,20 @@
           "response": []
         },
         {
-          "name": "Get Statement Request Status [CONTRACT - UNIMPLEMENTED]",
+          "name": "Get Statement Request Status",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code === 200) {",
-                  "    const body = pm.response.json();",
-                  "    pm.test(\"Contract 200 OK: returns statement status (REQUESTED, PROCESSING, READY, or FAILED)\", function () {",
-                  "        pm.expect(body).to.have.property(\"statementRequestId\").that.is.a(\"string\");",
-                  "        pm.expect(body).to.have.property(\"status\").that.is.oneOf([\"REQUESTED\", \"PROCESSING\", \"READY\", \"FAILED\"]);",
-                  "        pm.expect(body).to.have.property(\"format\").that.is.oneOf([\"PDF\", \"CSV\"]);",
-                  "    });",
-                  "} else {",
-                  "    pm.test(\"[UNIMPLEMENTED CONTRACT] Returns 401/404 until Statements module is implemented\", function () {",
-                  "        pm.expect(pm.response.code).to.be.oneOf([401, 403, 404]);",
-                  "    });",
-                  "}"
+                  "pm.response.to.have.status(200);",
+                  "const body = pm.response.json();",
+                  "pm.test(\"Contract 200 OK: returns statement status (REQUESTED, PROCESSING, READY, or FAILED)\", function () {",
+                  "    pm.expect(body).to.have.property(\"statementRequestId\").that.is.a(\"string\");",
+                  "    pm.expect(body).to.have.property(\"status\").that.is.oneOf([\"REQUESTED\", \"PROCESSING\", \"READY\", \"FAILED\"]);",
+                  "    pm.expect(body).to.have.property(\"format\").that.is.oneOf([\"PDF\", \"CSV\"]);",
+                  "});"
                 ]
               }
             }
@@ -19742,6 +19732,124 @@
               ]
             },
             "description": "`docs/api.md` Section 156 — Checks the asynchronous lifecycle status of a customer statement request."
+          },
+          "response": []
+        },
+        {
+          "name": "List Statement Requests",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.response.to.have.status(200);",
+                  "pm.expect(pm.response.json().items).to.be.an(\"array\");"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/statements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "statements"
+              ]
+            },
+            "description": "Defaults to page 0 and 20 items. UTC from and until filter requestedAt."
+          },
+          "response": []
+        },
+        {
+          "name": "Download Statement Attachment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.response.to.have.status(200);",
+                  "pm.expect(pm.response.headers.get(\"Content-Disposition\")).to.include(\"attachment\");"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/pdf, text/csv, application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/statements/{{statementRequestId}}/file",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "statements",
+                "{{statementRequestId}}",
+                "file"
+              ]
+            },
+            "description": "The backend returns the private attachment until expiresAt. Use Send and Download when saving the file."
+          },
+          "response": []
+        },
+        {
+          "name": "Resend Statement Attachment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.response.to.have.status(202);",
+                  "pm.expect(pm.response.json().resendRequestId).to.be.a(\"string\");"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{statementResendKey}}",
+                "type": "text",
+                "disabled": true
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/statements/{{statementRequestId}}/resend",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "statements",
+                "{{statementRequestId}}",
+                "resend"
+              ]
+            },
+            "description": "Queues the same attachment. Enable the optional idempotency header and reuse its value to replay an accepted receipt."
           },
           "response": []
         }

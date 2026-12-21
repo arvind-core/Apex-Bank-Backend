@@ -588,12 +588,11 @@ Profile pictures are binary objects stored through the backend/R2 path.
 
 The frontend should not treat R2 as the business data source.
 
-Statements are generated through a temporary workflow. The local statement
-foundation implements request creation, request history and request details.
-Artifact delivery, resend and the R2/Redis integrations described below are
-reserved for the delivery milestone.
+The local statement API accepts requests, shows request history and status,
+and serves private downloads and asynchronous resends. The backend resolves
+and validates attachments before sending bytes to the caller.
 
-Generated PDF/CSV files are stored temporarily in Cloudflare R2 under the dedicated `statements/` folder, separate from `profile-photos/`, and are automatically deleted 24 hours after generation. When a statement becomes `READY`, Redis stores the R2 file address and the customer's 24-hour request cooldown with a 24-hour TTL starting from `readyAt`; PostgreSQL retains `ready_at`, `expires_at` and the private object reference as the fallback source of truth.
+Generated PDF/CSV files are stored temporarily in Cloudflare R2 under the dedicated `statements/` folder, separate from `profile-photos/`, and expire 24 hours after READY and are deleted by cleanup. When a statement becomes `READY`, Redis stores the R2 file address and the customer's 24-hour request cooldown with a 24-hour TTL starting from `readyAt`; PostgreSQL retains `ready_at`, `expires_at` and the private object reference as the fallback source of truth.
 
 The API contract should distinguish between:
 
@@ -11069,8 +11068,8 @@ Statements are generated from permanent financial transaction history using
 a read-only Spring JDBC projection of account effects. The local request API
 requires `STATEMENT_HTTP_ENABLED=true`, customer-account HTTP and JWT
 activation, and direct `local` or `test` with forwarding disabled. Any active
-`prod` profile vetoes activation. The local foundation keeps the download and
-resend routes denied until their delivery adapters are available.
+`prod` profile vetoes activation. The five routes use the authenticated
+customer as their sole ownership scope.
 
 They are not a second financial data store.
 
@@ -11096,7 +11095,7 @@ PROCESSING
 READY / FAILED
 ```
 
-The generated statement file (PDF or CSV) is stored temporarily in Cloudflare R2 under the dedicated `statements/` folder (separate from `profile-photos/`) and is automatically deleted 24 hours after generation. When generation completes (`READY`), the R2 file address and the customer's 24-hour request cooldown are stored in Redis with a 24-hour TTL (`readyAt + 24 hours`).
+The generated statement file (PDF or CSV) is stored temporarily in Cloudflare R2 under the dedicated `statements/` folder (separate from `profile-photos/`) and expires 24 hours after READY and is deleted by cleanup. When generation completes (`READY`), the R2 file address and the customer's 24-hour request cooldown are stored in Redis with a 24-hour TTL (`readyAt + 24 hours`).
 
 
 ## 153.1 List Statement Requests
@@ -11289,16 +11288,17 @@ The endpoint is available only when the request is in `READY` state and `now < e
 ### Behaviour
 
 ```text
-READY + valid R2 object address
+Authorize owner and read READY metadata and expiry from PostgreSQL
         ↓
-Resolve R2 object address from Redis
+Fetch and validate the privately bound object
         ↓
-Fall back to the private statement object reference in PostgreSQL if Redis is unavailable
-        ↓
-Stream/fetch file from Cloudflare R2
+Recheck owner, object and expiry, then return the attachment
 ```
 
-When supported by the selected format, the response uses the appropriate content type and file download headers.
+The response carries `application/pdf` or `text/csv`, an attachment filename,
+`Cache-Control: no-store, private`, and `X-Content-Type-Options: nosniff`.
+Cache absence, corruption or unavailability leaves the durable access path
+in effect.
 
 Possible responses:
 
@@ -11323,7 +11323,13 @@ POST /api/v1/statements/{statementRequestId}/resend
 
 This operation allows the customer to send an already-generated statement again while the R2 file is still available and `now < expires_at`.
 
-The backend resolves the R2 object address from Redis (falling back to the private statement object reference in PostgreSQL if Redis is unavailable) and streams/fetches the file from Cloudflare R2 (`statements/` folder). The system reuses the existing file instead of regenerating the statement.
+Send an empty body. An optional `Idempotency-Key` retains the original
+`202` receipt for 24 hours for the eligible owner. The receipt contains
+`statementRequestId` and `resendRequestId`. A new resend validates the
+artifact, then rechecks validity and enqueues under the customer lock.
+Concurrent pending resends coalesce. New sends can be queued once per
+minute per statement. A resend reuses the same bytes and preserves the
+original file and cooldown deadlines.
 
 A resend is not treated as a new statement-generation job.
 
@@ -11390,6 +11396,7 @@ Common errors include:
 | `STATEMENT_NOT_READY` | `409` | File cannot be downloaded because generation is not complete |
 | `STATEMENT_FILE_EXPIRED` | `410` | Generated file is no longer available in the short-lived cache |
 | `STATEMENT_REQUEST_LIMIT_REACHED` | `429` | Customer is inside the 24-hour request window |
+| `STATEMENT_RESEND_LIMIT_REACHED` | `429` | A new resend is inside the one-minute resend interval |
 | `STATEMENT_GENERATION_FAILED` | `500` | Statement generation failed |
 | `STATEMENT_SERVICE_UNAVAILABLE` | `503` | Required statement-generation capability is temporarily unavailable |
 
@@ -11470,7 +11477,7 @@ The API now covers all client-visible business capabilities defined for the curr
 | Admin configuration/history | Complete |
 | Audit search/details/export | Complete |
 | Notifications | Complete |
-| Statements | Local request API and rendering implemented. Delivery, download and resend are projected. |
+| Statements | Complete in direct local/test mode |
 
 ## 164.2 Profile-photo flow
 
