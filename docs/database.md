@@ -749,7 +749,7 @@ for a given customer.
 
 Cancellation removes the pending row transactionally with its audit event.
 Submitting after expiry removes the existing expired row under lock before
-inserting the new request. The local cleanup worker uses a bounded expiry
+inserting the new request. Physical cleanup uses a bounded expiry
 index scan with `FOR UPDATE SKIP LOCKED`. Submission receipts retain the
 reference only and cannot return the contents of deleted requests.
 
@@ -758,6 +758,25 @@ timestamp and any decision reason. Its status and evidence are immutable.
 Live routing changes reference the transaction's account relocation or branch
 consolidation. A consolidation cannot complete if a live review remains at the
 source. The expiry worker selects pending rows only.
+
+### Customer request cleanup schedule
+
+V93 adds `request_cleanup_hour_ist` (0–23, default 5) and
+`request_cleanup_interval_days` (1–30, default 1) to `bank_configuration`.
+It seeds only the separate `request_cleanup_schedule` singleton. The row
+stores the last completed Asia/Kolkata date and, during an active pass, the
+slot and two frozen UTC cutoffs at microsecond precision. The active fields
+are set and cleared together. An active date must follow the completed
+date, which can only advance.
+
+One READ COMMITTED transaction claims the progress row with
+`FOR UPDATE SKIP LOCKED`. The four ordered scans each take up to 25 rows
+by `valid_till, id` with `FOR UPDATE SKIP LOCKED`. Money and closure use
+the PostgreSQL cutoff. Branch transfer and profile change use the
+application cutoff. All compare `valid_till <= cutoff`. Branch transfer and
+profile expiry audits commit with their deletions and the progress update.
+A full store keeps the pass active. A short batch across all stores
+completes the pass, and locked rows can wait for the next slot.
 
 ---
 

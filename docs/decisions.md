@@ -1042,6 +1042,23 @@ ticks automatically. This preserves the zero-spend development setup.
 Cloud activation requires a separate decision about the trigger, invocation
 and database costs, including idle ticks.
 
+### Scheduled customer request cleanup (Milestone 44)
+
+Use a separate Admin `request-cleanup` category and PostgreSQL progress row.
+The four bounded operations remove temporary money and closure requests,
+branch transfers awaiting either approval, and pending profile changes.
+They retain their established deadlines, deletion predicates, and audit
+behavior. Reuse PostgreSQL time for money and closure and the application
+clock for branch transfers and profile changes. Freeze both cutoffs for a
+whole pass so that retries and policy edits cannot extend that pass.
+
+Accept a typed request cleanup event through the shared scheduled-job handler.
+Enable the worker explicitly in local or test and veto any active prod.
+The opted-in local servlet timer replaces only the legacy request polls.
+Funding, other workflows and authentication cleanup retain their own
+lifetimes. Any cloud trigger needs separate approval and a review of
+trigger, invocation and database costs, including idle ticks.
+
 ### Employee recovery policy (Milestone 35, Part A)
 
 Employee ID and password recovery have a separate default-off direct local/test

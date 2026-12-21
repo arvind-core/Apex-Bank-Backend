@@ -1008,15 +1008,15 @@ transfer receipt leaves a valid request pending.
 ### Money request expiry
 
 A writable request action evaluates `valid_till` against PostgreSQL time
-after taking its request lock. The existing local account lifecycle worker
-invokes `MoneyRequests.removeExpiredBatch` every 30 seconds under the direct
+after taking its request lock. With scheduled request cleanup off, the local
+account lifecycle worker invokes `MoneyRequests.removeExpiredBatch` every 30 seconds under the direct
 local Account HTTP activation. Each call removes at most 100 expired rows
 with the earliest deadlines first and skips rows already locked by another
 transaction. The cleanup takes only request row locks. Account, UPI,
 financial and idempotency records have independent lifetimes.
 
-The application operation can serve a future external scheduler. Cloud
-scheduling and external notifications are deferred.
+The customer request cleanup runner reuses the money request deletion path
+with the pass's PostgreSQL cutoff and the scheduled batch limit.
 
 ### Manager replacement
 
@@ -2126,6 +2126,38 @@ failure propagates from the handler so a later eligible tick can retry.
 An opted-in local servlet scheduler uses the same runner once a minute.
 The activation flag defaults to false. Explicit local or test profiles are
 required, and any active prod profile vetoes the runner.
+
+### Scheduled customer request cleanup
+
+The account application layer owns the request cleanup runner and its
+independent PostgreSQL progress row. It calls the money, closure and branch
+transfer application services and the public customer application boundary
+for profile changes. The shared typed event carries a live time supplier.
+The handler validates the one-field `{"type":"REQUEST_CLEANUP"}` event and
+checks for 20 seconds remaining before and after getting the application
+context. The synchronous listener checks again before starting one
+five-second READ COMMITTED transaction with a local statement timeout.
+
+The transaction skips a locked progress row, reads current policy and
+claims the latest eligible Asia/Kolkata slot. The first batch freezes two
+UTC microsecond cutoffs from PostgreSQL and the injected application clock.
+The PostgreSQL cutoff applies to money and closure requests, and the
+application cutoff applies to approval-stage branch transfers and pending
+profile changes. Each deletion scan is capped at 25 rows in deadline and
+ID order. Expiry audits for deleted branch and profile rows share the
+transaction with deletion and progress. A full batch in any store leaves
+the same slot and both cutoffs for a later invocation. A short batch across
+all stores completes the pass even if some request rows were locked.
+
+`REQUEST_CLEANUP_ENABLED` defaults false and requires an active local or test
+profile. Any active prod vetoes it. Only opted-in local servlet processes
+without test or prod tick automatically, once a minute without any HTTP
+route dependency. Opt-in suppresses the four legacy request polls while
+the lifecycle worker still expires suspensions and finalizes closures.
+Submission-time cleanup and stored-deadline checks keep their existing
+locks and clocks. Funding and its notifications, loans, cards, payment,
+lifecycle, statements, authentication, invitations, notifications,
+idempotency and photos remain outside this worker.
 
 ### Authenticated password change
 

@@ -963,8 +963,9 @@ as its complete value.
 ./mvnw -Dtest=LoginHttpLifecycleIntegrationTest test
 ```
 
-The local worker polls stored PostgreSQL deadlines for suspension expiry,
-final closure, and closure request cleanup. Tests can invoke the same
+The local worker polls stored PostgreSQL deadlines for suspension expiry
+and final closure. It also polls closure request cleanup when scheduled
+request cleanup is off. Tests can invoke the same
 processor directly. The local inbox uses committed lifecycle outcomes.
 Production EventBridge delivery is separate. Account closure also checks the existing card, loan,
 scheduled-payment and branch-transfer obligations.
@@ -1087,10 +1088,9 @@ the idempotency key supplied by the collection.
 An expired request stops appearing in lists immediately. Its participants
 can still read `active=false` until cleanup, and attempted resolution
 returns `409 MONEY_REQUEST_EXPIRED`. With direct Account HTTP enabled in
-the `local` profile, the lifecycle worker runs every 30 seconds and removes
-up to 100 expired money requests per pass. The application cleanup operation
-is also available for future scheduler integration. Creation and resolution
-feed local notifications. Cloud scheduling is separate.
+the `local` profile and scheduled request cleanup off, the lifecycle worker
+runs every 30 seconds and removes up to 100 expired money requests per pass.
+Creation and resolution feed local notifications.
 
 The Mailpit-backed `LoginHttpLifecycleIntegrationTest` covers genuine
 sign-in, UPI PIN setup, threshold OTP, both parties' history, reconciliation,
@@ -1928,6 +1928,39 @@ Use the Maven tests for synthetic fixtures and the local Postman Admin
 Configuration Catalog to inspect or edit the timing settings. This workflow
 requires no cloud resources. A future cloud trigger would incur invocation
 and database costs even when it finds no eligible work.
+
+### Customer request cleanup
+
+The Admin `request-cleanup` category exposes `requestCleanupHourIst` (0–23,
+default 5) and `requestCleanupIntervalDays` (1–30, default 1). In the Postman
+Admin Configuration Catalog, list the request cleanup settings first and
+then run the hour and interval updates in order. Each successful update
+supplies the expected version for the next one. Refresh the list after a
+conflict or an intervening configuration change.
+
+Set `REQUEST_CLEANUP_ENABLED=true` for disposable local or test data. It
+defaults to false. The opted-in `local` servlet worker checks once a minute
+without requiring HTTP routes. The scheduled-job handler accepts exactly
+`{"type":"REQUEST_CLEANUP"}` with at least 20 seconds remaining. No automatic
+tick runs in test or non-web processes, and any active `prod` profile vetoes
+the worker. Scheduled mode replaces the four legacy request polls while
+suspension and closure lifecycle polling continues. The flag off preserves
+the existing direct local fallback.
+
+The first pass waits for today's configured Asia/Kolkata hour. Later passes
+follow the calendar-day interval from the last completed date and claim the
+latest due date. A tick deletes up to 25 rows each from expired money and
+closure requests, expired approval-stage branch transfers, and expired
+pending profile changes. The first claim freezes PostgreSQL time for money
+and closure and the application clock for branch transfer and profile
+changes. A full store continues in a later tick with the same cutoffs.
+The deadline itself is expired. Delayed removal never extends validity.
+
+The scope excludes funding and its notifications, loans, cards, financial
+and lifecycle actions, statements, authentication, invitations,
+notifications, idempotency and photos. Future cloud activation requires
+separate approval and a cost review for the trigger, invocations and
+database access, including idle ticks.
 
 ### Refresh and logout
 

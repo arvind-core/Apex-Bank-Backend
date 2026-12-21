@@ -541,7 +541,8 @@ The backend should use the stored closure cooling end time as a safety check if 
 The account itself is not physically deleted. The final state is CLOSED and the financial history remains available to the system.
 
 In local operation a bounded worker uses stored PostgreSQL deadlines for
-suspension expiry, closure and request cleanup. The test profile can invoke
+suspension expiry and closure. Its request cleanup poll runs when scheduled
+request cleanup is off. The test profile can invoke
 the same processor. Local notification reconciliation uses committed lifecycle
 outcomes. Production EventBridge and external notification adapters are separate.
 Scheduled payment conflict
@@ -825,7 +826,7 @@ Rules:
 - An insufficient-funds attempt preserves the pending request and records only the ordinary failed transfer.
 - Partial payment is not supported.
 - A request expires when PostgreSQL time reaches its stored `validTill`. Settlement verifies the deadline again while holding the request lock.
-- Bounded local cleanup removes expired rows. Requests can remain stored after expiry until a worker can lock and remove them.
+- Bounded cleanup removes expired rows on the request cleanup schedule or through the local fallback. Requests can remain stored after expiry until a worker can lock and remove them.
 - An authorized action against a retained expired row returns `MONEY_REQUEST_EXPIRED`. A removed row uses the ordinary not-found response.
 - Money-request deletion does not remove or change any permanent financial transaction that was already created.
 - The resulting financial transaction does not store that the payment came from a money request.
@@ -2268,15 +2269,35 @@ Account suspension and account closure use their stored end date/time for the bu
 
 Notification cleanup and expirable-request cleanup are not time-critical.
 
-A cleanup Lambda runs at an Admin-defined time and interval and checks the relevant tables for records whose stored `validUntil` or expiry value has passed.
+Scheduled customer request cleanup uses the Admin `request-cleanup`
+category and its own PostgreSQL progress row. It covers money requests,
+account closure requests (including resolved rows past their original
+deadline), branch transfers still awaiting either approval, and pending
+profile-change requests. The first pass is due at today's configured
+Asia/Kolkata hour. Later passes follow the configured calendar-day cadence
+from the last completed slot and claim the latest due date.
 
-The cleanup job may process multiple temporary record types in one invocation, including notifications, expirable customer requests (money requests, profile-change requests, account closure requests, branch-transfer requests, loan applications/offers, credit-card applications and card-limit requests) and expired OTP records, so that separate cleanup schedulers are not needed.
+The first batch fixes PostgreSQL time for money and closure and the
+application clock for branch transfer and profile changes. A tick processes
+at most 25 rows per type and continues a full pass later with the same
+cutoffs. A deadline equal to its cutoff is expired. Scheduled and resolved
+transfers and resolved profile decisions are retained.
 
 For this low-volume learning project, the cleanup interval can later be increased by Admin after active testing, including to a longer interval such as 15 or 30 days where appropriate.
 
 Cleanup may happen later than the configured validity period. This is acceptable for V1 as long as the backend checks `validTill` before allowing an expired request to be processed.
 
-Funding requests are excluded from automatic request cleanup because they remain pending until Admin resolves them.
+Funding requests remain until Admin resolves them and their notifications
+have separate retention. Loan, card, financial and lifecycle actions,
+statements, authentication and invitations, notifications, idempotency and
+photos are outside the four-type worker.
+
+The worker is off by default and supports explicit local and test opt-in.
+An active production profile vetoes it. Only an opted-in local servlet
+process ticks automatically. With the flag off the existing local request
+polls apply. Suspension expiry and closure finalization keep their own
+local lifecycle poll. Cloud activation requires separate approval and cost
+review.
 
 Running the cleanup job again must be safe.
 
