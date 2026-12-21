@@ -427,6 +427,14 @@ public class SecurityConfig {
                             "/api/v1/manager/**"
                     ).hasRole("MANAGER");
 
+                    String statements = "/api/v1/statements";
+                    if (AuthHttpActivation.statements(environment)) {
+                        auth.requestMatchers(HttpMethod.GET, statements, statements + "/{statementRequestId}")
+                                .hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.POST, statements).hasRole("CUSTOMER");
+                    }
+                    auth.requestMatchers(statements, statements + "/**").denyAll();
+
                     String notifications = "/api/v1/notifications";
                     if (AuthHttpActivation.notifications(environment)) {
                         auth.requestMatchers(HttpMethod.GET, notifications, notifications + "/{notificationId}")

@@ -109,6 +109,8 @@ apexbank:
   organization:
     http-enabled: ${ORGANIZATION_HTTP_ENABLED:false}
     branch-creation-retention: ${ORGANIZATION_BRANCH_CREATION_RETENTION:}
+  statement:
+    http-enabled: ${STATEMENT_HTTP_ENABLED:false}
   notification:
     http-enabled: ${NOTIFICATION_HTTP_ENABLED:false}
     reconciliation-enabled: ${NOTIFICATION_RECONCILIATION_ENABLED:false}
