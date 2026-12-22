@@ -807,8 +807,18 @@ transaction applies the configured grace period. Configure
 `managerDeactivationGraceDays` from 15 to 90 days.
 Repeated scheduling returns the original deadline.
 
-The internal due processor checks the stored schedule UUID and deadline before
-deactivating a Manager. Use the Admin group in Postman with local test
+The internal due processor checks the stored schedule UUID, deadline and
+active assignments before deactivating a Manager. To reconcile due work
+automatically in a local servlet, set `MANAGER_DEACTIVATION_LOCAL_ENABLED=true`
+alongside `ORGANIZATION_HTTP_ENABLED=true`, `JWT_ENABLED=true` and
+`server.forward-headers-strategy=none`. The default is false. The timer
+starts after 60 seconds and runs with a 60-second fixed delay. It processes
+up to 25 candidates per pass and rotates past failed rows until it wraps.
+Missed work is read from PostgreSQL on restart. Active `test` or `prod`,
+including mixed profiles, or a non-web context prevent registration.
+Unset the flag or set it false and restart to disable future ticks.
+A committed transition remains in effect and normal access checks still
+use the stored deadline. Production scheduling remains Phase 16. Use the Admin group in Postman with local test
 credentials. See the [replacement contract](docs/api.md#1306-assign-or-replace-manager),
 [deactivation contract](docs/api.md#1315-manager-deactivation), and
 [Manager re-enrollment](#manager-re-enrollment).
@@ -967,8 +977,11 @@ The local worker polls stored PostgreSQL deadlines for suspension expiry
 and final closure. It also polls closure request cleanup when scheduled
 request cleanup is off. Tests can invoke the same
 processor directly. The local inbox uses committed lifecycle outcomes.
-Production EventBridge delivery is separate. Account closure also checks the existing card, loan,
-scheduled-payment and branch-transfer obligations.
+Production EventBridge delivery is separate. Closure requires an active,
+zero-balance account with no open branch transfer, configured card
+automatic-payment link or active loan EMI mandate. Manager approval
+rechecks these conditions and removes outgoing scheduled payments in the
+same transaction.
 
 ## Core Transfers and Beneficiaries
 
@@ -1009,6 +1022,19 @@ The Mailpit-backed integration test above covers same-branch, cross-branch
 and own-account transfers, exact OTP binding, cooling and reconciliation.
 Local transfer notifications are reconciled from committed transactions.
 
+Both customer transaction-history lists use `INCOMING` or `OUTGOING`
+and return counted pages. All three normal history responses expose
+`accountId`, `direction` and `amount` on owned effects. Account statements
+carry the balance snapshots. To select a card, use its purchase-history
+route. [History filters and pagination](docs/api.md#56-customer-transaction-history)
+
+For disposable scheduled UPI testing, enable direct local Account and OTP
+HTTP and set `apexbank.account.scheduled-payment-local-enabled=true`.
+The default-off servlet poll checks due and missed instructions every
+30 seconds. It does not require registering an AWS schedule. Production
+execution and recovery use the separate non-web entry points described in
+[scheduled job architecture](docs/architecture.md#12-scheduled-job-architecture).
+
 ## Custom UPI Management
 
 Use the same local Account HTTP activation. In Postman, select an owned,
@@ -1021,8 +1047,11 @@ for **Set Custom Primary UPI** and **Delete Custom UPI ID**. Clear
 customer’s custom addresses. Each account can have up to three custom
 addresses by default and can select one as custom primary. The default phone
 mapping remains independent. Final account closure releases its custom
-addresses. Scheduled-payment deletion warnings are deferred until scheduled
-payments are implemented.
+addresses. When an outgoing schedule still refers to a custom address,
+deletion returns `409 SCHEDULED_PAYMENT_DELETION_CONFIRMATION_REQUIRED`.
+After customer confirmation, retry with `confirmScheduledPaymentDeletion=true`.
+Mobile-change confirmation uses the separate
+`SCHEDULED_PAYMENT_CONFIRMATION_REQUIRED` code.
 
 ## UPI PIN Management
 
@@ -1143,8 +1172,9 @@ with `server.forward-headers-strategy=none`.
 - `GET /api/v1/admin/configuration/settings/transferPolicy` shows the
   global and per-rail transfer rules.
 - `GET /api/v1/admin/configuration/history?category=trust-score` returns
-  the latest revisions. Add `beforeVersion` with the last returned version
-  to continue.
+  a raw array of up to 100 revisions in descending global version order.
+  Keep the same filters and use the last returned version as exclusive
+  `beforeVersion` to continue. Fewer than 100 rows ends enumeration.
 
 Use `configurable` to identify policies that accept PATCH. For example, GET
 `/api/v1/admin/configuration/settings/initialTrustScore`, then PATCH the
@@ -1800,7 +1830,9 @@ Send the customer access token to `GET /api/v1/customers/me` to read the
 customer's own profile. The response uses the immutable login ID as `userId`
 and includes `Cache-Control: no-store`. The Postman profile request uses
 `customerAccessToken` from the login flow. Registration-created profiles report
-the default avatar state. Custom photo display URLs are deferred.
+the default avatar state. With profile photo storage enabled, photo
+metadata exposes a private API content URL for an uploaded revision. The
+API serves authorized content. There is no public object URL.
 
 Use `PATCH /api/v1/customers/me` with `{"nickname":"Arvind"}` to set a
 nickname, or `{"nickname":null}` to clear it. The same profile switch and

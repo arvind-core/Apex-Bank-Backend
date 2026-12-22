@@ -62,6 +62,9 @@ at the application root. A healthy application returns `200 OK` with
 `{"status":"UP"}`. The response carries no session cookie or internal
 component details. The probe checks application liveness and leaves
 business state and dependency readiness checks to their own flows.
+The unprefixed `/actuator/health` is the root health endpoint. The collection's
+unauthenticated `/api/v1/actuator/health` is a negative security probe, with
+`401 AUTHENTICATION_REQUIRED` and a trace header.
 
 The future frontend should start this request asynchronously from common
 app startup on any route. Set a `sessionStorage` marker before calling
@@ -185,7 +188,6 @@ Examples:
 ```text
 GET    /accounts/{accountId}
 POST   /accounts
-PATCH  /accounts/{accountId}
 DELETE /beneficiaries/{beneficiaryId}
 ```
 
@@ -196,11 +198,11 @@ Examples:
 ```text
 POST /accounts/{accountId}/suspend
 POST /accounts/{accountId}/reactivate
-POST /account-closure-requests/{requestId}/approve
+POST /manager/branches/{branchId}/account-closure-requests/{requestId}/decision
 POST /money-requests/{requestId}/accept
 ```
 
-This keeps normal resource manipulation separate from important business transitions.
+The Manager closure decision uses a branch-scoped route and a decision body (see §113). There is no generic account PATCH or customer-side closure approval.
 
 ---
 
@@ -353,32 +355,28 @@ All monetary values in the system are in `INR` and are serialized in JSON as pla
 
 # 14. Pagination
 
-List endpoints that can return many records use a consistent pagination model.
+Use the pagination contract of the endpoint family. Page indexes start at zero where `page` is supported. An empty page past the end still carries the filtered total for count-based endpoints.
 
-V1 uses page-based pagination for normal list/search endpoints because it is straightforward for the frontend and sufficient for the project's expected scale.
+| Endpoint family | Query and limit | Ordering and dates | Response and stopping rule |
+|---|---|---|---|
+| Customer transaction and dedicated card purchase history (§§56, 84.11, 87.9) | `page` (default 0), `pageSize` (default 20, 1–100), documented resource filters | Transaction time and ID descending, inclusive India-local dates | `items/page/pageSize/totalElements/totalPages`. Stop at zero pages or after page `totalPages - 1`. |
+| Credit-card billing cycles, payments and reward history (§§89–92) | Same page fields and limits. All take `from/to`. Payments also take `status/method/sourceAccountId`. | Newest first with descending ID tie-breaker. Billing filters cycle end dates. Payments and rewards use inclusive India-local dates. | Same count-based fields. Stop at zero pages or after the last page. |
+| Other count-based lists (for example Manager work, Admin activity, statements and notifications) | `page/pageSize` plus documented filters. Defaults and caps are resource-specific. | Use the documented sort and date boundaries for the resource. | Same count-based fields, with any resource-specific fields such as Admin financial activity's `asOf` and `window`. |
+| Loan products, applications, Manager reviews, loans, EMIs and payments (§§98–101, 114, 134) | `page` (default 0), `pageSize` (default 20, 1–100), only filters listed on each route. Only applications and reviews in this family accept `sort`. | Products by code, applications and reviews by creation or expiry as specified, loans by origination date, EMIs by installment number, payments by transaction time. Date formats and bounds follow each endpoint. | `content/page/pageSize/hasNext`. Stop when `hasNext` is false. |
+| Admin configuration history (§136.5) | `beforeVersion` plus optional exact filters. Up to 100 entries per call. | Global version descending. Instant interval includes `from` and excludes `to`. | Top-level array. Continue with the last row's version and the same filters. Fewer than 100 rows ends enumeration. |
+| Bounded unpaged lists (for example configuration categories and their settings) | Resource-specific selection with no page fields. Configuration catalogs are bounded by the supported keys. | See the endpoint. | Top-level arrays with no continuation, or an endpoint-specific object containing a bounded list. |
 
-Baseline query parameters:
-
-```text
-page=0
-pageSize=20
-```
-
-The backend enforces a maximum page size.
-
-Baseline response shape:
+Count-based example (preserve any endpoint-specific fields):
 
 ```json
 {
   "items": [],
   "page": 0,
   "pageSize": 20,
-  "totalElements": 120,
-  "totalPages": 6
+  "totalElements": 0,
+  "totalPages": 0
 }
 ```
-
-Large or high-volume financial history endpoints should be evaluated separately if the real workload ever makes cursor pagination preferable. V1 does not introduce cursor pagination without a practical reason.
 
 ---
 
@@ -389,7 +387,7 @@ Filtering uses query parameters rather than separate endpoints for every combina
 Example:
 
 ```text
-GET /api/v1/accounts/{accountId}/transactions?page=0&pageSize=20&direction=CREDIT&from=2026-10-01&to=2026-10-05
+GET /api/v1/accounts/11111111-1111-4111-8111-111111111111/transactions?page=0&pageSize=20&direction=INCOMING&from=2026-10-01&to=2026-10-05
 ```
 
 Filters must be explicitly supported by the endpoint contract. Unsupported query parameters should not silently change business behaviour.
@@ -764,7 +762,7 @@ The V1 API follows these practical rules:
 6. Financial operations are transactionally consistent.
 7. Permanent financial history is immutable.
 8. Errors use stable machine-readable codes.
-9. Pagination and filtering are consistent across list endpoints.
+9. Clients follow the documented pagination family and accepted filters for each list endpoint (see §14).
 10. Branch authorization is enforced on every Manager request.
 11. External notification delivery is asynchronous and never becomes the source of financial truth.
 12. Supporting services can fail without corrupting PostgreSQL business state.
@@ -1341,7 +1339,17 @@ The protected operation must still validate the challenge owner, purpose, `VERIF
 
 ## 28.11 Resend OTP Challenge
 
-Pending `REGISTER_CUSTOMER`, customer `LOGIN`, `FORGOT_USER_ID` and `FORGOT_PASSWORD` challenges are supported when their respective HTTP workflows are enabled. The server applies abuse admission before resolving the persisted purpose and owner. Unsupported purposes, employee login challenges, and employee password-change challenges return `400 INVALID_CHALLENGE`. For customer password change, repeat initiation with the same passwords to request resend after cooldown. Employee password change uses the dedicated route in §28.16.
+The route and audience depend on the persisted purpose and enabled workflow. All explicit resends below take an empty body and a canonical challenge UUID.
+
+| Purpose | POST path | Authentication | Success body status (HTTP 200) |
+|---|---|---|---|
+| `REGISTER_CUSTOMER`, customer `LOGIN`, `FORGOT_USER_ID`, `FORGOT_PASSWORD` | `/api/v1/auth/challenges/{challengeId}/resend` | Public, with that workflow enabled | `RESENT` |
+| `CUSTOMER_EMAIL_CHANGE_CURRENT`, `CUSTOMER_EMAIL_CHANGE_NEW`, `TELEGRAM_LINK`, `TELEGRAM_UNLINK` | Same shared path | Owning Customer bearer with the purpose-specific feature enabled | `RESENT` |
+| Employee login | `/api/v1/auth/employee/challenges/{challengeId}/resend` | Public employee pre-authentication flow (§28.13) | `SECOND_FACTOR_REQUIRED` |
+| Employee login-ID or password recovery | `/api/v1/auth/employee/recovery/challenges/{challengeId}/resend` | Public employee recovery flow (§28.17) | `VERIFICATION_REQUIRED` |
+| Admin provisioning or Manager re-enrollment step-up | `/api/v1/admin/employee-provisioning/step-up/{challengeId}/resend` | Eligible Admin bearer and same origin (§28.14) | `SECOND_FACTOR_REQUIRED` |
+
+The shared path applies abuse admission before resolving the persisted purpose and owner. Unsupported purposes, including employee login and employee password change, return `400 INVALID_CHALLENGE` on that path. Customer and employee password change use their own repeat-initiation flows with the same passwords. Initiating a distinct operation, starting the new-email challenge after current-email verification, and reissuing an invitation follow their own contracts.
 
 ```http
 POST /api/v1/auth/challenges/{challengeId}/resend
@@ -1349,7 +1357,7 @@ POST /api/v1/auth/challenges/{challengeId}/resend
 
 Purpose:
 
-Resend an OTP for a pending challenge after the configured resend cooldown. If the same user/purpose has a pending challenge inside the cooldown window, the backend returns the existing challenge metadata rather than rotating the code. Once resend is permitted, the PostgreSQL challenge and Redis active-OTP value are updated consistently. A `VERIFIED` challenge is not replaced by a resend.
+For a valid pending challenge, the cooldown runs from its last code issuance. During the cooldown the backend returns its existing metadata. After the cooldown an authorized rotation updates the PostgreSQL verifier and refreshes the Redis active value according to the cache policy. A verified challenge stays subject to its existing consumption window.
 
 Authentication:
 
@@ -1372,9 +1380,9 @@ This endpoint accepts no request body. The challenge identifier must be a canoni
 
 A request within the resend cooldown returns the existing challenge metadata without generating a new code or submitting another email. The `RESENT` status alone does not guarantee that another email was submitted.
 
-A permitted resend after the cooldown replaces the OTP code on the existing challenge while preserving its identifier, registration context, original expiry and accumulated failed-attempt count. The previous code becomes invalid.
+A permitted resend after the cooldown replaces the OTP code on the existing challenge while preserving its identifier, operation binding, original expiry and accumulated failed-attempt count. The previous code becomes invalid. Public synthetic recovery challenges retain metadata behavior without sending email.
 
-Expired challenges, exhausted challenges and challenges that are no longer pending cannot be resent. Resend requests, including requests within the cooldown, remain subject to mandatory rate limiting.
+Expired, exhausted, ineligible and non-pending challenges cannot be resent. Mandatory rate limiting applies even during cooldown. Enforcement failure returns HTTP 503 without performing the requested operation.
 
 ---
 
@@ -3228,7 +3236,7 @@ and primary-UPI flag, even if policy, branch details or UPI mapping have changed
 
 Customer suspension and reactivation and the Manager account-state APIs in §112
 are available through local/test HTTP activation, along with closure requests
-and Manager review. Branch transfer remains planned.
+and Manager review. Branch-transfer request, review and scheduled execution are implemented separately in §41.
 
 ```http
 POST /api/v1/accounts/{accountId}/suspend
@@ -3304,10 +3312,8 @@ Possible errors:
 
 - `ACCOUNT_NOT_ELIGIBLE_FOR_SUSPENSION`
 - `SUSPENSION_DURATION_INVALID`
-- `ACCOUNT_SUSPENSION_NOT_ALLOWED` for an unexpired schedule whose execution time is before the requested suspension end
+- `ACCOUNT_SUSPENSION_NOT_ALLOWED` for an unexpired pending schedule that uses the account as source or recipient and is due before suspension ends, or for a linked card automatic-payment source or active loan EMI mandate
 - `STRONG_AUTHENTICATION_REQUIRED`
-- `ACCOUNT_STATE_CONFLICT`
-- `CONCURRENT_ACCOUNT_UPDATE`
 
 A scheduled reactivation must be harmless if the customer manually reactivates the account earlier.
 
@@ -3332,8 +3338,13 @@ account change and its audit record commit.
 
 The local profile polls for due lifecycle work in bounded batches. Stored
 PostgreSQL deadlines also govern reconciliation for writable operations.
-Production EventBridge delivery and scheduled-payment and credit-card
-conflict checks are planned with their respective modules.
+Customer suspension checks pending incoming and outgoing schedules that
+would execute before suspension ends. Manager suspension removes affected
+outgoing schedules and leaves incoming instructions with their senders.
+Suspension and closure also check whether the locked
+account is a credit card's configured automatic-payment source or the
+EMI source of an active loan. Closure checks run at request and approval.
+See §90 and §100. Production delivery is a separate deployment concern.
 
 ---
 
@@ -3400,7 +3411,6 @@ Possible errors:
 - `ACCOUNT_CLOSED`
 - `REACTIVATION_WINDOW_EXPIRED`
 - `STRONG_AUTHENTICATION_REQUIRED`
-- `ACCOUNT_STATE_CONFLICT`
 
 The backend uses the stored lifecycle end time as authoritative state. If a scheduled invocation was delayed, an overdue lifecycle may be reconciled before the operation proceeds.
 
@@ -3474,7 +3484,7 @@ Possible errors:
 
 - `ACCOUNT_NOT_ELIGIBLE_FOR_CLOSURE`
 - `ACTIVE_CLOSURE_REQUEST_EXISTS`
-- `ACCOUNT_STATE_CONFLICT`
+- `REQUEST_STATE_CONFLICT` if the closure request disappears before its retained result is read
 - `REQUEST_VALIDATION_FAILED`
 - `IDEMPOTENCY_CONFLICT`
 
@@ -3749,7 +3759,7 @@ The following stable machine-readable codes are reserved for these contracts whe
 | `ACCOUNT_NOT_FOUND` | Account does not exist or is not visible to the caller |
 | `ACCOUNT_NOT_ELIGIBLE_FOR_SUSPENSION` | Current account state or rules block suspension |
 | `SUSPENSION_DURATION_INVALID` | Requested suspension duration is outside allowed bounds |
-| `SUSPENSION_CONFLICT` | Another scheduled/automatic relationship blocks suspension |
+| `ACCOUNT_SUSPENSION_NOT_ALLOWED` | The account has a conflicting scheduled payment, card automatic-payment link or active loan EMI mandate |
 | `ACCOUNT_NOT_REACTIVATABLE` | Current account state does not allow reactivation |
 | `ACCOUNT_CLOSED` | Final closed state cannot be reactivated |
 | `ACTIVE_CLOSURE_REQUEST_EXISTS` | An active closure request already exists |
@@ -4447,6 +4457,12 @@ permanent participant snapshots and displays the counterparty’s account
 holder name without that account’s number, IFSC, or current address.
 Internal ledger-account IDs and credential material are private.
 
+`accountEffects` contains only `accountId`, `direction` and `amount` for
+each owned leg. The previous and resulting balances are omitted in this
+detail response and in both history lists. A failed transfer visible to its
+sender has an empty effects array. `transferMethod` can be absent on events
+without a persisted payment method. This route accepts no query parameters.
+
 ---
 
 # 56. Customer Transaction History
@@ -4461,31 +4477,35 @@ The endpoint returns a combined customer-facing history from finalized `Financia
 
 The unified view is not a second financial source of truth. Because callers can combine multiple optional filters across accounts, instruments, dates and transaction metadata, the backend executes these history searches through read-only Spring JDBC queries that map directly to response DTOs without hydrating JPA entity graphs.
 
-Supported filters include the requirement-defined categories where applicable:
+The nine accepted query keys are:
 
-- `accountId`
-- account/customer financial instrument scope
-- outgoing vs incoming
-- date range
-- transfer method
-- status
-- transaction type
-- pagination
+| Key | Accepted values |
+|---|---|
+| `accountId` | An owned readable account UUID. Only the unified route accepts this query key. |
+| `direction` | `INCOMING` or `OUTGOING` |
+| `transferMethod` | `ACCOUNT_IFSC`, `OWN_ACCOUNT`, `UPI`, `DEBIT_CARD`, `CREDIT_CARD_MANUAL_PAYMENT`, `CREDIT_CARD_AUTOMATIC_PAYMENT`, `LOAN_EMI_DUE`, `LOAN_EMI_ADVANCE`, `LOAN_EMI_AUTOMATIC`, `LOAN_EARLY_CLOSURE` |
+| `transactionType` | `ACCOUNT_INITIAL_FUNDING`, `ACCOUNT_TRANSFER`, `DEBIT_CARD_PURCHASE`, `CREDIT_CARD_PAYMENT`, `CREDIT_CARD_CREDIT_SETTLEMENT`, `LOAN_DISBURSEMENT`, `LOAN_PAYMENT` |
+| `status` | `SUCCESS` or `FAILED` |
+| `from`, `to` | Inclusive `YYYY-MM-DD` calendar dates in `Asia/Kolkata`, with `from <= to` |
+| `page`, `pageSize` | Zero-based page (default 0) and size 1–100 (default 20) |
 
 Examples:
 
 ```text
-GET /api/v1/transactions?accountId=acc-123&page=0&pageSize=20
+GET /api/v1/transactions?accountId=11111111-1111-4111-8111-111111111111&page=0&pageSize=20
 
 GET /api/v1/transactions?direction=OUTGOING&page=0&pageSize=20
 
 GET /api/v1/transactions?from=2026-09-01&to=2026-10-01&page=0&pageSize=50
 ```
 
-Posted debit-card purchases appear as `DEBIT_CARD_PURCHASE` with the
-`DEBIT_CARD` payment rail in this history. The dedicated card query in
-§84.11 scopes results to the card used. Future credit-card and loan EMI
-filters follow their resource contracts.
+The transaction type classifies the event and the transfer method filters
+its stored rail. A method filter excludes rows with no stored method.
+Posted debit-card purchases appear as `DEBIT_CARD_PURCHASE` with
+`DEBIT_CARD`. Card repayments and loan payments can appear on the paying
+deposit account. Use §84.11 or §87.9 to select a particular card and view its
+purchases. The unified route has no `cardId` filter. History rails do not
+extend the transfer initiation operations in §§50–53.
 
 ## 56.2 Account-scoped history
 
@@ -4497,7 +4517,10 @@ The endpoint is a convenience for account-specific history.
 
 The authenticated customer must own the account or otherwise have permission to view it.
 
-The same pagination and common transaction filters apply where meaningful.
+The path account supplies the scope. The other eight filters have the
+same meaning as in §56.1. Providing an additional `accountId` is invalid,
+even when it matches the path. The unified route's `accountId` filter
+has the same scoping behavior.
 
 Current history uses the stored participant snapshots and returns account
 effects only for the caller’s accounts. A unified own-account transfer appears
@@ -4522,11 +4545,23 @@ The normal response follows the common pagination contract already defined in th
 
 The backend determines the safe maximum `pageSize`.
 
+Both lists use the same predicates for the filtered total and items.
+Successful responses on all three routes use `Cache-Control: no-store`. Invalid, repeated or
+unknown filters return `400 VALIDATION_FAILED`. Unauthenticated requests
+return `401` and other authenticated roles receive `403`. An unavailable
+account scope returns `404 ACCOUNT_NOT_FOUND`, and an absent or foreign
+reference returns `404 TRANSACTION_NOT_FOUND`.
+
 ---
 
 # 57. Transaction History Semantics
 
 The transaction history endpoint must preserve the distinction between customer-facing and accounting concepts.
+
+`INCOMING` and `OUTGOING` are history filters relative to the selected
+account or the customer's visible accounts. A unified own-account transfer
+can match either direction and appears once in each applicable result.
+Account effects use `CREDIT` and `DEBIT` for the specific legs.
 
 For customer account effects:
 
@@ -4658,6 +4693,10 @@ Validation includes:
 - Resulting UPI address is unique.
 - The configured custom UPI limit for the account is not exceeded.
 
+Creation returns `400 INVALID_UPI_PREFIX` for an invalid prefix,
+`409 CUSTOM_UPI_LIMIT_REACHED` when the limit is reached, or
+`409 UPI_ADDRESS_UNAVAILABLE` if the address is unavailable.
+
 The API returns the newly created UPI resource.
 
 ```text
@@ -4695,7 +4734,8 @@ After explicit customer confirmation, retry with
 `DELETE /api/v1/upis/{upiId}?confirmScheduledPaymentDeletion=true` and an
 empty body. The server rechecks and removes the affected outgoing schedules
 within the UPI deletion transaction. Incoming schedules from other senders
-remain available to their owners and may fail later at execution.
+remain available to their owners and may fail later at execution. The separate
+mobile-change confirmation uses `SCHEDULED_PAYMENT_CONFIRMATION_REQUIRED` (§33).
 
 The deletion does not modify any permanent financial transaction that already used the UPI.
 
@@ -4942,13 +4982,11 @@ The following codes are reserved for the transfer/UPI APIs where applicable:
 | `UPI_PIN_NOT_SET` | The customer has no payment credential |
 | `UPI_PIN_UNAVAILABLE` | PIN verification cannot establish required security state |
 | `UPI_OPERATION_BLOCKED` | Reserved for other UPI security blocks |
-| `RECIPIENT_VERIFICATION_FAILED` | Destination could not be safely verified |
-| `UPI_NOT_ELIGIBLE` | UPI identifier cannot currently be used for the requested operation |
-| `UPI_LIMIT_EXCEEDED` | Custom UPI limit for the account has been reached |
-| `UPI_PREFIX_INVALID` | Custom UPI prefix violates product rules |
-| `UPI_ALREADY_EXISTS` | Requested UPI address is already in use |
+| `CUSTOM_UPI_LIMIT_REACHED` | Custom UPI limit for the account has been reached (409) |
+| `INVALID_UPI_PREFIX` | Custom UPI prefix violates product rules (400) |
+| `UPI_ADDRESS_UNAVAILABLE` | Requested UPI address is unavailable (409) |
 | `UPI_NOT_FOUND` | UPI resource is not available to the caller |
-| `UPI_DELETION_CONFIRMATION_REQUIRED` | Required scheduled-payment deletion confirmation is missing |
+| `SCHEDULED_PAYMENT_DELETION_CONFIRMATION_REQUIRED` | Required scheduled-payment deletion confirmation is missing (409) |
 | `TRANSACTION_NOT_FOUND` | Transaction reference is not available to the caller |
 | `FINANCIAL_OPERATION_FAILED` | Financial processing could not complete safely |
 | `INSUFFICIENT_BRANCH_FUNDS` | Branch-side funds required by the operation are not available |
@@ -6523,7 +6561,7 @@ Authentication:
 
 - CUSTOMER
 
-Supported query parameters include where applicable:
+Accepted query parameters:
 
 ```text
 page
@@ -6534,7 +6572,8 @@ direction
 status
 ```
 
-The final response uses the common paginated response format defined earlier in this document.
+The response uses the count-based page in §14. The card ID is a path parameter.
+Unknown and repeated query keys are rejected.
 
 Debit-card transaction history is customer-facing history. It filters permanent financial transaction records by the specific `debit_card_id` used and does not replace the permanent financial transaction and accounting records. Monthly-limit checks aggregate current and replaced cards linked to the same account.
 
@@ -6814,7 +6853,15 @@ The result includes the transaction reference, base amount, applied fee and rate
 GET /api/v1/credit-cards/{cardId}/transactions
 ```
 
-Returns only purchases for the authenticated customer's card, with common pagination and date/category filters. The response derives from permanent financial transaction records and includes purchase amount, separately recorded fee, merchant/category information, international flag, transaction date and billing-cycle reference where available.
+Returns only purchases for the authenticated customer's card, using the
+count-based page in §14. Accepted keys are `from`, `to`,
+`merchantCategory`, `status`, `page` and `pageSize`. Use a stored category
+code such as `GENERAL` and `SUCCESS` or `FAILED` for status. Dates are
+inclusive in `Asia/Kolkata`. Results sort by transaction time descending,
+then ID descending. Unknown or repeated query keys are invalid. Items read
+permanent purchase records and include amount, fee, merchant, category,
+international flag, transaction time and billing cycle where available.
+Standalone credit-card purchases do not appear as deposit-account effects.
 
 ---
 
@@ -6960,7 +7007,7 @@ dates. Optional filters are `status` (`SUCCESS` or `FAILED`), `method`
 (`CREDIT_CARD_MANUAL_PAYMENT` or `CREDIT_CARD_AUTOMATIC_PAYMENT`), and
 `sourceAccountId`. All filters apply within the authenticated owner's card history.
 
-Payment history should be derived from the underlying permanent financial/payment records rather than from a separate duplicate financial source of truth.
+Payment history reads permanent financial records in transaction-time and ID descending order. The response has `items/page/pageSize/totalElements/totalPages` from the filtered count.
 
 ---
 
@@ -7027,7 +7074,7 @@ Authentication:
 
 - CUSTOMER
 
-Supports pagination and optional date filtering.
+Uses the count-based page in §14. `from` and `to` are inclusive cycle-end dates. Results sort by cycle-end date and ID descending.
 
 ## 91.2 Get billing cycle
 
@@ -7074,7 +7121,7 @@ Authentication:
 GET /api/v1/credit-cards/{cardId}/rewards/history
 ```
 
-Supports pagination and optional date filtering.
+Uses the count-based page in §14. `from` and `to` are inclusive India-local dates. Results sort by reward creation time and ID descending.
 
 ## 92.3 Redeem rewards
 
@@ -7224,7 +7271,7 @@ Common card-specific error codes include:
 | `INSUFFICIENT_FUNDS` | Source account cannot fund the requested payment |
 | `REWARD_REDEMPTION_NOT_ALLOWED` | Reward redemption is not valid under current rules |
 
-Existing common errors such as `FORBIDDEN`, `CONFLICT`, `VALIDATION_ERROR` and `RATE_LIMITED` are still used where they are more appropriate than a card-specific code.
+Malformed card requests use `400 VALIDATION_FAILED`. Authentication, authorization and rate-limit errors follow the relevant endpoint and common error envelope.
 
 ---
 
@@ -7384,8 +7431,8 @@ An inactive or missing product returns `404 LOAN_PRODUCT_NOT_FOUND`. A bound vio
 
 An application with a destination also supplies `disbursementAccountId`, `automaticEmiConsent: true` and `verificationChallengeId`. This proposes the account as the initial automatic EMI debit account. Omit all three fields to apply without a destination. The backend validates that the chosen account is active, belongs to the customer and is in the selected review branch.
 
-1. Post the proposed application fields, including `disbursementAccountId` and `automaticEmiConsent`, to `/api/v1/loan-applications/disbursement-account-challenges` with the submission's `Idempotency-Key`. A `202 Accepted` response contains `challengeId` and `expiresAt`. The OTP goes to the customer's current email.
-2. Post the same fields plus `code` to `/api/v1/loan-applications/disbursement-account-challenges/{challengeId}/verify` using the same key. A verified challenge returns `200 OK`.
+1. Send the proposed application fields, including `disbursementAccountId` and `automaticEmiConsent`, to `POST /api/v1/loan-applications/disbursement-account-challenges` with the submission's `Idempotency-Key`. A `202 Accepted` response contains `challengeId` and `expiresAt`. The OTP goes to the customer's current email.
+2. Send the same fields plus `code` to `POST /api/v1/loan-applications/disbursement-account-challenges/{challengeId}/verify` using the same key. A verified challenge returns `200 OK`.
 3. Submit the same application fields plus `verificationChallengeId`, using the same key. The server checks the verified customer, authentication revision, terms, mandate, destination and original request, and consumes the proof in the submission transaction. Changes to the approved inputs require a new proof.
 
 Success returns `201 Created` with `Location`, the application ID, `PENDING_REVIEW`, the frozen product version and terms, the review branch, requested amount and tenure, destination and proposed EMI account where provided, timestamps and the exclusive `validTill`. The server calculates the deadline using the current application validity policy. The operation makes no financial record.
@@ -7415,9 +7462,11 @@ Idempotency-Key: <unique-key>
 ```
 
 To accept, send `offerId`, the verified `accountId`, and `automaticEmiConsent: true` to
-`POST /api/v1/loan-applications/{applicationId}/offer-acceptance/challenges`. Verify the returned
-challenge with `POST .../challenges/{challengeId}/verify` using the same fields and the email `code`.
-Use the original key for both calls and the final response.
+`POST /api/v1/loan-applications/{applicationId}/offer-acceptance/challenges`. A successfully initiated
+challenge returns `202 Accepted`. Verify it at
+`POST /api/v1/loan-applications/{applicationId}/offer-acceptance/challenges/{challengeId}/verify`
+using the same fields and the email `code`. Verification returns `200 OK`.
+Use the original key for both calls and the final acceptance.
 
 ```json
 {
@@ -7782,15 +7831,17 @@ Example response:
 }
 ```
 
+The server calculates the entire installment allocation. DUE reports
+`409 LOAN_NOT_PAYABLE` when no installment is currently payable. Invalid
+advance allocation reports `409 INVALID_ADVANCE_PAYMENT`.
+
 Possible errors include:
 
 - `LOAN_NOT_FOUND`
 - `LOAN_NOT_PAYABLE`
-- `EMI_ALREADY_PAID`
 - `INVALID_PAYMENT_ACCOUNT`
 - `ACCOUNT_NOT_ACTIVE`
 - `INSUFFICIENT_FUNDS`
-- `PARTIAL_EMI_NOT_ALLOWED`
 - `INVALID_ADVANCE_PAYMENT`
 - `SECOND_FACTOR_REQUIRED`
 - `INVALID_CHALLENGE`
@@ -7925,7 +7976,8 @@ Required.
 
 The response contains `paymentReference`, `loanId`, `status`, `totalPaid`, `closedAt` and the
 settlement components. An exact retry within 24 hours replays the committed response. A new request
-against a closed loan returns `LOAN_ALREADY_CLOSED`.
+against a closed loan returns `409 LOAN_ALREADY_CLOSED`. A stale date or
+servicing version returns `409 STALE_LOAN_QUOTE` and requires a fresh quote.
 
 Success:
 
@@ -7936,7 +7988,6 @@ Success:
 Possible errors include:
 
 - `LOAN_NOT_FOUND`
-- `LOAN_NOT_ELIGIBLE_FOR_CLOSURE`
 - `INVALID_PAYMENT_ACCOUNT`
 - `ACCOUNT_NOT_ACTIVE`
 - `INSUFFICIENT_FUNDS`
@@ -8039,10 +8090,7 @@ Permanent financial records are not edited to repair a failed later operation. C
 | `LOAN_NOT_FOUND` | Loan does not exist or is not visible to the caller |
 | `LOAN_NOT_PAYABLE` | Loan cannot currently accept an EMI payment |
 | `EMI_NOT_FOUND` | EMI does not belong to the specified loan or is not visible |
-| `EMI_ALREADY_PAID` | Requested EMI has already been settled |
-| `PARTIAL_EMI_NOT_ALLOWED` | Payment would settle less than the required EMI amount |
 | `INVALID_ADVANCE_PAYMENT` | Requested advance-payment allocation is not valid |
-| `LOAN_NOT_ELIGIBLE_FOR_CLOSURE` | Loan cannot currently be closed early |
 | `LOAN_ALREADY_CLOSED` | Loan is already in its terminal closed state |
 | `STALE_LOAN_QUOTE` | Business date or servicing version changed after quoting |
 | `INVALID_PAYMENT_ACCOUNT` | Selected account cannot be used for this loan operation |
@@ -8391,6 +8439,8 @@ Rules:
 - Manager suspension deletes unexpired outgoing schedules whose scheduled
   time is earlier than the suspension end. Incoming instructions remain
   with their senders.
+- A linked credit-card automatic-payment source or an active loan EMI
+  mandate blocks Manager suspension with `409 ACCOUNT_SUSPENSION_NOT_ALLOWED`.
 
 If the account is already suspended, the API does not create a second active suspension. A conflict or idempotent repeat response is returned according to the common API policy.
 
@@ -9018,7 +9068,6 @@ Common cases include:
 409 REQUEST_STAGE_NOT_OWNED_BY_MANAGER
 409 BRANCH_NOT_ACTIVE
 409 ACCOUNT_NOT_IN_BRANCH
-409 ACCOUNT_STATE_CONFLICT
 409 FUNDING_REQUEST_ALREADY_EXISTS
 409 CREDIT_CARD_LIMIT_REQUEST_ALREADY_EXISTS
 422 INVALID_DECISION
@@ -9681,8 +9730,13 @@ expiry cancels the schedule.
 
 The internal due-processing use case checks the stored schedule and assignments
 before making the employee inactive. It sets an active authentication account
-to inactive and preserves an existing security lock. Production scheduling
-integration remains pending.
+to inactive and preserves an existing security lock. An explicitly active local servlet
+can opt in with `MANAGER_DEACTIVATION_LOCAL_ENABLED=true` and Organization
+HTTP activation. The first scan starts after 60 seconds and repeats with
+a 60-second fixed delay. There are no automatic ticks in test or prod,
+including mixed profiles, or in non-web processes. See the architecture
+Manager deactivation section for the bounded scan and independent commits.
+This is an internal worker. Production scheduling remains Phase 16.
 
 ---
 
@@ -10478,10 +10532,14 @@ migration actors can be null.
 
 Combine exact `settingKey`, `category`, `actorId` (UUID) and `version`
 filters with `from` (inclusive) and `to` (exclusive) instants with offsets.
+When both instants are present, `from` must precede `to`.
 A recognized key outside the selected category yields an empty array.
 Pass the last returned version as the exclusive `beforeVersion` cursor
-with the same filters. Repeated, unknown or malformed parameters return
-`400`.
+with the same filters. A short page ends enumeration. If the final page
+has exactly 100 entries, the next request can return an empty array.
+`version` and `beforeVersion` accept positive integers. Repeated, unknown
+or malformed parameters, including `page` and `pageSize`, return
+`400 VALIDATION_FAILED`. The top-level array has no pagination envelope.
 
 ```http
 GET /api/v1/admin/configuration/history?category=trust-score&beforeVersion=120
@@ -11442,7 +11500,11 @@ It must never:
 
 The statement simply presents permanent financial history in the requested format.
 
-Previous and updated balance snapshots may be calculated/retained for statement generation, but these are presentation data and are not exposed as a second balance source of truth in normal transaction history.
+Statements show the retained previous and resulting balances for selected
+posted account legs. The normal customer transaction-history JSON shows
+only account, direction and amount on each effect. Credit-card bills
+summarize the card cycle, outstanding amounts and payments under §§89–92.
+Admin ledger and purchase receipt fields follow their own contracts.
 
 ---
 
@@ -11465,11 +11527,17 @@ Previous and updated balance snapshots may be calculated/retained for statement 
 
 # 164. Cross-Cutting API Summary
 
-This is the final end-to-end review of the V1 HTTP API against the current requirements, architecture and database model.
+This summary describes the backend's V1 HTTP surface for direct local and
+test use. Each route still requires its documented feature activation and
+authorization. Production HTTP, scheduled invocations and provider
+activation belong to Phase 16. See architecture §12 for the local and
+packaged worker inventory.
 
 ## 164.1 Endpoint coverage result
 
-The API now covers all client-visible business capabilities defined for the current V1 scope.
+“Complete” in this table refers to the corresponding backend workflow and
+its local/test contract. The deployed environment and frontend have
+separate acceptance gates.
 
 | Area | Result |
 |---|---|
@@ -11554,31 +11622,11 @@ Frontend role checks are only convenience checks; the backend remains authoritat
 
 ## 164.5 Pagination/filtering consistency
 
-Collection endpoints that can grow use the common pagination model:
-
-```text
-page
-pageSize
-sort
-```
-
-Endpoint-specific filters are explicitly documented and validated by the backend.
-
-The API never accepts arbitrary sort expressions or database query fragments from the client.
-
-The common response shape is:
-
-```json
-{
-  "items": [],
-  "page": 0,
-  "pageSize": 20,
-  "totalElements": 0,
-  "totalPages": 0
-}
-```
-
-Small bounded collections may omit pagination when the product itself provides the bound.
+Use the endpoint-family contracts in §14 and the exact query keys in each
+resource section. Count-based lists, loan slices, configuration-history
+cursor arrays and bounded unpaged arrays expose different continuation
+signals. Only routes documenting `sort` accept it, and only the documented
+sort fields and directions are valid.
 
 ## 164.6 Error consistency
 

@@ -20,7 +20,7 @@ public class ProcessManagerDeactivation {
     private final BranchLifecycleStore branches;
     private final AuditRecorder audit;
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
+    @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 3)
     public boolean process(UUID managerId, UUID scheduleId, Instant expectedDeadline) {
         if (managerId == null || scheduleId == null || expectedDeadline == null) {
             return false;

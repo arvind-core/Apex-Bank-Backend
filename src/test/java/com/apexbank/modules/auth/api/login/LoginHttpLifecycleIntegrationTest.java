@@ -1427,6 +1427,9 @@ class LoginHttpLifecycleIntegrationTest {
         var ownEntry = ownerHistory.path("items").get(0);
         assertThat(ownEntry.path("transactionReference").asString()).isEqualTo(ownRef);
         assertThat(ownEntry.path("accountEffects").size()).isEqualTo(2);
+        for (var effect : ownEntry.path("accountEffects")) {
+            assertThat(effect.propertyNames()).containsExactlyInAnyOrder("accountId", "direction", "amount");
+        }
         mvc.perform(get(ACCOUNTS + "/" + current + "/transactions").param("direction", "INCOMING")
                         .param("transferMethod", "OWN_ACCOUNT").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].accountEffects.length()").value(1))
@@ -1435,11 +1438,35 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("TRANSACTION_NOT_FOUND"));
         mvc.perform(get(history + "/" + reference).header(HttpHeaders.AUTHORIZATION, other.bearer()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.accountEffects.length()").value(1))
-                .andExpect(jsonPath("$.accountEffects[0].direction").value("CREDIT"));
-        mvc.perform(get(history).param("transactionType", "ACCOUNT_INITIAL_FUNDING").param("pageSize", "1")
-                        .header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(jsonPath("$.accountEffects[0].direction").value("CREDIT"))
+                .andExpect(jsonPath("$.accountEffects[0].previousBalance").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.accountEffects[0].resultingBalance").doesNotHaveJsonPath());
+        for (var rejected : List.of(get(history).param("direction", "CREDIT"),
+                get(history).param("direction", "DEBIT"), get(history).param("cardId", current.toString()),
+                get(history).param("transferMethod", "CREDIT_CARD_PURCHASE"),
+                get(history).param("status", "SUCCESS", "FAILED"),
+                get(ACCOUNTS + "/" + current + "/transactions").param("accountId", current.toString()),
+                get(history + "/" + reference).param("page", "0"))) {
+            mvc.perform(rejected.header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        }
+        var firstFunding = response(mvc.perform(get(history).param("transactionType", "ACCOUNT_INITIAL_FUNDING")
+                        .param("pageSize", "1").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(2))
-                .andExpect(jsonPath("$.items.length()").value(1));
+                .andExpect(jsonPath("$.totalPages").value(2)).andExpect(jsonPath("$.items.length()").value(1)).andReturn());
+        var secondFunding = response(mvc.perform(get(history).param("transactionType", "ACCOUNT_INITIAL_FUNDING")
+                        .param("pageSize", "1").param("page", "1").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.items.length()").value(1)).andReturn());
+        assertThat(firstFunding.path("items").get(0).path("transactionReference"))
+                .isNotEqualTo(secondFunding.path("items").get(0).path("transactionReference"));
+        mvc.perform(lifecyclePost("/api/v1/transfers/verify-recipient", owner.bearer(), UUID.randomUUID(),
+                        "{\"transferMethod\":\"LOAN_EMI_DUE\"}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        var historyOnly = new java.util.LinkedHashMap<>(base);
+        historyOnly.put("transferMethod", "DEBIT_CARD");
+        mvc.perform(lifecyclePost(endpoint, owner.bearer(), UUID.randomUUID(), json.writeValueAsString(historyOnly)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
         var failedBody = new java.util.LinkedHashMap<>(base);
         failedBody.put("amount", new BigDecimal("50.00"));
         UUID failedKey = UUID.randomUUID();

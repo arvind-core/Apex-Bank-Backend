@@ -124,7 +124,7 @@ Selected account legs and balance snapshots appear in the attachment.
 Customer account statements and credit-card billing use separate policy
 settings.
 
-**API alignment:** the existing API contract defines a unified customer transaction-history endpoint and common filters. Exact card/payment-method filter names must agree with `API.md`; do not invent unsupported query parameters. A user should not have to load every transaction at once; the frontend architecture separately specifies infinite scrolling backed by paginated API requests.
+**API alignment:** the existing API contract defines a unified customer transaction-history endpoint and common filters. Use the exact transaction type and persisted method enums in API §§55–57. A specific card uses its dedicated purchase-history route. Use `INCOMING` and `OUTGOING` as history filters. `CREDIT` and `DEBIT` belong to account effects. The two balance snapshots appear in account statements and are omitted from normal customer history JSON. A user should not have to load every transaction at once; the frontend architecture separately specifies infinite scrolling backed by paginated API requests.
 
 ### 8.9 — Cards
 
@@ -408,7 +408,7 @@ Use **React Hook Form with Zod** for form state and schema-based client validati
 
 Use reusable table components with server-driven pagination and filtering. On mobile, use a responsive layout or card-based rows when a conventional table does not fit.
 
-**Transaction-history exception/behavior:** transaction history uses **infinite scrolling** to load additional pages as the user scrolls. It must not load all transaction history at once. Infinite scrolling is the UI behavior on top of the paginated API; query parameters and page boundaries must match `API.md`.
+**Transaction-history exception/behavior:** transaction history uses **infinite scrolling** to load additional pages as the user scrolls. It must not load all transaction history at once. Infinite scrolling is the UI behavior on top of the paginated API. Follow API §14 for the endpoint family. Counted pages end at `totalPages`, loan slices use `hasNext`, and configuration history passes the last global version as the exclusive `beforeVersion` cursor.
 
 ### 9.28 — Feedback messages
 
@@ -826,13 +826,12 @@ validation failures and rejected bearer credentials.
 Apply security-specific diagnostic filtering to configured
 Logback appenders as defense in depth.
 
-The initial JWT foundation does not perform database-backed
+At the initial foundation milestone JWT did not perform database-backed
 account-status checks, refresh-token rotation, replay detection,
 logout revocation or persistent session management.
 
 The existing approved session-cookie and Redis failure policies
-remain unchanged and are implemented in their applicable
-subsequent increments.
+were implemented in subsequent increments. API §§28.1–28.17 define the current eligibility checks, authentication revisions, refresh-cookie rotation, replay controls, logout revocation and protected employee HTTP flows.
 
 Do not expose a public token-issuance endpoint solely for
 development or testing.
@@ -851,10 +850,14 @@ Organization locks the Admin before the affected Manager identities, and the
 Manager identities before the branch and assignment. Finance acquires ledger
 locks in ascending account UUID order. The Manager schedule UUID identifies
 one durable deadline instance. Due processing preserves account security
-locks and records its system audit in the identity transaction. Production
-scheduling and public employee authentication remain deferred.
+locks and records its system audit in the identity transaction. Production scheduling remains a Phase 16 decision. The Manager due use case now has a default-off local servlet poll. Employee login and recovery HTTP flows were added after this decision and use their dedicated local/test activation (§28.13 onward).
 
 ## 16C. Login initiation design
+
+This section records the original internal login increment. Current customer
+and employee login, recovery and OTP resend follow API
+§§28.1, 28.11, 28.13 and 28.17. Production activation and policy remain
+deployment decisions.
 
 The approved design uses a dedicated positive PostgreSQL authentication-state
 revision, with versioned LOGIN challenge context containing the revision and
@@ -865,8 +868,9 @@ acquire account locks before touching associated identity or challenge rows.
 No password-derived value is persisted in LOGIN context.
 
 Approved continuation behavior: valid pending challenges may be reused within
-cooldown or rotated after cooldown without resetting expiry or accumulated
-attempts. Stale LOGIN challenges are invalidated transactionally, with an audit
+cooldown measured from the last code issuance. A permitted rotation changes the
+code on the same challenge, preserving its UUID, expiry, attempts and binding.
+Stale LOGIN challenges are invalidated transactionally, with an audit
 record, and replaced only after fresh credential verification and mandatory
 rate-limit enforcement. Resend must revalidate the current binding, eligibility
 and destination; it is not an authentication token. Employee OTP policy must
@@ -1137,16 +1141,17 @@ while leaving the ordinary password reset lifetime policy in place. The current
   existing modules. Temporary closure requests use their own table and
   permanent decisions remain in audit.
 - Set request validity at creation and cooling at approval. Use PostgreSQL
-  deadlines with bounded local scheduling. Production EventBridge and
-  notification delivery remain planned.
+  deadlines with bounded local scheduling. Local notification reconciliation
+  now consumes committed outcomes. Production EventBridge scheduling and
+  external delivery activation remain deployment work.
 - Keep a mapped destination during suspension or cooling unless the
   customer selects a different eligible account. Final closure clears
   only a mapping that still references the closing account. Replacements
   after closure require an explicit destination selection when the phone
   UPI is reserved.
 - Suspension and closure leave balances and ledger entries unchanged.
-  Future payment, card and loan modules will provide the applicable
-  obligations checks.
+  Subsequent payment, card and loan modules added the applicable scheduled
+  payment, automatic card source and active loan EMI mandate checks.
 
 ## Core banking transfers and beneficiaries (Milestone 19)
 
@@ -1462,8 +1467,10 @@ financial histories are retained independently of those receipts.
 Scheduled expiry processing uses the existing local scheduling profile.
 There is no additional deployed scheduler in this milestone.
 
-Real payment networks, gateway integrations, foreign exchange, card tiers,
-full-card reveal, CVV and credit-card workflows remain deferred.
+At this debit-card milestone credit-card workflows were deferred. Simulated
+credit-card application, servicing, billing, payments and rewards are now
+covered in API §§86–97. Real payment networks, gateway integrations, foreign
+exchange, card tiers, full-card reveal and CVV remain deferred.
 
 
 ## Trust Score policy activation

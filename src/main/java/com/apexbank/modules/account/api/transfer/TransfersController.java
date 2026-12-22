@@ -221,7 +221,8 @@ class TransfersController {
         String filter = params.getFirst("accountId");
         try {
             return new Query(filter == null ? account : uuid(filter), enumeration(Direction.class, params.getFirst("direction")),
-                    enumeration(Method.class, params.getFirst("transferMethod")), enumeration(TransactionHistory.Kind.class, params.getFirst("transactionType")),
+                    enumeration(TransactionHistory.Method.class, params.getFirst("transferMethod")),
+                    enumeration(TransactionHistory.Kind.class, params.getFirst("transactionType")),
                     enumeration(State.class, params.getFirst("status")), date(params.getFirst("from")), date(params.getFirst("to")),
                     integer(params.getFirst("page"), 0), integer(params.getFirst("pageSize"), 20));
         } catch (IllegalArgumentException | DateTimeParseException e) {

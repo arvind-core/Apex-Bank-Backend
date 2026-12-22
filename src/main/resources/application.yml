@@ -109,6 +109,7 @@ apexbank:
     opening-retention: ${CUSTOMER_ACCOUNT_OPENING_RETENTION:}
   organization:
     http-enabled: ${ORGANIZATION_HTTP_ENABLED:false}
+    manager-deactivation-local-enabled: ${MANAGER_DEACTIVATION_LOCAL_ENABLED:false}
     branch-creation-retention: ${ORGANIZATION_BRANCH_CREATION_RETENTION:}
   statement:
     http-enabled: ${STATEMENT_HTTP_ENABLED:false}
