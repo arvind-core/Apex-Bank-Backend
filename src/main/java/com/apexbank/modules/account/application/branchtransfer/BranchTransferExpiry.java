@@ -6,6 +6,7 @@ import com.apexbank.shared.exception.ApexBankException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -36,7 +37,15 @@ public class BranchTransferExpiry {
 
     @Transactional
     public int removeExpiredBatch() {
-        var removed = requests.removeExpiredBatch(now());
+        return auditRemoved(requests.removeExpiredBatch(now()));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public int removeExpiredBatch(Instant cutoff, int batchSize) {
+        return auditRemoved(requests.removeExpiredBatch(cutoff, batchSize));
+    }
+
+    private int auditRemoved(List<UUID> removed) {
         removed.forEach(this::auditExpiry);
         return removed.size();
     }

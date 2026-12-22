@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.transaction.CannotCreateTransactionException;
@@ -21,6 +22,16 @@ class BankConfigurationServiceTest {
     private final BankConfigurationRepository repository = mock(BankConfigurationRepository.class);
     private final BankConfiguration settings = mock(BankConfiguration.class);
     private final BankConfigurationService service = new BankConfigurationService(repository);
+
+    @ParameterizedTest
+    @CsvSource({"-1,1", "24,1", "5,0", "5,31", ",1", "5,"})
+    void invalidRequestCleanupPolicyIsUnavailable(Integer hour, Integer days) {
+        var policy = mock(BankConfigurationRepository.RequestCleanupSettings.class);
+        when(repository.findRequestCleanupSettings()).thenReturn(Optional.of(policy));
+        when(policy.getHourIst()).thenReturn(hour);
+        when(policy.getIntervalDays()).thenReturn(days);
+        assertThat(service.findRequestCleanupPolicy()).isEmpty();
+    }
 
     @ParameterizedTest
     @ValueSource(strings = {"0.01", "100.1000", "99999999999999999.99"})

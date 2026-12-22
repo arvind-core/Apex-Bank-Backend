@@ -5476,7 +5476,11 @@ The requester can cancel an unexpired pending request. Send an empty body and th
 
 A request is expired at `now >= validTill` using PostgreSQL time. An authorized action on a retained expired row returns `409 MONEY_REQUEST_EXPIRED`. The detail view returns `active=false` until cleanup, and lists exclude the row as soon as it expires. Removed or unrelated resources use `404 MONEY_REQUEST_NOT_FOUND`.
 
-The local account lifecycle worker deletes up to 100 expired rows per pass. It leaves locked rows for a later run. Financial records and creation, acceptance, decline or cancellation replays follow their own retention policies.
+Scheduled request cleanup deletes up to 25 expired money requests per tick.
+With that mode off, the direct local account lifecycle worker deletes up to
+100 per pass. Both leave locked rows for a later run. Financial records and
+creation, acceptance, decline or cancellation replays follow their own
+retention policies.
 
 ## 74.8 Money request error codes
 
@@ -10312,6 +10316,7 @@ the following live policies.
 | `branch-funding` | `branchFundingPolicy`, `initialBranchFunding` |
 | `profile-changes` | `profileChangeValidityPolicy` |
 | `authentication` | `customerOtpPolicy`, `authenticationCleanupHourIst`, `authenticationCleanupIntervalDays` |
+| `request-cleanup` | `requestCleanupHourIst`, `requestCleanupIntervalDays` |
 | `accounts` | `openingFundingPolicy`, `accountClosurePolicy` |
 | `branch-operations` | `managerDeactivationGraceDays` |
 | `money-requests` | `moneyRequestValidityHours` |
@@ -10392,6 +10397,8 @@ values. Cent amounts accept at most two fractional digits.
 | `customerOtpPolicy` | Object with integer `length`, `validitySeconds`, `maxAttempts`, `consumptionSeconds` and `resendCooldownSeconds`. Resend cooldown must be shorter than validity. New customer OTP issuance and checks that already consult the current policy use the new settings. Existing challenges retain stored timestamps. Employee OTP uses its deployment policy. |
 | `authenticationCleanupHourIst` | Whole hour 0–23 in Asia/Kolkata, default 4. Sets the hour for future physical cleanup passes. Stored expiry deadlines are preserved. |
 | `authenticationCleanupIntervalDays` | Whole calendar days 1–30, default 1. Sets the interval for future physical cleanup passes. Stored expiry deadlines are preserved. |
+| `requestCleanupHourIst` | Whole hour 0–23 in Asia/Kolkata, default 5. Sets the hour for future customer request cleanup passes. |
+| `requestCleanupIntervalDays` | Whole calendar days 1–30, default 1. Sets the interval for future customer request cleanup passes. |
 | `initialTrustScore` | Integer 1–100 for registration. Previously assigned scores and their histories are preserved. |
 | `openingFundingPolicy` | Object with positive INR `savings` and `current`. Supply both together. Each amount applies when a new account of its type is opened. Existing deposits and openings are preserved. |
 | `initialBranchFunding` | Positive INR amount for the next branch creation, subject to available Central Ledger funds. Existing allocations are preserved. |
@@ -10409,6 +10416,12 @@ The authentication cleanup settings share the configuration version, history
 and idempotency rules with other Admin PATCH operations. An active cleanup pass
 keeps its recorded slot and cutoff when either setting changes. The standard
 Admin catalog is the HTTP surface for these settings.
+
+The request cleanup settings use the same Admin role and shared version,
+reason, idempotency, history and audit rules. Use the returned version for a
+consecutive update. An active pass retains its slot and both cutoffs.
+Stored request deadlines and command-time checks still govern validity.
+The catalog configures timing, and there is no HTTP cleanup operation.
 
 The transfer minimum must fit the global maximum, daily maximum and each
 explicit rail maximum. A null rail maximum uses the global maximum. A null
@@ -10647,8 +10660,8 @@ use whole numbers and the shared expected version, reason, idempotency and
 history rules. The `statements` category uses those same rules. It governs
 the generation hour and temporary request retention. File expiry, cooldown
 and the heavy-job execution window are each fixed at 24 hours. The
-`authentication` cleanup settings use the shared Admin update rules and
-govern the hour and interval for physical deletion. Other cleanup
+`authentication` and `request-cleanup` settings use the shared Admin update
+rules for their independent hours and day intervals for physical deletion. Other cleanup
 schedules, support contacts, capital ratios and branch lending limits remain
 outside this catalog.
 

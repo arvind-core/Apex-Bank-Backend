@@ -2,6 +2,7 @@ package com.apexbank.modules.account.infrastructure.scheduling;
 
 import com.amazonaws.services.lambda.runtime.Context;
 import com.apexbank.shared.scheduling.AuthenticationCleanupRequested;
+import com.apexbank.shared.scheduling.RequestCleanupRequested;
 import com.apexbank.shared.scheduling.StatementJobRequested;
 import com.apexbank.shared.scheduling.StatementJobRequested.Kind;
 import java.io.ByteArrayInputStream;
@@ -13,6 +14,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -136,6 +138,50 @@ class ScheduledJobsHandlerTest {
                         .isInstanceOf(IllegalArgumentException.class);
             }
             assertThat(received).hasSize(1);
+        }
+    }
+
+    @Test
+    void requestCleanupAcceptsOnlyTheExactEventAndKeepsTheBudgetLive() throws Exception {
+        String request = "{\"type\":\"REQUEST_CLEANUP\"}";
+        var worker = new ScheduledJobsHandler();
+        var context = mock(Context.class);
+        when(context.getRemainingTimeInMillis()).thenReturn(30_000);
+        for (String invalid : List.of(request + "{}", request.replace("}", ",\"type\":\"REQUEST_CLEANUP\"}"),
+                request + " ".repeat(1024), "{", "null", "{\"type\":null}", "{\"type\":\"request_cleanup\"}")) {
+            assertThatThrownBy(() -> worker.handleRequest(stream(invalid), new ByteArrayOutputStream(), context))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        for (String extra : List.of("id", "target", "batchSize", "timestamp", "plannedSlot", "cutoff")) {
+            String invalid = request.replace("}", ",\"" + extra + "\":null}");
+            assertThatThrownBy(() -> worker.handleRequest(stream(invalid), new ByteArrayOutputStream(), context))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> worker.handleRequest(stream(request), new ByteArrayOutputStream(), null))
+                .isInstanceOf(IllegalArgumentException.class);
+        when(context.getRemainingTimeInMillis()).thenReturn(19_999);
+        var response = new ByteArrayOutputStream();
+        worker.handleRequest(stream(request), response, context);
+        assertThat(response.toString(StandardCharsets.UTF_8)).isEqualTo("null");
+        assertThat(ReflectionTestUtils.getField(worker, "applicationContext")).isNull();
+        var received = new ArrayList<Integer>();
+        try (var application = new AnnotationConfigApplicationContext()) {
+            application.addApplicationListener(event -> {
+                if (event instanceof org.springframework.context.PayloadApplicationEvent<?> payload
+                        && payload.getPayload() instanceof RequestCleanupRequested cleanup) {
+                    received.add(cleanup.remainingMillis().getAsInt());
+                }
+            });
+            application.refresh();
+            ReflectionTestUtils.setField(worker, "applicationContext", application);
+            when(context.getRemainingTimeInMillis()).thenReturn(25_000, 19_999);
+            worker.handleRequest(stream(request), new ByteArrayOutputStream(), context);
+            assertThat(received).isEmpty();
+            when(context.getRemainingTimeInMillis()).thenReturn(25_000, 20_000, 19_000);
+            response.reset();
+            worker.handleRequest(stream(request + " ".repeat(1024 - request.length())), response, context);
+            assertThat(response.toString(StandardCharsets.UTF_8)).isEqualTo("null");
+            assertThat(received).containsExactly(19_000);
         }
     }
 

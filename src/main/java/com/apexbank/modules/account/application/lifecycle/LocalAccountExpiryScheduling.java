@@ -3,6 +3,7 @@ package com.apexbank.modules.account.application.lifecycle;
 import com.apexbank.modules.account.application.branchtransfer.BranchTransferExpiry;
 import com.apexbank.modules.account.application.closure.AccountClosures;
 import com.apexbank.modules.account.application.moneyrequest.MoneyRequests;
+import com.apexbank.shared.scheduling.RequestCleanupActivation;
 import com.apexbank.shared.security.AuthHttpActivation;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -30,9 +31,11 @@ class LocalAccountExpiryScheduling {
     void process() {
         if (AuthHttpActivation.customerAccounts(environment)) {
             expiry.expireBatch();
-            closures.removeExpiredBatch();
-            branchTransfers.removeExpiredBatch();
-            moneyRequests.removeExpiredBatch(MoneyRequests.MAX_EXPIRY_BATCH_SIZE);
+            if (!RequestCleanupActivation.enabled(environment)) {
+                closures.removeExpiredBatch();
+                branchTransfers.removeExpiredBatch();
+                moneyRequests.removeExpiredBatch(MoneyRequests.MAX_EXPIRY_BATCH_SIZE);
+            }
         }
     }
 }

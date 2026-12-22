@@ -29,6 +29,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -160,6 +161,11 @@ public class AccountClosures {
     @Transactional
     public int removeExpiredBatch() {
         return requests.removeExpiredBatch(expiry.now());
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public int removeExpiredBatch(Instant cutoff, int batchSize) {
+        return requests.removeExpiredBatch(cutoff, batchSize);
     }
 
     private Results list(UUID owner, UUID branch, UUID accountId, Status status, Pageable page) {

@@ -121,11 +121,15 @@ public class BranchTransferReadStore {
     }
 
     public List<UUID> removeExpiredBatch(Instant now) {
+        return removeExpiredBatch(now, 100);
+    }
+
+    public List<UUID> removeExpiredBatch(Instant now, int batchSize) {
         return jdbc.sql("""
                 DELETE FROM branch_transfer_request WHERE id IN (
                     SELECT id FROM branch_transfer_request WHERE valid_till <= :now AND status IN
-                """ + PENDING + " ORDER BY valid_till, id LIMIT 100 FOR UPDATE SKIP LOCKED) RETURNING id")
-                .param("now", now.atOffset(ZoneOffset.UTC)).query(UUID.class).list();
+                """ + PENDING + " ORDER BY valid_till, id LIMIT :batchSize FOR UPDATE SKIP LOCKED) RETURNING id")
+                .param("now", now.atOffset(ZoneOffset.UTC)).param("batchSize", batchSize).query(UUID.class).list();
     }
 
     private static Details details(ResultSet row, int index) throws SQLException {

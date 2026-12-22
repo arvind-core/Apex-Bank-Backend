@@ -42,6 +42,9 @@ class DeploymentArtifacts {
     private static final String CLEANUP_WORKER =
             "com/apexbank/modules/auth/application/cleanup/ScheduledAuthenticationCleanup.class";
     private static final String CLEANUP_EVENT = "com/apexbank/shared/scheduling/AuthenticationCleanupRequested.class";
+    private static final String REQUEST_CLEANUP_WORKER =
+            "com/apexbank/modules/account/application/cleanup/ScheduledRequestCleanup.class";
+    private static final String REQUEST_CLEANUP_EVENT = "com/apexbank/shared/scheduling/RequestCleanupRequested.class";
     private static final String LOAN_COLLECTION = "com/apexbank/modules/loan/application/LoanCollection.class";
     private static final String BRANCH_TRANSFER_EXECUTION =
             "com/apexbank/modules/account/application/branchtransfer/BranchTransferExecution.class";
@@ -68,6 +71,7 @@ class DeploymentArtifacts {
             var files = lambdaEntries(boot);
             require(files.containsKey(HANDLER) && files.containsKey(STATEMENT_WORKER) && files.containsKey(LOAN_COLLECTION)
                     && files.containsKey(CLEANUP_WORKER) && files.containsKey(CLEANUP_EVENT)
+                    && files.containsKey(REQUEST_CLEANUP_WORKER) && files.containsKey(REQUEST_CLEANUP_EVENT)
                     && files.containsKey(BRANCH_TRANSFER_EXECUTION) && files.containsKey(BRANCH_DECOMMISSION_EXECUTION)
                     && files.keySet().containsAll(REQUIRED_RESOURCES)
                     && files.keySet().containsAll(NOTIFICATION_HANDLERS),
@@ -156,8 +160,12 @@ class DeploymentArtifacts {
         var cleanupEvent = loader.loadClass(CLEANUP_EVENT.substring(0, CLEANUP_EVENT.length() - 6).replace('/', '.'));
         var cleanupWorker = loader.loadClass(CLEANUP_WORKER.substring(0, CLEANUP_WORKER.length() - 6).replace('/', '.'));
         cleanupWorker.getMethod("process", cleanupEvent);
+        var requestCleanupEvent = loader.loadClass("com.apexbank.shared.scheduling.RequestCleanupRequested");
+        var requestCleanupWorker = loader.loadClass("com.apexbank.modules.account.application.cleanup.ScheduledRequestCleanup");
+        requestCleanupWorker.getMethod("process", requestCleanupEvent);
         var received = new ArrayList<String>();
         var cleanupBudgets = new ArrayList<Integer>();
+        var requestCleanupBudgets = new ArrayList<Integer>();
         Object observe = Proxy.newProxyInstance(loader, new Class<?>[] {listener}, (proxy, method, args) -> {
             return switch (method.getName()) {
                 case "onApplicationEvent" -> {
@@ -169,6 +177,10 @@ class DeploymentArtifacts {
                         if (cleanupEvent.isInstance(payload)) {
                             var remaining = (IntSupplier) cleanupEvent.getMethod("remainingMillis").invoke(payload);
                             cleanupBudgets.add(remaining.getAsInt());
+                        }
+                        if (requestCleanupEvent.isInstance(payload)) {
+                            var remaining = (IntSupplier) requestCleanupEvent.getMethod("remainingMillis").invoke(payload);
+                            requestCleanupBudgets.add(remaining.getAsInt());
                         }
                     }
                     yield null;
@@ -206,6 +218,13 @@ class DeploymentArtifacts {
             require("null".equals(result.toString(java.nio.charset.StandardCharsets.US_ASCII))
                     && cleanupBudgets.equals(List.of(90_000)), "Packaged authentication cleanup dispatch failed");
             System.out.println("Dispatched packaged authentication cleanup event with an isolated application context");
+            byte[] requestCleanup = "{\"type\":\"REQUEST_CLEANUP\"}".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            result.reset();
+            invoke.invoke(handler, new ByteArrayInputStream(requestCleanup), result, budget);
+            require("null".equals(result.toString(java.nio.charset.StandardCharsets.US_ASCII))
+                    && requestCleanupBudgets.equals(List.of(90_000)) && cleanupBudgets.equals(List.of(90_000)),
+                    "Packaged request cleanup dispatch failed");
+            System.out.println("Dispatched packaged request cleanup event with an isolated application context");
         } finally {
             application.getClass().getMethod("close").invoke(application);
         }

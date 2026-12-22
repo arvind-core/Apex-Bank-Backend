@@ -18472,6 +18472,236 @@
               "response": []
             },
             {
+              "name": "List Request Cleanup Settings",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.unset(\"requestCleanupVersion\");",
+                      "pm.test(\"Request cleanup exposes both settings at one version\", () => {",
+                      "  pm.response.to.have.status(200);",
+                      "  const settings = pm.response.json();",
+                      "  pm.expect(settings.map(setting => setting.settingKey)).to.have.members([\"requestCleanupHourIst\", \"requestCleanupIntervalDays\"]);",
+                      "  pm.expect(new Set(settings.map(setting => setting.version)).size).to.equal(1);",
+                      "  pm.collectionVariables.set(\"requestCleanupVersion\", String(settings[0].version));",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/categories/request-cleanup/settings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "categories",
+                    "request-cleanup",
+                    "settings"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Read the shared configuration version before the first update, after a conflict, or after another configuration change. Use this flow with disposable local data."
+              },
+              "response": []
+            },
+            {
+              "name": "Update Request Cleanup Hour",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const currentVersion = pm.collectionVariables.get(\"requestCleanupVersion\");",
+                      "if (!/^[0-9]+$/.test(currentVersion || \"\")) {",
+                      "  throw new Error(\"Run List Request Cleanup Settings to get the shared version.\");",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const expectedVersion = Number(pm.collectionVariables.get(\"requestCleanupVersion\"));",
+                      "pm.collectionVariables.unset(\"requestCleanupVersion\");",
+                      "pm.test(\"Request cleanup setting was updated\", () => {",
+                      "  pm.response.to.have.status(200);",
+                      "  const setting = pm.response.json();",
+                      "  pm.expect(setting.settingKey).to.equal(\"requestCleanupHourIst\");",
+                      "  pm.expect(setting.version).to.equal(expectedVersion + 1);",
+                      "  pm.collectionVariables.set(\"requestCleanupVersion\", String(setting.version));",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{$guid}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/settings/requestCleanupHourIst",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "settings",
+                    "requestCleanupHourIst"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"value\": 6,\n  \"expectedVersion\": {{requestCleanupVersion}},\n  \"reason\": \"Test a 06:00 Asia/Kolkata cleanup slot\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "description": "Whole number 0–23 in Asia/Kolkata, default 5. Choose a value different from the current value. Use the version from the catalog list or the preceding successful update. The change applies to future cleanup passes."
+              },
+              "response": []
+            },
+            {
+              "name": "Update Request Cleanup Interval",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const currentVersion = pm.collectionVariables.get(\"requestCleanupVersion\");",
+                      "if (!/^[0-9]+$/.test(currentVersion || \"\")) {",
+                      "  throw new Error(\"Run List Request Cleanup Settings to get the shared version.\");",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const expectedVersion = Number(pm.collectionVariables.get(\"requestCleanupVersion\"));",
+                      "pm.collectionVariables.unset(\"requestCleanupVersion\");",
+                      "pm.test(\"Request cleanup setting was updated\", () => {",
+                      "  pm.response.to.have.status(200);",
+                      "  const setting = pm.response.json();",
+                      "  pm.expect(setting.settingKey).to.equal(\"requestCleanupIntervalDays\");",
+                      "  pm.expect(setting.version).to.equal(expectedVersion + 1);",
+                      "  pm.collectionVariables.set(\"requestCleanupVersion\", String(setting.version));",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{$guid}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/admin/configuration/settings/requestCleanupIntervalDays",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "admin",
+                    "configuration",
+                    "settings",
+                    "requestCleanupIntervalDays"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"value\": 7,\n  \"expectedVersion\": {{requestCleanupVersion}},\n  \"reason\": \"Test a weekly customer request cleanup pass\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "description": "Whole number 1–30 calendar days, default 1. Choose a value different from the current value. Use the version from the catalog list or the preceding successful update. The change applies to future cleanup passes."
+              },
+              "response": []
+            },
+            {
               "name": "List Accounts Configuration Settings",
               "event": [
                 {

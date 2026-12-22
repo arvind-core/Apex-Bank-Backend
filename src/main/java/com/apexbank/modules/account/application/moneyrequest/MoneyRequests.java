@@ -31,6 +31,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -154,10 +155,20 @@ public class MoneyRequests {
     /** Deletes one batch using PostgreSQL time. Other resolution transactions can finish on locked rows. */
     @Transactional
     public int removeExpiredBatch(int batchSize) {
+        validateExpiryBatchSize(batchSize);
+        return requests.removeExpiredBatch(time.now(), batchSize);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public int removeExpiredBatch(Instant cutoff, int batchSize) {
+        validateExpiryBatchSize(batchSize);
+        return requests.removeExpiredBatch(cutoff, batchSize);
+    }
+
+    private static void validateExpiryBatchSize(int batchSize) {
         if (batchSize < 1 || batchSize > MAX_EXPIRY_BATCH_SIZE) {
             throw new IllegalArgumentException("Invalid money request cleanup batch size");
         }
-        return requests.removeExpiredBatch(time.now(), batchSize);
     }
 
     public static void requireUnexpired(Stored request, Instant now) {

@@ -48,12 +48,16 @@ public interface AccountClosureRequestRepository extends Repository<AccountClosu
     @Query("delete from AccountClosureRequest r where r.accountId = :accountId and r.validTill <= :now")
     int removeExpiredForAccount(UUID accountId, Instant now);
 
+    default int removeExpiredBatch(Instant now) {
+        return removeExpiredBatch(now, 100);
+    }
+
     @Modifying
     @Query(value = """
             delete from account_closure_request where id in (
                 select id from account_closure_request where valid_till <= :now
-                order by valid_till, id limit 100 for update skip locked
+                order by valid_till, id limit :batchSize for update skip locked
             )
             """, nativeQuery = true)
-    int removeExpiredBatch(Instant now);
+    int removeExpiredBatch(Instant now, int batchSize);
 }

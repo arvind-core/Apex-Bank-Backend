@@ -37,14 +37,16 @@ class LocalAccountExpirySchedulingTest {
                 .run(app -> assertThat(app).hasSingleBean(LocalAccountExpiryScheduling.class));
     }
 
-    @Test
-    void usesTheExistingLocalBoundaryAndRunsOneBoundedCleanup() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void usesTheExistingLocalBoundaryAndDefersOnlyRequestCleanupWhenEnabled(boolean scheduledCleanup) {
         var expiry = mock(AccountExpiry.class);
         var closures = mock(AccountClosures.class);
         var branchTransfers = mock(BranchTransferExpiry.class);
         var requests = mock(MoneyRequests.class);
         var environment = new MockEnvironment().withProperty("apexbank.account.http-enabled", "true")
                 .withProperty("apexbank.auth.jwt.enabled", "true")
+                .withProperty("apexbank.account.request-cleanup-enabled", Boolean.toString(scheduledCleanup))
                 .withProperty("server.forward-headers-strategy", "framework");
         environment.setActiveProfiles("local");
         var scheduler = new LocalAccountExpiryScheduling(expiry, closures, branchTransfers, requests, environment);
@@ -54,8 +56,12 @@ class LocalAccountExpirySchedulingTest {
         environment.setProperty("server.forward-headers-strategy", "none");
         scheduler.process();
         verify(expiry).expireBatch();
-        verify(closures).removeExpiredBatch();
-        verify(branchTransfers).removeExpiredBatch();
-        verify(requests).removeExpiredBatch(MoneyRequests.MAX_EXPIRY_BATCH_SIZE);
+        if (scheduledCleanup) {
+            verifyNoInteractions(closures, branchTransfers, requests);
+        } else {
+            verify(closures).removeExpiredBatch();
+            verify(branchTransfers).removeExpiredBatch();
+            verify(requests).removeExpiredBatch(MoneyRequests.MAX_EXPIRY_BATCH_SIZE);
+        }
     }
 }

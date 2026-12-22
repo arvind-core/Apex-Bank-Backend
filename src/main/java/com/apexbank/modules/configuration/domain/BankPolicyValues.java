@@ -19,6 +19,16 @@ public final class BankPolicyValues {
         }
     }
 
+    public record RequestCleanupPolicy(int hourIst, int intervalDays) {
+        public static final int DEFAULT_HOUR_IST = 5;
+        public static final int DEFAULT_INTERVAL_DAYS = 1;
+
+        public RequestCleanupPolicy {
+            range(hourIst, 0, 23);
+            range(intervalDays, 1, 30);
+        }
+    }
+
     public record CustomerOtpPolicy(int length, int validitySeconds, int maxAttempts, int consumptionSeconds, int resendCooldownSeconds) {
         public CustomerOtpPolicy {
             range(length, 4, 8);
