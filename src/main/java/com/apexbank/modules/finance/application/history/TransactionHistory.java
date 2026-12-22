@@ -1,7 +1,7 @@
 package com.apexbank.modules.finance.application.history;
 
-import com.apexbank.modules.finance.application.central.TransferFunds.Method;
 import com.apexbank.shared.exception.ApexBankException;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
@@ -139,17 +139,21 @@ public class TransactionHistory {
         if (rows.isEmpty()) {
             return List.of();
         }
+        var parameters = new MapSqlParameterSource("ids", rows.stream().map(Stored::id).toList())
+                .addValue("customer", customer);
+        String scope = scopedAccount == null ? "" : " AND e.account_id = :account";
+        if (scopedAccount != null) {
+            parameters.addValue("account", scopedAccount);
+        }
         Map<UUID, List<Effect>> effects = jdbc.sql("""
                 SELECT e.financial_transaction_id, e.account_id, e.direction, e.amount, e.previous_balance, e.resulting_balance
                 FROM transaction_account_effect e JOIN account a ON a.id = e.account_id
                 WHERE e.financial_transaction_id IN (:ids) AND a.customer_id = :customer
-                ORDER BY e.direction DESC, e.account_id
-                """).param("ids", rows.stream().map(Stored::id).toList()).param("customer", customer)
+                """ + scope + " ORDER BY e.direction DESC, e.account_id").paramSource(parameters)
                 .query((row, i) -> new StoredEffect(row.getObject("financial_transaction_id", UUID.class),
                         new Effect(row.getObject("account_id", UUID.class), row.getString("direction"),
                                 row.getBigDecimal("amount"), row.getBigDecimal("previous_balance"),
                                 row.getBigDecimal("resulting_balance")))).list().stream()
-                .filter(entry -> scopedAccount == null || entry.effect().accountId().equals(scopedAccount))
                 .collect(Collectors.groupingBy(StoredEffect::eventId, LinkedHashMap::new,
                         Collectors.mapping(StoredEffect::effect, Collectors.toList())));
         return rows.stream().map(row -> row.details(effects.getOrDefault(row.id(), List.of()))).toList();
@@ -178,7 +182,14 @@ public class TransactionHistory {
     }
 
     public enum Direction { OUTGOING, INCOMING }
-    public enum Kind { ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE, CREDIT_CARD_PAYMENT, CREDIT_CARD_CREDIT_SETTLEMENT, LOAN_DISBURSEMENT }
+    public enum Kind {
+        ACCOUNT_INITIAL_FUNDING, ACCOUNT_TRANSFER, DEBIT_CARD_PURCHASE, CREDIT_CARD_PAYMENT,
+        CREDIT_CARD_CREDIT_SETTLEMENT, LOAN_DISBURSEMENT, LOAN_PAYMENT
+    }
+    public enum Method {
+        ACCOUNT_IFSC, OWN_ACCOUNT, UPI, DEBIT_CARD, CREDIT_CARD_MANUAL_PAYMENT, CREDIT_CARD_AUTOMATIC_PAYMENT,
+        LOAN_EMI_DUE, LOAN_EMI_ADVANCE, LOAN_EMI_AUTOMATIC, LOAN_EARLY_CLOSURE
+    }
     public enum State { SUCCESS, FAILED }
 
     public record Query(UUID accountId, Direction direction, Method method, Kind type, State status,
@@ -192,8 +203,8 @@ public class TransactionHistory {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Participant(UUID accountId, String accountNumber, String ifsc, String accountHolderName) {}
-    public record Effect(UUID accountId, String direction, BigDecimal amount, BigDecimal previousBalance,
-                         BigDecimal resultingBalance) {}
+    public record Effect(UUID accountId, String direction, BigDecimal amount, @JsonIgnore BigDecimal previousBalance,
+                         @JsonIgnore BigDecimal resultingBalance) {}
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Details(String transactionReference, String transactionType, String status, String transferMethod,
                           BigDecimal amount, BigDecimal fees, Instant transactionAt, String remark, String failureReason,

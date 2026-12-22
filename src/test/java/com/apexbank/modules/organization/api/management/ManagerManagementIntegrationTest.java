@@ -1,6 +1,7 @@
 package com.apexbank.modules.organization.api.management;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.auth.application.identity.DueManagerDeactivations;
 import com.apexbank.modules.auth.application.identity.ManagerIdentityService;
 import com.apexbank.modules.auth.application.session.SessionSecurityStore;
 import com.apexbank.modules.auth.application.session.SessionService;
@@ -9,6 +10,7 @@ import com.apexbank.modules.auth.domain.identity.Employee;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.organization.application.management.ManagerBranchAccess;
+import com.apexbank.modules.organization.application.management.ManagerDeactivationReconciliation;
 import com.apexbank.modules.organization.application.management.ProcessManagerDeactivation;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthenticatedIdentity;
@@ -19,6 +21,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -84,6 +87,8 @@ class ManagerManagementIntegrationTest {
     @Autowired private ManagerIdentityService managers;
     @Autowired private ManagerBranchAccess branchAccess;
     @Autowired private ProcessManagerDeactivation due;
+    @Autowired private DueManagerDeactivations dueSchedules;
+    @Autowired private ManagerDeactivationReconciliation reconciliation;
     @Autowired private SessionService sessions;
     @MockitoBean private SessionSecurityStore sessionStore;
 
@@ -291,6 +296,59 @@ class ManagerManagementIntegrationTest {
     }
 
     @Test
+    void reconciliationRecoversMissedDeadlinesAndRotatesPastARetainedFailure() throws Exception {
+        clock.set(NOW.minus(Duration.ofDays(60)));
+        var admin = identity(UserRole.ADMIN);
+        var blocked = identity(UserRole.MANAGER);
+        scheduled(admin, blocked).andExpect(status().isOk());
+        var original = manager(blocked);
+        long revision = revision(blocked);
+        assertThat(dueSchedules.findDue(null, 25)).isEmpty();
+
+        clock.set(clock.instant().plusSeconds(1));
+        var batch = new ArrayList<Identity>();
+        for (int i = 0; i < 24; i++) {
+            var candidate = identity(UserRole.MANAGER);
+            scheduled(admin, candidate).andExpect(status().isOk());
+            batch.add(candidate);
+        }
+        clock.set(clock.instant().plusSeconds(1));
+        var next = identity(UserRole.MANAGER);
+        scheduled(admin, next).andExpect(status().isOk());
+        clock.set(manager(next).deactivationDeadline().plusSeconds(1));
+
+        withRejectedAudit("MANAGER_DEACTIVATED", blocked.employeeId(), () -> {
+            reconciliation.runDueBatch();
+            assertThat(manager(blocked).deactivationScheduleId()).isEqualTo(original.deactivationScheduleId());
+            assertThat(manager(blocked).accountStatus().name()).isEqualTo("ACTIVE");
+            assertThat(revision(blocked)).isEqualTo(revision);
+            assertThat(batch).allSatisfy(candidate ->
+                    assertThat(manager(candidate).employeeStatus().name()).isEqualTo("INACTIVE"));
+            assertThat(manager(next).employeeStatus().name()).isEqualTo("DEACTIVATION_SCHEDULED");
+
+            reconciliation.runDueBatch();
+            assertThat(manager(next).employeeStatus().name()).isEqualTo("INACTIVE");
+            reconciliation.runDueBatch();
+            assertThat(auditCount(blocked.employeeId(), "MANAGER_DEACTIVATED")).isZero();
+            assertThat(manager(blocked).deactivationScheduleId()).isEqualTo(original.deactivationScheduleId());
+        });
+
+        var restarted = new ManagerDeactivationReconciliation(dueSchedules, due);
+        concurrently(() -> {
+            restarted.runDueBatch();
+            return true;
+        }, () -> {
+            new ManagerDeactivationReconciliation(dueSchedules, due).runDueBatch();
+            return true;
+        });
+        restarted.runDueBatch();
+        assertThat(manager(blocked).employeeStatus().name()).isEqualTo("INACTIVE");
+        assertThat(manager(blocked).accountStatus().name()).isEqualTo("INACTIVE");
+        assertThat(revision(blocked)).isEqualTo(revision + 2);
+        assertThat(auditCount(blocked.employeeId(), "MANAGER_DEACTIVATED")).isOne();
+    }
+
+    @Test
     void concurrentReplacementsKeepOneActiveAssignment() throws Exception {
         var admin = identity(UserRole.ADMIN);
         var otherAdmin = identity(UserRole.ADMIN);
@@ -434,6 +492,10 @@ class ManagerManagementIntegrationTest {
     }
 
     private void withRejectedAudit(String action, ThrowingAction test) throws Exception {
+        withRejectedAudit(action, null, test);
+    }
+
+    private void withRejectedAudit(String action, UUID employeeId, ThrowingAction test) throws Exception {
         jdbc.sql("""
                 CREATE FUNCTION reject_manager_audit_fixture() RETURNS TRIGGER LANGUAGE plpgsql AS $$
                 BEGIN
@@ -442,10 +504,11 @@ class ManagerManagementIntegrationTest {
                 $$
                 """).update();
         try {
+            String employee = employeeId == null ? "" : " AND NEW.entity_id = '" + employeeId + "'";
             jdbc.sql("""
                     CREATE TRIGGER reject_manager_audit_fixture BEFORE INSERT ON audit_log
-                    FOR EACH ROW WHEN (NEW.action = '%s') EXECUTE FUNCTION reject_manager_audit_fixture()
-                    """.formatted(action)).update();
+                    FOR EACH ROW WHEN (NEW.action = '%s'%s) EXECUTE FUNCTION reject_manager_audit_fixture()
+                    """.formatted(action, employee)).update();
             test.run();
         } finally {
             jdbc.sql("DROP TRIGGER IF EXISTS reject_manager_audit_fixture ON audit_log").update();

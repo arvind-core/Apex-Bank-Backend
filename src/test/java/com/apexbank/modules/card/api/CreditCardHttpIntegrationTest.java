@@ -1101,6 +1101,30 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
     }
 
     @Test
+    void countBasedCardPagesKeepOwnershipLimitsAndOverflowSafeTotals() throws Exception {
+        var customer = customerInBranch(75);
+        var stranger = actor(UserRole.CUSTOMER);
+        var card = activeCard(customer);
+        for (String path : List.of("/billing-cycles", "/payments", "/rewards/history")) {
+            String history = CARDS + "/" + card + path;
+            mvc.perform(authorized(customer, get(history).param("to", "2000-01-01")))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty())
+                    .andExpect(jsonPath("$.page").value(0)).andExpect(jsonPath("$.pageSize").value(20))
+                    .andExpect(jsonPath("$.totalElements").value(0)).andExpect(jsonPath("$.totalPages").value(0));
+            for (String invalid : List.of("0", "101")) {
+                mvc.perform(authorized(customer, get(history).param("pageSize", invalid))).andExpect(status().isBadRequest());
+            }
+            mvc.perform(authorized(stranger, get(history))).andExpect(status().isNotFound());
+        }
+        long count = Long.MAX_VALUE;
+        long expected = count / 2 + 1;
+        for (Object page : List.of(new CreditCardBilling.Page(List.of(), 0, 2, count),
+                new CreditCardPayments.Page(List.of(), 0, 2, count), new CreditCardRewards.Page(List.of(), 0, 2, count))) {
+            assertThat(json.valueToTree(page).path("totalPages").asLong()).isEqualTo(expected);
+        }
+    }
+
+    @Test
     void rewardsKeepLotValuesAndExcessRedemptionFundsTheNextPurchase() throws Exception {
         setPolicy(false, true, new CreditCardPolicy.Rewards(30, new BigDecimal("0.25"), Map.of("GENERAL", BigDecimal.valueOf(2))));
         var customer = customerInBranch(75);
@@ -1111,6 +1135,13 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         String rewardPath = CARDS + "/" + card + "/rewards";
         mvc.perform(authorized(customer, get(rewardPath))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.availablePoints").value(40)).andExpect(jsonPath("$.availableValue").value(25));
+        mvc.perform(authorized(customer, get(rewardPath + "/history").param("pageSize", "1").param("page", "2")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty())
+                .andExpect(jsonPath("$.page").value(2)).andExpect(jsonPath("$.pageSize").value(1))
+                .andExpect(jsonPath("$.totalElements").value(2)).andExpect(jsonPath("$.totalPages").value(2));
+        mvc.perform(authorized(customer, get(rewardPath + "/history").param("to", "2000-01-01")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0))
+                .andExpect(jsonPath("$.totalPages").value(0));
         String redeemKey = key();
         var first = mvc.perform(authorized(customer, withBody(post(rewardPath + "/redemptions"), Map.of("points", 25))
                 .header("Idempotency-Key", redeemKey))).andExpect(status().isOk())
@@ -1458,6 +1489,10 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         maintenance.run(job);
         mvc.perform(authorized(customer, get(path + "/billing-cycles/" + first))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.statementAmount").value(10)).andExpect(jsonPath("$.minimumDue").value(0.50));
+        mvc.perform(authorized(customer, get(path + "/billing-cycles").param("from", statementDate.toString())
+                .param("to", statementDate.toString()).param("pageSize", "2").param("page", "1")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty())
+                .andExpect(jsonPath("$.totalElements").value(1)).andExpect(jsonPath("$.totalPages").value(1));
         setPolicy(false, true, new CreditCardPolicy.Rewards(1, BigDecimal.ONE, Map.of("GENERAL", BigDecimal.valueOf(2))));
         var closureRewards = newCutoffCard();
         String rewardClosurePath = CARDS + "/" + closureRewards.card();
@@ -1524,6 +1559,12 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
                 """).param("card", raceCard).query(Long.class).single()).isOne();
         mvc.perform(authorized(customer, get(path + "/billing-cycles/" + first))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.paidAmount").value(10)).andExpect(jsonPath("$.automaticPaymentOutcome").value("PAID"));
+        for (String rail : List.of("CREDIT_CARD_MANUAL_PAYMENT", "CREDIT_CARD_AUTOMATIC_PAYMENT")) {
+            mvc.perform(authorized(customer, get("/api/v1/accounts/" + source + "/transactions")
+                    .param("transactionType", "CREDIT_CARD_PAYMENT").param("transferMethod", rail)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                    .andExpect(jsonPath("$.items[0].transferMethod").value(rail));
+        }
         assertThat(jdbc.sql("SELECT balance FROM account WHERE id = :source").param("source", source)
                 .query(BigDecimal.class).single()).isEqualByComparingTo("10");
 
@@ -1577,7 +1618,11 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         mvc.perform(authorized(customer, get(path + "/payments").param("status", "FAILED")
                 .param("method", "CREDIT_CARD_AUTOMATIC_PAYMENT").param("sourceAccountId", source.toString())))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.totalPages").value(1))
                 .andExpect(jsonPath("$.items[0].failureCode").value("INSUFFICIENT_FUNDS"));
+        mvc.perform(authorized(customer, get(path + "/payments").param("status", "FAILED").param("page", "1")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty())
+                .andExpect(jsonPath("$.totalElements").value(1)).andExpect(jsonPath("$.totalPages").value(1));
         NotificationAssertions.reconcile(notificationReconciliation, Source.FINANCIAL);
         UUID declinedPayment = jdbc.sql("""
                 SELECT id FROM financial_transaction WHERE credit_card_id = :card AND credit_card_billing_cycle_id = :cycle

@@ -747,10 +747,11 @@ both account changes with the exact entries and movement snapshots. A shortfall
 retains an audited failed attempt and the request remains pending. No funding
 decision calls the loan workflow.
 
-The branch owns the request through Manager replacement. A future notification
-integration must reference the durable request UUID and preserve notices while
-the request is pending, including after normal notification expiry. Resolution
-can release those notices for cleanup. Delivery remains unintegrated.
+The branch owns the request through Manager replacement. Notification
+reconciliation references the durable funding request UUID. Pending notices
+remain visible while the request is pending, including after ordinary
+notification expiry. Resolution releases them to normal cleanup. Delivery
+configuration is separate from the funding transaction.
 
 ### Account creation
 
@@ -824,7 +825,18 @@ Remapping locks the eligible target account before UPI. Final closure
 locks the closing account before clearing its matching UPI mapping. Both
 operations preserve the default phone UPI identity. Account status governs
 eligibility even when a suspended or cooling account remains mapped.
-Production EventBridge integration and notifications are deferred.
+Local notification reconciliation reads committed lifecycle outcomes.
+Production EventBridge registration and delivery are deployment work.
+
+Customer suspension checks incoming and outgoing pending payment schedules
+against the proposed end time. Manager suspension removes affected outgoing
+schedules and retains incoming schedules with their senders.
+While the account is locked, suspension and closure publish
+`AccountPaymentSourceCheck` synchronously. Card servicing rejects a
+configured automatic-payment source, and Loan servicing rejects the EMI
+source of an active loan. Closure request creation and Manager approval
+perform the same source checks. These checks are separate from balances,
+the funding workflow and the historical account used for loan disbursement.
 
 ### Custom UPI management
 
@@ -922,9 +934,10 @@ credit-limit review. Credit-card issuance and submitted branch IDs remain
 historical. Existing loans retain their servicing branch, and payment
 accounts, mandates, and scheduled deadlines retain their identity.
 
-Future branch-scoped profile review requests should follow the same account
-selection and last-eligible-account rules. Existing profile verification
-does not store a branch review queue.
+Reviewed profile changes have a branch-scoped queue. Branch transfer
+reroutes eligible pending profile requests as part of the account move.
+The Manager decision rechecks the current route and request deadline.
+Direct, verification-only profile operations have no branch review queue.
 
 ### Branch decommissioning
 
@@ -955,11 +968,9 @@ source. A rollback leaves the pre-move records and balances intact.
 Loan servicing routes and credit review routes retain their migration evidence.
 Loan origination, original mandates and schedules, credit card issuance,
 submitted branches, financial history and resolved decisions remain historical.
-Debit-card and closure work follow the linked account. Existing profile
-verification has no branch review queue. A future branch-scoped profile workflow
-can follow the synchronous branch servicing relocation event under the same
-transaction boundary. Future money and review decisions recheck the current
-routing and product eligibility.
+Debit-card and closure work follow the linked account. Pending profile
+review work is routed inside the same relocation transaction. Later money
+and review decisions recheck current routing and product eligibility.
 
 ### Saved beneficiaries
 
@@ -1051,8 +1062,22 @@ commit together. V11 authentication revisions invalidate earlier refresh
 credentials and challenge evidence. Existing account security locks are
 preserved while the employee becomes inactive.
 
-This entry point is available for a future scheduler integration. It has no
-public HTTP operation or production scheduler registration.
+The opt-in local servlet timer requires explicit `local`, Organization
+HTTP activation, and `apexbank.organization.manager-deactivation-local-enabled`
+(`MANAGER_DEACTIVATION_LOCAL_ENABLED`, default false). Any active `test` or
+`prod` profile vetoes it. The first scan starts after 60 seconds and uses a
+60-second fixed delay thereafter. Auth reads up to 25 due Manager schedules
+under the V24 index in deadline and employee-ID order, with no row locks.
+An in-memory cursor advances after each attempt and wraps when no later row
+is due. Failed rows retain their schedule for retry after wrap or restart.
+The scan uses a 12-second execution budget with three seconds reserved for
+the last transaction. The processor runs through its Spring proxy in an
+independent READ_COMMITTED transaction for each candidate. It rechecks the
+current schedule and assignments before writing employee, account and audit
+state and, when eligible, V80 re-enrollment provenance. Turning the timer
+off stops future polls and leaves committed transitions and on-demand
+eligibility checks effective. There is no public HTTP operation or
+production scheduler registration for due processing.
 
 ### Organization queries and branch details
 
@@ -1174,7 +1199,9 @@ Reads use the committed view while write transactions hold resource locks.
 
 # 12. Scheduled Job Architecture
 
-Scheduled jobs are triggered externally rather than by a permanently running Spring process.
+Production scheduling targets external invocations. The direct local profile
+has in-process timers for integration work. The timers and packaged handlers
+read authoritative PostgreSQL state and use the same domain guards.
 
 ```text
 EventBridge Scheduler
@@ -1203,6 +1230,33 @@ Important scheduled operations include:
 - Manager deactivation after the configured grace period.
 - Scheduled UPI payment execution.
 - Cleanup jobs for temporary records.
+
+### Implemented invocation paths
+
+Unless stated separately, the local timers below require `local` with
+neither `test` nor `prod`. Account, Organization and Profile activation
+also require their direct HTTP gates and JWT. A packaged event identifies
+work for a non-web handler and is not a public HTTP route.
+
+| Work | Local invocation | Packaged path and recovery |
+|---|---|---|
+| Authentication and request cleanup | Independent default-off switches. Each polls every minute after the initial minute. Request cleanup replaces the legacy expiry sweeps for its four request types. | `AUTHENTICATION_CLEANUP` and `REQUEST_CLEANUP` use saved cutoffs and bounded passes, with minimum remaining budgets of 15 and 20 seconds. Request cleanup removes up to 25 per store per pass. Permanent financial and audit rows are outside these sweeps. |
+| Suspension and closure | Account servlet poll every 30 seconds. On-demand deadline checks also apply. | Stored generations, deadlines and idempotent state transitions govern completion. No dedicated Lambda dispatch in the scheduled handler. |
+| Individual branch transfer and decommission | Servlet polls every 30 seconds. Transfers require Account and Organization activation. Decommission requires Organization activation. | `BRANCH_TRANSFER_EXECUTION` and `BRANCH_DECOMMISSION_EXECUTION` carry a planned slot. PostgreSQL gates the India-local execution window and lease recovery. Funding approval remains a separate financial operation. |
+| Manager deactivation | Organization servlet opt-in, every 60 seconds, up to 25 candidates | Local only. See Manager deactivation above. |
+| Scheduled UPI payment | Default-off Account servlet poll every 30 seconds, up to 50 missed and 50 due IDs | `SCHEDULED_PAYMENT` carries the payment UUID. `SCHEDULED_PAYMENT_RECOVERY` reconciles execution and synchronization intent within the stored retry horizon. The local poll itself does not register a provider schedule. |
+| Cards | Account servlet debit expiry every 30 seconds and credit maintenance every 60 seconds by default | `CREDIT_CARD_MAINTENANCE` covers credit expiry, billing rollover, due-date auto-pay, overdue assessments and reward expiry. Due-day and committed outcome checks prevent duplicate posting. |
+| Loans | Account servlet application expiry, origination recovery and collection every 30 seconds | `LOAN_ORIGINATION_RECOVERY` and `LOAN_COLLECTION` retry from persisted work. Collection uses India-local slots, bounded reads and per-candidate transactions. Application expiry is separate from repayment. |
+| Recovery mail | Recovery-enabled servlet, every second, with separate customer and employee worker switches which default to true behind default-off HTTP activation. The direct `test` profile can use disposable mail. | Claimed delivery intent is rechecked against current eligibility and its deadline. |
+| Notifications and Telegram | Opt-in notification reconciliation and delivery poll every five seconds, and cleanup every minute. Notification scheduling can use `local` or `test` without `prod`. The separate opt-in SNS publisher also polls every five seconds. | Email and Telegram SQS handlers use distinct queues, persisted attempts and leases, and partial-batch failures (up to ten records). The consumer also requires opt-in and `local` or `test` without `prod`. Customer Telegram link polling is request-driven with a durable checkpoint, separate from notification dispatch. |
+| Photos and profile review | Profile servlet cleanup every 30 seconds with the photo cleanup opt-in. Legacy profile request expiry uses the same cadence when request cleanup is off. | Provisional and retired photo objects have fenced cleanup. Profile requests stop being actionable at their deadline. |
+| Statements | Separate minute ticks for generation and maintenance, with per-feature switches defaulting off | `STATEMENT_GENERATION` and `STATEMENT_MAINTENANCE` dispatch with invocation budgets. Recovery and delivery follow the stored windows below. |
+| Audit exports | Organization servlet opt-in, every five seconds | Persisted export and delivery state is separate from retained audit rows. |
+
+The executable JAR and scheduled-jobs ZIP are built by Maven.
+`.mvn/DeploymentArtifacts.java` validates contents and exercises packaged
+statement, authentication cleanup and request cleanup dispatch in an isolated
+application context. Deployment and provider activation remain Phase 16.
 
 The statement worker uses the next India-local generation slot and claims
 work during the following 24 hours. PostgreSQL row locks and expiring tokens
@@ -1262,9 +1316,11 @@ their own transactions. UPI deletion and final closure acquire account and
 UPI locks before locking all affected schedule rows in UUID order, including
 incoming FK targets. Cleanup deletes the appropriate outgoing schedules.
 The incoming rows retain the original identities for execution validation.
-Future phone-number replacement must lock the owner, affected accounts and
-old UPI, then call `ScheduledPaymentLifecycle.removeForSourceUpiDeletion`
-before retiring the UPI in the same transaction.
+Mobile-number replacement locks the owner and affected accounts and checks
+outgoing schedules on the old default UPI. With explicit confirmation it
+removes those schedules through `ScheduledPaymentLifecycle` and retires the
+old UPI in the same transaction. The mobile-change confirmation code is
+separate from custom UPI deletion.
 
 The servlet local poller requires the `local` profile, active customer
 account HTTP support, and explicit
@@ -1326,9 +1382,10 @@ side effects remain possible. Scheduler invokes Lambda asynchronously, so
 Lambda's function retry settings also need deployment review.
 
 AWS integration is disabled by default. The adapter, handler, recovery and
-both archive layouts are implemented and tested locally. AWS deployment and
-live delivery verification, the recurring recovery cadence and notification
-delivery are pending.
+both archive layouts are implemented and tested locally. Local notification
+reconciliation handles committed outcomes. AWS deployment and live
+delivery verification, including the recurring recovery cadence and external
+notifications, remain Phase 16 work.
 
 
 ### Credit-card purchase boundary
@@ -1384,8 +1441,9 @@ operation acquires no card or account locks. Closing an eligible card
 before cutoff leaves an indexed due check for each positive statement
 already settled in full. Maintenance locks the closed card and queued
 cycle in the same order, records the score at cutoff and clears the due
-check atomically. Durable billing and score history retain the facts for
-future notification delivery.
+check atomically. Committed minimum-due misses are eligible for notification
+reconciliation. Billing and Trust Score history remain durable independently
+of delivery.
 
 One recurring `CREDIT_CARD_MAINTENANCE` event handles statement rollovers,
 due-date attempts, assessments, closed statement score checks, and
@@ -2200,7 +2258,13 @@ Redis active challenge
 
 The durable PostgreSQL challenge remains the authoritative challenge record and is cleaned up according to the OTP lifecycle.
 
-Resending an OTP replaces the previous active challenge rather than creating multiple simultaneously valid challenges for the same protected operation.
+A supported resend checks cooldown against the last code issuance. During
+cooldown it reuses metadata without submitting mail. After cooldown it
+rotates the code on the same pending row, preserves the challenge ID,
+original expiry, failed attempts and binding, and invalidates the old
+code. Redis rate-limit enforcement remains mandatory. See API §28.11 for
+the supported routes and audiences. Successful resend metadata does not
+prove delivery.
 
 OTP values must never be written to application logs.
 

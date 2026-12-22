@@ -18,6 +18,7 @@ import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerpri
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import com.apexbank.shared.notification.NotificationType;
@@ -277,5 +278,10 @@ public class CreditCardPayments {
                           String status, Instant transactionAt, List<CreditCardBilling.Allocation> allocations) {}
     public record History(String transactionReference, UUID sourceAccountId, BigDecimal amount, String status,
                           String paymentMethod, Instant transactionAt, String failureCode) {}
-    public record Page(List<History> items, int page, int pageSize, long totalElements) {}
+    public record Page(List<History> items, int page, int pageSize, long totalElements) {
+        @JsonProperty
+        public long totalPages() {
+            return Math.ceilDiv(totalElements, pageSize);
+        }
+    }
 }

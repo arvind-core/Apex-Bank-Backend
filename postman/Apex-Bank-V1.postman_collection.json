@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **V1 HTTP contract:** `docs/api.md` documents the endpoint methods, paths, and activation.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Note on Implementation State:** Implemented requests include registration, customer and protected employee login, refresh, logout, Admin provisioning step-up, employee provisioning, credential lifecycle and recovery, Manager re-enrollment, current customer profile read, consolidated customer pending requests, nickname updates, customer preferences, primary email change, Admin financial summaries and activity, Central Ledger position, movement history and fund injection, funded Admin branch creation, Manager replacement, Manager deactivation scheduling, organization reads, restricted branch updates, Manager branch selection, customer account metadata, funded customer account opening, and customer account reads. Planned requests are marked `[CONTRACT - UNIMPLEMENTED]` and will be activated and expanded incrementally as each backend module is implemented.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **V1 HTTP contract:** `docs/api.md` documents the endpoint methods, paths, and activation.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Local verification:** Enable the feature gates described by each API section. Requests include positive, negative and replay variants. Use synthetic data and disposable local infrastructure. Planned integrations, packaged worker invocations and production activation are documented separately.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -140,8 +140,10 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Returns 200 OK (if Actuator mapped under /api/v1) or 401 Unauthorized (Spring Security /api/v1/** guard)\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401]);",
+                  "pm.test(\"The API-prefixed negative probe returns the standard 401\", function () {",
+                  "    pm.response.to.have.status(401);",
+                  "    pm.expect(pm.response.json().code).to.equal(\"AUTHENTICATION_REQUIRED\");",
+                  "    pm.expect(pm.response.headers.has(\"X-Trace-Id\")).to.equal(true);",
                   "});"
                 ]
               }
@@ -169,7 +171,7 @@
                 "health"
               ]
             },
-            "description": "Optional infrastructure health/security smoke check using `GET {{baseUrl}}/actuator/health`. When Actuator is served at root (`/actuator/health`), requesting `/api/v1/actuator/health` without a Bearer token exercises the `/api/v1/**` Spring Security filter chain and verifies the `401 Unauthorized` `ApiErrorResponse` envelope and `X-Trace-Id` header."
+            "description": "Negative security probe. The existing app serves Actuator at /actuator/health outside the API prefix. The unauthenticated /api/v1/actuator/health request tests the default authentication entry point and trace header."
           },
           "response": []
         }
@@ -568,7 +570,16 @@
                   "        pm.expect(body.challengeId).to.equal(pm.environment.get(\"challengeId\"));",
                   "        pm.expect(body.expiresAt).to.be.a(\"string\");",
                   "    });",
-                  "}"
+                  "}",
+                  "pm.test(\"Exposes only safe resend metadata and issues no session\", function () {",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                  "    pm.expect(body.status).to.equal(\"RESENT\");",
+                  "    pm.expect(body.challengeId).to.equal(pm.variables.get(\"challengeId\"));",
+                  "    pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
+                  "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "});"
                 ]
               }
             }
@@ -591,7 +602,7 @@
                 "resend"
               ]
             },
-            "description": "Resend a supported pending challenge using challengeId. Applies the cooldown and preserves the reference, expiry and failed attempts. Expect HTTP 200."
+            "description": "Resend a supported pending challenge using challengeId. Applies the cooldown and preserves the reference, expiry and failed attempts. Expect HTTP 200. An empty-body resend returns the same challenge ID and original expiry. A cooldown response does not confirm another email. Check the disposable test inbox separately."
           },
           "response": []
         },
@@ -950,7 +961,16 @@
                       "        pm.expect(body.challengeId).to.equal(pm.environment.get(\"employeeChallengeId\"));",
                       "        pm.expect(body.expiresAt).to.be.a(\"string\");",
                       "    });",
-                      "}"
+                      "}",
+                      "pm.test(\"Exposes only safe resend metadata and issues no session\", function () {",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                      "    pm.expect(body.status).to.equal(\"SECOND_FACTOR_REQUIRED\");",
+                      "    pm.expect(body.challengeId).to.equal(pm.variables.get(\"employeeChallengeId\"));",
+                      "    pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
+                      "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "});"
                     ]
                   }
                 }
@@ -974,7 +994,7 @@
                     "resend"
                   ]
                 },
-                "description": "Uses the dedicated employee resend boundary and preserves expiry and attempts. Mailpit receives a new email only after cooldown."
+                "description": "Uses the dedicated employee resend boundary and preserves expiry and attempts. Mailpit receives a new email only after cooldown. An empty-body resend returns the same challenge ID and original expiry. A cooldown response does not confirm another email. Check the disposable test inbox separately."
               },
               "response": []
             },
@@ -1565,7 +1585,7 @@
                     "resend"
                   ]
                 },
-                "description": "A pending challenge retains its reference and expiry. Mail is sent only when an eligible challenge rotates after cooldown."
+                "description": "A pending challenge retains its reference and expiry. Mail is sent only when an eligible challenge rotates after cooldown. An empty-body resend returns the same challenge ID and original expiry. A cooldown response does not confirm another email. Check the disposable test inbox separately."
               },
               "response": []
             },
@@ -3110,6 +3130,15 @@
                       "pm.test(\"Returns the expected status\", function () {",
                       "    pm.expect(pm.response.code).to.be.oneOf([200]);",
                       "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "});",
+                      "pm.test(\"Exposes only safe resend metadata and issues no session\", function () {",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                      "    pm.expect(body.status).to.equal(\"RESENT\");",
+                      "    pm.expect(body.challengeId).to.equal(pm.variables.get(\"telegramOtpChallengeId\"));",
+                      "    pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
+                      "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
                       "});"
                     ]
                   }
@@ -3145,7 +3174,7 @@
                     "resend"
                   ]
                 },
-                "description": "Uses the active email challenge and follows the existing resend cooldown."
+                "description": "Uses the active email challenge and follows the existing resend cooldown. An empty-body resend returns the same challenge ID and original expiry. A cooldown response does not confirm another email. Check the disposable test inbox separately."
               },
               "response": []
             },
@@ -3854,6 +3883,15 @@
                           "    pm.expect(body.status).to.equal(\"RESENT\");",
                           "    pm.expect(body.challengeId).to.equal(pm.environment.get(\"emailChangeCurrentChallengeId\"));",
                           "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                          "});",
+                          "pm.test(\"Exposes only safe resend metadata and issues no session\", function () {",
+                          "    const body = pm.response.json();",
+                          "    pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                          "    pm.expect(body.status).to.equal(\"RESENT\");",
+                          "    pm.expect(body.challengeId).to.equal(pm.variables.get(\"emailChangeCurrentChallengeId\"));",
+                          "    pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
+                          "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                          "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
                           "});"
                         ]
                       }
@@ -3890,7 +3928,7 @@
                         "resend"
                       ]
                     },
-                    "description": "Uses the challenge-bound destination and preserves its original expiry."
+                    "description": "Uses the challenge-bound destination and preserves its original expiry. An empty-body resend returns the same challenge ID and original expiry. A cooldown response does not confirm another email. Check the disposable test inbox separately."
                   },
                   "response": []
                 },
@@ -3908,6 +3946,15 @@
                           "    pm.expect(body.status).to.equal(\"RESENT\");",
                           "    pm.expect(body.challengeId).to.equal(pm.environment.get(\"emailChangeNewChallengeId\"));",
                           "    pm.expect(body.expiresAt).to.be.a(\"string\");",
+                          "});",
+                          "pm.test(\"Exposes only safe resend metadata and issues no session\", function () {",
+                          "    const body = pm.response.json();",
+                          "    pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                          "    pm.expect(body.status).to.equal(\"RESENT\");",
+                          "    pm.expect(body.challengeId).to.equal(pm.variables.get(\"emailChangeNewChallengeId\"));",
+                          "    pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
+                          "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                          "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
                           "});"
                         ]
                       }
@@ -3944,7 +3991,7 @@
                         "resend"
                       ]
                     },
-                    "description": "Uses the challenge-bound destination and preserves its original expiry."
+                    "description": "Uses the challenge-bound destination and preserves its original expiry. An empty-body resend returns the same challenge ID and original expiry. A cooldown response does not confirm another email. Check the disposable test inbox separately."
                   },
                   "response": []
                 }
@@ -6095,7 +6142,27 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));"
+                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Returns a count-based page with a filtered total\", function () {",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.items).to.be.an(\"array\");",
+                  "    pm.expect(Number.isInteger(result.page) && result.page >= 0).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.pageSize) && result.pageSize >= 1 && result.pageSize <= 100).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.totalElements) && result.totalElements >= 0).to.equal(true);",
+                  "    pm.expect(result.totalPages).to.equal(Math.ceil(result.totalElements / result.pageSize));",
+                  "    pm.expect(result.items.length).to.be.at.most(result.pageSize);",
+                  "});",
+                  "pm.test(\"History returns owned account effects without balance snapshots\", function () {",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "    for (const item of pm.response.json().items) {",
+                  "        pm.expect(item.accountEffects).to.be.an(\"array\");",
+                  "        for (const effect of item.accountEffects) {",
+                  "            pm.expect(Object.keys(effect)).to.have.members([\"accountId\", \"direction\", \"amount\"]);",
+                  "            pm.expect(effect.direction).to.be.oneOf([\"CREDIT\", \"DEBIT\"]);",
+                  "            pm.expect(effect.amount).to.be.a(\"number\");",
+                  "        }",
+                  "    }",
+                  "});"
                 ]
               }
             }
@@ -6110,15 +6177,69 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/transactions",
+              "raw": "{{baseUrl}}/transactions?page=0&pageSize=20",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "transactions"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "Zero-based page."
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100."
+                },
+                {
+                  "key": "accountId",
+                  "value": "{{accountId}}",
+                  "description": "Owned readable account UUID.",
+                  "disabled": true
+                },
+                {
+                  "key": "direction",
+                  "value": "OUTGOING",
+                  "description": "INCOMING or OUTGOING. CREDIT and DEBIT are account effect directions.",
+                  "disabled": true
+                },
+                {
+                  "key": "transactionType",
+                  "value": "LOAN_PAYMENT",
+                  "description": "Example persisted event type.",
+                  "disabled": true
+                },
+                {
+                  "key": "transferMethod",
+                  "value": "LOAN_EMI_DUE",
+                  "description": "Example history-only rail for a due EMI payment.",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "SUCCESS",
+                  "description": "SUCCESS or FAILED.",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-10-01",
+                  "description": "Inclusive India-local start date.",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-10-05",
+                  "description": "Inclusive India-local end date.",
+                  "disabled": true
+                }
               ]
             },
-            "description": "Lists authorized records and owned account effects."
+            "description": "Unified history. accountId can optionally select an owned account. Enable only the desired filters. The examples select outgoing activity, or posted loan payments from the selected account. Dates are inclusive Asia/Kolkata dates. Select a specific card on the dedicated debit- or credit-card purchase route. See API §56 for the exact enums."
           },
           "response": []
         },
@@ -6130,7 +6251,18 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));"
+                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"History returns owned account effects without balance snapshots\", function () {",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "    for (const item of [pm.response.json()]) {",
+                  "        pm.expect(item.accountEffects).to.be.an(\"array\");",
+                  "        for (const effect of item.accountEffects) {",
+                  "            pm.expect(Object.keys(effect)).to.have.members([\"accountId\", \"direction\", \"amount\"]);",
+                  "            pm.expect(effect.direction).to.be.oneOf([\"CREDIT\", \"DEBIT\"]);",
+                  "            pm.expect(effect.amount).to.be.a(\"number\");",
+                  "        }",
+                  "    }",
+                  "});"
                 ]
               }
             }
@@ -6154,7 +6286,7 @@
                 "{{transactionReference}}"
               ]
             },
-            "description": "Use the reference saved by a finalized transfer."
+            "description": "Use the reference saved by a finalized transfer. This route takes no query parameters. Normal detail exposes effect accountId, direction and amount. Download account statements for balance snapshots."
           },
           "response": []
         },
@@ -6166,7 +6298,27 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));"
+                  "pm.test(\"Returns 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Returns a count-based page with a filtered total\", function () {",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.items).to.be.an(\"array\");",
+                  "    pm.expect(Number.isInteger(result.page) && result.page >= 0).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.pageSize) && result.pageSize >= 1 && result.pageSize <= 100).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.totalElements) && result.totalElements >= 0).to.equal(true);",
+                  "    pm.expect(result.totalPages).to.equal(Math.ceil(result.totalElements / result.pageSize));",
+                  "    pm.expect(result.items.length).to.be.at.most(result.pageSize);",
+                  "});",
+                  "pm.test(\"History returns owned account effects without balance snapshots\", function () {",
+                  "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                  "    for (const item of pm.response.json().items) {",
+                  "        pm.expect(item.accountEffects).to.be.an(\"array\");",
+                  "        for (const effect of item.accountEffects) {",
+                  "            pm.expect(Object.keys(effect)).to.have.members([\"accountId\", \"direction\", \"amount\"]);",
+                  "            pm.expect(effect.direction).to.be.oneOf([\"CREDIT\", \"DEBIT\"]);",
+                  "            pm.expect(effect.amount).to.be.a(\"number\");",
+                  "        }",
+                  "    }",
+                  "});"
                 ]
               }
             }
@@ -6181,7 +6333,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/accounts/{{accountId}}/transactions",
+              "raw": "{{baseUrl}}/accounts/{{accountId}}/transactions?page=0&pageSize=20",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6189,9 +6341,57 @@
                 "accounts",
                 "{{accountId}}",
                 "transactions"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "Zero-based page."
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100."
+                },
+                {
+                  "key": "direction",
+                  "value": "OUTGOING",
+                  "description": "INCOMING or OUTGOING. CREDIT and DEBIT are account effect directions.",
+                  "disabled": true
+                },
+                {
+                  "key": "transactionType",
+                  "value": "LOAN_PAYMENT",
+                  "description": "Example persisted event type.",
+                  "disabled": true
+                },
+                {
+                  "key": "transferMethod",
+                  "value": "LOAN_EMI_DUE",
+                  "description": "Example history-only rail for a due EMI payment.",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "SUCCESS",
+                  "description": "SUCCESS or FAILED.",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-10-01",
+                  "description": "Inclusive India-local start date.",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-10-05",
+                  "description": "Inclusive India-local end date.",
+                  "disabled": true
+                }
               ]
             },
-            "description": "Lists transaction effects for the selected account."
+            "description": "Account-scoped history. The path account selects scope, so leave accountId out of the query. Enable only the desired filters. The examples select outgoing activity, or posted loan payments from the selected account. Dates are inclusive Asia/Kolkata dates. Select a specific card on the dedicated debit- or credit-card purchase route. See API §56 for the exact enums."
           },
           "response": []
         }
@@ -6306,9 +6506,17 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Responds with 201 and the custom UPI\", function () {",
-                  "    pm.response.to.have.status(201);",
-                  "    pm.expect(pm.response.json()).to.have.property(\"type\", \"CUSTOM\");",
+                  "const expectedError = pm.variables.get(\"customUpiExpectedError\");",
+                  "const expectedStatuses = { INVALID_UPI_PREFIX: 400, CUSTOM_UPI_LIMIT_REACHED: 409, UPI_ADDRESS_UNAVAILABLE: 409 };",
+                  "pm.test(\"Returns the custom UPI or the expected validation error\", function () {",
+                  "    if (expectedError) {",
+                  "        pm.expect(expectedError).to.be.oneOf(Object.keys(expectedStatuses));",
+                  "        pm.response.to.have.status(expectedStatuses[expectedError]);",
+                  "        pm.expect(pm.response.json().code).to.equal(expectedError);",
+                  "    } else {",
+                  "        pm.response.to.have.status(201);",
+                  "        pm.expect(pm.response.json()).to.have.property(\"type\", \"CUSTOM\");",
+                  "    }",
                   "});",
                   "if (pm.response.code === 201) {",
                   "    const upi = pm.response.json();",
@@ -6353,7 +6561,7 @@
                 "upis"
               ]
             },
-            "description": "Create a custom UPI on an active owned account. Reuse the key for a retry and clear it before a new creation."
+            "description": "Create a custom UPI on an active owned account. Reuse the key for a retry and clear it before a new creation. By default this checks 201. For a prepared negative fixture, set customUpiExpectedError to INVALID_UPI_PREFIX (400), CUSTOM_UPI_LIMIT_REACHED (409), or UPI_ADDRESS_UNAVAILABLE (409). Use a fresh key for a distinct request and clear the expectation afterwards."
           },
           "response": []
         },
@@ -9978,7 +10186,16 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"Returns a count-based page with a filtered total\", function () {",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.items).to.be.an(\"array\");",
+                  "    pm.expect(Number.isInteger(result.page) && result.page >= 0).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.pageSize) && result.pageSize >= 1 && result.pageSize <= 100).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.totalElements) && result.totalElements >= 0).to.equal(true);",
+                  "    pm.expect(result.totalPages).to.equal(Math.ceil(result.totalElements / result.pageSize));",
+                  "    pm.expect(result.items.length).to.be.at.most(result.pageSize);",
+                  "});"
                 ]
               }
             }
@@ -10025,7 +10242,16 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                  "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"Returns a count-based page with a filtered total\", function () {",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.items).to.be.an(\"array\");",
+                  "    pm.expect(Number.isInteger(result.page) && result.page >= 0).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.pageSize) && result.pageSize >= 1 && result.pageSize <= 100).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.totalElements) && result.totalElements >= 0).to.equal(true);",
+                  "    pm.expect(result.totalPages).to.equal(Math.ceil(result.totalElements / result.pageSize));",
+                  "    pm.expect(result.items.length).to.be.at.most(result.pageSize);",
+                  "});"
                 ]
               }
             }
@@ -10930,7 +11156,12 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"Returns a card-scoped count-based page\", function () {",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.items).to.be.an(\"array\");",
+                  "    pm.expect(result.totalPages).to.equal(Math.ceil(result.totalElements / result.pageSize));",
+                  "});"
                 ]
               }
             }
@@ -11344,7 +11575,16 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"Returns a count-based page with a filtered total\", function () {",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.items).to.be.an(\"array\");",
+                  "    pm.expect(Number.isInteger(result.page) && result.page >= 0).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.pageSize) && result.pageSize >= 1 && result.pageSize <= 100).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.totalElements) && result.totalElements >= 0).to.equal(true);",
+                  "    pm.expect(result.totalPages).to.equal(Math.ceil(result.totalElements / result.pageSize));",
+                  "    pm.expect(result.items.length).to.be.at.most(result.pageSize);",
+                  "});"
                 ]
               }
             }
@@ -11367,8 +11607,53 @@
                 "credit-cards",
                 "{{creditCardId}}",
                 "payments"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "Zero-based page.",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100.",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-10-01",
+                  "description": "Inclusive start (cycle-end date for billing, India-local calendar date otherwise).",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-10-31",
+                  "description": "Inclusive end.",
+                  "disabled": true
+                },
+                {
+                  "key": "method",
+                  "value": "CREDIT_CARD_AUTOMATIC_PAYMENT",
+                  "description": "Manual or automatic stored card payment rail.",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "SUCCESS",
+                  "description": "SUCCESS or FAILED.",
+                  "disabled": true
+                },
+                {
+                  "key": "sourceAccountId",
+                  "value": "{{accountId}}",
+                  "description": "Paying account UUID.",
+                  "disabled": true
+                }
               ]
-            }
+            },
+            "description": "Returns a filtered count-based page with totalPages. A page beyond the end still returns the total."
           },
           "response": []
         },
@@ -11520,7 +11805,16 @@
                   "if (pm.response.code === 200) {",
                   "    const result = pm.response.json();",
                   "    if (result.items?.[0]?.cycleId) pm.environment.set(\"creditCardBillingCycleId\", result.items?.[0]?.cycleId);",
-                  "}"
+                  "}",
+                  "pm.test(\"Returns a count-based page with a filtered total\", function () {",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.items).to.be.an(\"array\");",
+                  "    pm.expect(Number.isInteger(result.page) && result.page >= 0).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.pageSize) && result.pageSize >= 1 && result.pageSize <= 100).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.totalElements) && result.totalElements >= 0).to.equal(true);",
+                  "    pm.expect(result.totalPages).to.equal(Math.ceil(result.totalElements / result.pageSize));",
+                  "    pm.expect(result.items.length).to.be.at.most(result.pageSize);",
+                  "});"
                 ]
               }
             }
@@ -11543,8 +11837,35 @@
                 "credit-cards",
                 "{{creditCardId}}",
                 "billing-cycles"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "Zero-based page.",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100.",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-10-01",
+                  "description": "Inclusive start (cycle-end date for billing, India-local calendar date otherwise).",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-10-31",
+                  "description": "Inclusive end.",
+                  "disabled": true
+                }
               ]
-            }
+            },
+            "description": "Returns a filtered count-based page with totalPages. A page beyond the end still returns the total."
           },
           "response": []
         },
@@ -11629,7 +11950,16 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                  "pm.test(\"Expected status\", () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test(\"Returns a count-based page with a filtered total\", function () {",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.items).to.be.an(\"array\");",
+                  "    pm.expect(Number.isInteger(result.page) && result.page >= 0).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.pageSize) && result.pageSize >= 1 && result.pageSize <= 100).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.totalElements) && result.totalElements >= 0).to.equal(true);",
+                  "    pm.expect(result.totalPages).to.equal(Math.ceil(result.totalElements / result.pageSize));",
+                  "    pm.expect(result.items.length).to.be.at.most(result.pageSize);",
+                  "});"
                 ]
               }
             }
@@ -11653,8 +11983,35 @@
                 "{{creditCardId}}",
                 "rewards",
                 "history"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "Zero-based page.",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100.",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-10-01",
+                  "description": "Inclusive start (cycle-end date for billing, India-local calendar date otherwise).",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-10-31",
+                  "description": "Inclusive end.",
+                  "disabled": true
+                }
               ]
-            }
+            },
+            "description": "Returns a filtered count-based page with totalPages. A page beyond the end still returns the total."
           },
           "response": []
         },
@@ -11836,7 +12193,17 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Returns a loan slice\", function () {",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.content).to.be.an(\"array\");",
+                  "    pm.expect(Number.isInteger(result.page) && result.page >= 0).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.pageSize) && result.pageSize >= 1 && result.pageSize <= 100).to.equal(true);",
+                  "    pm.expect(result.hasNext).to.be.a(\"boolean\");",
+                  "    pm.expect(result).not.to.have.property(\"totalElements\");",
+                  "    pm.expect(result).not.to.have.property(\"totalPages\");",
+                  "    pm.expect(result.content.length).to.be.at.most(result.pageSize);",
+                  "});"
                 ]
               }
             }
@@ -12037,7 +12404,17 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Returns a loan slice\", function () {",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.content).to.be.an(\"array\");",
+                  "    pm.expect(Number.isInteger(result.page) && result.page >= 0).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.pageSize) && result.pageSize >= 1 && result.pageSize <= 100).to.equal(true);",
+                  "    pm.expect(result.hasNext).to.be.a(\"boolean\");",
+                  "    pm.expect(result).not.to.have.property(\"totalElements\");",
+                  "    pm.expect(result).not.to.have.property(\"totalPages\");",
+                  "    pm.expect(result.content.length).to.be.at.most(result.pageSize);",
+                  "});"
                 ]
               }
             }
@@ -12787,7 +13164,17 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Returns a loan slice\", function () {",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.content).to.be.an(\"array\");",
+                  "    pm.expect(Number.isInteger(result.page) && result.page >= 0).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.pageSize) && result.pageSize >= 1 && result.pageSize <= 100).to.equal(true);",
+                  "    pm.expect(result.hasNext).to.be.a(\"boolean\");",
+                  "    pm.expect(result).not.to.have.property(\"totalElements\");",
+                  "    pm.expect(result).not.to.have.property(\"totalPages\");",
+                  "    pm.expect(result.content.length).to.be.at.most(result.pageSize);",
+                  "});"
                 ]
               }
             }
@@ -12924,7 +13311,17 @@
                 "exec": [
                   "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
                   "const first = pm.response.json().content?.[0];",
-                  "if (first) pm.environment.set(\"emiId\", first.emiId);"
+                  "if (first) pm.environment.set(\"emiId\", first.emiId);",
+                  "pm.test(\"Returns a loan slice\", function () {",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.content).to.be.an(\"array\");",
+                  "    pm.expect(Number.isInteger(result.page) && result.page >= 0).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.pageSize) && result.pageSize >= 1 && result.pageSize <= 100).to.equal(true);",
+                  "    pm.expect(result.hasNext).to.be.a(\"boolean\");",
+                  "    pm.expect(result).not.to.have.property(\"totalElements\");",
+                  "    pm.expect(result).not.to.have.property(\"totalPages\");",
+                  "    pm.expect(result.content.length).to.be.at.most(result.pageSize);",
+                  "});"
                 ]
               }
             }
@@ -13017,7 +13414,17 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Expected status\", () => pm.response.to.have.status(200));"
+                  "pm.test(\"Expected status\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Returns a loan slice\", function () {",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.content).to.be.an(\"array\");",
+                  "    pm.expect(Number.isInteger(result.page) && result.page >= 0).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.pageSize) && result.pageSize >= 1 && result.pageSize <= 100).to.equal(true);",
+                  "    pm.expect(result.hasNext).to.be.a(\"boolean\");",
+                  "    pm.expect(result).not.to.have.property(\"totalElements\");",
+                  "    pm.expect(result).not.to.have.property(\"totalPages\");",
+                  "    pm.expect(result.content.length).to.be.at.most(result.pageSize);",
+                  "});"
                 ]
               }
             }
@@ -15018,6 +15425,16 @@
                   "pm.test(\"Returns branch loan application data\", function () {",
                   "    pm.response.to.have.status(200);",
                   "    pm.expect(pm.response.json().content).to.be.an(\"array\");",
+                  "});",
+                  "pm.test(\"Returns a loan slice\", function () {",
+                  "    const result = pm.response.json();",
+                  "    pm.expect(result.content).to.be.an(\"array\");",
+                  "    pm.expect(Number.isInteger(result.page) && result.page >= 0).to.equal(true);",
+                  "    pm.expect(Number.isInteger(result.pageSize) && result.pageSize >= 1 && result.pageSize <= 100).to.equal(true);",
+                  "    pm.expect(result.hasNext).to.be.a(\"boolean\");",
+                  "    pm.expect(result).not.to.have.property(\"totalElements\");",
+                  "    pm.expect(result).not.to.have.property(\"totalPages\");",
+                  "    pm.expect(result.content.length).to.be.at.most(result.pageSize);",
                   "});"
                 ]
               }
@@ -15395,7 +15812,17 @@
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Returns a loan slice\", function () {",
+                      "    const result = pm.response.json();",
+                      "    pm.expect(result.content).to.be.an(\"array\");",
+                      "    pm.expect(Number.isInteger(result.page) && result.page >= 0).to.equal(true);",
+                      "    pm.expect(Number.isInteger(result.pageSize) && result.pageSize >= 1 && result.pageSize <= 100).to.equal(true);",
+                      "    pm.expect(result.hasNext).to.be.a(\"boolean\");",
+                      "    pm.expect(result).not.to.have.property(\"totalElements\");",
+                      "    pm.expect(result).not.to.have.property(\"totalPages\");",
+                      "    pm.expect(result.content.length).to.be.at.most(result.pageSize);",
+                      "});"
                     ]
                   }
                 }
@@ -16023,7 +16450,16 @@
                     "type": "text/javascript",
                     "exec": [
                       "pm.test(\"HTTP 200\", function () { pm.response.to.have.status(200); });",
-                      "if (pm.response.code === 200) pm.expect(pm.response.json().status).to.equal(\"SECOND_FACTOR_REQUIRED\");"
+                      "if (pm.response.code === 200) pm.expect(pm.response.json().status).to.equal(\"SECOND_FACTOR_REQUIRED\");",
+                      "pm.test(\"Exposes only safe resend metadata and issues no session\", function () {",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                      "    pm.expect(body.status).to.equal(\"SECOND_FACTOR_REQUIRED\");",
+                      "    pm.expect(body.challengeId).to.equal(pm.variables.get(\"provisioningChallengeId\"));",
+                      "    pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
+                      "    pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.equal(false);",
+                      "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.include(\"no-store\");",
+                      "});"
                     ]
                   }
                 }
@@ -16054,7 +16490,7 @@
                     "resend"
                   ]
                 },
-                "description": "Applies the cooldown and preserves the reference, expiry and failed attempts."
+                "description": "Applies the cooldown and preserves the reference, expiry and failed attempts. An empty-body resend returns the same challenge ID and original expiry. A cooldown response does not confirm another email. Check the disposable test inbox separately."
               },
               "response": []
             },
@@ -19500,7 +19936,19 @@
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                      "pm.test(\"Expected HTTP result\", () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                      "pm.test(\"Returns a bounded array ordered by descending global version\", function () {",
+                      "    const rows = pm.response.json();",
+                      "    const cursor = pm.request.url.query.all().find(param => param.key === \"beforeVersion\" && !param.disabled);",
+                      "    pm.expect(rows).to.be.an(\"array\");",
+                      "    pm.expect(rows.length).to.be.at.most(100);",
+                      "    rows.forEach((entry, index) => {",
+                      "        pm.expect(entry.version).to.be.a(\"number\");",
+                      "        if (index > 0) pm.expect(entry.version).to.be.below(rows[index - 1].version);",
+                      "        if (cursor) pm.expect(entry.version).to.be.below(Number(pm.variables.replaceIn(cursor.value)));",
+                      "    });",
+                      "    if (rows.length === 100) pm.collectionVariables.set(\"configurationHistoryBeforeVersion\", String(rows[99].version));",
+                      "});"
                     ]
                   }
                 }
@@ -19515,7 +19963,7 @@
                   }
                 ],
                 "url": {
-                  "raw": "{{baseUrl}}/admin/configuration/history",
+                  "raw": "{{baseUrl}}/admin/configuration/history?settingKey=debitCardPolicy",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -19523,9 +19971,22 @@
                     "admin",
                     "configuration",
                     "history"
+                  ],
+                  "query": [
+                    {
+                      "key": "settingKey",
+                      "value": "debitCardPolicy",
+                      "description": "Limit revisions to the debit-card policy."
+                    },
+                    {
+                      "key": "beforeVersion",
+                      "value": "{{configurationHistoryBeforeVersion}}",
+                      "description": "Exclusive. Enable only for the next page and keep other filters unchanged.",
+                      "disabled": true
+                    }
                   ]
                 },
-                "description": "",
+                "description": "Returns a raw array of up to 100 revisions in descending global version order. Start with beforeVersion disabled. If the array has 100 rows, enable beforeVersion with the last returned version and repeat with unchanged filters. A short or empty array ends enumeration.",
                 "auth": {
                   "type": "bearer",
                   "bearer": [
@@ -19712,7 +20173,19 @@
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(200));"
+                      "pm.test(\"Expected HTTP result\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Returns a bounded array ordered by descending global version\", function () {",
+                      "    const rows = pm.response.json();",
+                      "    const cursor = pm.request.url.query.all().find(param => param.key === \"beforeVersion\" && !param.disabled);",
+                      "    pm.expect(rows).to.be.an(\"array\");",
+                      "    pm.expect(rows.length).to.be.at.most(100);",
+                      "    rows.forEach((entry, index) => {",
+                      "        pm.expect(entry.version).to.be.a(\"number\");",
+                      "        if (index > 0) pm.expect(entry.version).to.be.below(rows[index - 1].version);",
+                      "        if (cursor) pm.expect(entry.version).to.be.below(Number(pm.variables.replaceIn(cursor.value)));",
+                      "    });",
+                      "    if (rows.length === 100) pm.collectionVariables.set(\"configurationHistoryBeforeVersion\", String(rows[99].version));",
+                      "});"
                     ]
                   }
                 }
@@ -19740,10 +20213,16 @@
                     {
                       "key": "category",
                       "value": "trust-score"
+                    },
+                    {
+                      "key": "beforeVersion",
+                      "value": "{{configurationHistoryBeforeVersion}}",
+                      "description": "Exclusive. Enable only for the next page and keep other filters unchanged.",
+                      "disabled": true
                     }
                   ]
                 },
-                "description": "Returns up to 100 revisions in descending global version order. Continue with the last version as beforeVersion and retain the same filters.",
+                "description": "Returns a raw array of up to 100 revisions in descending global version order. Start with beforeVersion disabled. If the array has 100 rows, enable beforeVersion with the last returned version and repeat with unchanged filters. A short or empty array ends enumeration.",
                 "auth": {
                   "type": "bearer",
                   "bearer": [
@@ -20283,6 +20762,18 @@
           "response": []
         }
       ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "configurationHistoryBeforeVersion",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "customUpiExpectedError",
+      "value": "",
+      "type": "string"
     }
   ]
 }

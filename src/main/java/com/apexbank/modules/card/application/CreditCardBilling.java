@@ -13,6 +13,7 @@ import com.apexbank.modules.trustscore.domain.score.StatementOutcome;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import com.apexbank.shared.notification.NotificationType;
@@ -261,5 +262,10 @@ public class CreditCardBilling {
                             BigDecimal paidAmount, BigDecimal remainingAmount, BigDecimal interest, BigDecimal fees,
                             Instant automaticPaymentAttemptedAt, CreditCardBillingCycle.AutomaticPaymentOutcome automaticPaymentOutcome,
                             Instant assessedAt, Boolean minimumDueMissed, BigDecimal assessedInterest, BigDecimal assessedLateFee) {}
-    public record Page(List<Statement> items, int page, int pageSize, long totalElements) {}
+    public record Page(List<Statement> items, int page, int pageSize, long totalElements) {
+        @JsonProperty
+        public long totalPages() {
+            return Math.ceilDiv(totalElements, pageSize);
+        }
+    }
 }

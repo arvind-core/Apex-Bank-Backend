@@ -275,7 +275,14 @@ class BankConfigurationCatalogIntegrationTest {
                 """).param("actor", admin.id()).update();
 
         var first = ok(admin, filteredHistory(admin));
+        assertThat(first.isArray()).isTrue();
         assertThat(first.size()).isEqualTo(100);
+        jdbc.sql("""
+                INSERT INTO configuration_history (version, setting_key, actor_id, value, reason, changed_at)
+                VALUES (1131, 'initialTrustScore', :actor, to_jsonb(52), 'Synthetic concurrent revision',
+                        '2026-07-01T00:00:50Z')
+                """).param("actor", admin.id()).update();
+        assertThat(ok(admin, filteredHistory(admin)).get(0).get("version").asLong()).isEqualTo(1131);
         var second = ok(admin, filteredHistory(admin).param("beforeVersion", Long.toString(first.get(99).get("version").asLong())));
         var expected = LongStream.iterate(1129, version -> version >= 1002, version -> version - 1)
                 .filter(version -> (version - 1000) % 19 != 0).boxed().toList();
@@ -291,6 +298,19 @@ class BankConfigurationCatalogIntegrationTest {
                 .andExpect(jsonPath("$[0].value.requirePurchaseOtp").value(true))
                 .andExpect(jsonPath("$[0].value.internationalPurchaseFeeRate").value(0));
         assertThat(ok(admin, get(HISTORY).param("version", "1140"))).isEmpty();
+        String fixtureStart = "2026-07-01T00:00:01Z";
+        String fixtureEnd = "2026-07-01T00:02:10Z";
+        var exact = get(HISTORY).param("category", "trust-score").param("from", fixtureStart).param("to", fixtureEnd)
+                .param("beforeVersion", "1101");
+        var full = ok(admin, exact);
+        assertThat(full.size()).isEqualTo(100);
+        assertThat(full.get(99).get("version").asLong()).isEqualTo(1001);
+        assertThat(ok(admin, get(HISTORY).param("category", "trust-score").param("from", fixtureStart)
+                .param("to", fixtureEnd).param("beforeVersion", "1001"))).isEmpty();
+        for (var invalid : java.util.List.of(get(HISTORY).param("beforeVersion", "0"),
+                get(HISTORY).param("beforeVersion", "1001", "1002"), get(HISTORY).param("page", "1"))) {
+            read(admin, invalid).andExpect(status().isBadRequest());
+        }
     }
 
     private static final String TRANSFER = """

@@ -252,6 +252,16 @@ Constraints:
 - V24 backfills UUIDs for existing schedules without changing the deadlines or authentication revisions. PostgreSQL generates a new UUID when a schedule starts or its deadline changes and clears it when the schedule ends.
 - Managers and Admins do not have a phone-number field.
 
+The local Manager worker queries scheduled rows in the order supported by
+the V24 partial index `idx_manager_deactivation_due` on
+`(deactivation_scheduled_at, id)`. It reads only the
+employee ID, schedule UUID and deadline and does not lock employees during
+the scan. The worker rechecks the generation and assignments in an
+independent identity transaction that takes the account lock first. V80
+records eligible completed generations in `manager_reactivation_eligibility`
+with the resulting authentication revision. The local cursor has no
+schema or durability requirement.
+
 ---
 
 ## 3.4 `customer_preferences`
@@ -906,7 +916,9 @@ Customer-facing meaning:
 
 This is separate from accounting debit/credit used by the ledger.
 
-One account effect never exposes another customer's balance.
+Normal customer history exposes only the caller's account ID, direction
+and amount on each effect. The two balances remain stored for internal
+reads and statement rendering.
 
 ### `account_opening_funding`
 
@@ -1661,9 +1673,13 @@ Key fields:
 - `consumed_at`
 - expires at
 - attempt count
-- created/updated timestamps
+- created/updated timestamps and `last_code_issued_at` for the resend cooldown
 
-A check constraint enforces the permitted nullable-user purposes. Registration snapshots do not create identity rows before OTP verification and are deleted during successful consumption or expiry cleanup.
+A permitted rotation updates the verifier and last-issuance time on the
+same pending row. The UUID, expiry, attempt counter and purpose-specific
+binding are preserved. Within cooldown the row and active code are reused.
+Public synthetic recovery records maintain the same metadata lifecycle
+without sending email. A check constraint enforces the permitted nullable-user purposes. Registration snapshots do not create identity rows before OTP verification and are deleted during successful consumption or expiry cleanup.
 
 The applicable policy supplies `max_attempts`. Customer rules come from bank
 configuration and employee rules come from protected deployment configuration.

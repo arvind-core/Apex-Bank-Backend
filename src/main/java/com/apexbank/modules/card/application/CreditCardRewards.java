@@ -17,6 +17,7 @@ import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerpri
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.math.BigDecimal;
@@ -247,7 +248,12 @@ public class CreditCardRewards {
     public record Balance(BigDecimal availablePoints, BigDecimal availableValue) {}
     public record History(UUID rewardId, Kind eventType, long points, BigDecimal value, BigDecimal inrPerPoint,
                           BigDecimal earningRate, UUID purchaseTransactionId, Instant expiresAt, Instant createdAt) {}
-    public record Page(List<History> items, int page, int pageSize, long totalElements) {}
+    public record Page(List<History> items, int page, int pageSize, long totalElements) {
+        @JsonProperty
+        public long totalPages() {
+            return Math.ceilDiv(totalElements, pageSize);
+        }
+    }
     public record Receipt(String transactionReference, long points, BigDecimal value, BigDecimal debtReduction,
                           BigDecimal creditBalance, Instant redeemedAt) {}
 }

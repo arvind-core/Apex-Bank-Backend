@@ -497,8 +497,11 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
         assertThat(nextMonth.international()).isEqualByComparingTo("0");
 
         mvc.perform(authorized(owner, get("/api/v1/accounts/" + account + "/transactions")
-                .param("transactionType", "DEBIT_CARD_PURCHASE").param("direction", "OUTGOING")))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(3));
+                .param("transactionType", "DEBIT_CARD_PURCHASE").param("direction", "OUTGOING")
+                .param("transferMethod", "DEBIT_CARD").param("pageSize", "1")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].transferMethod").value("DEBIT_CARD"));
     }
 
     @Test

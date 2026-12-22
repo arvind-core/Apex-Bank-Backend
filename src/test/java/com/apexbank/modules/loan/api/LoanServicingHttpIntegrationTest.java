@@ -257,6 +257,22 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
                 .andExpect(jsonPath("$.content[0].installments[0]").value(result.paidEmis().getFirst().toString()));
         mvc.perform(get(path).with(as(shortFixture.owner()))).andExpect(status().isNotFound());
         mvc.perform(get(path).with(as(branchManager))).andExpect(status().isForbidden());
+        String history = "/api/v1/transactions";
+        mvc.perform(get(history).with(as(branchManager))).andExpect(status().isForbidden());
+        mvc.perform(get(history)).andExpect(status().isUnauthorized());
+        mvc.perform(get(history).with(as(owner)).param("accountId", source.toString())
+                        .param("transactionType", "LOAN_PAYMENT").param("direction", "OUTGOING")
+                        .param("transferMethod", "LOAN_EMI_DUE").param("status", "SUCCESS"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].transactionReference").value(result.paymentReference()))
+                .andExpect(jsonPath("$.items[0].accountEffects[0].direction").value("DEBIT"));
+        mvc.perform(get(history).with(as(shortFixture.owner())).param("transactionType", "LOAN_PAYMENT")
+                        .param("transferMethod", "LOAN_EMI_DUE").param("status", "FAILED"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].accountEffects.length()").value(0));
+        mvc.perform(get(history).with(as(owner)).param("transactionType", "LOAN_PAYMENT")
+                        .param("transferMethod", "LOAN_EMI_ADVANCE"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
         assertMandateAndClosureSerialize(fixture, source);
         clock.set(clock.instant().plus(Duration.ofDays(2)));
         assertThatThrownBy(() -> provePayment(owner, loan, new Payment(source, Mode.ADVANCE, 1), key))
@@ -404,7 +420,9 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         var payment = new Payment(fixture.account(), Mode.ADVANCE, 2);
         String key = key();
         UUID proof = provePayment(fixture.owner(), fixture.loan(), payment, key);
-        assertThat(servicing.pay(fixture.owner(), fixture.loan(), payment, key, proof).paidEmis()).hasSize(2);
+        var receipt = servicing.pay(fixture.owner(), fixture.loan(), payment, key, proof);
+        assertThat(receipt.paidEmis()).hasSize(2);
+        assertPaymentHistory(fixture.owner(), fixture.account(), "LOAN_EMI_ADVANCE", receipt.paymentReference());
         var paid = financialDashboard.branch(admin, fixture.branch(), dates);
         var repayment = paid.activity().loanRepayments();
         assertThat(repayment.count()).isOne();
@@ -561,6 +579,12 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
                 FROM loan_payment WHERE loan_id = :loan
                 """).param("source", destination).param("servicing", fixture.branch()).param("loan", fixture.loan())
                 .query(Boolean.class).single()).isTrue();
+        String reference = jdbc.sql("""
+                SELECT f.transaction_reference FROM loan_payment p
+                JOIN financial_transaction f ON f.id = p.financial_transaction_id
+                WHERE p.loan_id = :loan
+                """).param("loan", fixture.loan()).query(String.class).single();
+        assertPaymentHistory(fixture.owner(), fixture.account(), "LOAN_EMI_AUTOMATIC", reference);
         assertLoanBalances(fixture.loan());
     }
 
@@ -724,6 +748,7 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SUCCESS"))
                 .andReturn().getResponse().getContentAsString());
         assertThat(posted.path("totalPaid").decimalValue()).isEqualByComparingTo(total);
+        assertPaymentHistory(owner, source, "LOAN_EARLY_CLOSURE", posted.path("paymentReference").asString());
         assertThat(accountBalance(source)).isEqualByComparingTo(new BigDecimal("1500.00").subtract(total));
         assertThat(branchFunds(fixture.branch())).isEqualByComparingTo(total);
         var repayments = financialDashboard.branch(admin, fixture.branch(), new Dates(null, null)).activity().loanRepayments();
@@ -836,6 +861,17 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
     private ObjectNode closureRequest(UUID source, tools.jackson.databind.JsonNode quote) {
         return json.createObjectNode().put("sourceAccountId", source.toString()).put("asOf", quote.path("asOf").asString())
                 .put("servicingVersion", quote.path("servicingVersion").asLong());
+    }
+
+    private void assertPaymentHistory(Actor owner, UUID account, String method, String reference) throws Exception {
+        mvc.perform(get("/api/v1/accounts/" + account + "/transactions").with(as(owner))
+                        .param("transactionType", "LOAN_PAYMENT").param("transferMethod", method)
+                        .param("direction", "OUTGOING").param("status", "SUCCESS"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].transactionReference").value(reference))
+                .andExpect(jsonPath("$.items[0].transferMethod").value(method))
+                .andExpect(jsonPath("$.items[0].accountEffects[0].accountId").value(account.toString()));
     }
 
     private void runCollection() {

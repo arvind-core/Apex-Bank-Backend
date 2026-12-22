@@ -200,10 +200,10 @@ The OTP record does not store `max_attempts`. The active bank policy sets the cu
 
 OTP challenges use the lifecycle `PENDING → VERIFIED → CONSUMED`. A challenge may remain `VERIFIED` only for a short configured consumption window. The protected operation validates the owner, purpose, `VERIFIED` status, expiry, and any bound request context, then marks the challenge `CONSUMED` in the same PostgreSQL transaction as the protected state change. A verified challenge cannot be used twice.
 
-When a new OTP is requested for the same authenticated user and purpose:
+For an explicitly supported resend of a valid pending OTP challenge:
 
-- If a current `PENDING` challenge was created within the resend-cooldown window, the backend reuses its challenge metadata rather than overwriting the code that was just dispatched.
-- After the resend cooldown, a permitted resend replaces the pending OTP in one PostgreSQL transaction and updates the Redis active-OTP key. The previous challenge/code is no longer valid.
+- The cooldown starts at the last code issuance. During cooldown the response reuses the challenge metadata without creating a code or sending email.
+- After cooldown, an authorized rotation updates the code on the same PostgreSQL challenge. Real challenges refresh the Redis active cache after commit under the existing cache policy. The identifier, expiry, failed attempts and binding stay the same. Only the previous code becomes invalid. A resend response reports challenge state, not email delivery.
 - A `VERIFIED` challenge is not replaced by a resend; it must be consumed by its intended operation or expire.
 - Public flows for which no account exists yet may use a nullable `user_account_id` and a persisted synthetic challenge so their responses do not reveal whether an account exists.
 
@@ -387,7 +387,7 @@ permanent. Account ownership controls access to current and
 historical account records, including suspended, cooling and closed accounts.
 The local/test account APIs cover metadata, funded opening, reads,
 suspension, reactivation, closure requests and default phone UPI remapping.
-Payment execution remains planned.
+Funded accounts also support eligible local/test transfers and scheduled UPI payments. Immediate transfers and the scheduled worker share posting and recheck current eligibility.
 
 ## 5.4 Primary account
 
@@ -545,10 +545,13 @@ suspension expiry and closure. Its request cleanup poll runs when scheduled
 request cleanup is off. The test profile can invoke
 the same processor. Local notification reconciliation uses committed lifecycle
 outcomes. Production EventBridge and external notification adapters are separate.
-Scheduled payment conflict
-checks are implemented. Automatic card payment conflict checks remain
-deferred to the card workflow. Loan and credit-card obligations will add
-closure checks at request and approval time.
+Customer suspension checks incoming and outgoing pending scheduled payments
+that would execute before its end. Manager suspension removes affected
+outgoing schedules while retaining incoming schedules for their senders.
+Suspension and closure also reject an account that is configured as a
+credit-card automatic-payment source or the EMI source of an active loan.
+Closure checks again at Manager approval. A loan or card unrelated to the
+source account does not trigger these mandate checks.
 
 ---
 # 8. Customer Financial Dashboard
@@ -1872,7 +1875,7 @@ A Manager who has no active branch assignment follows the defined employee deact
 
 The deactivation grace period is Admin-defined, with a minimum of 15 days and a maximum of 90 days.
 
-A one-time scheduled task can be created for the deactivation deadline. If the Manager is assigned to an active branch again before the deadline, the old scheduled task must become harmless.
+The stored deadline and schedule UUID identify the pending transition. Reassignment before the deadline makes the old schedule harmless. An explicitly enabled local servlet poll reconciles deadlines from PostgreSQL. Production scheduling is a deployment decision under §36 and decision §10.35.
 
 When due processing confirms the current schedule has reached its deadline
 and there are no active assignments, it makes the employee inactive. An active
@@ -2216,7 +2219,7 @@ The exact locking/versioning mechanism is a backend implementation decision.
 
 Business-critical scheduled work must not depend on an application instance staying alive.
 
-The application runs on AWS Lambda, so in-process schedulers are not the source of truth for scheduled jobs.
+AWS Lambda is the deployment target. In-process local timers are invocation aids. Stored PostgreSQL deadlines, generations and completion state govern durable work. See architecture §12 for the implemented local and packaged entry points.
 
 Amazon EventBridge Scheduler is used to trigger scheduled work.
 
@@ -2899,7 +2902,7 @@ It can be added later as a separate account lifecycle if the project needs it.
 53. A customer cannot request a new statement while a statement request is pending or within 24 hours after a statement becomes ready.
 54. The 24-hour statement cooldown and R2 file address are stored in Redis using a 24-hour TTL.
 55. Generated statement files are stored in Cloudflare R2 under a dedicated statements folder for 24 hours and are not permanent financial records.
-56. Previous and updated balance snapshots are retained for statement generation but are not shown in normal transaction history.
+56. Previous and resulting account balances remain available for statement generation and internal reads. Normal customer transaction list and detail responses expose only account ID, direction and amount on each owned account effect.
 57. Transactions do not record whether they were created from a money request, scheduled payment or statement request.
 58. Scheduled account suspension and closure operations are idempotent and safe to retry.
 59. Concurrent conflicting requests must produce one valid final state.
@@ -2915,7 +2918,7 @@ It can be added later as a separate account lifecycle if the project needs it.
 69. Notification processing is asynchronous through SNS and independent SQS delivery paths for each external channel. 
 70. OTP attempt limits come from the applicable customer or employee policy and are not stored in each challenge.
 71. Only the current pending OTP for a user and purpose is stored in the Redis active-OTP key. 
-72. A duplicate OTP request within the resend cooldown reuses the active challenge; an allowed resend after the cooldown replaces the pending challenge and invalidates the previous code. A verified OTP challenge remains valid only for its short consumption window. 
+72. A supported resend checks cooldown from the last code issuance. During cooldown it reuses metadata without sending a code. After cooldown it replaces the code on the same pending challenge, preserving its ID, expiry, binding and failed attempts. A verified OTP challenge remains valid only for its short consumption window.
 73. PostgreSQL remains authoritative for OTP challenge status and consumption. Redis may validate the code quickly, but verification is not reported successful unless the durable status transition is committed. 
 74. OTP cleanup is scheduled at an Admin-defined interval. 
 75. Manager deactivation after loss of all active branch assignments uses a bounded Admin-defined grace period. 
