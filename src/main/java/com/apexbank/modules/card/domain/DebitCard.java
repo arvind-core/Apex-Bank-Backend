@@ -56,6 +56,8 @@ public class DebitCard {
 
     @Column(nullable = false, updatable = false)
     private Instant expiresAt;
+    @Column(nullable = false, updatable = false)
+    private int cvvKeyVersion;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 24)
@@ -102,6 +104,14 @@ public class DebitCard {
 
     public static DebitCard issue(UUID id, UUID accountId, byte[] ciphertext, byte[] fingerprint,
                                  String lastFour, Instant expiresAt, Limits limits, Instant now) {
+        return issue(id, accountId, ciphertext, fingerprint, lastFour, expiresAt, limits, now, 1);
+    }
+
+    public static DebitCard issue(UUID id, UUID accountId, byte[] ciphertext, byte[] fingerprint,
+                                 String lastFour, Instant expiresAt, Limits limits, Instant now, int cvvKeyVersion) {
+        if (cvvKeyVersion < 1) {
+            throw new IllegalArgumentException("Invalid CVV key version");
+        }
         if (!expiresAt.isAfter(now)) {
             throw new IllegalArgumentException("Debit card expiry must follow issuance");
         }
@@ -112,6 +122,7 @@ public class DebitCard {
         card.numberFingerprint = fingerprint.clone();
         card.lastFour = Objects.requireNonNull(lastFour);
         card.expiresAt = expiresAt;
+        card.cvvKeyVersion = cvvKeyVersion;
         card.status = Status.ISSUED;
         card.domesticTransactionLimit = limits.domesticTransaction().value();
         card.domesticMonthlyLimit = limits.domesticMonthly().value();
@@ -128,7 +139,12 @@ public class DebitCard {
 
     public static DebitCard replace(DebitCard old, UUID id, byte[] ciphertext, byte[] fingerprint,
                                     String lastFour, Instant expiresAt, Limits limits, Instant now) {
-        var replacement = issue(id, old.accountId, ciphertext, fingerprint, lastFour, expiresAt, limits, now);
+        return replace(old, id, ciphertext, fingerprint, lastFour, expiresAt, limits, now, 1);
+    }
+
+    public static DebitCard replace(DebitCard old, UUID id, byte[] ciphertext, byte[] fingerprint,
+                                    String lastFour, Instant expiresAt, Limits limits, Instant now, int cvvKeyVersion) {
+        var replacement = issue(id, old.accountId, ciphertext, fingerprint, lastFour, expiresAt, limits, now, cvvKeyVersion);
         replacement.replacesCardId = old.id;
         return replacement;
     }

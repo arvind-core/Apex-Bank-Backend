@@ -7,6 +7,8 @@ import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.ManagerReactivationStore;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.security.AuthHttpActivation;
+import org.springframework.core.env.Environment;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.time.Clock;
 import java.time.Instant;
@@ -32,16 +34,18 @@ final class LoginCompletionService {
     private final AuditRecorder auditRecorder;
     private final Clock clock;
     private final ManagerReactivationStore reactivation;
+    private final boolean cardRevealEnabled;
 
     LoginCompletionService(LoginOtpOperations otp, UserAccountRepository accounts,
                            TokenOperations tokens, AuditRecorder auditRecorder, Clock clock,
-                           ManagerReactivationStore reactivation) {
+                           ManagerReactivationStore reactivation, Environment environment) {
         this.otp = otp;
         this.accounts = accounts;
         this.tokens = tokens;
         this.auditRecorder = auditRecorder;
         this.clock = clock;
         this.reactivation = reactivation;
+        this.cardRevealEnabled = AuthHttpActivation.cardNumberReveal(environment) || AuthHttpActivation.cardCvvReveal(environment);
     }
 
     Result completeCustomer(UUID challengeId, String code, String trustedClientIp) {
@@ -80,10 +84,15 @@ final class LoginCompletionService {
             auditRecorder.recordActorEvent(identity.userId(), identity.role().name(), null,
                     "LOGIN_SUCCEEDED", "USER_ACCOUNT", identity.userId().toString());
             UUID generation = reactivation.accessGeneration(account);
-            var access = Objects.requireNonNull(generation == null ? tokens.issueAccessToken(identity.userId(), identity.role())
+            boolean bindSession = cardRevealEnabled && identity.role() == UserRole.CUSTOMER;
+            var access = bindSession ? null : Objects.requireNonNull(generation == null
+                    ? tokens.issueAccessToken(identity.userId(), identity.role())
                     : tokens.issueManagerAccessToken(identity.userId(), generation));
             var refresh = Objects.requireNonNull(tokens.issueRefreshToken(
                     identity.userId(), account.getAuthRevision()));
+            if (bindSession) {
+                access = Objects.requireNonNull(tokens.issueCustomerSessionAccessToken(identity.userId(), refresh.tokenValue()));
+            }
             return new Result("AUTHENTICATED", requireToken(access.tokenValue()), "Bearer",
                     Objects.requireNonNull(access.expiresAt()),
                     new User(identity.userId(), identity.role()), requireToken(refresh.tokenValue()));

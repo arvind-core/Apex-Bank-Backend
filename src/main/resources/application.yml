@@ -86,6 +86,12 @@ apexbank:
       max-attempts: ${UPI_PIN_MAX_ATTEMPTS:5}
       block-seconds: ${UPI_PIN_BLOCK_SECONDS:900}
   card:
+    number-reveal:
+      enabled: ${CARD_NUMBER_REVEAL_ENABLED:false}
+    cvv-reveal:
+      enabled: ${CARD_CVV_REVEAL_ENABLED:false}
+      active-key-version: ${CARD_CVV_ACTIVE_KEY_VERSION:}
+      derivation-keys: ${CARD_CVV_DERIVATION_KEYS:}
     debit:
       encryption-key: ${DEBIT_CARD_ENCRYPTION_KEY:}
       fingerprint-key: ${DEBIT_CARD_FINGERPRINT_KEY:}

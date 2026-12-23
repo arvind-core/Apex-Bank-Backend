@@ -129,6 +129,12 @@ final class JwtTokenValidator
         if (claims.keySet().equals(required)) {
             return true;
         }
+        if (tokenType == JwtTokenType.ACCESS && UserRole.CUSTOMER.name().equals(claims.get("role"))
+                && claims.size() == required.size() + 2 && claims.keySet().containsAll(required)
+                && claims.containsKey("authRevision") && claims.containsKey("customerSessionId")) {
+            return authenticationRevision(claims.get("authRevision")) > 0
+                    && parseCanonicalUuid(claims.get("customerSessionId")).version() == 4;
+        }
         String generation = JwtTokenType.MANAGER_ACCESS_GENERATION;
         return tokenType == JwtTokenType.ACCESS && UserRole.MANAGER.name().equals(claims.get("role"))
                 && claims.size() == required.size() + 1 && claims.keySet().containsAll(required)

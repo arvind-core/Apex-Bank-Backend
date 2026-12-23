@@ -7,7 +7,6 @@ import com.apexbank.modules.auth.application.otp.CustomerAccountOtp.Challenge;
 import com.apexbank.modules.card.domain.DebitCard;
 import com.apexbank.modules.card.domain.Limits;
 import com.apexbank.modules.card.infrastructure.persistence.DebitCardRepository;
-import com.apexbank.modules.card.infrastructure.security.DebitCardSecurity;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy.ActivationVerification;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy;
@@ -48,11 +47,14 @@ public class DebitCards {
     private final ObjectProvider<CustomerAccountOtp> otp;
     private final JsonMapper json;
     private final TransactionTemplate transaction;
+    private final CardCvvKeys cvvKeys;
+    private final CardRevealAvailability revealAvailability;
 
     DebitCards(AccountAccess accounts, DebitCardAccess access, DebitCardRepository cards,
                BankConfigurationService configuration, IdempotencyService idempotency, DebitCardSecurity security,
                DebitCardLifecycle lifecycle, DebitCardPurchaseHistory history,
-               ObjectProvider<CustomerAccountOtp> otp, JsonMapper json, PlatformTransactionManager transactions) {
+               ObjectProvider<CustomerAccountOtp> otp, JsonMapper json, PlatformTransactionManager transactions,
+               CardCvvKeys cvvKeys, CardRevealAvailability revealAvailability) {
         this.accounts = accounts;
         this.access = access;
         this.cards = cards;
@@ -63,6 +65,8 @@ public class DebitCards {
         this.history = history;
         this.otp = otp;
         this.json = json;
+        this.cvvKeys = cvvKeys;
+        this.revealAvailability = revealAvailability;
         this.transaction = new TransactionTemplate(transactions);
     }
 
@@ -116,8 +120,8 @@ public class DebitCards {
                 new Money(policy.internationalMonthly().defaultAmount()));
         Instant expiresAt = now.plus(Duration.ofDays(policy.expiryDays()));
         var card = replaced == null
-                ? DebitCard.issue(id, accountId, number.ciphertext(), number.fingerprint(), number.lastFour(), expiresAt, limits, now)
-                : DebitCard.replace(replaced, id, number.ciphertext(), number.fingerprint(), number.lastFour(), expiresAt, limits, now);
+                ? DebitCard.issue(id, accountId, number.ciphertext(), number.fingerprint(), number.lastFour(), expiresAt, limits, now, cvvKeys.issuanceVersion())
+                : DebitCard.replace(replaced, id, number.ciphertext(), number.fingerprint(), number.lastFour(), expiresAt, limits, now, cvvKeys.issuanceVersion());
         return cards.saveAndFlush(card);
     }
 
@@ -133,7 +137,8 @@ public class DebitCards {
         UUID customerId = accounts.requireReadableCustomer(actor);
         var card = cards.findOwned(customerId, cardId).orElseThrow(DebitCardAccess::notFound);
         var now = access.now();
-        return DebitCardView.of(card, now, history.monthlyUsage(card.getAccountId(), now));
+        var capabilities = revealAvailability.forDebitDetail(actor, card);
+        return DebitCardView.of(card, now, history.monthlyUsage(card.getAccountId(), now), capabilities);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

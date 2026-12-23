@@ -12,6 +12,8 @@ public interface TokenOperations {
             UserRole role
     );
 
+    IssuedToken issueCustomerSessionAccessToken(UUID userId, String refreshToken);
+
     IssuedToken issueManagerAccessToken(UUID userId, UUID generation);
 
     IssuedToken issueRefreshToken(

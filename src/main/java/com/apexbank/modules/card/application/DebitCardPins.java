@@ -3,7 +3,6 @@ package com.apexbank.modules.card.application;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp.CardAction;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp.Challenge;
-import com.apexbank.modules.card.infrastructure.security.DebitCardSecurity;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerprint;
 import com.apexbank.shared.exception.ApexBankException;

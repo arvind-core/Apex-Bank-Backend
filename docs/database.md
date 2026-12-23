@@ -1159,9 +1159,35 @@ Key fields:
 - limits/settings
 - timestamps
 
-Debit and credit card reads expose masked numbers. Stored PAN data supports
-internal card operations. The customer APIs have no full-card reveal or CVV
-retrieval. CVV is not stored. PIN is never stored in plaintext.
+Debit and credit card list and detail reads expose masked numbers. The
+number reveal operation restores the original simulated number from its
+authenticated envelope. CVV is derived on demand and PIN is never stored in
+plaintext.
+
+### V97 protected card revelation
+
+`V97__bind_card_credential_revelation.sql` adds `cvv_key_version INTEGER
+NOT NULL DEFAULT 1` to `debit_card` and `credit_card`. Both tables
+require a positive version and guard it against updates with
+`guard_card_cvv_key_version()`. Existing cards retain their identifiers,
+owners, encrypted numbers and historical activity and receive version 1.
+Issuance with valid, enabled CVV configuration uses its active version for
+new cards, including debit replacements. Disabled or invalid configuration
+uses version 1. Historical versions refer to protected configuration,
+with no fallback to another version.
+
+V97 extends the OTP purpose constraint with
+`CUSTOMER_DEBIT_CARD_NUMBER_REVEAL`, `CUSTOMER_DEBIT_CARD_CVV_REVEAL`,
+`CUSTOMER_CREDIT_CARD_NUMBER_REVEAL` and `CUSTOMER_CREDIT_CARD_CVV_REVEAL`.
+Other OTP purposes retain their existing schema and behavior.
+`chk_otp_card_reveal_binding` requires an owner, request fingerprint and
+attempt digest, with string card, generation and auth-revision bindings on
+pending and verified challenges. A consumed reveal row clears its context.
+The partial unique index `ux_otp_card_reveal_attempt` scopes the attempt
+digest to its user and purpose while the row is retained. The existing
+`number_ciphertext` envelopes and number fingerprints are preserved.
+CVV values, reusable CVV verifiers, key bytes and sensitive HTTP responses
+have no database storage. Revelation never produces idempotency snapshots.
 
 One eligible account can have at most one active debit-card relationship in V1.
 

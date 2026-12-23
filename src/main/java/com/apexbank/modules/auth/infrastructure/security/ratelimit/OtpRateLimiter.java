@@ -55,7 +55,8 @@ public final class OtpRateLimiter {
         }
     }
 
-    private static final DefaultRedisScript<Long> SCRIPT = createScript();
+    private static final DefaultRedisScript<Long> SCRIPT = createScript("redis/otp-rate-limit.lua");
+    private static final DefaultRedisScript<Long> CARD_REVEAL_SCRIPT = createScript("redis/card-reveal-rate-limit.lua");
 
     private final StringRedisTemplate redisTemplate;
     private final OtpRateLimitProperties properties;
@@ -194,6 +195,29 @@ public final class OtpRateLimiter {
         return upiPinCounter(owner, rule, "FAILURE") != 1L;
     }
 
+    /** Charge only new attempts while the caller holds the authoritative customer lock. */
+    public void enforceCardRevealInitiation(UUID customer, UUID newChallengeReference) {
+        Long result;
+        try {
+            result = redisTemplate.execute(CARD_REVEAL_SCRIPT, List.of(keyFactory.cardRevealKey(customer)),
+                    newChallengeReference.toString());
+        } catch (DataAccessException | IllegalStateException unavailable) {
+            throw cardRevealLimiterUnavailable();
+        }
+        if (Long.valueOf(0L).equals(result)) {
+            throw new ApexBankException("RATE_LIMIT_EXCEEDED", HttpStatus.TOO_MANY_REQUESTS,
+                    "Too many requests. Please try again later.");
+        }
+        if (!Long.valueOf(1L).equals(result)) {
+            throw cardRevealLimiterUnavailable();
+        }
+    }
+
+    private static ApexBankException cardRevealLimiterUnavailable() {
+        return new ApexBankException("CARD_REVEAL_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                "Card revelation is temporarily unavailable.");
+    }
+
     private long upiPinCounter(UUID owner, OtpRateLimitProperties.Rule rule, String mode) {
         try {
             Long result = redisTemplate.execute(SCRIPT, List.of(keyFactory.upiPinKey(owner)),
@@ -229,14 +253,13 @@ public final class OtpRateLimiter {
         }
     }
 
-    private static DefaultRedisScript<Long> createScript() {
+    private static DefaultRedisScript<Long> createScript(String resource) {
 
         DefaultRedisScript<Long> script =
                 new DefaultRedisScript<>();
 
         script.setLocation(
-                new ClassPathResource(
-                        "redis/otp-rate-limit.lua")
+                new ClassPathResource(resource)
         );
 
         script.setResultType(Long.class);

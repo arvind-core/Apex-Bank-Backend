@@ -1066,8 +1066,35 @@ Mailpit delivery worker.
 
 # 16. Debit Cards
 
-Customer debit and credit card details are masked-only in V1. Full-card reveal
-and CVV retrieval are outside the card API contract.
+## Customer card details and credential revelation
+
+Debit and credit card lists and ordinary details show a masked number and
+last four digits. The ordinary details retain the authorized cardholder,
+expiry, status, limit and control information. The CVV starts hidden. Show
+an independent eye button for each available capability and start its
+dedicated email OTP flow only after an explicit click, without prefetching.
+Each verified proof authorizes one disclosure of the selected field. Use the
+actual server timing and preserve leading zeros. An accepted resend conveys
+challenge state, without confirming email delivery.
+
+The customer must own an activated, unexpired and active card. Blocked,
+lost or stolen, permanently unusable, replaced, expired, closed and
+unactivated cards cannot reveal credentials. Debit cards also require an
+eligible active linked account. An eligible replacement can reveal its own
+credentials after activation and fresh verification. Expiry takes effect
+even before the maintenance worker updates card status. When a capability
+is unavailable, hide its eye button and keep the ordinary details visible.
+
+Hold the response only in transient component memory. Clear it after at
+most 30 seconds, on a second eye click, when navigating away, when switching
+cards, when the tab becomes hidden, and on logout or session expiration.
+Keep the credential out of URLs, analytics, persistent application state,
+localStorage, sessionStorage, IndexedDB and query caches. Never automatically
+retry final disclosure. Require a fresh OTP flow to reveal again or recover
+from a lost success response. The display duration governs the UI. It
+cannot expire an already disclosed static simulated CVV or force clients to
+discard it. Both capabilities default to disabled. Existing simulated
+purchases continue without CVV entry. See API §94.1.
 
 Customers explicitly request debit cards.
 

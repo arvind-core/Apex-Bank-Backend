@@ -39,6 +39,10 @@ class OtpAbuseProtection {
         this.limiter = limiter;
     }
 
+    void admitCardRevealInitiation(UUID customer, UUID newChallengeReference) {
+        limiter.enforceCardRevealInitiation(customer, newChallengeReference);
+    }
+
     OtpRecoveryIdentity bindRecovery(
             OtpPurpose purpose,
             String submittedIdentifier

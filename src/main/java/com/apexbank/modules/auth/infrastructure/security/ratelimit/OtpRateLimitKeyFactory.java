@@ -62,6 +62,10 @@ final class OtpRateLimitKeyFactory {
         return scopedKey("upi:pin:failures", owner.toString());
     }
 
+    String cardRevealKey(UUID customer) {
+        return scopedKey("card:reveal:initiation", customer.toString());
+    }
+
     private String scopedKey(String namespace, String canonicalIdentifier) {
         return PREFIX + namespace + ":" + digest(namespace, canonicalIdentifier);
     }

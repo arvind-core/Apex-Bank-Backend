@@ -7,6 +7,8 @@ import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccount
 import com.apexbank.modules.auth.infrastructure.persistence.identity.ManagerReactivationStore;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.shared.exception.ApexBankException;
+import com.apexbank.shared.security.AuthHttpActivation;
+import org.springframework.core.env.Environment;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.time.Clock;
 import java.time.Instant;
@@ -38,10 +40,11 @@ public class SessionService {
     private final ManagerReactivationStore reactivation;
     private final Clock clock;
     private final TransactionTemplate transaction;
+    private final boolean cardRevealEnabled;
 
     SessionService(TokenOperations tokens, SessionSecurityStore store, UserAccountRepository accounts,
                    IdentityEligibilityService eligibility, ManagerReactivationStore reactivation, Clock clock,
-                   PlatformTransactionManager transactionManager) {
+                   PlatformTransactionManager transactionManager, Environment environment) {
         this.tokens = tokens;
         this.store = store;
         this.accounts = accounts;
@@ -49,6 +52,7 @@ public class SessionService {
         this.reactivation = reactivation;
         this.clock = clock;
         this.transaction = new TransactionTemplate(transactionManager);
+        this.cardRevealEnabled = AuthHttpActivation.cardNumberReveal(environment) || AuthHttpActivation.cardCvvReveal(environment);
     }
 
     public Rotation rotate(String credential, UUID expectedUserId, String trustedClientIp) {
@@ -73,7 +77,7 @@ public class SessionService {
             if (scoped && !hasRole(presented.userId(), allowedRole)) {
                 throw rejected();
             }
-            if (!store.claimRotation(presented.tokenId(), presented.expiresAt())) {
+            if (!cardRevealEnabled && !store.claimRotation(presented.tokenId(), presented.expiresAt())) {
                 throw rejected();
             }
             rotation = Objects.requireNonNull(transaction.execute(status -> issue(presented, allowedRole)));
@@ -111,11 +115,22 @@ public class SessionService {
         if (expired) {
             return;
         }
-        if (!store.revoke(presented.tokenId(), presented.expiresAt())) {
-            throw rejected();
+        if (cardRevealEnabled && !employee) {
+            transaction.executeWithoutResult(status -> {
+                accounts.findByIdForUpdate(presented.userId());
+                revokePresented(presented);
+            });
+        } else {
+            revokePresented(presented);
         }
         log.atInfo().addKeyValue("event", "SESSION_REVOKED")
                 .addKeyValue("outcome", "SUCCEEDED").log("Presented session credential is blocked");
+    }
+
+    private void revokePresented(VerifiedRefreshToken presented) {
+        if (!store.revoke(presented.tokenId(), presented.expiresAt())) {
+            throw rejected();
+        }
     }
 
     private boolean hasRole(UUID userId, Predicate<UserRole> allowedRole) {
@@ -139,17 +154,23 @@ public class SessionService {
     }
 
     private Rotation issue(VerifiedRefreshToken token, Predicate<UserRole> allowedRole) {
-        // The Redis claim is already final. Identity mutations serialize with this account lock.
         var account = accounts.findByIdForUpdate(token.userId()).orElseThrow(SessionService::rejected);
+        if (cardRevealEnabled && !store.claimRotation(token.tokenId(), token.expiresAt())) {
+            throw rejected();
+        }
         if (account.getAuthRevision() != token.authRevision()
                 || !allowedRole.test(account.getRole())
                 || !token.expiresAt().isAfter(clock.instant()) || !eligibility.isEligible(account)) {
             throw rejected();
         }
         UUID generation = reactivation.accessGeneration(account);
-        var access = generation == null ? tokens.issueAccessToken(account.getId(), account.getRole())
+        boolean bindSession = cardRevealEnabled && account.getRole() == UserRole.CUSTOMER;
+        var access = bindSession ? null : generation == null ? tokens.issueAccessToken(account.getId(), account.getRole())
                 : tokens.issueManagerAccessToken(account.getId(), generation);
         var refresh = tokens.issueRefreshToken(account.getId(), account.getAuthRevision());
+        if (bindSession) {
+            access = tokens.issueCustomerSessionAccessToken(account.getId(), refresh.tokenValue());
+        }
         return new Rotation(requireCredential(access.tokenValue()), Objects.requireNonNull(access.expiresAt()),
                 requireCredential(refresh.tokenValue()));
     }

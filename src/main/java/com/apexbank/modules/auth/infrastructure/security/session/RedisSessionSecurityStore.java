@@ -55,6 +55,19 @@ final class RedisSessionSecurityStore implements SessionSecurityStore {
         return execute(STATE, PREFIX + "token:" + tokenId, "revoked", Long.toString(expiresAt.toEpochMilli()));
     }
 
+    @Override
+    public boolean isBlocked(UUID tokenId) {
+        try {
+            Boolean blocked = redis.hasKey(PREFIX + "token:" + tokenId);
+            if (blocked != null) {
+                return blocked;
+            }
+        } catch (DataAccessException | IllegalStateException failure) {
+            throw unavailable();
+        }
+        throw unavailable();
+    }
+
     private boolean execute(DefaultRedisScript<Long> script, String key, String... arguments) {
         Long result;
         try {

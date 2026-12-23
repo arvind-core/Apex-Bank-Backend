@@ -2353,7 +2353,8 @@ Core principles:
 - Authentication credentials and tokens are not logged.
 - OTP values are not logged.
 - Card secrets are protected at rest.
-- Debit and credit card detail and list APIs expose masked identifiers only. Full-card reveal and CVV retrieval have no API route. CVV is not stored.
+- Ordinary debit and credit card APIs display masked identifiers. Dedicated
+  credential disclosure is covered below.
 - Card PINs are never stored in plaintext.
 - Backend authorization is mandatory for protected operations.
 - Customer ownership and branch scope are verified server-side.
@@ -2362,6 +2363,53 @@ Core principles:
 - Audit records are separate from normal application logs.
 
 The project does not claim PCI compliance or real banking regulatory compliance.
+
+## Customer card credential disclosure
+
+The card module owns reveal eligibility and credential preparation.
+Authentication supplies the current Customer identity, authentication
+revision, expiry and session reference, and checks revocation through Redis.
+The existing OTP service issues or resends a purpose-specific email code,
+verifies it, then authorizes a separate final submission. The proof binds
+the authenticated user and customer, session, auth revision, exact card,
+product, field, security generation, request fingerprint and attempt UUID.
+Debit proofs also bind the linked account lifecycle marker. Revalidation
+and generation checks protect against state changes, including block and
+unblock between requests.
+
+The writable final transaction acquires the existing customer and card
+locks, including the account lock before the debit card lock. PostgreSQL
+time governs effective card expiry. The transaction checks the verified
+proof, prepares one credential, consumes the proof, records the successful
+disclosure audit event and commits before the controller returns it.
+Cryptographic, authorization or audit failures prevent a success response.
+There are no ledger, balance, rewards, notification or idempotency writes
+from disclosure. OTP issuance and verification retain their usual
+security audit and email behavior.
+
+PostgreSQL stores OTP state and bindings, the existing authenticated number
+envelope, and each card's immutable CVV key version. Number disclosure
+authenticates the AES-GCM envelope against its original card and owner
+associated data. The simulation-only CVV uses HMAC-SHA-256 with a separate
+configured key, a domain and format version, product, card UUID and issued
+expiry. Rejection sampling yields a three-character ASCII digit string.
+Key selection uses the card's assigned historical version. A missing
+version fails closed. Derivation does not require the full card number.
+
+Redis enforces the session and OTP protections and admits at most five new
+reveal attempts per customer in a rolling 15-minute window. The bounded
+counter uses the Redis clock and a keyed identifier derived from the
+authenticated customer identity. PostgreSQL locking distinguishes new
+attempts from repeats before charging the independent quota. Missing
+security infrastructure fails the protected workflow closed.
+
+Disclosure DTO string representations are redacted. The success audit event
+carries the actor, card UUID, action and timestamp through the existing
+audit recorder. There is no credential payload in audit, Redis, notifications,
+caches or replay snapshots. Temporary plaintext buffers are cleared where
+possible. Java Strings and HTTP serialization buffers do not provide
+guaranteed erasure. The HTTP responses use no-store. The 30-second display
+and clearing behavior in API §94.1 are the client's responsibility.
 
 The debit-card module owns card state. PostgreSQL protects the unique
 current-card relationship and stores the policy values applied at issuance.

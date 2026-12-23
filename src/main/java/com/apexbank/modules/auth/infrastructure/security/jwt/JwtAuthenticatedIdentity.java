@@ -3,6 +3,7 @@ package com.apexbank.modules.auth.infrastructure.security.jwt;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -16,11 +17,14 @@ import org.springframework.security.oauth2.core.OAuth2AuthenticatedPrincipal;
 record JwtAuthenticatedIdentity(
         UUID userId,
         UserRole userRole,
-        UUID managerAccessGeneration
+        UUID managerAccessGeneration,
+        long authenticationRevision,
+        UUID customerSessionId,
+        Instant authenticationExpiresAt
 ) implements AuthenticatedIdentity, OAuth2AuthenticatedPrincipal {
 
     JwtAuthenticatedIdentity(UUID userId, UserRole role) {
-        this(userId, role, null);
+        this(userId, role, null, 0, null, null);
     }
 
     JwtAuthenticatedIdentity {

@@ -123,11 +123,14 @@ class JwtCryptoConfig {
         converter.setJwtPrincipalConverter(
                 jwt -> {
                     String generation = jwt.getClaimAsString(JwtTokenType.MANAGER_ACCESS_GENERATION);
+                    String session = jwt.getClaimAsString("customerSessionId");
                     return new JwtAuthenticatedIdentity(
                         UUID.fromString(jwt.getSubject()),
                         UserRole.valueOf(
                                 jwt.getClaimAsString("role")
-                        ), generation == null ? null : UUID.fromString(generation));
+                        ), generation == null ? null : UUID.fromString(generation),
+                            session == null ? 0 : JwtTokenValidator.authenticationRevision(jwt.getClaims().get("authRevision")),
+                            session == null ? null : UUID.fromString(session), jwt.getExpiresAt());
                 }
         );
 

@@ -1127,6 +1127,55 @@ payment replay, decline, cancellation and expiry. The focused
 `MoneyRequestsIntegrationTest` suite covers PostgreSQL locking and bounded
 cleanup.
 
+## Customer card credential revelation
+
+Set the reveal options in the environment of the local Java 25 process.
+
+| Variable | Local configuration |
+|---|---|
+| `CARD_NUMBER_REVEAL_ENABLED` | Defaults to `false`. Set `true` to enable OTP-protected full simulated number disclosure. |
+| `CARD_CVV_REVEAL_ENABLED` | Defaults to `false`. Set `true` to enable OTP-protected simulated CVV disclosure. |
+| `CARD_CVV_ACTIVE_KEY_VERSION` | Positive decimal integer in the signed 32-bit range. Use `1` for the initial setup. |
+| `CARD_CVV_DERIVATION_KEYS` | Comma-separated `version:padded-standard-base64` entries with no whitespace. Each entry must decode to an independent, nonzero 32-byte key. Supply every needed version exactly once. |
+
+1. Start the local PostgreSQL, Redis and Mailpit services with
+   `docker compose up -d postgres redis mailpit`. Apply the normal local
+   startup configuration and initialize the bank and card policies. Flyway
+   applies V97 at startup.
+2. Set `CUSTOMER_ACCOUNT_HTTP_ENABLED=true`, `JWT_ENABLED=true`,
+   `OTP_CRYPTO_ENABLED=true` and `SESSION_ENABLED=true`. Enable
+   `LOGIN_ENABLED=true` and `LOGIN_HTTP_ENABLED=true` to sign in locally,
+   and `SESSION_HTTP_ENABLED=true` for the refresh and logout routes. Use
+   the JWT, login, OTP and session keys and budgets described in the
+   [local authentication setup](#customer-login-apis) and
+   [refresh setup](#refresh-and-logout), and configure email delivery to
+   local Mailpit. Number disclosure uses the original
+   `DEBIT_CARD_ENCRYPTION_KEY`. Normal issuance and servicing use the existing
+   distinct `DEBIT_CARD_FINGERPRINT_KEY` and `DEBIT_CARD_PIN_PEPPER`.
+3. Supply the enabled reveal flags and keys through the protected process
+   environment. Keep the CVV keys distinct from encryption, fingerprint,
+   PIN, JWT, OTP and rate-limit keys. Start with
+   `SPRING_PROFILES_ACTIVE=local SERVER_FORWARD_HEADERS_STRATEGY=none ./mvnw spring-boot:run`.
+4. Sign in or renew after activation, then select an activated owned
+   synthetic card in the local Postman environment. Initiate the chosen
+   field, use Mailpit to enter the code, verify the challenge and submit
+   the same attempt and verified challenge once. Verify the timing and
+   the single-field response shape. Repeat with a fresh attempt for the
+   other field.
+
+Existing cards and issuance while CVV disclosure is disabled or misconfigured
+use version 1. To rotate, securely back up the current mapping, add a newly
+generated key under a new version, retain all referenced historical versions,
+set the active version to the new one and restart. Only new issuance and
+replacements take the new version. Removing a referenced version disables
+CVV disclosure for those cards. Replacing a secret under its existing
+version changes the simulated CVV and is outside normal rotation.
+
+Disabled features leave ordinary masked details and card operations
+available. Invalid CVV configuration leaves CVV disclosure unavailable.
+Redis is required for the protected flow. See the
+[card reveal API contract](docs/api.md#941-reveal-a-simulated-card-number-or-cvv).
+
 ## Credit cards
 
 Credit-card HTTP routes use the existing direct local and test activation.

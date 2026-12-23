@@ -120,6 +120,13 @@ public class AccountAccess {
         return debitCardAccount(lockOwnedAccount(customerId, accountId));
     }
 
+    /** Checks effective eligibility under the account lock without triggering lifecycle writes. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public DebitCardAccount lockForDebitCardReveal(UUID customerId, UUID accountId) {
+        var account = lockOwnedAccount(customerId, accountId);
+        return debitCardAccount(account, account.eligibleForTransferAt(expiry.now()));
+    }
+
     /** The caller holds Manager authorization for the selected branch. */
     @Transactional(propagation = Propagation.MANDATORY)
     public DebitCardAccount lockBranchDebitCardAccount(UUID branchId, UUID accountId) {
@@ -140,7 +147,11 @@ public class AccountAccess {
 
     private DebitCardAccount debitCardAccount(Account account) {
         expiry.reconcile(account);
-        return new DebitCardAccount(account.getAccountType(), account.getStatus() == Status.ACTIVE,
+        return debitCardAccount(account, account.getStatus() == Status.ACTIVE);
+    }
+
+    private static DebitCardAccount debitCardAccount(Account account, boolean active) {
+        return new DebitCardAccount(account.getAccountType(), active,
                 account.getUpdatedAt(), account.getCustomerId(), account.getBranchId(), account.getAccountNumber(), account.balance());
     }
 

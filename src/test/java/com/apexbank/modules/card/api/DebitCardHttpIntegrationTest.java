@@ -8,6 +8,8 @@ import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.auth.application.token.TokenOperations;
+import com.apexbank.modules.auth.application.session.SessionService;
+import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.card.application.DebitCards;
@@ -35,6 +37,8 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -70,8 +74,8 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -88,6 +92,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.account.opening-retention=PT1H",
         "apexbank.auth.jwt.enabled=true",
         "apexbank.auth.otp.enabled=true",
+        "apexbank.auth.session.enabled=true",
+        "apexbank.auth.session.rate-limit.max-requests=30",
+        "apexbank.auth.session.rate-limit.window=PT1M",
+        "apexbank.card.number-reveal.enabled=true",
+        "apexbank.card.cvv-reveal.enabled=true",
+        "apexbank.card.cvv-reveal.active-key-version=2",
         "apexbank.auth.otp.rate-limit.issue-identity.max-requests=12",
         "apexbank.auth.otp.rate-limit.issue-ip.max-requests=200",
         "apexbank.auth.otp.rate-limit.verify-ip.max-requests=200",
@@ -106,6 +116,7 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private NotificationReconciliation notificationReconciliation;
     @Autowired private MockMvc mvc;
     @Autowired private TokenOperations tokens;
+    @Autowired private SessionService sessions;
     @Autowired private JsonMapper json;
     @Autowired private DebitCards cards;
     @Autowired private DebitCardServicing servicing;
@@ -114,13 +125,16 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private AccountExpiry accountExpiry;
     @Autowired private DebitCardPurchaseHistory purchaseHistory;
     @MockitoSpyBean private StringRedisTemplate redis;
+    @MockitoSpyBean private AuditRecorder audit;
     @MockitoBean private EmailSender email;
 
     @DynamicPropertySource
     static void security(DynamicPropertyRegistry properties) {
         Map.of("apexbank.auth.jwt.access-signing-key", secret(), "apexbank.auth.jwt.refresh-signing-key", secret(),
                 "apexbank.auth.otp.hmac-key", secret(), "apexbank.card.debit.encryption-key", secret(),
-                "apexbank.card.debit.fingerprint-key", secret(), "apexbank.card.debit.pin-pepper", secret())
+                "apexbank.card.debit.fingerprint-key", secret(), "apexbank.card.debit.pin-pepper", secret(),
+                "apexbank.auth.session.rate-limit.hmac-key", secret(),
+                "apexbank.card.cvv-reveal.derivation-keys", "1:" + secret() + ",2:" + secret())
                 .forEach((property, value) -> properties.add(property, () -> value));
     }
 
@@ -136,6 +150,365 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
             }
             return null;
         }).when(email).send(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void revealsOnlyTheVerifiedDebitFieldAndConsumesAtMostOnce() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        var foreign = actor(UserRole.CUSTOMER);
+        UUID card = activeCard(owner);
+        String access = revealBearer(owner);
+        String details = PATH + "/" + card;
+        var detail = body(mvc.perform(withBearer(access, get(details))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.numberRevealAvailable").value(true))
+                .andExpect(jsonPath("$.cvvRevealAvailable").value(true))
+                .andExpect(jsonPath("$.cardNumber").doesNotExist()).andExpect(jsonPath("$.cvv").doesNotExist()).andReturn());
+        mvc.perform(withBearer(access, get(PATH))).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].numberRevealAvailable").doesNotExist())
+                .andExpect(jsonPath("$[0].cvvRevealAvailable").doesNotExist());
+        assertThat(jdbc.sql("SELECT cvv_key_version FROM debit_card WHERE id = :id")
+                .param("id", card).query(Integer.class).single()).isEqualTo(2);
+        assertThatThrownBy(() -> jdbc.sql("UPDATE debit_card SET cvv_key_version = 3 WHERE id = :id")
+                .param("id", card).update()).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+
+        String path = details + "/number-reveal";
+        UUID request = UUID.randomUUID();
+        var start = Map.of("requestId", request);
+        mvc.perform(jsonPost(path, start)).andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")));
+        mvc.perform(withBearer("invalid-synthetic-bearer", jsonPost(path, start))).andExpect(status().isUnauthorized());
+        mvc.perform(authorized(branchManager, jsonPost(path, start))).andExpect(status().isForbidden());
+        mvc.perform(authorized(admin, jsonPost(path, start))).andExpect(status().isForbidden());
+        mvc.perform(withBearer(access, jsonPost(PATH + "/" + UUID.randomUUID() + "/number-reveal", start)))
+                .andExpect(status().isNotFound());
+        mvc.perform(withBearer(revealBearer(foreign), jsonPost(path, start))).andExpect(status().isNotFound());
+        mvc.perform(authorized(owner, jsonPost(path, start))).andExpect(status().isUnauthorized());
+        mvc.perform(withBearer(access, jsonPost(path, start).queryParam("requestId", request.toString())))
+                .andExpect(status().isBadRequest());
+        for (var invalid : List.of("{\"requestId\":false}", "{\"requestId\":\"1-1-1-1-1\"}",
+                "{\"requestId\":\"" + request + "\",\"verificationChallengeId\":null}",
+                "{\"requestId\":\"" + request + "\",\"requestId\":\"" + request + "\"}",
+                "{\"requestId\":\"" + request + "\",\"extra\":true}")) {
+            mvc.perform(withBearer(access, post(path).contentType(MediaType.APPLICATION_JSON).content(invalid)))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(withBearer(access, jsonPost(path, start).header("Origin", "https://foreign.example.test")))
+                .andExpect(status().isForbidden());
+
+        var pending = body(mvc.perform(withBearer(access, jsonPost(path, start))).andExpect(status().isAccepted())
+                .andExpect(header().string("Cache-Control", "no-store")).andExpect(jsonPath("$.codeLength").isNumber())
+                .andExpect(jsonPath("$.resendAvailableAt").isString()).andExpect(jsonPath("$.serverTime").isString())
+                .andExpect(jsonPath("$.cardNumber").doesNotExist()).andReturn());
+        String code = code(owner);
+        var reused = body(mvc.perform(withBearer(access, jsonPost(path, start))).andExpect(status().isAccepted()).andReturn());
+        assertThat(reused.get("challengeId")).isEqualTo(pending.get("challengeId"));
+        assertThat(reused.get("expiresAt")).isEqualTo(pending.get("expiresAt"));
+        assertThat(reused.get("resendAvailableAt")).isEqualTo(pending.get("resendAvailableAt"));
+        assertThat(codes).isEmpty();
+
+        String proof = pending.get("challengeId").asString();
+        var submission = Map.of("requestId", request, "verificationChallengeId", proof);
+        String otherPath = PATH + "/" + secondActiveCard(owner) + "/number-reveal";
+        mvc.perform(withBearer(access, jsonPost(otherPath, submission))).andExpect(status().isForbidden());
+        mvc.perform(withBearer(revealBearer(foreign), jsonPost(path, submission))).andExpect(status().isNotFound());
+        mvc.perform(withBearer(access, jsonPost(path, submission))).andExpect(status().isForbidden());
+        mvc.perform(withBearer(access, jsonPost(path + "/challenges/" + proof + "/verify", Map.of("code", code))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("VERIFIED"))
+                .andExpect(jsonPath("$.consumptionExpiresAt").isString()).andExpect(jsonPath("$.cardNumber").doesNotExist());
+        mvc.perform(withBearer(access, jsonPost(path, start))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("VERIFIED")).andExpect(jsonPath("$.challengeId").value(proof));
+        assertThat(codes).isEmpty();
+        mvc.perform(withBearer(access, jsonPost(details + "/cvv-reveal", submission))).andExpect(status().isForbidden());
+        mvc.perform(withBearer(access, jsonPost(path, Map.of("requestId", UUID.randomUUID(), "verificationChallengeId", proof))))
+                .andExpect(status().isForbidden());
+
+        var journalBefore = financialState();
+        var results = race(withBearer(access, jsonPost(path, submission)), withBearer(access, jsonPost(path, submission)));
+        assertThat(results).extracting(result -> result.getResponse().getStatus()).containsExactlyInAnyOrder(200, 409);
+        var disclosed = body(results.stream().filter(result -> result.getResponse().getStatus() == 200).findFirst().orElseThrow());
+        assertThat(disclosed.propertyNames()).containsExactlyInAnyOrder("cardNumber", "displayDurationSeconds");
+        String number = disclosed.get("cardNumber").asString();
+        assertThat(number.matches("0[0-9]{15}") && number.endsWith(detail.get("lastFour").asString())).isTrue();
+        assertThat(disclosed.get("displayDurationSeconds").asInt()).isEqualTo(30);
+        assertThat(audits(card, "DEBIT_CARD_NUMBER_REVEALED")).isEqualTo(1);
+        assertThat(financialState()).isEqualTo(journalBefore);
+        mvc.perform(withBearer(access, jsonPost(path, start))).andExpect(status().isConflict());
+    }
+
+    @Test
+    void fiveNewAttemptsShareOneCustomerQuotaAcrossCardsAndFields() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        String first = PATH + "/" + activeCard(owner);
+        String second = PATH + "/" + secondActiveCard(owner);
+        String access = revealBearer(owner);
+        var original = Map.of("requestId", UUID.randomUUID());
+        String path = first + "/number-reveal";
+        mvc.perform(withBearer(access, jsonPost(path, original))).andExpect(status().isAccepted());
+        for (String operation : List.of(first + "/cvv-reveal", second + "/number-reveal",
+                second + "/cvv-reveal", path)) {
+            mvc.perform(withBearer(access, jsonPost(operation, Map.of("requestId", UUID.randomUUID()))))
+                    .andExpect(status().isAccepted());
+        }
+        mvc.perform(withBearer(access, jsonPost(path, original))).andExpect(status().isAccepted());
+        mvc.perform(withBearer(access, jsonPost(second + "/cvv-reveal", Map.of("requestId", UUID.randomUUID()))))
+                .andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value("RATE_LIMIT_EXCEEDED"));
+        mvc.perform(withBearer(access, get(second))).andExpect(status().isOk()).andExpect(jsonPath("$.cvv").doesNotExist());
+    }
+
+    @Test
+    void sessionBackendFailureDeniesDisclosureAndKeepsOrdinaryDetailsAvailable() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID card = activeCard(owner);
+        String detail = PATH + "/" + card;
+        String path = detail + "/cvv-reveal";
+        String access = revealBearer(owner);
+        var proof = debitRevealProof(owner, access, path);
+        doThrow(new RedisConnectionFailureException("Synthetic session-store failure")).when(redis).hasKey(
+                argThat(key -> key != null && key.startsWith("apexbank:auth:session:v1:token:")));
+        mvc.perform(withBearer(access, jsonPost(path, proof))).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.cvv").doesNotExist());
+        mvc.perform(withBearer(access, get(detail))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.cvvRevealAvailable").value(false)).andExpect(jsonPath("$.cvv").doesNotExist());
+        assertThat(audits(card, "DEBIT_CARD_CVV_REVEALED")).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ISSUED", "EXPIRED_BY_TIME", "BLOCKED", "LOST", "STOLEN", "CLOSED", "REPLACED"})
+    void debitRevealRejectsIneligibleCards(String state) throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID card = "ISSUED".equals(state) ? issue(owner, account(owner, AccountType.SAVINGS)) : activeCard(owner);
+        switch (state) {
+            case "EXPIRED_BY_TIME" -> jdbc.sql("""
+                    UPDATE debit_card SET expires_at = activated_at + interval '1 microsecond' WHERE id = :id
+                    """).param("id", card).update();
+            case "BLOCKED", "LOST", "STOLEN" -> completeServicing(owner, card, "block",
+                    Map.of("reason", "BLOCKED".equals(state) ? "CUSTOMER_REQUEST" : state));
+            case "CLOSED", "REPLACED" -> jdbc.sql("UPDATE debit_card SET status = :status WHERE id = :id")
+                    .param("status", state).param("id", card).update();
+            default -> { }
+        }
+        String access = revealBearer(owner);
+        String detail = PATH + "/" + card;
+        mvc.perform(withBearer(access, get(detail))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.numberRevealAvailable").value(false))
+                .andExpect(jsonPath("$.cvvRevealAvailable").value(false));
+        for (String field : List.of("/number-reveal", "/cvv-reveal")) {
+            mvc.perform(withBearer(access, jsonPost(detail + field, Map.of("requestId", UUID.randomUUID()))))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CARD_REVEAL_NOT_ALLOWED"));
+        }
+    }
+
+    @Test
+    void debitDisclosureAndReplacementSerializeOnTheExistingLocks() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID card = activeCard(owner);
+        String access = revealBearer(owner);
+        String path = PATH + "/" + card + "/cvv-reveal";
+        var proof = debitRevealProof(owner, access, path);
+        String key = key();
+        UUID replacementChallenge = replacementProof(owner, card, key);
+        var results = race(withBearer(access, jsonPost(path, proof)),
+                authorized(owner, replacement(card, replacementChallenge, key)));
+        assertThat(results.get(0).getResponse().getStatus()).isIn(200, 409);
+        assertThat(results.get(1).getResponse().getStatus()).isEqualTo(201);
+        mvc.perform(withBearer(access, jsonPost(path, proof))).andExpect(status().isConflict());
+
+        UUID replacement = cardId(body(results.get(1)));
+        mvc.perform(authorized(owner, post(PATH + "/" + replacement + "/activate"))).andExpect(status().isOk());
+        String replacementPath = PATH + "/" + replacement + "/cvv-reveal";
+        mvc.perform(withBearer(access, jsonPost(replacementPath, proof))).andExpect(status().isForbidden());
+        assertThat(debitCvv(owner, access, replacementPath).matches("[0-9]{3}")).isTrue();
+    }
+
+    @Test
+    void debitBlockAndDisclosureSerializeAndUnblockCannotReviveTheProof() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID card = activeCard(owner);
+        String access = revealBearer(owner);
+        String path = PATH + "/" + card + "/number-reveal";
+        var proof = debitRevealProof(owner, access, path);
+        Map<String, String> block = Map.of("reason", "CUSTOMER_REQUEST");
+        UUID authorization = verifiedServicing(owner, card, "block", block);
+        var results = race(withBearer(access, jsonPost(path, proof)),
+                authorized(owner, servicingRequest(card, "block", Map.of(
+                        "reason", block.get("reason"), "verificationChallengeId", authorization))));
+        assertThat(results.get(0).getResponse().getStatus()).isIn(200, 409);
+        assertThat(results.get(1).getResponse().getStatus()).isEqualTo(200);
+        mvc.perform(withBearer(access, jsonPost(path, proof))).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.cardNumber").doesNotExist());
+        completeServicing(owner, card, "unblock", Map.of());
+        mvc.perform(withBearer(access, jsonPost(path, proof))).andExpect(status().is4xxClientError())
+                .andExpect(jsonPath("$.cardNumber").doesNotExist());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SUSPENDED", "CLOSURE_COOLING", "CLOSED"})
+    void debitLinkedAccountLifecycleInvalidatesVerifiedRevelation(String state) throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID account = zeroBalanceAccount(owner);
+        UUID card = issue(owner, account);
+        mvc.perform(authorized(owner, post(PATH + "/" + card + "/activate"))).andExpect(status().isOk());
+        String access = revealBearer(owner);
+        String path = PATH + "/" + card + "/number-reveal";
+        var proof = debitRevealProof(owner, access, path);
+        jdbc.sql("""
+                UPDATE account SET status = :status, updated_at = now(),
+                    suspended_until = CASE WHEN :status = 'SUSPENDED' THEN now() + interval '1 hour' END,
+                    closure_cooling_ends_at = CASE WHEN :status = 'CLOSURE_COOLING' THEN now() + interval '1 hour' END,
+                    closed_at = CASE WHEN :status = 'CLOSED' THEN now() END WHERE id = :id
+                """).param("status", state).param("id", account).update();
+        mvc.perform(withBearer(access, jsonPost(path, proof))).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CARD_REVEAL_NOT_ALLOWED"));
+        assertThat(audits(card, "DEBIT_CARD_NUMBER_REVEALED")).isZero();
+    }
+
+    @Test
+    void debitDisclosureRequiresCurrentAuthenticationRevisionAndEligibleIdentity() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID card = activeCard(owner);
+        String path = PATH + "/" + card + "/number-reveal";
+        String access = revealBearer(owner);
+        var proof = debitRevealProof(owner, access, path);
+        jdbc.sql("UPDATE user_account SET auth_revision = auth_revision + 1 WHERE id = :id")
+                .param("id", owner.userId()).update();
+        mvc.perform(withBearer(access, jsonPost(path, proof))).andExpect(status().isUnauthorized());
+        String renewed = revealBearer(owner);
+        mvc.perform(withBearer(renewed, jsonPost(path, proof))).andExpect(status().isForbidden());
+        jdbc.sql("UPDATE user_account SET status = 'INACTIVE' WHERE id = :id").param("id", owner.userId()).update();
+        mvc.perform(withBearer(renewed, jsonPost(path, Map.of("requestId", UUID.randomUUID()))))
+                .andExpect(status().isUnauthorized());
+        assertThat(audits(card, "DEBIT_CARD_NUMBER_REVEALED")).isZero();
+    }
+
+    @Test
+    void debitVerificationExhaustionAndExpiryRejectWithoutDisclosure() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID card = activeCard(owner);
+        String access = revealBearer(owner);
+        String path = PATH + "/" + card + "/cvv-reveal";
+        var start = Map.of("requestId", UUID.randomUUID());
+        String challenge = body(mvc.perform(withBearer(access, jsonPost(path, start)))
+                .andExpect(status().isAccepted()).andReturn()).get("challengeId").asString();
+        String actual = code(owner);
+        String wrong = actual.equals("000000") ? "111111" : "000000";
+        String verify = path + "/challenges/" + challenge + "/verify";
+        for (int attempt = 0; attempt < 5; attempt++) {
+            mvc.perform(withBearer(access, jsonPost(verify, Map.of("code", wrong))))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_OTP"));
+        }
+        mvc.perform(withBearer(access, jsonPost(path, start))).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("OTP_ATTEMPTS_EXCEEDED"));
+        mvc.perform(withBearer(access, jsonPost(verify, Map.of("code", actual)))).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("OTP_ATTEMPTS_EXCEEDED"));
+        mvc.perform(withBearer(access, jsonPost(path, Map.of("requestId", start.get("requestId"),
+                "verificationChallengeId", challenge)))).andExpect(status().isForbidden());
+
+        var next = Map.of("requestId", UUID.randomUUID());
+        UUID expired = UUID.fromString(body(mvc.perform(withBearer(access, jsonPost(path, next)))
+                .andExpect(status().isAccepted()).andReturn()).get("challengeId").asString());
+        jdbc.sql("""
+                UPDATE otp_challenge SET expires_at = last_code_issued_at + interval '1 microsecond'
+                    WHERE challenge_reference = :id
+                """).param("id", expired).update();
+        mvc.perform(withBearer(access, jsonPost(path + "/challenges/" + expired + "/verify", Map.of("code", code(owner)))))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CHALLENGE_EXPIRED"));
+        mvc.perform(withBearer(access, jsonPost(path, next))).andExpect(status().isConflict());
+        assertThat(audits(card, "DEBIT_CARD_CVV_REVEALED")).isZero();
+    }
+
+    @Test
+    void debitDeliveryFailureLeavesAResendablePendingAttemptWithoutAProof() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID card = activeCard(owner);
+        String access = revealBearer(owner);
+        String path = PATH + "/" + card + "/cvv-reveal";
+        var start = Map.of("requestId", UUID.randomUUID());
+        doThrow(new com.apexbank.shared.email.EmailDeliveryException()).when(email)
+                .send(anyString(), anyString(), anyString());
+        mvc.perform(withBearer(access, jsonPost(path, start))).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("OTP_DELIVERY_UNAVAILABLE"));
+        var pending = body(mvc.perform(withBearer(access, jsonPost(path, start)))
+                .andExpect(status().isAccepted()).andReturn());
+        mvc.perform(withBearer(access, jsonPost(path, Map.of("requestId", start.get("requestId"),
+                "verificationChallengeId", pending.get("challengeId").asString())))).andExpect(status().isForbidden());
+        assertThat(audits(card, "DEBIT_CARD_CVV_REVEALED")).isZero();
+    }
+
+    private Map<String, Object> financialState() {
+        return jdbc.sql("""
+                SELECT (SELECT count(*) FROM financial_transaction) AS financial_transactions,
+                       (SELECT count(*) FROM ledger_entry) AS ledger_entries,
+                       (SELECT sum(balance) FROM ledger_account) AS ledger_balance,
+                       (SELECT sum(balance) FROM account) AS account_balance
+                """).query().singleRow();
+    }
+
+    @Test
+    void debitCvvIsStableAndPriorProofsFailAfterLifecycleOrSessionChanges() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID card = activeCard(owner);
+        String path = PATH + "/" + card + "/cvv-reveal";
+        String refresh = tokens.issueRefreshToken(owner.userId(), persistedAuthRevision(owner)).tokenValue();
+        String access = tokens.issueCustomerSessionAccessToken(owner.userId(), refresh).tokenValue();
+        var lifecycleProof = debitRevealProof(owner, access, path);
+        completeServicing(owner, card, "block", Map.of("reason", "CUSTOMER_REQUEST"));
+        mvc.perform(withBearer(access, jsonPost(path, lifecycleProof))).andExpect(status().isConflict());
+        completeServicing(owner, card, "unblock", Map.of());
+        mvc.perform(withBearer(access, jsonPost(path, lifecycleProof))).andExpect(status().isForbidden());
+
+        String first = debitCvv(owner, access, path);
+        assertThat(first.matches("[0-9]{3}")).isTrue();
+        assertThat(first.equals(debitCvv(owner, access, path))).isTrue();
+
+        var revokedProof = debitRevealProof(owner, access, path);
+        sessions.revoke(refresh, owner.userId(), "192.0.2.10");
+        mvc.perform(withBearer(access, jsonPost(path, revokedProof))).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.cvv").doesNotExist());
+        mvc.perform(withBearer(revealBearer(owner), jsonPost(path, revokedProof))).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void auditFailureRollsBackRevealProofConsumption() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID card = activeCard(owner);
+        String access = revealBearer(owner);
+        String path = PATH + "/" + card + "/cvv-reveal";
+        var proof = debitRevealProof(owner, access, path);
+        AuditRecorder target = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(audit);
+        doThrow(new IllegalStateException("Synthetic audit failure")).doCallRealMethod().when(target)
+                .recordActorEvent(owner.userId(), owner.role(), null, "DEBIT_CARD_CVV_REVEALED", "DEBIT_CARD", card.toString());
+
+        mvc.perform(withBearer(access, jsonPost(path, proof))).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.cvv").doesNotExist());
+        assertThat(audits(card, "DEBIT_CARD_CVV_REVEALED")).isZero();
+        mvc.perform(withBearer(access, jsonPost(path, proof))).andExpect(status().isOk());
+        assertThat(audits(card, "DEBIT_CARD_CVV_REVEALED")).isEqualTo(1);
+    }
+
+    private String debitCvv(Actor owner, String access, String path) throws Exception {
+        var proof = debitRevealProof(owner, access, path);
+        var response = body(mvc.perform(withBearer(access, jsonPost(path, proof))).andExpect(status().isOk()).andReturn());
+        assertThat(response.propertyNames()).containsExactlyInAnyOrder("cvv", "displayDurationSeconds");
+        return response.get("cvv").asString();
+    }
+
+    private Map<String, ?> debitRevealProof(Actor owner, String access, String path) throws Exception {
+        UUID request = UUID.randomUUID();
+        var pending = body(mvc.perform(withBearer(access, jsonPost(path, Map.of("requestId", request))))
+                .andExpect(status().isAccepted()).andReturn());
+        String proof = pending.get("challengeId").asString();
+        mvc.perform(withBearer(access, jsonPost(path + "/challenges/" + proof + "/verify", Map.of("code", code(owner)))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.cvv").doesNotExist());
+        return Map.of("requestId", request, "verificationChallengeId", proof);
+    }
+
+    private String revealBearer(Actor owner) {
+        return tokens.issueCustomerSessionAccessToken(owner.userId(), tokens.issueRefreshToken(owner.userId(), persistedAuthRevision(owner)).tokenValue())
+                .tokenValue();
+    }
+
+    private static MockHttpServletRequestBuilder withBearer(String access, MockHttpServletRequestBuilder request) {
+        return request.header(HttpHeaders.AUTHORIZATION, "Bearer " + access);
     }
 
     @Test
@@ -1054,6 +1427,8 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
         assertThat(pinHash(replacement)).isNull();
         assertThat(jdbc.sql("SELECT replaces_card_id FROM debit_card WHERE id = :id").param("id", replacement)
                 .query(UUID.class).single()).isEqualTo(card);
+        assertThat(jdbc.sql("SELECT cvv_key_version FROM debit_card WHERE id = :id").param("id", replacement)
+                .query(Integer.class).single()).isEqualTo(2);
         mvc.perform(authorized(owner, replacement(card, proof, key()))).andExpect(status().isConflict());
         assertThat(audits(card, "DEBIT_CARD_REPLACED")).isEqualTo(1);
         assertThat(audits(replacement, "DEBIT_CARD_REPLACEMENT_ISSUED")).isEqualTo(1);
@@ -1354,7 +1729,17 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
     }
 
     private UUID activeCard(Actor owner) throws Exception {
-        UUID card = issue(owner, account(owner, AccountType.SAVINGS));
+        return activeCard(owner, AccountType.SAVINGS);
+    }
+
+    private UUID secondActiveCard(Actor owner) throws Exception {
+        jdbc.sql("UPDATE bank_configuration SET debit_card_policy = jsonb_set(debit_card_policy,'{currentEligible}','true')")
+                .update();
+        return activeCard(owner, AccountType.CURRENT);
+    }
+
+    private UUID activeCard(Actor owner, AccountType accountType) throws Exception {
+        UUID card = issue(owner, account(owner, accountType));
         mvc.perform(authorized(owner, post(PATH + "/" + card + "/activate"))).andExpect(status().isOk());
         return card;
     }
@@ -1384,20 +1769,6 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
 
     private static String counterKey(UUID card) {
         return "apexbank:debit-card:pin-attempts:v1:" + card;
-    }
-
-    private void activationPolicy(String mode) {
-        jdbc.sql("""
-                UPDATE bank_configuration SET debit_card_policy = CAST(:policy AS jsonb) WHERE id = 1
-                """).param("policy", """
-                {"savingsEligible":true,"currentEligible":false,"expiryDays":365,
-                 "domesticTransaction":{"minimum":0,"defaultAmount":25,"maximum":100},
-                 "domesticMonthly":{"minimum":0,"defaultAmount":50,"maximum":100},
-                 "internationalTransaction":{"minimum":0,"defaultAmount":10,"maximum":100},
-                 "internationalMonthly":{"minimum":0,"defaultAmount":20,"maximum":100},
-                 "activationVerification":"%s","pinLength":4,"maxPinAttempts":3,"pinBlockSeconds":60,
-                 "requireManagerApprovalForLimitIncrease":true,"limitRequestValidityHours":24}
-                """.formatted(mode)).update();
     }
 
     private String managerLimitsPath() {

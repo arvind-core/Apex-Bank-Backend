@@ -1,6 +1,7 @@
 package com.apexbank.modules.card.application;
 
 import com.apexbank.modules.account.application.query.AccountAccess;
+import com.apexbank.modules.account.domain.AccountType;
 import com.apexbank.modules.account.application.query.AccountAccess.DebitCardAccount;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.application.AuditState;
@@ -32,6 +33,13 @@ class DebitCardAccess {
         return new LockedCard(cards.lockById(cardId).orElseThrow(DebitCardAccess::notFound), account);
     }
 
+    LockedCard lockForReveal(AuthenticatedIdentity actor, UUID cardId) {
+        UUID customer = accounts.lockCustomer(actor);
+        UUID accountId = cards.findOwnedAccountId(customer, cardId).orElseThrow(DebitCardAccess::notFound);
+        var account = accounts.lockForDebitCardReveal(customer, accountId);
+        return new LockedCard(cards.lockById(cardId).orElseThrow(DebitCardAccess::notFound), account);
+    }
+
     Instant now() {
         return clock.instant().truncatedTo(ChronoUnit.MICROS);
     }
@@ -47,14 +55,17 @@ class DebitCardAccess {
     }
 
     static void requireEligible(DebitCardAccount account, DebitCardPolicy policy) {
-        boolean eligibleType = switch (account.type()) {
-            case SAVINGS -> policy.savingsEligible();
-            case CURRENT -> policy.currentEligible();
-        };
-        if (!eligibleType || !account.active()) {
+        if (!eligibleType(account.type(), policy) || !account.active()) {
             throw new ApexBankException("CARD_NOT_ELIGIBLE", HttpStatus.CONFLICT,
                     "The linked account is not eligible for this debit card operation.");
         }
+    }
+
+    static boolean eligibleType(AccountType type, DebitCardPolicy policy) {
+        return switch (type) {
+            case SAVINGS -> policy.savingsEligible();
+            case CURRENT -> policy.currentEligible();
+        };
     }
 
     static void requireUsable(DebitCard.Status status) {
