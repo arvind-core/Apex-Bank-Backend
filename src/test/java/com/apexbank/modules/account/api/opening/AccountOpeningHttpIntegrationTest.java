@@ -646,7 +646,10 @@ class AccountOpeningHttpIntegrationTest {
         assertRejected(send(owner, get(CLOSURES + "/" + request)), 404, "CLOSURE_REQUEST_NOT_FOUND");
         var outcome = together(() -> reviewClosure(request, "APPROVE", key()).status(), closures::removeExpiredBatch);
         assertThat(outcome.getFirst()).isIn(404, 409);
-        assertThat(outcome.getLast()).isOne();
+        // The first cleanup pass can skip the row while approval holds its lock.
+        assertThat(outcome.getLast() + closures.removeExpiredBatch()).isOne();
+        assertThat(jdbc.sql("SELECT count(*) FROM account_closure_request WHERE id = :id")
+                .param("id", request).query(Long.class).single()).isZero();
         assertThat(lifecycleStatus(account)).isEqualTo("ACTIVE");
         assertThat(requestClosure(owner, account, key()).status()).isEqualTo(201);
     }

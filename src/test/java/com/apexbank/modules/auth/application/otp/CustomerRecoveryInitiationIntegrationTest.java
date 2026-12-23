@@ -30,6 +30,7 @@ import java.util.List;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -216,7 +217,7 @@ class CustomerRecoveryInitiationIntegrationTest {
         var stale = recovery.resend(first.challengeId(), ip());
         assertThat(stale.status()).isEqualTo("RESENT");
         var retained = challenge(first.challengeId());
-        assertThat(retained.getLastCodeIssuedAt()).isEqualTo(clock.instant());
+        assertThat(retained.getLastCodeIssuedAt()).isEqualTo(clock.otpTime());
         assertThat(retained.getExpiresAt()).isEqualTo(firstRow.getExpiresAt());
         assertThat(retained.isRecoverySuppressed()).isTrue();
         verifyNoInteractions(emailSender);
@@ -265,7 +266,7 @@ class CustomerRecoveryInitiationIntegrationTest {
         UUID synthetic = startHttp("forgot-password", "loginId", "absent-" + UUID.randomUUID());
         String staleCode = otpSentTo(changed.email());
         var original = challenge(stale);
-        var issuedAt = clock.instant();
+        var issuedAt = clock.otpTime();
         jdbc.sql("UPDATE customer SET email = :email WHERE user_account_id = :id")
                 .param("email", UUID.randomUUID() + "@example.com").param("id", changed.id()).update();
 
@@ -282,13 +283,13 @@ class CustomerRecoveryInitiationIntegrationTest {
         try {
             clock.advance(30);
             assertResendTiming(List.of(genuine, stale, synthetic), original.getExpiresAt(), "REQUESTED", 5,
-                    clock.instant().plusSeconds(50));
+                    clock.otpTime().plusSeconds(50));
             assertThat(challenge(stale).getCodeHash()).isNotEqualTo(original.getCodeHash());
 
             jdbc.sql("UPDATE bank_configuration SET otp_length = 7").update();
             clock.advance(51);
             assertResendTiming(List.of(genuine, stale, synthetic), original.getExpiresAt(), "REQUESTED", 7,
-                    clock.instant().plusSeconds(50));
+                    clock.otpTime().plusSeconds(50));
             var rotated = challenge(stale);
             assertThat(rotated.isRecoverySuppressed()).isTrue();
             assertThat(rotated.getUserAccount().getId()).isEqualTo(original.getUserAccount().getId());
@@ -321,7 +322,7 @@ class CustomerRecoveryInitiationIntegrationTest {
                     .andExpect(jsonPath("$.resendOutcome").value(outcome))
                     .andExpect(jsonPath("$.codeLength").value(codeLength))
                     .andExpect(jsonPath("$.resendAvailableAt").value(availableAt.toString()))
-                    .andExpect(jsonPath("$.serverTime").value(clock.instant().toString())).andReturn();
+                    .andExpect(jsonPath("$.serverTime").value(clock.otpTime().toString())).andReturn();
             var body = (ObjectNode) json.readTree(response.getResponse().getContentAsByteArray());
             body.remove("challengeId");
             if (expected == null) {
@@ -746,8 +747,10 @@ class CustomerRecoveryInitiationIntegrationTest {
     }
 
     static class MutableClock extends Clock {
-        private volatile Instant now = Instant.now();
+        // Exercise sub-microsecond input independently of the host clock resolution.
+        private volatile Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS).plusNanos(731);
 
+        Instant otpTime() { return now.truncatedTo(ChronoUnit.MICROS); }
         void advance(long seconds) { now = now.plusSeconds(seconds); }
         @Override public Instant instant() { return now; }
         @Override public ZoneId getZone() { return ZoneOffset.UTC; }
