@@ -112,6 +112,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class MoneyRequestsIntegrationTest {
     private static final String PATH = "/api/v1/money-requests";
+    private static final String TRANSFERS = "/api/v1/transfers";
     private static final String SCHEDULES = "/api/v1/scheduled-payments";
     private static final String PIN_PATH = "/api/v1/upis/pin";
     private static final String PIN = "064751";
@@ -177,7 +178,7 @@ class MoneyRequestsIntegrationTest {
         jdbc.sql("""
                 UPDATE bank_configuration SET money_request_validity_hours = 24, transfer_minimum = .01,
                     transfer_maximum = 100, transfer_daily_maximum = 100, transfer_daily_count = NULL,
-                    transfer_otp_threshold = 100, upi_maximum = 100, upi_fee = .25,
+                    transfer_otp_threshold = 100, upi_maximum = 100, upi_fee = .25, account_ifsc_fee = 0, own_account_fee = 0,
                     scheduled_payment_min_lead_seconds = 1, scheduled_payment_max_lead_seconds = 7200,
                     scheduled_payment_max_amount = 100, scheduled_payment_max_count = 10,
                     account_closure_request_validity_hours = 24, account_closure_cooling_days = 90,
@@ -1387,6 +1388,317 @@ class MoneyRequestsIntegrationTest {
         }
         assertThat(requestExists(id)).isTrue();
         assertThat(financialCounts()).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"account-ifsc", "beneficiary", "own-account", "upi", "phone"})
+    void quotesAndSettlesEachImmediatePaymentRail(String method) throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        UUID destination = receiver.account();
+        String path = TRANSFERS + "/" + ("beneficiary".equals(method) ? "account-ifsc" : method);
+        var fields = paymentFields(payer, "4.25");
+        String expectedFee = ".25";
+        switch (method) {
+            case "account-ifsc" -> {
+                jdbc.sql("UPDATE bank_configuration SET account_ifsc_fee = .50").update();
+                expectedFee = ".50";
+                jdbc.sql("""
+                        SELECT a.account_number, b.ifsc FROM account a JOIN branch b ON a.branch_id = b.id WHERE a.id = :id
+                        """).param("id", destination).query((row, index) ->
+                        fields.put("destinationAccountNumber", row.getString("account_number"))
+                                .put("destinationIfsc", row.getString("ifsc"))).single();
+            }
+            case "beneficiary" -> {
+                expectedFee = "0";
+                var saved = body(saveBeneficiary(payer, receiver).andExpect(status().isCreated()));
+                fields.put("beneficiaryId", saved.path("beneficiaryId").asString());
+                request(payer.actor(), jsonPost(path + "/quote", fields)).andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.code").value("BENEFICIARY_COOLING"));
+                request(receiver.actor(), jsonPost(path + "/quote",
+                        fields.deepCopy().put("sourceAccountId", receiver.account().toString())))
+                        .andExpect(status().isNotFound());
+                jdbc.sql("""
+                        UPDATE beneficiary SET created_at = now() - interval '31 minutes',
+                            usable_at = now() - interval '1 minute' WHERE id = :id
+                        """).param("id", UUID.fromString(saved.path("beneficiaryId").asString())).update();
+            }
+            case "own-account" -> {
+                expectedFee = "0";
+                request(payer.actor(), jsonPost(path + "/quote",
+                        fields.deepCopy().put("destinationAccountId", receiver.account().toString())))
+                        .andExpect(status().isNotFound());
+                destination = open(payer.actor(), "CURRENT");
+                fields.put("destinationAccountId", destination.toString());
+            }
+            case "upi" -> fields.put("destinationUpiAddress", receiver.address());
+            case "phone" -> fields.put("destinationPhoneNumber", receiver.actor().phone());
+            default -> throw new AssertionError(method);
+        }
+        var before = financialCounts();
+        long otpBefore = countOtpChallenges();
+        var quote = paymentQuote(payer.actor(), path + "/quote", fields, "4.25", expectedFee);
+        assertThat(countOtpChallenges()).isEqualTo(otpBefore);
+        assertThat(financialCounts()).isEqualTo(before);
+
+        if ("upi".equals(method) || "phone".equals(method)) {
+            setPin(payer.actor());
+            fields.put("upiPin", PIN);
+        }
+        String key = key();
+        var receipt = body(quotedPayment(payer.actor(), path, fields, quote, key).andExpect(status().isCreated()));
+        assertThat(receipt.path("fees").decimalValue()).isEqualByComparingTo(expectedFee);
+        assertThat(balance(payer.account())).isEqualByComparingTo(new BigDecimal("15.75").subtract(new BigDecimal(expectedFee)));
+        assertThat(balance(destination)).isEqualByComparingTo("24.25");
+
+        expireQuote(quote);
+        assertThat(body(quotedPayment(payer.actor(), path, fields, quote, key).andExpect(status().isCreated()))).isEqualTo(receipt);
+        quotedPayment(payer.actor(), path, fields, quote, key()).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("PAYMENT_QUOTE_REVIEW_REQUIRED"));
+    }
+
+    @Test
+    void rejectsChangedOrForeignInstructionsAndRevalidatesRecipientMappings() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        var other = openedCustomer();
+        String path = TRANSFERS + "/phone";
+        var fields = paymentFields(payer, "4.25").put("destinationPhoneNumber", receiver.actor().phone());
+        var quote = paymentQuote(payer.actor(), path + "/quote", fields, "4.25", ".25");
+        request(manager, jsonPost(path + "/quote", fields)).andExpect(status().isForbidden());
+        mvc.perform(jsonPost(path + "/quote", fields)).andExpect(status().isUnauthorized());
+        request(payer.actor(), jsonPost(path + "/quote", fields.deepCopy().put("upiPin", PIN)))
+                .andExpect(status().isBadRequest());
+        request(other.actor(), jsonPost(path + "/quote", fields)).andExpect(status().isNotFound());
+        request(payer.actor(), jsonPost(path + "/quote", fields.deepCopy().put("amount", new BigDecimal("4.251"))))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_TRANSFER_AMOUNT"));
+
+        setPin(payer.actor());
+        setPin(other.actor());
+        fields.put("upiPin", PIN);
+        long before = successfulTransfers();
+        for (var changed : List.of(fields.deepCopy().put("amount", 5), fields.deepCopy().put("remark", "Changed"),
+                fields.deepCopy().put("destinationPhoneNumber", other.actor().phone()))) {
+            requireFreshQuote(quotedPayment(payer.actor(), path, changed, quote, key()));
+        }
+        requireFreshQuote(quotedPayment(payer.actor(), path, fields, UUID.randomUUID().toString(), key()));
+        requireFreshQuote(quotedPayment(other.actor(), path,
+                fields.deepCopy().put("sourceAccountId", other.account().toString()), quote, key()));
+        phoneUpi.map(receiver.actor(), open(receiver.actor(), "CURRENT"));
+        requireFreshQuote(quotedPayment(payer.actor(), path, fields, quote, key()));
+        var current = fields.deepCopy();
+        current.remove("upiPin");
+        String remapped = paymentQuote(payer.actor(), path + "/quote", current, "4.25", ".25");
+        suspend(jdbc.sql("SELECT account_id FROM upi WHERE id = :id").param("id", receiver.upi()).query(UUID.class).single());
+        quotedPayment(payer.actor(), path, fields, remapped, key()).andExpect(status().isNotFound());
+        assertThat(successfulTransfers()).isEqualTo(before);
+    }
+
+    @Test
+    void rejectsChangedFeesAndExpiredQuotesBeforeConsumingTransferProof() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        setPin(payer.actor());
+        String path = TRANSFERS + "/upi";
+        var fields = paymentFields(payer, "5.00").put("destinationUpiAddress", receiver.address());
+        String quote = paymentQuote(payer.actor(), path + "/quote", fields, "5.00", ".25");
+        var submission = fields.deepCopy().put("upiPin", PIN);
+        setOtpThreshold("4");
+        String key = key();
+        var before = financialCounts();
+        UUID proof = challenge(body(quotedPayment(payer.actor(), path, submission, quote, key).andExpect(status().isAccepted())));
+        verifyOtp(payer.actor(), TRANSFERS, proof, latestCode(payer.actor())).andExpect(status().isOk());
+        var authorized = submission.deepCopy().put("verificationChallengeId", proof.toString());
+
+        jdbc.sql("UPDATE bank_configuration SET upi_fee = .50").update();
+        requireFreshQuote(quotedPayment(payer.actor(), path, authorized, quote, key));
+        jdbc.sql("UPDATE bank_configuration SET upi_fee = .25").update();
+        expireQuote(quote);
+        requireFreshQuote(quotedPayment(payer.actor(), path, authorized, quote, key));
+        assertThat(otpStatus(proof)).isEqualTo("VERIFIED");
+        assertThat(financialCounts()).isEqualTo(before);
+
+        String refreshed = paymentQuote(payer.actor(), path + "/quote", fields, "5.00", ".25");
+        String newKey = key();
+        quotedPayment(payer.actor(), path, authorized, refreshed, newKey).andExpect(status().isForbidden());
+        UUID newProof = challenge(body(quotedPayment(payer.actor(), path, submission, refreshed, newKey)
+                .andExpect(status().isAccepted())));
+        verifyOtp(payer.actor(), TRANSFERS, newProof, latestCode(payer.actor())).andExpect(status().isOk());
+        quotedPayment(payer.actor(), path, submission.put("verificationChallengeId", newProof.toString()), refreshed, newKey)
+                .andExpect(status().isCreated());
+        assertThat(otpStatus(newProof)).isEqualTo("CONSUMED");
+        assertThat(balance(payer.account())).isEqualByComparingTo("14.75");
+    }
+
+    @Test
+    void quotesMoneyRequestPrincipalWithoutPinAndReplaysOtpAcceptanceAfterDeletion() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        String path = PATH + "/" + newRequest(receiver, payer, "5.25") + "/accept";
+        var fields = json.createObjectNode().put("sourceAccountId", payer.account().toString());
+        var before = financialCounts();
+        request(receiver.actor(), jsonPost(path + "/quote", fields)).andExpect(status().isNotFound());
+        String quote = paymentQuote(payer.actor(), path + "/quote", fields, "5.25", ".25");
+        assertThat(financialCounts()).isEqualTo(before);
+        setPin(payer.actor());
+        setOtpThreshold("5");
+        fields.put("upiPin", PIN);
+        String key = key();
+        UUID proof = challenge(body(quotedPayment(payer.actor(), path, fields, quote, key).andExpect(status().isAccepted())));
+        verifyOtp(payer.actor(), PATH, proof, latestCode(payer.actor())).andExpect(status().isOk());
+        var paid = body(quotedPayment(payer.actor(), path, fields.deepCopy().put("verificationChallengeId", proof.toString()),
+                quote, key).andExpect(status().isOk()));
+        assertThat(otpStatus(proof)).isEqualTo("CONSUMED");
+        assertThat(balance(payer.account())).isEqualByComparingTo("14.50");
+        expireQuote(quote);
+        assertThat(body(quotedPayment(payer.actor(), path, fields, quote, key).andExpect(status().isOk()))).isEqualTo(paid);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void quotesScheduledAuthorizationAndPersistsOnlyTheReviewedFee(boolean useOtp) throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        Instant at = Instant.now().plusSeconds(1200);
+        var fields = schedulePayload(payer, payer.address(), receiver.address(), at);
+        fields.remove("upiPin");
+        if (!useOtp) {
+            ((ObjectNode) fields.path("recipient")).put("type", "PHONE_NUMBER").put("value", receiver.actor().phone());
+        }
+        var before = financialCounts();
+        long schedules = jdbc.sql("SELECT count(*) FROM scheduled_payment").query(Long.class).single();
+        long otpBefore = countOtpChallenges();
+        jdbc.sql("UPDATE bank_configuration SET scheduled_payment_min_lead_seconds = 1000").update();
+        String quote = paymentQuote(payer.actor(), SCHEDULES + "/quote", fields, "5.00", ".25");
+        assertThat(jdbc.sql("SELECT expires_at FROM payment_quote WHERE id = :id")
+                .param("id", UUID.fromString(quote)).query(java.time.OffsetDateTime.class).single().toInstant())
+                .isAfter(at.minusSeconds(1000));
+        assertThat(jdbc.sql("SELECT count(*) FROM scheduled_payment").query(Long.class).single()).isEqualTo(schedules);
+        assertThat(countOtpChallenges()).isEqualTo(otpBefore);
+        setPin(payer.actor());
+        String key = key();
+        fields.put("upiPin", PIN);
+        requireFreshQuote(quotedPayment(payer.actor(), SCHEDULES,
+                fields.deepCopy().put("scheduledAt", at.plusSeconds(1).truncatedTo(ChronoUnit.MICROS).toString()), quote, key));
+        jdbc.sql("UPDATE bank_configuration SET upi_fee = .10").update();
+        requireFreshQuote(quotedPayment(payer.actor(), SCHEDULES, fields, quote, key));
+        jdbc.sql("UPDATE bank_configuration SET upi_fee = .25").update();
+        var authorized = fields.deepCopy();
+        if (useOtp) {
+            setOtpThreshold("4");
+            UUID proof = challenge(body(quotedPayment(payer.actor(), SCHEDULES, fields, quote, key)
+                    .andExpect(status().isAccepted())));
+            verifyOtp(payer.actor(), SCHEDULES, proof, latestCode(payer.actor())).andExpect(status().isOk());
+            authorized.put("verificationChallengeId", proof.toString());
+        }
+        var created = body(quotedPayment(payer.actor(), SCHEDULES, authorized, quote, key).andExpect(status().isCreated()));
+        assertThat(jdbc.sql("SELECT authorized_fee FROM scheduled_payment WHERE id = :id")
+                .param("id", UUID.fromString(created.path("id").asString())).query(BigDecimal.class).single())
+                .isEqualByComparingTo(".25");
+        expireQuote(quote);
+        assertThat(body(quotedPayment(payer.actor(), SCHEDULES, fields, quote, key).andExpect(status().isCreated()))).isEqualTo(created);
+        assertThat(financialCounts()).isEqualTo(before);
+    }
+
+    @Test
+    void concurrentSubmissionsUsingDifferentKeysCannotSpendOneQuoteTwice() throws Exception {
+        var payer = openedCustomer();
+        UUID destination = open(payer.actor(), "CURRENT");
+        String path = TRANSFERS + "/own-account";
+        var fields = paymentFields(payer, "6.00").put("destinationAccountId", destination.toString());
+        String quote = paymentQuote(payer.actor(), path + "/quote", fields, "6.00", "0");
+        long before = successfulTransfers();
+        var outcomes = race(() -> quotedPayment(payer.actor(), path, fields, quote, key()).andReturn(),
+                () -> quotedPayment(payer.actor(), path, fields, quote, key()).andReturn());
+        assertThat(outcomes).extracting(result -> result.getResponse().getStatus()).containsExactlyInAnyOrder(201, 409);
+        var conflict = outcomes.stream().filter(result -> result.getResponse().getStatus() == 409).findFirst().orElseThrow();
+        assertThat(body(conflict).path("code").asString()).isEqualTo("PAYMENT_QUOTE_REVIEW_REQUIRED");
+        assertThat(successfulTransfers()).isEqualTo(before + 1);
+        assertThat(balance(payer.account())).isEqualByComparingTo("14.00");
+        assertThat(balance(destination)).isEqualByComparingTo("26.00");
+    }
+
+    @Test
+    void quotedInsufficientFundsRetainsOneFailedReceiptAndLeavesTheRequestPending() throws Exception {
+        var payer = openedCustomer();
+        var receiver = openedCustomer();
+        var requestId = newRequest(receiver, payer, "21");
+        String path = PATH + "/" + requestId + "/accept";
+        var fields = json.createObjectNode().put("sourceAccountId", payer.account().toString());
+        String quote = paymentQuote(payer.actor(), path + "/quote", fields, "21", ".25");
+        setPin(payer.actor());
+        fields.put("upiPin", PIN);
+        String key = key();
+        var before = financialCounts();
+        var failed = body(quotedPayment(payer.actor(), path, fields, quote, key).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.failureReason").value("INSUFFICIENT_FUNDS")));
+        assertThat(requestExists(requestId)).isTrue();
+        assertThat(balance(payer.account())).isEqualByComparingTo("20");
+        assertThat(balance(receiver.account())).isEqualByComparingTo("20");
+        requireFreshQuote(quotedPayment(payer.actor(), path, fields, quote, key()));
+        expireQuote(quote);
+        jdbc.sql("DELETE FROM payment_quote WHERE id = :id").param("id", UUID.fromString(quote)).update();
+        assertThat(body(quotedPayment(payer.actor(), path, fields, quote, key).andExpect(status().isConflict())))
+                .isEqualTo(failed);
+        var after = financialCounts();
+        assertThat(after).containsEntry("transactions", ((Number) before.get("transactions")).longValue() + 1);
+        assertThat(after).containsEntry("effects", before.get("effects")).containsEntry("ledger", before.get("ledger"));
+    }
+
+    @Test
+    void rejectsAQuoteThatExpiresWhilePostingWaitsForTheBranchPosition() throws Exception {
+        var payer = openedCustomer();
+        UUID destination = open(payer.actor(), "CURRENT");
+        String path = TRANSFERS + "/own-account";
+        var fields = paymentFields(payer, "6.00").put("destinationAccountId", destination.toString());
+        String quote = paymentQuote(payer.actor(), path + "/quote", fields, "6.00", "0");
+        var before = financialCounts();
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            var result = new TransactionTemplate(transactions).execute(tx -> {
+                jdbc.sql("SELECT branch_id FROM branch_financial_position WHERE branch_id = :id FOR UPDATE")
+                        .param("id", branch).query(UUID.class).single();
+                var pending = workers.submit(() -> quotedPayment(payer.actor(), path, fields, quote, key()));
+                awaitBlockedDatabaseOperation();
+                expireQuote(quote);
+                return pending;
+            });
+            requireFreshQuote(result.get(15, TimeUnit.SECONDS));
+        }
+        assertThat(financialCounts()).isEqualTo(before);
+    }
+
+    private ObjectNode paymentFields(Participant payer, String amount) {
+        return json.createObjectNode().put("sourceAccountId", payer.account().toString()).put("amount", new BigDecimal(amount));
+    }
+
+    private String paymentQuote(Fixture customer, String path, ObjectNode fields, String principal, String fee) throws Exception {
+        var quote = body(request(customer, jsonPost(path, fields)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store")));
+        assertThat(quote.propertyNames()).containsExactlyInAnyOrder("quoteId", "principal", "fee", "totalDebit",
+                "recipientName", "expiresAt");
+        assertThat(quote.path("principal").decimalValue()).isEqualByComparingTo(principal);
+        assertThat(quote.path("fee").decimalValue()).isEqualByComparingTo(fee);
+        assertThat(quote.path("totalDebit").decimalValue()).isEqualByComparingTo(new BigDecimal(principal).add(new BigDecimal(fee)));
+        assertThat(quote.path("recipientName").asString()).isNotBlank();
+        assertThat(Instant.parse(quote.path("expiresAt").asString())).isAfter(Instant.now());
+        return quote.path("quoteId").asString();
+    }
+
+    private ResultActions quotedPayment(Fixture actor, String path, ObjectNode fields, String quote, String key) throws Exception {
+        return request(actor, jsonPost(path, fields.deepCopy().put("quoteId", quote)).header("Idempotency-Key", key));
+    }
+
+    private static void requireFreshQuote(ResultActions result) throws Exception {
+        result.andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("PAYMENT_QUOTE_REVIEW_REQUIRED"));
+    }
+
+    private void expireQuote(String id) {
+        jdbc.sql("UPDATE payment_quote SET expires_at = clock_timestamp() WHERE id = :id")
+                .param("id", UUID.fromString(id)).update();
+    }
+
+    private long countOtpChallenges() {
+        return jdbc.sql("SELECT count(*) FROM otp_challenge").query(Long.class).single();
     }
 
     private boolean requestExists(UUID request) {

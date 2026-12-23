@@ -3,6 +3,7 @@ package com.apexbank.modules.account.application.cleanup;
 import com.apexbank.modules.account.application.branchtransfer.BranchTransferExpiry;
 import com.apexbank.modules.account.application.closure.AccountClosures;
 import com.apexbank.modules.account.application.moneyrequest.MoneyRequests;
+import com.apexbank.modules.account.application.quotation.PaymentQuotes;
 import com.apexbank.modules.account.infrastructure.persistence.RequestCleanupScheduleStore;
 import com.apexbank.modules.account.infrastructure.persistence.RequestCleanupScheduleStore.Pass;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
@@ -45,13 +46,15 @@ public class ScheduledRequestCleanup {
     private final AccountClosures closures;
     private final BranchTransferExpiry branchTransfers;
     private final ProfileChangeExpiry profileChanges;
+    private final PaymentQuotes paymentQuotes;
     private final JdbcClient jdbc;
     private final TransactionTemplate transaction;
 
     ScheduledRequestCleanup(Clock clock, DatabaseTime databaseTime, Environment environment,
                             BankConfigurationService configuration, RequestCleanupScheduleStore schedule,
                             MoneyRequests moneyRequests, AccountClosures closures, BranchTransferExpiry branchTransfers,
-                            ProfileChangeExpiry profileChanges, JdbcClient jdbc, PlatformTransactionManager transactions) {
+                            ProfileChangeExpiry profileChanges, PaymentQuotes paymentQuotes, JdbcClient jdbc,
+                            PlatformTransactionManager transactions) {
         this.clock = clock;
         this.databaseTime = databaseTime;
         this.environment = environment;
@@ -61,6 +64,7 @@ public class ScheduledRequestCleanup {
         this.closures = closures;
         this.branchTransfers = branchTransfers;
         this.profileChanges = profileChanges;
+        this.paymentQuotes = paymentQuotes;
         this.jdbc = jdbc;
         this.transaction = new TransactionTemplate(transactions);
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -85,8 +89,8 @@ public class ScheduledRequestCleanup {
             return Optional.empty();
         }
         var result = transaction.execute(status -> runLockedBatch(remainingMillis));
-        result.ifPresent(batch -> log.info("Request cleanup committed moneyRequests={} accountClosures={} branchTransfers={} profileChanges={}",
-                batch.moneyRequests(), batch.accountClosures(), batch.branchTransfers(), batch.profileChanges()));
+        result.ifPresent(batch -> log.info("Request cleanup committed moneyRequests={} accountClosures={} branchTransfers={} profileChanges={} paymentQuotes={}",
+                batch.moneyRequests(), batch.accountClosures(), batch.branchTransfers(), batch.profileChanges(), batch.paymentQuotes()));
         return result;
     }
 
@@ -116,7 +120,8 @@ public class ScheduledRequestCleanup {
         var result = new Result(moneyRequests.removeExpiredBatch(pass.databaseCutoff(), BATCH_SIZE),
                 closures.removeExpiredBatch(pass.databaseCutoff(), BATCH_SIZE),
                 branchTransfers.removeExpiredBatch(pass.applicationCutoff(), BATCH_SIZE),
-                profileChanges.removeExpiredBatch(pass.applicationCutoff(), BATCH_SIZE));
+                profileChanges.removeExpiredBatch(pass.applicationCutoff(), BATCH_SIZE),
+                paymentQuotes.removeExpiredBatch(pass.databaseCutoff(), BATCH_SIZE));
         if (!result.filledBatch()) {
             schedule.complete(pass.slot());
         } else if (progress.activePass() == null) {
@@ -138,10 +143,10 @@ public class ScheduledRequestCleanup {
         return days < interval ? null : lastCompletedSlot.plusDays(days / interval * interval);
     }
 
-    public record Result(int moneyRequests, int accountClosures, int branchTransfers, int profileChanges) {
+    public record Result(int moneyRequests, int accountClosures, int branchTransfers, int profileChanges, int paymentQuotes) {
         private boolean filledBatch() {
             return moneyRequests == BATCH_SIZE || accountClosures == BATCH_SIZE
-                    || branchTransfers == BATCH_SIZE || profileChanges == BATCH_SIZE;
+                    || branchTransfers == BATCH_SIZE || profileChanges == BATCH_SIZE || paymentQuotes == BATCH_SIZE;
         }
     }
 }

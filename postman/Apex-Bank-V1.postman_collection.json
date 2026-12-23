@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **V1 HTTP contract:** `docs/api.md` documents the endpoint methods, paths, and activation.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Local verification:** Enable the feature gates described by each API section. Requests include positive, negative and replay variants. Use synthetic data and disposable local infrastructure. Planned integrations, packaged worker invocations and production activation are documented separately.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **V1 HTTP contract:** `docs/api.md` documents the endpoint methods, paths, and activation.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Local verification:** Enable the feature gates described by each API section. Requests include positive, negative and replay variants. Use synthetic data and disposable local infrastructure. Planned integrations, packaged worker invocations and production activation are documented separately.\n- **Payment review:** Run the matching quote request before customer payment submission (API §165). Legacy clients can omit quoteId.\n- **OTP timing:** Use serverTime and resendAvailableAt for the countdown. codeLength is the issued length when known. Explicit resends report a resendOutcome without delivery confirmation.\n- **Cards:** Debit and credit card identifiers are masked-only. Full-card reveal and CVV retrieval have no API route.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -197,6 +197,12 @@
                   "        pm.expect(body).to.have.property(\"status\", \"VERIFICATION_REQUIRED\");",
                   "        pm.expect(body).to.have.property(\"challengeId\").that.is.a(\"string\");",
                   "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
+                  "        pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                  "        pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                  "        if (body.codeLength !== undefined) {",
+                  "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                  "            pm.expect(body.codeLength).to.be.within(4, 8);",
+                  "        }",
                   "    });",
                   "    pm.environment.set(\"challengeId\", body.challengeId);",
                   "}"
@@ -251,7 +257,17 @@
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Returns verified challenge metadata only\", function () {",
-                  "        pm.expect(Object.keys(body).sort()).to.deep.equal([\"challengeId\", \"expiresAt\", \"purpose\", \"status\"]);",
+                  "        const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                  "        const optional = [\"codeLength\"];",
+                  "        pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                  "        required.push(\"purpose\", \"consumptionExpiresAt\");",
+                  "        pm.expect(body.consumptionExpiresAt).to.equal(body.expiresAt);",
+                  "        if (body.codeLength !== undefined) {",
+                  "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                  "            pm.expect(body.codeLength).to.be.within(4, 8);",
+                  "        }",
+                  "        pm.expect(Object.keys(body)).to.include.members(required);",
+                  "        pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                   "        pm.expect(body.challengeId).to.equal(pm.environment.get(\"challengeId\"));",
                   "        pm.expect(body.purpose).to.equal(\"REGISTER_CUSTOMER\");",
                   "        pm.expect(body.status).to.equal(\"VERIFIED\");",
@@ -391,6 +407,12 @@
                   "        pm.expect(body).to.have.property(\"status\", \"SECOND_FACTOR_REQUIRED\");",
                   "        pm.expect(body).to.have.property(\"challengeId\").that.is.a(\"string\");",
                   "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
+                  "        pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                  "        pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                  "        if (body.codeLength !== undefined) {",
+                  "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                  "            pm.expect(body.codeLength).to.be.within(4, 8);",
+                  "        }",
                   "    });",
                   "    pm.environment.set(\"challengeId\", body.challengeId);",
                   "}"
@@ -573,7 +595,18 @@
                   "}",
                   "pm.test(\"Exposes only safe resend metadata and issues no session\", function () {",
                   "    const body = pm.response.json();",
-                  "    pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                  "    const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                  "    const optional = [\"codeLength\"];",
+                  "    pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                  "    required.push(\"resendAvailableAt\", \"resendOutcome\");",
+                  "    pm.expect(body.resendOutcome).to.be.oneOf([\"REUSED\", \"REQUESTED\"]);",
+                  "    pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                  "    if (body.codeLength !== undefined) {",
+                  "        pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                  "        pm.expect(body.codeLength).to.be.within(4, 8);",
+                  "    }",
+                  "    pm.expect(Object.keys(body)).to.include.members(required);",
+                  "    pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                   "    pm.expect(body.status).to.equal(\"RESENT\");",
                   "    pm.expect(body.challengeId).to.equal(pm.variables.get(\"challengeId\"));",
                   "    pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
@@ -767,6 +800,12 @@
                       "        pm.expect(body).to.have.property(\"status\", \"SECOND_FACTOR_REQUIRED\");",
                       "        pm.expect(body).to.have.property(\"challengeId\").that.is.a(\"string\");",
                       "        pm.expect(body).to.have.property(\"expiresAt\").that.is.a(\"string\");",
+                      "        pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                      "        pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                      "        if (body.codeLength !== undefined) {",
+                      "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                      "            pm.expect(body.codeLength).to.be.within(4, 8);",
+                      "        }",
                       "    });",
                       "    pm.environment.set(\"employeeChallengeId\", body.challengeId);",
                       "}"
@@ -964,7 +1003,18 @@
                       "}",
                       "pm.test(\"Exposes only safe resend metadata and issues no session\", function () {",
                       "    const body = pm.response.json();",
-                      "    pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                      "    const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "    const optional = [\"codeLength\"];",
+                      "    pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                      "    required.push(\"resendAvailableAt\", \"resendOutcome\");",
+                      "    pm.expect(body.resendOutcome).to.be.oneOf([\"REUSED\", \"REQUESTED\"]);",
+                      "    pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                      "    if (body.codeLength !== undefined) {",
+                      "        pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                      "        pm.expect(body.codeLength).to.be.within(4, 8);",
+                      "    }",
+                      "    pm.expect(Object.keys(body)).to.include.members(required);",
+                      "    pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                       "    pm.expect(body.status).to.equal(\"SECOND_FACTOR_REQUIRED\");",
                       "    pm.expect(body.challengeId).to.equal(pm.variables.get(\"employeeChallengeId\"));",
                       "    pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
@@ -1416,7 +1466,22 @@
                       "if (pm.response.code === 200) {",
                       "    const body = pm.response.json();",
                       "    pm.test(\"Only neutral challenge metadata is returned\", function () {",
-                      "        pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                      "        const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "        const optional = [\"codeLength\"];",
+                      "        pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                      "        if (body.consumptionExpiresAt) {",
+                      "            required.push(\"consumptionExpiresAt\");",
+                      "            pm.expect(body.consumptionExpiresAt).to.equal(body.expiresAt);",
+                      "        } else {",
+                      "            required.push(\"resendAvailableAt\");",
+                      "            pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                      "        }",
+                      "        if (body.codeLength !== undefined) {",
+                      "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                      "            pm.expect(body.codeLength).to.be.within(4, 8);",
+                      "        }",
+                      "        pm.expect(Object.keys(body)).to.include.members(required);",
+                      "        pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                       "        pm.expect(body.status).to.equal(\"VERIFICATION_REQUIRED\");",
                       "        pm.expect(body.challengeId).to.match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);",
                       "        pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
@@ -1487,7 +1552,22 @@
                       "if (pm.response.code === 200) {",
                       "    const body = pm.response.json();",
                       "    pm.test(\"Only neutral challenge metadata is returned\", function () {",
-                      "        pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                      "        const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "        const optional = [\"codeLength\"];",
+                      "        pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                      "        if (body.consumptionExpiresAt) {",
+                      "            required.push(\"consumptionExpiresAt\");",
+                      "            pm.expect(body.consumptionExpiresAt).to.equal(body.expiresAt);",
+                      "        } else {",
+                      "            required.push(\"resendAvailableAt\");",
+                      "            pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                      "        }",
+                      "        if (body.codeLength !== undefined) {",
+                      "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                      "            pm.expect(body.codeLength).to.be.within(4, 8);",
+                      "        }",
+                      "        pm.expect(Object.keys(body)).to.include.members(required);",
+                      "        pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                       "        pm.expect(body.status).to.equal(\"VERIFICATION_REQUIRED\");",
                       "        pm.expect(body.challengeId).to.match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);",
                       "        pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
@@ -1548,7 +1628,18 @@
                       "if (pm.response.code === 200) {",
                       "    const body = pm.response.json();",
                       "    pm.test(\"Only neutral challenge metadata is returned\", function () {",
-                      "        pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                      "        const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "        const optional = [\"codeLength\"];",
+                      "        pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                      "        required.push(\"resendAvailableAt\", \"resendOutcome\");",
+                      "        pm.expect(body.resendOutcome).to.be.oneOf([\"REUSED\", \"REQUESTED\"]);",
+                      "        pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                      "        if (body.codeLength !== undefined) {",
+                      "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                      "            pm.expect(body.codeLength).to.be.within(4, 8);",
+                      "        }",
+                      "        pm.expect(Object.keys(body)).to.include.members(required);",
+                      "        pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                       "        pm.expect(body.status).to.equal(\"VERIFICATION_REQUIRED\");",
                       "        pm.expect(body.challengeId).to.match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);",
                       "        pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
@@ -1736,7 +1827,22 @@
                       "if (pm.response.code === 200) {",
                       "    const body = pm.response.json();",
                       "    pm.test(\"Only neutral challenge metadata is returned\", function () {",
-                      "        pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                      "        const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "        const optional = [\"codeLength\"];",
+                      "        pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                      "        if (body.consumptionExpiresAt) {",
+                      "            required.push(\"consumptionExpiresAt\");",
+                      "            pm.expect(body.consumptionExpiresAt).to.equal(body.expiresAt);",
+                      "        } else {",
+                      "            required.push(\"resendAvailableAt\");",
+                      "            pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                      "        }",
+                      "        if (body.codeLength !== undefined) {",
+                      "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                      "            pm.expect(body.codeLength).to.be.within(4, 8);",
+                      "        }",
+                      "        pm.expect(Object.keys(body)).to.include.members(required);",
+                      "        pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                       "        pm.expect(body.status).to.equal(\"VERIFICATION_REQUIRED\");",
                       "        pm.expect(body.challengeId).to.match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);",
                       "        pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
@@ -1857,7 +1963,22 @@
                   "if (pm.response.code === 202) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Returns challenge metadata only\", function () {",
-                  "        pm.expect(Object.keys(body).sort()).to.deep.equal([\"challengeId\", \"expiresAt\", \"status\"]);",
+                  "        const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                  "        const optional = [\"codeLength\"];",
+                  "        pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                  "        if (body.consumptionExpiresAt) {",
+                  "            required.push(\"consumptionExpiresAt\");",
+                  "            pm.expect(body.consumptionExpiresAt).to.equal(body.expiresAt);",
+                  "        } else {",
+                  "            required.push(\"resendAvailableAt\");",
+                  "            pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                  "        }",
+                  "        if (body.codeLength !== undefined) {",
+                  "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                  "            pm.expect(body.codeLength).to.be.within(4, 8);",
+                  "        }",
+                  "        pm.expect(Object.keys(body)).to.include.members(required);",
+                  "        pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                   "        pm.expect(body.status).to.equal(\"VERIFICATION_REQUIRED\");",
                   "        pm.expect(body.challengeId).to.be.a(\"string\").and.not.empty;",
                   "        pm.expect(body.expiresAt).to.be.a(\"string\").and.not.empty;",
@@ -1921,7 +2042,17 @@
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Returns verified challenge metadata only\", function () {",
-                  "        pm.expect(Object.keys(body).sort()).to.deep.equal([\"challengeId\", \"expiresAt\", \"purpose\", \"status\"]);",
+                  "        const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                  "        const optional = [\"codeLength\"];",
+                  "        pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                  "        required.push(\"purpose\", \"consumptionExpiresAt\");",
+                  "        pm.expect(body.consumptionExpiresAt).to.equal(body.expiresAt);",
+                  "        if (body.codeLength !== undefined) {",
+                  "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                  "            pm.expect(body.codeLength).to.be.within(4, 8);",
+                  "        }",
+                  "        pm.expect(Object.keys(body)).to.include.members(required);",
+                  "        pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                   "        pm.expect(body.challengeId).to.equal(pm.environment.get(\"forgotUserIdChallengeId\"));",
                   "        pm.expect(body.purpose).to.equal(\"FORGOT_USER_ID\");",
                   "        pm.expect(body.status).to.equal(\"VERIFIED\");",
@@ -1986,7 +2117,22 @@
                   "if (pm.response.code === 202) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Returns challenge metadata only\", function () {",
-                  "        pm.expect(Object.keys(body).sort()).to.deep.equal([\"challengeId\", \"expiresAt\", \"status\"]);",
+                  "        const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                  "        const optional = [\"codeLength\"];",
+                  "        pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                  "        if (body.consumptionExpiresAt) {",
+                  "            required.push(\"consumptionExpiresAt\");",
+                  "            pm.expect(body.consumptionExpiresAt).to.equal(body.expiresAt);",
+                  "        } else {",
+                  "            required.push(\"resendAvailableAt\");",
+                  "            pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                  "        }",
+                  "        if (body.codeLength !== undefined) {",
+                  "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                  "            pm.expect(body.codeLength).to.be.within(4, 8);",
+                  "        }",
+                  "        pm.expect(Object.keys(body)).to.include.members(required);",
+                  "        pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                   "        pm.expect(body.status).to.equal(\"VERIFICATION_REQUIRED\");",
                   "        pm.expect(body.challengeId).to.be.a(\"string\").and.not.empty;",
                   "        pm.expect(body.expiresAt).to.be.a(\"string\").and.not.empty;",
@@ -2050,7 +2196,17 @@
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Returns verified challenge metadata only\", function () {",
-                  "        pm.expect(Object.keys(body).sort()).to.deep.equal([\"challengeId\", \"expiresAt\", \"purpose\", \"status\"]);",
+                  "        const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                  "        const optional = [\"codeLength\"];",
+                  "        pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                  "        required.push(\"purpose\", \"consumptionExpiresAt\");",
+                  "        pm.expect(body.consumptionExpiresAt).to.equal(body.expiresAt);",
+                  "        if (body.codeLength !== undefined) {",
+                  "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                  "            pm.expect(body.codeLength).to.be.within(4, 8);",
+                  "        }",
+                  "        pm.expect(Object.keys(body)).to.include.members(required);",
+                  "        pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                   "        pm.expect(body.challengeId).to.equal(pm.environment.get(\"forgotPasswordChallengeId\"));",
                   "        pm.expect(body.purpose).to.equal(\"FORGOT_PASSWORD\");",
                   "        pm.expect(body.status).to.equal(\"VERIFIED\");",
@@ -2173,7 +2329,22 @@
                   "if (pm.response.code === 202) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Returns challenge metadata only\", function () {",
-                  "        pm.expect(Object.keys(body).sort()).to.deep.equal([\"challengeId\", \"expiresAt\", \"status\"]);",
+                  "        const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                  "        const optional = [\"codeLength\"];",
+                  "        pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                  "        if (body.consumptionExpiresAt) {",
+                  "            required.push(\"consumptionExpiresAt\");",
+                  "            pm.expect(body.consumptionExpiresAt).to.equal(body.expiresAt);",
+                  "        } else {",
+                  "            required.push(\"resendAvailableAt\");",
+                  "            pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                  "        }",
+                  "        if (body.codeLength !== undefined) {",
+                  "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                  "            pm.expect(body.codeLength).to.be.within(4, 8);",
+                  "        }",
+                  "        pm.expect(Object.keys(body)).to.include.members(required);",
+                  "        pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                   "        pm.expect(body.status).to.equal(\"SECOND_FACTOR_REQUIRED\");",
                   "        pm.expect(body.challengeId).to.be.a(\"string\").and.not.empty;",
                   "        pm.expect(body.expiresAt).to.be.a(\"string\").and.not.empty;",
@@ -2244,7 +2415,17 @@
                   "if (pm.response.code === 200) {",
                   "    const body = pm.response.json();",
                   "    pm.test(\"Returns verified challenge metadata only\", function () {",
-                  "        pm.expect(Object.keys(body).sort()).to.deep.equal([\"challengeId\", \"expiresAt\", \"purpose\", \"status\"]);",
+                  "        const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                  "        const optional = [\"codeLength\"];",
+                  "        pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                  "        required.push(\"purpose\", \"consumptionExpiresAt\");",
+                  "        pm.expect(body.consumptionExpiresAt).to.equal(body.expiresAt);",
+                  "        if (body.codeLength !== undefined) {",
+                  "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                  "            pm.expect(body.codeLength).to.be.within(4, 8);",
+                  "        }",
+                  "        pm.expect(Object.keys(body)).to.include.members(required);",
+                  "        pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                   "        pm.expect(body.challengeId).to.equal(pm.environment.get(\"passwordChangeChallengeId\"));",
                   "        pm.expect(body.purpose).to.equal(\"CHANGE_PASSWORD\");",
                   "        pm.expect(body.status).to.equal(\"VERIFIED\");",
@@ -3133,7 +3314,18 @@
                       "});",
                       "pm.test(\"Exposes only safe resend metadata and issues no session\", function () {",
                       "    const body = pm.response.json();",
-                      "    pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                      "    const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "    const optional = [\"codeLength\"];",
+                      "    pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                      "    required.push(\"resendAvailableAt\", \"resendOutcome\");",
+                      "    pm.expect(body.resendOutcome).to.be.oneOf([\"REUSED\", \"REQUESTED\"]);",
+                      "    pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                      "    if (body.codeLength !== undefined) {",
+                      "        pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                      "        pm.expect(body.codeLength).to.be.within(4, 8);",
+                      "    }",
+                      "    pm.expect(Object.keys(body)).to.include.members(required);",
+                      "    pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                       "    pm.expect(body.status).to.equal(\"RESENT\");",
                       "    pm.expect(body.challengeId).to.equal(pm.variables.get(\"telegramOtpChallengeId\"));",
                       "    pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
@@ -3886,7 +4078,18 @@
                           "});",
                           "pm.test(\"Exposes only safe resend metadata and issues no session\", function () {",
                           "    const body = pm.response.json();",
-                          "    pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                          "    const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                          "    const optional = [\"codeLength\"];",
+                          "    pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                          "    required.push(\"resendAvailableAt\", \"resendOutcome\");",
+                          "    pm.expect(body.resendOutcome).to.be.oneOf([\"REUSED\", \"REQUESTED\"]);",
+                          "    pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                          "    if (body.codeLength !== undefined) {",
+                          "        pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                          "        pm.expect(body.codeLength).to.be.within(4, 8);",
+                          "    }",
+                          "    pm.expect(Object.keys(body)).to.include.members(required);",
+                          "    pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                           "    pm.expect(body.status).to.equal(\"RESENT\");",
                           "    pm.expect(body.challengeId).to.equal(pm.variables.get(\"emailChangeCurrentChallengeId\"));",
                           "    pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
@@ -3949,7 +4152,18 @@
                           "});",
                           "pm.test(\"Exposes only safe resend metadata and issues no session\", function () {",
                           "    const body = pm.response.json();",
-                          "    pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                          "    const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                          "    const optional = [\"codeLength\"];",
+                          "    pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                          "    required.push(\"resendAvailableAt\", \"resendOutcome\");",
+                          "    pm.expect(body.resendOutcome).to.be.oneOf([\"REUSED\", \"REQUESTED\"]);",
+                          "    pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                          "    if (body.codeLength !== undefined) {",
+                          "        pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                          "        pm.expect(body.codeLength).to.be.within(4, 8);",
+                          "    }",
+                          "    pm.expect(Object.keys(body)).to.include.members(required);",
+                          "    pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                           "    pm.expect(body.status).to.equal(\"RESENT\");",
                           "    pm.expect(body.challengeId).to.equal(pm.variables.get(\"emailChangeNewChallengeId\"));",
                           "    pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
@@ -4380,7 +4594,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/customers/me/pending-requests?page=0&pageSize=20&requestType=MONEY_REQUEST",
+              "raw": "{{baseUrl}}/customers/me/pending-requests?page=0&pageSize=20&requestType=MONEY_REQUEST&status=PENDING",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -4401,10 +4615,14 @@
                 {
                   "key": "requestType",
                   "value": "MONEY_REQUEST"
+                },
+                {
+                  "key": "status",
+                  "value": "PENDING"
                 }
               ]
             },
-            "description": "Requires JWT_ENABLED, CUSTOMER_PROFILE_HTTP_ENABLED and CUSTOMER_ACCOUNT_HTTP_ENABLED in direct local mode. Use a CUSTOMER bearer. Remove requestType to list all pending requests."
+            "description": "Send as a customer with the direct local JWT, profile and account HTTP gates enabled. This example combines requestType=MONEY_REQUEST and status=PENDING before pagination. Remove either filter to broaden the list."
           },
           "response": []
         },
@@ -5591,6 +5809,80 @@
           "response": []
         },
         {
+          "name": "Quote Account + IFSC Transfer",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.unset(\"accountIfscQuoteId\");",
+                  "const amount = pm.environment.get(\"transferAmount\");",
+                  "if (!/^(0|[1-9][0-9]*)(\\.[0-9]{1,2})?$/.test(amount)) { throw new Error(\"Enter a cent-exact transferAmount\"); }",
+                  "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
+                  "body.destinationAccountNumber = pm.environment.get(\"recipientAccountNumber\");",
+                  "body.destinationIfsc = pm.environment.get(\"recipientIfsc\");",
+                  "const json = JSON.stringify(body);",
+                  "pm.variables.set(\"transferBody\", json.slice(0, -1) + ',\"amount\":' + amount + \"}\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the customer payment quotation\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const quote = pm.response.json();",
+                  "    pm.expect(quote.principal).to.be.a(\"number\");",
+                  "    pm.expect(quote.fee).to.be.a(\"number\");",
+                  "    pm.expect(quote.totalDebit).to.be.a(\"number\");",
+                  "    pm.expect(quote.recipientName).to.be.a(\"string\");",
+                  "    pm.expect(Date.parse(quote.expiresAt)).to.be.greaterThan(Date.now());",
+                  "    pm.expect(quote.quoteId).to.be.a(\"string\");",
+                  "    pm.environment.set(\"accountIfscQuoteId\", quote.quoteId);",
+                  "    pm.environment.unset(\"transferIdempotencyKey\");",
+                  "    pm.environment.unset(\"transferChallengeId\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{transferBody}}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/transfers/account-ifsc/quote",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transfers",
+                "account-ifsc",
+                "quote"
+              ]
+            },
+            "description": "API §165. Review recipientName, principal, fee, totalDebit and expiresAt before sending the matching submission. A successful quote starts a new attempt."
+          },
+          "response": []
+        },
+        {
           "name": "Execute Account + IFSC Transfer",
           "event": [
             {
@@ -5598,6 +5890,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "const quoteId = pm.environment.get(\"accountIfscQuoteId\");",
+                  "if (!quoteId) { throw new Error(\"Run Quote Account + IFSC Transfer and review the response first\"); }",
                   "if (!pm.environment.get(\"transferIdempotencyKey\")) {",
                   "    pm.environment.set(\"transferIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
                   "    pm.environment.unset(\"transferChallengeId\");",
@@ -5607,6 +5901,7 @@
                   "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
                   "body.destinationAccountNumber = pm.environment.get(\"recipientAccountNumber\");",
                   "body.destinationIfsc = pm.environment.get(\"recipientIfsc\");",
+                  "body.quoteId = quoteId;",
                   "const proof = pm.environment.get(\"transferChallengeId\");",
                   "if (proof) { body.verificationChallengeId = proof; }",
                   "const json = JSON.stringify(body);",
@@ -5662,7 +5957,80 @@
                 "account-ifsc"
               ]
             },
-            "description": "Clear transferIdempotencyKey for a new transfer. After a 202, verify the Mailpit OTP, then repeat this request with the same key."
+            "description": "API §165. First run Quote Account + IFSC Transfer and review the response. Submit the same instruction. After 202, verify the OTP and resubmit with the same quote and idempotency key. If fresh review is required, obtain a new quote before submitting again."
+          },
+          "response": []
+        },
+        {
+          "name": "Quote Own-Account Transfer",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.unset(\"ownAccountQuoteId\");",
+                  "const amount = pm.environment.get(\"transferAmount\");",
+                  "if (!/^(0|[1-9][0-9]*)(\\.[0-9]{1,2})?$/.test(amount)) { throw new Error(\"Enter a cent-exact transferAmount\"); }",
+                  "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
+                  "body.destinationAccountId = pm.environment.get(\"secondaryAccountId\");",
+                  "const json = JSON.stringify(body);",
+                  "pm.variables.set(\"transferBody\", json.slice(0, -1) + ',\"amount\":' + amount + \"}\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the customer payment quotation\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const quote = pm.response.json();",
+                  "    pm.expect(quote.principal).to.be.a(\"number\");",
+                  "    pm.expect(quote.fee).to.be.a(\"number\");",
+                  "    pm.expect(quote.totalDebit).to.be.a(\"number\");",
+                  "    pm.expect(quote.recipientName).to.be.a(\"string\");",
+                  "    pm.expect(Date.parse(quote.expiresAt)).to.be.greaterThan(Date.now());",
+                  "    pm.expect(quote.quoteId).to.be.a(\"string\");",
+                  "    pm.environment.set(\"ownAccountQuoteId\", quote.quoteId);",
+                  "    pm.environment.unset(\"transferIdempotencyKey\");",
+                  "    pm.environment.unset(\"transferChallengeId\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{transferBody}}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/transfers/own-account/quote",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transfers",
+                "own-account",
+                "quote"
+              ]
+            },
+            "description": "API §165. Review recipientName, principal, fee, totalDebit and expiresAt before sending the matching submission. A successful quote starts a new attempt."
           },
           "response": []
         },
@@ -5674,6 +6042,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "const quoteId = pm.environment.get(\"ownAccountQuoteId\");",
+                  "if (!quoteId) { throw new Error(\"Run Quote Own-Account Transfer and review the response first\"); }",
                   "if (!pm.environment.get(\"transferIdempotencyKey\")) {",
                   "    pm.environment.set(\"transferIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
                   "    pm.environment.unset(\"transferChallengeId\");",
@@ -5682,6 +6052,7 @@
                   "if (!/^(0|[1-9][0-9]*)(\\.[0-9]{1,2})?$/.test(amount)) { throw new Error(\"Enter a cent-exact transferAmount\"); }",
                   "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
                   "body.destinationAccountId = pm.environment.get(\"secondaryAccountId\");",
+                  "body.quoteId = quoteId;",
                   "const proof = pm.environment.get(\"transferChallengeId\");",
                   "if (proof) { body.verificationChallengeId = proof; }",
                   "const json = JSON.stringify(body);",
@@ -5737,7 +6108,80 @@
                 "own-account"
               ]
             },
-            "description": "Clear transferIdempotencyKey for a new transfer. After a 202, verify the Mailpit OTP, then repeat this request with the same key."
+            "description": "API §165. First run Quote Own-Account Transfer and review the response. Submit the same instruction. After 202, verify the OTP and resubmit with the same quote and idempotency key. If fresh review is required, obtain a new quote before submitting again."
+          },
+          "response": []
+        },
+        {
+          "name": "Quote Saved-Beneficiary Transfer",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.unset(\"beneficiaryQuoteId\");",
+                  "const amount = pm.environment.get(\"transferAmount\");",
+                  "if (!/^(0|[1-9][0-9]*)(\\.[0-9]{1,2})?$/.test(amount)) { throw new Error(\"Enter a cent-exact transferAmount\"); }",
+                  "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
+                  "body.beneficiaryId = pm.environment.get(\"beneficiaryId\");",
+                  "const json = JSON.stringify(body);",
+                  "pm.variables.set(\"transferBody\", json.slice(0, -1) + ',\"amount\":' + amount + \"}\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the customer payment quotation\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const quote = pm.response.json();",
+                  "    pm.expect(quote.principal).to.be.a(\"number\");",
+                  "    pm.expect(quote.fee).to.be.a(\"number\");",
+                  "    pm.expect(quote.totalDebit).to.be.a(\"number\");",
+                  "    pm.expect(quote.recipientName).to.be.a(\"string\");",
+                  "    pm.expect(Date.parse(quote.expiresAt)).to.be.greaterThan(Date.now());",
+                  "    pm.expect(quote.quoteId).to.be.a(\"string\");",
+                  "    pm.environment.set(\"beneficiaryQuoteId\", quote.quoteId);",
+                  "    pm.environment.unset(\"transferIdempotencyKey\");",
+                  "    pm.environment.unset(\"transferChallengeId\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{transferBody}}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/transfers/account-ifsc/quote",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transfers",
+                "account-ifsc",
+                "quote"
+              ]
+            },
+            "description": "API §165. Review recipientName, principal, fee, totalDebit and expiresAt before sending the matching submission. A successful quote starts a new attempt."
           },
           "response": []
         },
@@ -5749,6 +6193,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "const quoteId = pm.environment.get(\"beneficiaryQuoteId\");",
+                  "if (!quoteId) { throw new Error(\"Run Quote Saved-Beneficiary Transfer and review the response first\"); }",
                   "if (!pm.environment.get(\"transferIdempotencyKey\")) {",
                   "    pm.environment.set(\"transferIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
                   "    pm.environment.unset(\"transferChallengeId\");",
@@ -5757,6 +6203,7 @@
                   "if (!/^(0|[1-9][0-9]*)(\\.[0-9]{1,2})?$/.test(amount)) { throw new Error(\"Enter a cent-exact transferAmount\"); }",
                   "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
                   "body.beneficiaryId = pm.environment.get(\"beneficiaryId\");",
+                  "body.quoteId = quoteId;",
                   "const proof = pm.environment.get(\"transferChallengeId\");",
                   "if (proof) { body.verificationChallengeId = proof; }",
                   "const json = JSON.stringify(body);",
@@ -5812,7 +6259,7 @@
                 "account-ifsc"
               ]
             },
-            "description": "Clear transferIdempotencyKey for a new transfer. After a 202, verify the Mailpit OTP, then repeat this request with the same key."
+            "description": "API §165. First run Quote Saved-Beneficiary Transfer and review the response. Submit the same instruction. After 202, verify the OTP and resubmit with the same quote and idempotency key. If fresh review is required, obtain a new quote before submitting again."
           },
           "response": []
         },
@@ -5865,6 +6312,79 @@
           "response": []
         },
         {
+          "name": "Quote UPI Payment",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.unset(\"upiTransferQuoteId\");",
+                  "const amount = pm.environment.get(\"transferAmount\");",
+                  "if (!/^(0|[1-9][0-9]*)(\\.[0-9]{1,2})?$/.test(amount)) { throw new Error(\"Enter a cent-exact transferAmount\"); }",
+                  "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
+                  "body.destinationUpiAddress = pm.environment.get(\"recipientUpiAddress\");",
+                  "const json = JSON.stringify(body);",
+                  "pm.variables.set(\"transferBody\", json.slice(0, -1) + ',\"amount\":' + amount + \"}\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the customer payment quotation\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const quote = pm.response.json();",
+                  "    pm.expect(quote.principal).to.be.a(\"number\");",
+                  "    pm.expect(quote.fee).to.be.a(\"number\");",
+                  "    pm.expect(quote.totalDebit).to.be.a(\"number\");",
+                  "    pm.expect(quote.recipientName).to.be.a(\"string\");",
+                  "    pm.expect(Date.parse(quote.expiresAt)).to.be.greaterThan(Date.now());",
+                  "    pm.expect(quote.quoteId).to.be.a(\"string\");",
+                  "    pm.environment.set(\"upiTransferQuoteId\", quote.quoteId);",
+                  "    pm.environment.unset(\"transferIdempotencyKey\");",
+                  "    pm.environment.unset(\"transferChallengeId\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{transferBody}}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/transfers/upi/quote",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transfers",
+                "upi",
+                "quote"
+              ]
+            },
+            "description": "API §165. Review recipientName, principal, fee, totalDebit and expiresAt before sending the matching submission. A successful quote starts a new attempt."
+          },
+          "response": []
+        },
+        {
           "name": "Execute UPI Payment",
           "event": [
             {
@@ -5872,6 +6392,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "const quoteId = pm.environment.get(\"upiTransferQuoteId\");",
+                  "if (!quoteId) { throw new Error(\"Run Quote UPI Payment and review the response first\"); }",
                   "if (!pm.environment.get(\"transferIdempotencyKey\")) {",
                   "    pm.environment.set(\"transferIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
                   "    pm.environment.unset(\"transferChallengeId\");",
@@ -5881,6 +6403,7 @@
                   "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
                   "body.destinationUpiAddress = pm.environment.get(\"recipientUpiAddress\");",
                   "body.upiPin = pm.environment.get(\"upiPaymentPin\") || \"\";",
+                  "body.quoteId = quoteId;",
                   "const proof = pm.environment.get(\"transferChallengeId\");",
                   "if (proof) { body.verificationChallengeId = proof; }",
                   "const json = JSON.stringify(body);",
@@ -5941,7 +6464,7 @@
                 "upi"
               ]
             },
-            "description": "Enter the current PIN. After 202, verify the email OTP and submit the same request with the same key."
+            "description": "API §165. First run Quote UPI Payment and review the response. Submit the same instruction. After 202, verify the OTP and resubmit with the same quote and idempotency key. If fresh review is required, obtain a new quote before submitting again."
           },
           "response": []
         },
@@ -6007,6 +6530,79 @@
           "response": []
         },
         {
+          "name": "Quote Phone Payment",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.unset(\"phoneTransferQuoteId\");",
+                  "const amount = pm.environment.get(\"transferAmount\");",
+                  "if (!/^(0|[1-9][0-9]*)(\\.[0-9]{1,2})?$/.test(amount)) { throw new Error(\"Enter a cent-exact transferAmount\"); }",
+                  "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
+                  "body.destinationPhoneNumber = pm.environment.get(\"recipientPhoneNumber\");",
+                  "const json = JSON.stringify(body);",
+                  "pm.variables.set(\"transferBody\", json.slice(0, -1) + ',\"amount\":' + amount + \"}\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the customer payment quotation\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const quote = pm.response.json();",
+                  "    pm.expect(quote.principal).to.be.a(\"number\");",
+                  "    pm.expect(quote.fee).to.be.a(\"number\");",
+                  "    pm.expect(quote.totalDebit).to.be.a(\"number\");",
+                  "    pm.expect(quote.recipientName).to.be.a(\"string\");",
+                  "    pm.expect(Date.parse(quote.expiresAt)).to.be.greaterThan(Date.now());",
+                  "    pm.expect(quote.quoteId).to.be.a(\"string\");",
+                  "    pm.environment.set(\"phoneTransferQuoteId\", quote.quoteId);",
+                  "    pm.environment.unset(\"transferIdempotencyKey\");",
+                  "    pm.environment.unset(\"transferChallengeId\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{{transferBody}}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/transfers/phone/quote",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "transfers",
+                "phone",
+                "quote"
+              ]
+            },
+            "description": "API §165. Review recipientName, principal, fee, totalDebit and expiresAt before sending the matching submission. A successful quote starts a new attempt."
+          },
+          "response": []
+        },
+        {
           "name": "Execute Phone Payment",
           "event": [
             {
@@ -6014,6 +6610,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "const quoteId = pm.environment.get(\"phoneTransferQuoteId\");",
+                  "if (!quoteId) { throw new Error(\"Run Quote Phone Payment and review the response first\"); }",
                   "if (!pm.environment.get(\"transferIdempotencyKey\")) {",
                   "    pm.environment.set(\"transferIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
                   "    pm.environment.unset(\"transferChallengeId\");",
@@ -6023,6 +6621,7 @@
                   "const body = { sourceAccountId: pm.environment.get(\"accountId\") };",
                   "body.destinationPhoneNumber = pm.environment.get(\"recipientPhoneNumber\");",
                   "body.upiPin = pm.environment.get(\"upiPaymentPin\") || \"\";",
+                  "body.quoteId = quoteId;",
                   "const proof = pm.environment.get(\"transferChallengeId\");",
                   "if (proof) { body.verificationChallengeId = proof; }",
                   "const json = JSON.stringify(body);",
@@ -6083,7 +6682,7 @@
                 "phone"
               ]
             },
-            "description": "Enter the current PIN. After 202, verify the email OTP and submit the same request with the same key."
+            "description": "API §165. First run Quote Phone Payment and review the response. Submit the same instruction. After 202, verify the OTP and resubmit with the same quote and idempotency key. If fresh review is required, obtain a new quote before submitting again."
           },
           "response": []
         },
@@ -7492,6 +8091,75 @@
           "response": []
         },
         {
+          "name": "Quote Money-Request Acceptance",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.unset(\"moneyRequestQuoteId\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the customer payment quotation\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const quote = pm.response.json();",
+                  "    pm.expect(quote.principal).to.be.a(\"number\");",
+                  "    pm.expect(quote.fee).to.be.a(\"number\");",
+                  "    pm.expect(quote.totalDebit).to.be.a(\"number\");",
+                  "    pm.expect(quote.recipientName).to.be.a(\"string\");",
+                  "    pm.expect(Date.parse(quote.expiresAt)).to.be.greaterThan(Date.now());",
+                  "    pm.expect(quote.quoteId).to.be.a(\"string\");",
+                  "    pm.environment.set(\"moneyRequestQuoteId\", quote.quoteId);",
+                  "    pm.environment.unset(\"moneyRequestAcceptanceKey\");",
+                  "    pm.environment.unset(\"moneyRequestChallengeId\");",
+                  "    pm.environment.unset(\"moneyRequestVerificationChallengeId\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sourceAccountId\": \"{{accountId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/money-requests/{{moneyRequestId}}/accept/quote",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "money-requests",
+                "{{moneyRequestId}}",
+                "accept",
+                "quote"
+              ]
+            },
+            "description": "API §165. Review recipientName, principal, fee, totalDebit and expiresAt before sending the matching submission. A successful quote starts a new attempt."
+          },
+          "response": []
+        },
+        {
           "name": "Accept Money Request",
           "event": [
             {
@@ -7499,10 +8167,13 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "const quoteId = pm.environment.get(\"moneyRequestQuoteId\");",
+                  "if (!quoteId) { throw new Error(\"Run Quote Money-Request Acceptance and review the response first\"); }",
                   "if (!pm.environment.get(\"moneyRequestAcceptanceKey\")) {",
                   "    pm.environment.set(\"moneyRequestAcceptanceKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
                   "}",
                   "const body = { sourceAccountId: pm.environment.get(\"accountId\"), upiPin: pm.environment.get(\"upiPaymentPin\") };",
+                  "body.quoteId = quoteId;",
                   "const proof = pm.environment.get(\"moneyRequestVerificationChallengeId\");",
                   "if (proof) { body.verificationChallengeId = proof; }",
                   "pm.variables.set(\"moneyRequestAcceptanceBody\", JSON.stringify(body));"
@@ -7567,7 +8238,7 @@
                 "accept"
               ]
             },
-            "description": "API §74.4. Send as the requested payer with the selected accountId and current upiPaymentPin. A 202 stores the challenge ID for the verification request. Keep the same key for completion and replay. An expired retained request returns 409 MONEY_REQUEST_EXPIRED."
+            "description": "API §165. First run Quote Money-Request Acceptance and review the response. Submit the same instruction. After 202, verify the OTP and resubmit with the same quote and idempotency key. If fresh review is required, obtain a new quote before submitting again."
           },
           "response": []
         },
@@ -7736,6 +8407,73 @@
       "description": "**Domain Group:** Scheduled Future UPI Payments (`docs/api.md` Sections 77–83)\n**Part of Planning Group:** Beneficiary / Money Requests / Scheduling (16 total endpoints in `api.md` Section 164.15; 4 concrete Scheduled Payment endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (4)\n1. `POST /api/v1/scheduled-payments` (77.1 — `Idempotency-Key` required)\n2. `GET /api/v1/scheduled-payments` (77.2 — Paginated)\n3. `GET /api/v1/scheduled-payments/{scheduledPaymentId}` (77.3)\n4. `DELETE /api/v1/scheduled-payments/{scheduledPaymentId}` (77.4)",
       "item": [
         {
+          "name": "Quote Scheduled UPI Authorization",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.unset(\"scheduledPaymentQuoteId\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Returns the customer payment quotation\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const quote = pm.response.json();",
+                  "    pm.expect(quote.principal).to.be.a(\"number\");",
+                  "    pm.expect(quote.fee).to.be.a(\"number\");",
+                  "    pm.expect(quote.totalDebit).to.be.a(\"number\");",
+                  "    pm.expect(quote.recipientName).to.be.a(\"string\");",
+                  "    pm.expect(Date.parse(quote.expiresAt)).to.be.greaterThan(Date.now());",
+                  "    pm.expect(quote.quoteId).to.be.a(\"string\");",
+                  "    pm.environment.set(\"scheduledPaymentQuoteId\", quote.quoteId);",
+                  "    pm.environment.unset(\"scheduledPaymentIdempotencyKey\");",
+                  "    pm.environment.unset(\"scheduledPaymentChallengeId\");",
+                  "    pm.environment.unset(\"scheduledPaymentVerificationChallengeId\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sourceAccountId\": \"{{accountId}}\",\n  \"sourceUpiId\": \"{{scheduledPaymentSourceUpiAddress}}\",\n  \"recipient\": {\n    \"type\": \"{{scheduledPaymentRecipientType}}\",\n    \"value\": \"{{scheduledPaymentRecipientValue}}\"\n  },\n  \"amount\": 5.00,\n  \"scheduledAt\": \"{{scheduledPaymentScheduledAt}}\",\n  \"remark\": \"Scheduled payment\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/scheduled-payments/quote",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "scheduled-payments",
+                "quote"
+              ]
+            },
+            "description": "API §165. Review recipientName, principal, fee, totalDebit and expiresAt before sending the matching submission. A successful quote starts a new attempt."
+          },
+          "response": []
+        },
+        {
           "name": "Create Scheduled UPI Payment",
           "event": [
             {
@@ -7743,6 +8481,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "const quoteId = pm.environment.get(\"scheduledPaymentQuoteId\");",
+                  "if (!quoteId) { throw new Error(\"Run Quote Scheduled UPI Authorization and review the response first\"); }",
                   "if (!pm.environment.get(\"scheduledPaymentIdempotencyKey\")) {",
                   "    pm.environment.set(\"scheduledPaymentIdempotencyKey\", pm.variables.replaceIn(\"{{$guid}}\"));",
                   "}",
@@ -7793,7 +8533,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"sourceAccountId\": \"{{accountId}}\",\n  \"sourceUpiId\": \"{{scheduledPaymentSourceUpiAddress}}\",\n  \"recipient\": {\n    \"type\": \"{{scheduledPaymentRecipientType}}\",\n    \"value\": \"{{scheduledPaymentRecipientValue}}\"\n  },\n  \"amount\": 5.00,\n  \"scheduledAt\": \"{{scheduledPaymentScheduledAt}}\",\n  \"remark\": \"Scheduled payment\",\n  \"upiPin\": \"{{scheduledPaymentUpiPin}}\",\n  \"verificationChallengeId\": {{scheduledPaymentProofJson}}\n}"
+              "raw": "{\n  \"sourceAccountId\": \"{{accountId}}\",\n  \"sourceUpiId\": \"{{scheduledPaymentSourceUpiAddress}}\",\n  \"recipient\": {\n    \"type\": \"{{scheduledPaymentRecipientType}}\",\n    \"value\": \"{{scheduledPaymentRecipientValue}}\"\n  },\n  \"amount\": 5.00,\n  \"scheduledAt\": \"{{scheduledPaymentScheduledAt}}\",\n  \"remark\": \"Scheduled payment\",\n  \"quoteId\": \"{{scheduledPaymentQuoteId}}\",\n  \"upiPin\": \"{{scheduledPaymentUpiPin}}\",\n  \"verificationChallengeId\": {{scheduledPaymentProofJson}}\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/scheduled-payments",
@@ -7804,7 +8544,7 @@
                 "scheduled-payments"
               ]
             },
-            "description": "Set the scheduled time within the configured lead range and enter the source UPI address and PIN locally. Use UPI_ID or PHONE_NUMBER for the recipient type. After a 202, verify the challenge and retry this request with the same key, time, and payment fields. Clear scheduledPaymentIdempotencyKey and scheduledPaymentVerificationChallengeId for a new instruction."
+            "description": "API §165. First run Quote Scheduled UPI Authorization and review the response. Submit the same instruction. After 202, verify the OTP and resubmit with the same quote and idempotency key. If fresh review is required, obtain a new quote before submitting again."
           },
           "response": []
         },
@@ -8113,7 +8853,7 @@
                 "debit-cards"
               ]
             },
-            "description": "Lists the authenticated customer’s current and historical cards."
+            "description": "Lists the authenticated customer’s current and historical cards. Card numbers are masked-only. The card API has no full-number reveal or CVV retrieval."
           },
           "response": []
         },
@@ -8149,7 +8889,7 @@
                 "{{debitCardId}}"
               ]
             },
-            "description": "Returns an owned card with a masked number and current limits."
+            "description": "Returns an owned card with a masked number and current limits. Card numbers are masked-only. The card API has no full-number reveal or CVV retrieval."
           },
           "response": []
         },
@@ -10695,7 +11435,8 @@
               "path": [
                 "credit-cards"
               ]
-            }
+            },
+            "description": " Card numbers are masked-only. The card API has no full-number reveal or CVV retrieval."
           },
           "response": []
         },
@@ -16453,7 +17194,18 @@
                       "if (pm.response.code === 200) pm.expect(pm.response.json().status).to.equal(\"SECOND_FACTOR_REQUIRED\");",
                       "pm.test(\"Exposes only safe resend metadata and issues no session\", function () {",
                       "    const body = pm.response.json();",
-                      "    pm.expect(Object.keys(body)).to.have.members([\"status\", \"challengeId\", \"expiresAt\"]);",
+                      "    const required = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "    const optional = [\"codeLength\"];",
+                      "    pm.expect(Number.isFinite(Date.parse(body.serverTime))).to.equal(true);",
+                      "    required.push(\"resendAvailableAt\", \"resendOutcome\");",
+                      "    pm.expect(body.resendOutcome).to.be.oneOf([\"REUSED\", \"REQUESTED\"]);",
+                      "    pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                      "    if (body.codeLength !== undefined) {",
+                      "        pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
+                      "        pm.expect(body.codeLength).to.be.within(4, 8);",
+                      "    }",
+                      "    pm.expect(Object.keys(body)).to.include.members(required);",
+                      "    pm.expect(Object.keys(body).every(key => required.includes(key) || optional.includes(key))).to.equal(true);",
                       "    pm.expect(body.status).to.equal(\"SECOND_FACTOR_REQUIRED\");",
                       "    pm.expect(body.challengeId).to.equal(pm.variables.get(\"provisioningChallengeId\"));",
                       "    pm.expect(Number.isFinite(Date.parse(body.expiresAt))).to.equal(true);",
@@ -18706,7 +19458,7 @@
         },
         {
           "name": "Admin Configuration Catalog",
-          "description": "Requires an eligible Admin and organization HTTP activation in direct local/test. Run the starting-score examples in order on a local simulation. See docs/api.md §136.",
+          "description": "Requires an eligible Admin and organization HTTP activation in direct local/test. Run the starting-score examples in order on a local simulation. See docs/api.md \u00a7136.",
           "item": [
             {
               "name": "List Authentication Configuration Settings",

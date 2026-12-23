@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
 import com.apexbank.modules.auth.application.identity.CurrentIdentityService;
 import com.apexbank.modules.auth.application.otp.OtpChallengeIssuer.IssuanceResult;
@@ -233,14 +235,14 @@ public class CustomerAccountOtp {
             if (previous != null && matches(previous, subjectId, purpose == PHONE ? null : generation, owner, email)
                     && fingerprint.equals(previous.getRequestFingerprint()) && digest.equals(previous.getIdempotencyKey())) {
                 if (previous.getStatus() == OtpChallengeStatus.VERIFIED) {
-                    return new Issued(IssuanceResult.reused(previous), null, "VERIFIED");
+                    return new Issued(IssuanceResult.reused(previous, policy, now), null, "VERIFIED");
                 }
                 if (previous.getAttemptCount() >= policy.maxAttempts()) {
                     throw OtpVerificationContract.rejected(OtpVerificationOutcome.OTP_ATTEMPTS_EXCEEDED);
                 }
                 var result = previous.getChallengeReference().equals(rotation)
                         ? rotator.reuseOrRotateRealChallenge(previous, email, policy, now, rotation)
-                        : IssuanceResult.reused(previous);
+                        : IssuanceResult.reused(previous, policy, now);
                 return new Issued(result, null, "SECOND_FACTOR_REQUIRED");
             }
             UUID stale = null;
@@ -269,7 +271,7 @@ public class CustomerAccountOtp {
                             throw required();
                         }
                     }));
-            return new Challenge(issued.status(), sent.challengeReference(), sent.expiresAt());
+            return new Challenge(issued.status(), sent.challengeReference(), sent.expiresAt(), sent.timing());
         } catch (EmailDeliveryException unavailable) {
             throw new ApexBankException("OTP_DELIVERY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
                     "Verification code delivery is temporarily unavailable.");
@@ -375,7 +377,7 @@ public class CustomerAccountOtp {
         if (result.outcome() != OtpVerificationOutcome.VERIFIED) {
             throw OtpVerificationContract.rejected(result.outcome());
         }
-        return new Challenge("VERIFIED", reference, result.verifiedChallenge().expiresAt());
+        return new Challenge("VERIFIED", reference, result.verifiedChallenge().expiresAt(), result.verifiedChallenge().timing());
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -607,7 +609,7 @@ public class CustomerAccountOtp {
         }
     }
 
-    public record Challenge(String status, UUID challengeId, Instant expiresAt) {}
+    public record Challenge(String status, UUID challengeId, Instant expiresAt, @JsonUnwrapped OtpChallengeTiming timing) {}
 
     private record Issued(IssuanceResult result, UUID stale, String status) {}
 }

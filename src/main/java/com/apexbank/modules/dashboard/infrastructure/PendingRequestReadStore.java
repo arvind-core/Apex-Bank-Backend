@@ -82,25 +82,32 @@ public class PendingRequestReadStore {
                        r.status = 'PROCESSING' OR (r.status = 'SCHEDULED' AND r.execution_deadline >= :asOf))
             )
             """;
-    private static final String SCOPE = " FROM pending WHERE (cast(:type AS text) IS NULL OR request_type = :type)";
+    private static final String SCOPE = """
+             FROM pending
+            WHERE (cast(:type AS text) IS NULL OR request_type = :type)
+              AND (cast(:status AS text) IS NULL OR status = :status)
+            """;
+
     private final JdbcClient jdbc;
 
-    public long count(UUID owner, Type type, Instant asOf, Instant closureCutoff) {
-        return query("SELECT count(*)" + SCOPE, owner, type, asOf, closureCutoff).query(Long.class).single();
+    public long count(UUID owner, Filter filter, Instant asOf, Instant closureCutoff) {
+        return query("SELECT count(*)" + SCOPE, owner, filter, asOf, closureCutoff).query(Long.class).single();
     }
 
     public List<Item> list(UUID owner, Filter filter, Instant asOf, Instant closureCutoff) {
         String order = filter.ascending() ? "ASC" : "DESC";
         return query("SELECT request_type, id, status, created_at, valid_till, cancellable, direction, card_id, hint"
                 + SCOPE + " ORDER BY created_at " + order + ", request_type COLLATE \"C\", id LIMIT :size OFFSET :offset",
-                owner, filter.type(), asOf, closureCutoff)
+                owner, filter, asOf, closureCutoff)
                 .param("size", filter.pageSize()).param("offset", filter.page() * filter.pageSize())
                 .query((row, index) -> item(row)).list();
     }
 
-    private JdbcClient.StatementSpec query(String statement, UUID owner, Type type, Instant asOf, Instant closureCutoff) {
+    private JdbcClient.StatementSpec query(String statement, UUID owner, Filter filter, Instant asOf, Instant closureCutoff) {
         return jdbc.sql(ACTIVE_REQUESTS + statement)
-                .param("owner", owner).param("type", type == null ? null : type.name())
+                .param("owner", owner)
+                .param("type", filter.type() == null ? null : filter.type().name())
+                .param("status", filter.status() == null ? null : filter.status().name())
                 .param("asOf", asOf.atOffset(ZoneOffset.UTC)).param("closureCutoff", closureCutoff.atOffset(ZoneOffset.UTC));
     }
 

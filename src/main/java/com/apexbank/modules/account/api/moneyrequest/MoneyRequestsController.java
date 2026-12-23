@@ -43,6 +43,8 @@ import tools.jackson.databind.json.JsonMapper;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.invalid;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.optionalText;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.payload;
+import static com.apexbank.modules.account.api.AccountPaymentRequest.paymentPayload;
+import static com.apexbank.modules.account.api.AccountPaymentRequest.quoteId;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.text;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.uuid;
 
@@ -118,13 +120,21 @@ class MoneyRequestsController {
         return response(HttpStatus.OK, requests.get(actor, uuid(id)));
     }
 
+    @PostMapping(path = PATH + "/{id}/accept/quote", consumes = JSON, produces = JSON)
+    ResponseEntity<?> quote(@AuthenticationPrincipal AuthenticatedIdentity actor, @PathVariable String id,
+                            HttpServletRequest request, InputStream input) {
+        var body = payload(json, request, input, Set.of("sourceAccountId"));
+        return response(HttpStatus.OK, transfers.quoteMoneyRequest(actor, uuid(id), uuid(text(body, "sourceAccountId"))));
+    }
+
     @PostMapping(path = PATH + "/{id}/accept", consumes = JSON, produces = JSON)
     ResponseEntity<?> accept(@AuthenticationPrincipal AuthenticatedIdentity actor, @PathVariable String id,
                              HttpServletRequest request, InputStream input) {
-        var body = payload(json, request, input, Set.of("sourceAccountId", "upiPin", "verificationChallengeId"));
+        var body = paymentPayload(json, request, input, Set.of("sourceAccountId"), false, true);
         String proof = optionalText(body, "verificationChallengeId");
         var result = transfers.submitMoneyRequest(actor, uuid(id), uuid(text(body, "sourceAccountId")), text(body, "upiPin"),
-                key(request), proof == null ? null : uuid(proof), AuthHttpActivation.requireDirectClientIp(environment, request));
+                key(request), proof == null ? null : uuid(proof), AuthHttpActivation.requireDirectClientIp(environment, request),
+                quoteId(body));
         return switch (result) {
             case NeedsVerification pending -> response(HttpStatus.ACCEPTED, pending.challenge());
             case Finalized done -> {

@@ -100,13 +100,15 @@ public class SecurityConfig {
 
                     if (customerAccountsHttpEnabled) {
                         auth.requestMatchers(HttpMethod.POST, "/api/v1/transfers/verify-recipient",
-                                "/api/v1/transfers/account-ifsc", "/api/v1/transfers/own-account").hasRole("CUSTOMER");
+                                "/api/v1/transfers/account-ifsc", "/api/v1/transfers/own-account",
+                                "/api/v1/transfers/account-ifsc/quote", "/api/v1/transfers/own-account/quote").hasRole("CUSTOMER");
                         auth.requestMatchers(HttpMethod.GET, "/api/v1/transactions", "/api/v1/transactions/{reference}",
                                 "/api/v1/accounts/{accountId}/transactions").hasRole("CUSTOMER");
                     }
                     if (AuthHttpActivation.customerAccountVerification(environment)) {
                         auth.requestMatchers(HttpMethod.POST, "/api/v1/transfers/upi", "/api/v1/transfers/phone",
-                                "/api/v1/transfers/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                                "/api/v1/transfers/challenges/{challengeId}/verify",
+                                "/api/v1/transfers/upi/quote", "/api/v1/transfers/phone/quote").hasRole("CUSTOMER");
                     }
                     auth.requestMatchers("/api/v1/transfers/**", "/api/v1/transactions/**",
                             "/api/v1/accounts/{accountId}/transactions").denyAll();
@@ -118,7 +120,7 @@ public class SecurityConfig {
                         auth.requestMatchers(HttpMethod.GET, moneyRequests, moneyRequests + "/{id}").hasRole("CUSTOMER");
                     }
                     if (AuthHttpActivation.customerAccountVerification(environment)) {
-                        auth.requestMatchers(HttpMethod.POST, moneyRequests + "/{id}/accept",
+                        auth.requestMatchers(HttpMethod.POST, moneyRequests + "/{id}/accept", moneyRequests + "/{id}/accept/quote",
                                 moneyRequests + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
                     }
                     auth.requestMatchers(moneyRequests, moneyRequests + "/**").denyAll();
@@ -252,7 +254,7 @@ public class SecurityConfig {
                         auth.requestMatchers(HttpMethod.DELETE, scheduledPayments + "/{id}").hasRole("CUSTOMER");
                     }
                     if (AuthHttpActivation.customerAccountVerification(environment)) {
-                        auth.requestMatchers(HttpMethod.POST, scheduledPayments,
+                        auth.requestMatchers(HttpMethod.POST, scheduledPayments, scheduledPayments + "/quote",
                                 scheduledPayments + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
                     }
                     auth.requestMatchers(scheduledPayments, scheduledPayments + "/**").denyAll();

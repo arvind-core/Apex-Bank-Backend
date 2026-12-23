@@ -93,12 +93,12 @@ class EmployeeRecoveryHttpIntegrationTest extends LoginCompletionFixture {
         var synthetic = startRecovery("/forgot-password", "loginId", "unknown");
         String code = deliveredCode();
         invalid(proof(reference(real), wrongCode(code)));
-        assertThat(resend(real)).isEqualTo(real);
-        assertThat(resend(synthetic)).isEqualTo(synthetic);
+        assertRecoveryResend(real, "REUSED", clock.instant().plusSeconds(60));
+        assertRecoveryResend(synthetic, "REUSED", clock.instant().plusSeconds(60));
         verify(email).send(eq(manager.email()), anyString(), anyString());
         clock.set(clock.instant().plusSeconds(60));
-        assertThat(resend(real)).isEqualTo(real);
-        assertThat(resend(synthetic)).isEqualTo(synthetic);
+        assertRecoveryResend(real, "REQUESTED", clock.instant().plusSeconds(60));
+        assertRecoveryResend(synthetic, "REQUESTED", clock.instant().plusSeconds(60));
         assertThat(stored(real).getAttemptCount()).isOne();
         assertThat(deliveredCode().equals(code)).isFalse();
         invalid(proof(reference(real), code));
@@ -204,7 +204,7 @@ class EmployeeRecoveryHttpIntegrationTest extends LoginCompletionFixture {
         }
         var challenge = startRecovery("/forgot-user-id", "email", employee.email());
         assertThat(stored(challenge).isSynthetic()).isTrue();
-        assertThat(resend(challenge)).isEqualTo(challenge);
+        assertRecoveryResend(challenge, "REUSED", Instant.parse(challenge.path("resendAvailableAt").asString()));
         invalid(proof(reference(challenge), "12345678"));
         verifyNoMoreInteractions(email);
     }
@@ -221,7 +221,7 @@ class EmployeeRecoveryHttpIntegrationTest extends LoginCompletionFixture {
                 .param("email", UUID.randomUUID() + "@example.test").param("id", manager.id()).update();
         clock.advance(45);
         // The retained password reference can be resent, but the stale binding cannot deliver or verify.
-        assertThat(resend(password)).isEqualTo(password);
+        assertRecoveryResend(password, "REQUESTED", Instant.parse(password.path("resendAvailableAt").asString()));
         invalid(proof(reference(password), staleCode));
         assertThat(recoveredIds.processBatch()).isOne();
         verify(email, times(2)).send(eq(manager.email()), eq("Apex Bank verification code"), anyString());
@@ -275,7 +275,7 @@ class EmployeeRecoveryHttpIntegrationTest extends LoginCompletionFixture {
         noSession(proof(reference(recovered), deliveredCode()));
 
         clock.set(deadline);
-        assertThat(resend(pending)).isEqualTo(pending);
+        assertRecoveryResend(pending, "REUSED", Instant.parse(pending.path("resendAvailableAt").asString()));
         invalid(proof(reference(pending), pendingCode));
         invalid(reset(password));
         assertThat(stored(startRecovery("/forgot-user-id", "email", manager.email())).isSynthetic()).isTrue();
@@ -436,6 +436,14 @@ class EmployeeRecoveryHttpIntegrationTest extends LoginCompletionFixture {
                 .content(json.writeValueAsString(Map.of(field, value))));
     }
 
+    private void assertRecoveryResend(JsonNode original, String outcome, Instant availableAt) throws Exception {
+        var response = resend(original);
+        assertThat(response.path("challengeId")).isEqualTo(original.path("challengeId"));
+        assertThat(response.path("expiresAt")).isEqualTo(original.path("expiresAt"));
+        assertThat(response.path("resendOutcome").asString()).isEqualTo(outcome);
+        assertThat(Instant.parse(response.path("resendAvailableAt").asString())).isEqualTo(availableAt);
+    }
+
     private JsonNode resend(JsonNode challenge) throws Exception {
         return neutral(resendRequest(challenge));
     }
@@ -452,7 +460,9 @@ class EmployeeRecoveryHttpIntegrationTest extends LoginCompletionFixture {
                 .andExpect(jsonPath("$.challengeId").isString()).andExpect(jsonPath("$.expiresAt").isString())
                 .andReturn();
         var body = json.readTree(response.getResponse().getContentAsString());
-        assertThat(body.size()).isEqualTo(3);
+        assertThat(body.path("codeLength").asInt()).isEqualTo(8);
+        assertThat(body.path("serverTime").asString()).isEqualTo(clock.instant().toString());
+        assertThat(body.size()).isEqualTo(body.has("resendOutcome") ? 7 : 6);
         return body;
     }
 

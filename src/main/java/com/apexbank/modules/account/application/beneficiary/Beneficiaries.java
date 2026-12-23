@@ -1,5 +1,7 @@
 package com.apexbank.modules.account.application.beneficiary;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.application.query.AccountViews.Recipient;
@@ -68,7 +70,7 @@ public class Beneficiaries {
         var challenge = otp().startBeneficiary(actor, target.accountId(), target.generation(), ip,
                 () -> lockCurrentRouting(target.accountId()));
         return new Verification(challenge.challengeId(), challenge.challengeId(), target.recipient().accountNumber(),
-                target.recipient().accountHolderName(), target.recipient().ifsc(), "VERIFIED", challenge.expiresAt());
+                target.recipient().accountHolderName(), target.recipient().ifsc(), "VERIFIED", challenge.expiresAt(), challenge.timing());
     }
 
     public Challenge verifyOtp(AuthenticatedIdentity actor, UUID challenge, String code, String ip) {
@@ -223,7 +225,7 @@ public class Beneficiaries {
     }
 
     public record Verification(UUID verificationId, UUID challengeId, String accountNumber, String accountHolderName,
-                               String ifsc, String status, Instant expiresAt) {}
+                               String ifsc, String status, Instant expiresAt, @JsonUnwrapped OtpChallengeTiming timing) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Details(UUID beneficiaryId, String status, String nickname, Recipient recipient, Instant usableAt) {}

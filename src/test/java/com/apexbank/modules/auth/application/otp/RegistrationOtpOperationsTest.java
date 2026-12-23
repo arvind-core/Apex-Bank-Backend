@@ -1,6 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
 import com.apexbank.modules.auth.application.registration.context.RegistrationContext;
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
 import com.apexbank.modules.auth.domain.otp.OtpPolicy;
 import com.apexbank.modules.customer.application.identity.CustomerIdentityService;
 import com.apexbank.shared.exception.ApexBankException;
@@ -51,6 +52,9 @@ class RegistrationOtpOperationsTest {
         Instant expiry =
                 Instant.parse("2026-01-01T10:05:00Z");
 
+        Instant issuedAt = expiry.minusSeconds(300);
+        var timing = new OtpChallengeTiming(6, issuedAt.plusSeconds(30), issuedAt, null, null);
+
         RegistrationContext registration =
                 mock(RegistrationContext.class);
 
@@ -71,7 +75,8 @@ class RegistrationOtpOperationsTest {
                                         "customer@example.com",
                                         "123456"
                                 ),
-                                true
+                                true,
+                                timing
                         )
                 );
 
@@ -86,6 +91,8 @@ class RegistrationOtpOperationsTest {
         assertThat(result.expiresAt())
                 .isEqualTo(expiry);
 
+        assertThat(result.timing()).isEqualTo(timing);
+
         assertThat(result.toString())
                 .doesNotContain(
                         "123456",
@@ -96,7 +103,8 @@ class RegistrationOtpOperationsTest {
                 .extracting(component -> component.getName())
                 .containsExactly(
                         "challengeReference",
-                        "expiresAt"
+                        "expiresAt",
+                        "timing"
                 );
 
         verify(issuer).issueRegistration(

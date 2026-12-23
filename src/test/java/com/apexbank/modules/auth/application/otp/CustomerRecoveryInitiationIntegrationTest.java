@@ -1,6 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
 import com.apexbank.TestcontainersConfiguration;
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.recovery.delivery.RecoveredLoginIdDelivery;
 import com.apexbank.modules.auth.application.session.SessionService;
@@ -26,6 +27,7 @@ import java.net.http.HttpResponse;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -152,8 +154,13 @@ class CustomerRecoveryInitiationIntegrationTest {
         var syntheticBody = json.readTree(unknown.getResponse().getContentAsByteArray());
         var knownRow = challenge(UUID.fromString(realBody.path("challengeId").stringValue()));
         var unknownRow = challenge(UUID.fromString(syntheticBody.path("challengeId").stringValue()));
-        assertThat(realBody.size()).isEqualTo(3);
-        assertThat(syntheticBody.size()).isEqualTo(3);
+        assertThat(realBody.propertyNames()).containsExactlyInAnyOrder(
+                "status", "challengeId", "expiresAt", "codeLength", "resendAvailableAt", "serverTime");
+        assertThat(syntheticBody.propertyNames()).isEqualTo(realBody.propertyNames());
+        for (String field : List.of("codeLength", "resendAvailableAt", "serverTime")) {
+            assertThat(syntheticBody.path(field)).isEqualTo(realBody.path(field));
+        }
+        assertThat(realBody.path("codeLength").asInt()).isEqualTo(6);
         assertThat(knownRow.getUserAccount().getId()).isEqualTo(customer.id());
         assertThat(((Number) knownRow.getContextPayload().get("authRevision")).longValue())
                 .isEqualTo(accounts.findById(customer.id()).orElseThrow().getAuthRevision());
@@ -243,6 +250,37 @@ class CustomerRecoveryInitiationIntegrationTest {
         verify(emailSender).send(eq(customer.email()), anyString(), anyString());
         assertThat(challenges.findByOwnerAndPurpose(customer.id(), OtpPurpose.FORGOT_PASSWORD,
                 java.util.List.of(com.apexbank.modules.auth.domain.otp.OtpChallengeStatus.PENDING))).hasSize(1);
+    }
+
+    @Test
+    void realAndSyntheticResendsReportMatchingCooldownsAndActualCodeLengths() {
+        var customer = customer();
+        var real = recovery.forgotPassword(customer.loginId(), ip());
+        var synthetic = recovery.forgotPassword("absent-" + UUID.randomUUID(), ip());
+        clock.advance(20);
+        var realReuse = recovery.resend(real.challengeId(), ip());
+        var syntheticReuse = recovery.resend(synthetic.challengeId(), ip());
+        assertThat(realReuse.timing()).isEqualTo(syntheticReuse.timing());
+        assertThat(realReuse.timing().codeLength()).isEqualTo(6);
+        assertThat(realReuse.timing().resendOutcome()).isEqualTo(OtpChallengeTiming.ResendOutcome.REUSED);
+        assertThat(realReuse.timing().resendAvailableAt()).isEqualTo(clock.instant().plusSeconds(40));
+        verify(emailSender).send(eq(customer.email()), anyString(), anyString());
+
+        jdbc.sql("UPDATE bank_configuration SET otp_length = 5").update();
+        try {
+            clock.advance(40);
+            var realRotation = recovery.resend(real.challengeId(), ip());
+            var syntheticRotation = recovery.resend(synthetic.challengeId(), ip());
+            assertThat(realRotation.timing()).isEqualTo(syntheticRotation.timing());
+            assertThat(realRotation.timing().codeLength()).isEqualTo(5);
+            assertThat(realRotation.timing().resendOutcome()).isEqualTo(OtpChallengeTiming.ResendOutcome.REQUESTED);
+            assertThat(realRotation.expiresAt()).isEqualTo(real.expiresAt());
+            assertThat(syntheticRotation.expiresAt()).isEqualTo(synthetic.expiresAt());
+            verify(emailSender, times(2)).send(eq(customer.email()), anyString(), anyString());
+            verifyNoMoreInteractions(emailSender);
+        } finally {
+            jdbc.sql("UPDATE bank_configuration SET otp_length = 6").update();
+        }
     }
 
     @Test

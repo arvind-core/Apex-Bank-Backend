@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
@@ -58,7 +60,7 @@ public class CustomerTelegramLink {
         try {
             var issued = otp.start(actor, unlink ? OtpPurpose.TELEGRAM_UNLINK : OtpPurpose.TELEGRAM_LINK,
                     OtpRequestContext.fromTrustedIp(ip));
-            return new Factor("SECOND_FACTOR_REQUIRED", issued.challengeReference(), issued.expiresAt());
+            return new Factor("SECOND_FACTOR_REQUIRED", issued.challengeReference(), issued.expiresAt(), issued.timing());
         } catch (DataAccessException | TransactionException unavailable) {
             throw EmailChangeAccountAccess.authenticationUnavailable();
         }
@@ -261,7 +263,7 @@ public class CustomerTelegramLink {
     }
 
     private enum Verification { PENDING, CONTENDED, LINKED }
-    public record Factor(String status, UUID challengeId, Instant expiresAt) {}
+    public record Factor(String status, UUID challengeId, Instant expiresAt, @JsonUnwrapped OtpChallengeTiming timing) {}
     public record PendingLink(String status, String botLink, Instant expiresAt) {
         @Override public String toString() { return "PendingTelegramLink[REDACTED]"; }
     }

@@ -3,6 +3,7 @@ package com.apexbank.modules.dashboard.api;
 import com.apexbank.modules.dashboard.application.PendingRequests;
 import com.apexbank.modules.dashboard.application.PendingRequests.Filter;
 import com.apexbank.modules.dashboard.application.PendingRequests.Page;
+import com.apexbank.modules.dashboard.application.PendingRequests.Status;
 import com.apexbank.modules.dashboard.application.PendingRequests.Type;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthBrowserOrigin;
@@ -27,7 +28,7 @@ import org.springframework.web.bind.annotation.RestController;
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 @Conditional(CustomerDashboardHttpEnabled.class)
 class PendingRequestsController {
-    private static final Set<String> PARAMETERS = Set.of("requestType", "page", "pageSize", "sort");
+    private static final Set<String> PARAMETERS = Set.of("requestType", "status", "page", "pageSize", "sort");
     private final PendingRequests requests;
 
     @GetMapping(path = "/api/v1/customers/me/pending-requests", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -48,7 +49,9 @@ class PendingRequestsController {
         }
         try {
             String type = parameters.getFirst("requestType");
-            return new Filter(type == null ? null : Type.valueOf(type), number(parameters, "page", 0),
+            String status = parameters.getFirst("status");
+            return new Filter(type == null ? null : Type.valueOf(type), status == null ? null : Status.valueOf(status),
+                    number(parameters, "page", 0),
                     number(parameters, "pageSize", 20), "createdAt,asc".equals(sort));
         } catch (IllegalArgumentException invalidFilter) {
             throw invalid();

@@ -182,6 +182,28 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
         assertThat(page(owner, "?pageSize=3&page=3").path("totalPages").asLong()).isEqualTo(4);
         assertThat(page(owner, "?pageSize=3&page=1000").path("totalElements").asLong()).isEqualTo(10);
         assertThat(page(owner, "?sort=createdAt,asc").path("items")).isEqualTo(all.path("items"));
+        var pendingOnly = page(owner, "?status=PENDING&pageSize=2&page=2");
+        assertThat(pendingOnly.path("totalElements").asLong()).isEqualTo(6);
+        assertThat(pendingOnly.path("totalPages").asLong()).isEqualTo(3);
+        assertThat(pendingOnly.path("items").valueStream().map(row -> row.path("status").asString()))
+                .containsExactly("PENDING", "PENDING");
+
+        String pendingMoney = "?requestType=MONEY_REQUEST&status=PENDING&pageSize=1&page=";
+        var firstMoney = page(owner, pendingMoney + "0");
+        var secondMoney = page(owner, pendingMoney + "1");
+        var afterMoney = page(owner, pendingMoney + "2");
+        assertThat(firstMoney.path("totalElements").asLong()).isEqualTo(2);
+        assertThat(secondMoney.path("totalPages").asLong()).isEqualTo(2);
+        assertThat(afterMoney.path("totalElements").asLong()).isEqualTo(2);
+        assertThat(afterMoney.path("items").isEmpty()).isTrue();
+        assertThat(List.of(firstMoney.path("items").get(0), secondMoney.path("items").get(0)))
+                .containsExactlyElementsOf(page(owner, "?requestType=MONEY_REQUEST").path("items").valueStream().toList());
+        var incompatible = page(owner, "?requestType=MONEY_REQUEST&status=SCHEDULED");
+        assertThat(incompatible.path("totalElements").asLong()).isZero();
+        assertThat(incompatible.path("items").isEmpty()).isTrue();
+        assertThat(row(page(peer, "?status=PENDING&requestType=MONEY_REQUEST"), outward)
+                .path("direction").asString()).isEqualTo("INCOMING");
+
         var preview = pending.latest(owner, START);
         assertThat(preview.totalElements()).isEqualTo(10);
         assertThat(preview.items()).extracting(item -> item.requestId().toString())
@@ -236,8 +258,10 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
         check(row(page(owner, "?requestType=SCHEDULED_PAYMENT"), scheduled), "SCHEDULED", true);
         schedules.cancel(owner, scheduled);
         assertThat(page(owner, "?requestType=SCHEDULED_PAYMENT").path("totalElements").asLong()).isZero();
+        clock.instant = START.plus(Duration.ofHours(1)).minusNanos(1000);
+        assertThat(page(owner, "?requestType=MONEY_REQUEST&status=PENDING").path("totalElements").asLong()).isOne();
         clock.instant = START.plus(Duration.ofHours(1));
-        assertThat(page(owner, "?requestType=MONEY_REQUEST").path("totalElements").asLong()).isZero();
+        assertThat(page(owner, "?requestType=MONEY_REQUEST&status=PENDING").path("totalElements").asLong()).isZero();
         assertThat(jdbc.sql("SELECT count(*) FROM money_request WHERE id = :id").param("id", inward).query(Long.class).single()).isEqualTo(1);
         assertThat(page(owner, "").path("totalElements").asLong()).isEqualTo(5);
         clock.instant = START.plus(Duration.ofDays(10));
@@ -277,13 +301,15 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
         UUID source = account(owner, AccountType.SAVINGS);
         UUID destination = account(peer, AccountType.SAVINGS);
         UUID scheduled = schedule(owner, source, peer, destination);
-        clock.instant = START.plusSeconds(1800).plusNanos(1000);
-        assertThat(page(owner, "?requestType=SCHEDULED_PAYMENT").path("items").isEmpty()).isTrue();
+        clock.instant = START.plusSeconds(1800);
+        check(row(page(owner, "?requestType=SCHEDULED_PAYMENT&status=SCHEDULED"), scheduled), "SCHEDULED", true);
+        clock.instant = clock.instant.plusNanos(1000);
+        assertThat(page(owner, "?requestType=SCHEDULED_PAYMENT&status=SCHEDULED").path("items").isEmpty()).isTrue();
         assertThat(page(peer, "?requestType=SCHEDULED_PAYMENT").path("items").isEmpty()).isTrue();
 
         var transaction = new TransactionTemplate(transactions);
         transaction.executeWithoutResult(tx -> entities.find(ScheduledPayment.class, scheduled).begin(START.plusSeconds(1200)));
-        check(row(page(owner, "?requestType=SCHEDULED_PAYMENT"), scheduled), "PROCESSING", false);
+        check(row(page(owner, "?requestType=SCHEDULED_PAYMENT&status=PROCESSING"), scheduled), "PROCESSING", false);
         mvc.perform(delete("/api/v1/scheduled-payments/" + scheduled).header(HttpHeaders.AUTHORIZATION, bearer(owner)))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SCHEDULE_NOT_CANCELLABLE"));
         transaction.executeWithoutResult(tx -> entities.find(ScheduledPayment.class, scheduled).finish(false, clock.instant()));
@@ -320,14 +346,15 @@ class PendingRequestsHttpIntegrationTest extends DebitCardFixtures {
         assertThat(page(owner, "").path("totalElements").asLong()).isZero();
         assertThat(page(owner, "").path("items").isEmpty()).isTrue();
         for (String input : List.of("requestType=money_request", "requestType=", "requestType=MONEY_REQUEST&requestType=MONEY_REQUEST",
-                "sort=status,asc", "page=1001", "page=-1", "page=1&page=2", "pageSize=0", "pageSize=101", "owner=private-marker")) {
+                "status=pending", "status=", "status=PENDING&status=PENDING", "status=PENDING&status=SCHEDULED",
+                "status=PAID", "sort=status,asc", "page=1001", "page=-1", "page=1&page=2", "pageSize=0", "pageSize=101", "owner=private-marker")) {
             mvc.perform(get(PATH + "?" + input).header(HttpHeaders.AUTHORIZATION, bearer)).andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value("VALIDATION_FAILED")).andExpect(header().string("Cache-Control", "no-store"));
         }
         mvc.perform(get(PATH)).andExpect(status().isUnauthorized());
         mvc.perform(get(PATH).header(HttpHeaders.AUTHORIZATION, "Bearer invalid")).andExpect(status().isUnauthorized());
         for (Actor employee : List.of(admin, branchManager)) {
-            mvc.perform(get(PATH).header(HttpHeaders.AUTHORIZATION, bearer(employee))).andExpect(status().isForbidden());
+            mvc.perform(get(PATH + "?status=PENDING").header(HttpHeaders.AUTHORIZATION, bearer(employee))).andExpect(status().isForbidden());
         }
         mvc.perform(delete(PATH).header(HttpHeaders.AUTHORIZATION, bearer)).andExpect(status().isForbidden());
         mvc.perform(get(PATH).header(HttpHeaders.AUTHORIZATION, bearer).header(HttpHeaders.ORIGIN, "https://other.test"))

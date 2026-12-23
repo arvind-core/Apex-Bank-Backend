@@ -73,13 +73,13 @@ class OtpChallengeRotator {
                 challenge.getLastCodeIssuedAt()
                         .plus(policy.resendCooldown()))) {
 
-            return IssuanceResult.reused(challenge);
+            return IssuanceResult.reused(challenge, policy, now);
         }
 
         requireRotationAuthorization(
                 challenge, rotationReference);
 
-        rotateSyntheticVerifier(challenge, now);
+        rotateSyntheticVerifier(challenge, policy.length(), now);
 
         repository.saveAndFlush(challenge);
 
@@ -103,7 +103,7 @@ class OtpChallengeRotator {
             });
         }
 
-        return IssuanceResult.changed(challenge, null);
+        return IssuanceResult.changed(challenge, null, policy, now);
     }
 
     IssuanceResult reuseOrRotateRealChallenge(
@@ -126,7 +126,7 @@ class OtpChallengeRotator {
                 challenge.getLastCodeIssuedAt()
                         .plus(policy.resendCooldown())
         )) {
-            return IssuanceResult.reused(challenge);
+            return IssuanceResult.reused(challenge, policy, now);
         }
 
         requireRotationAuthorization(
@@ -162,7 +162,7 @@ class OtpChallengeRotator {
                 new Delivery(
                         challenge.getTargetEmail(),
                         replacementCode
-                )
+                ), policy, now
         );
     }
 
@@ -185,7 +185,7 @@ class OtpChallengeRotator {
             );
 
             if (!challenge.getCodeHash().equals(candidateHash)) {
-                challenge.rotateCode(candidateHash, now);
+                challenge.rotateCode(candidateHash, now, candidateCode.length());
 
                 return candidateCode;
             }
@@ -198,6 +198,7 @@ class OtpChallengeRotator {
 
     private void rotateSyntheticVerifier(
             OtpChallenge challenge,
+            int codeLength,
             Instant now
     ) {
         for (int attempt = 0;
@@ -208,7 +209,7 @@ class OtpChallengeRotator {
                     hasher.generateSyntheticVerifier();
 
             if (!challenge.getCodeHash().equals(candidateHash)) {
-                challenge.rotateCode(candidateHash, now);
+                challenge.rotateCode(candidateHash, now, codeLength);
 
                 return;
             }

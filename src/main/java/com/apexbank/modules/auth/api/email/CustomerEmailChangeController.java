@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.api.email;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.apexbank.shared.security.AuthBrowserOrigin;
 import com.apexbank.modules.auth.api.security.OtpClientIpResolver;
 import com.apexbank.modules.auth.application.otp.OtpChallengeApplicationService;
@@ -42,7 +44,7 @@ class CustomerEmailChangeController {
         var body = CustomerEmailChangeRequest.start(json, input);
         var challenge = emailChange.startEmailChange(actor, body.newEmail(), clientIp.resolve(request));
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore())
-                .body(new Challenge(challenge.status(), challenge.challengeId(), challenge.expiresAt()));
+                .body(new Challenge(challenge.status(), challenge.challengeId(), challenge.expiresAt(), challenge.timing()));
     }
 
     @PutMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -54,7 +56,7 @@ class CustomerEmailChangeController {
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
     }
 
-    record Challenge(String status, UUID challengeId, Instant expiresAt) {}
+    record Challenge(String status, UUID challengeId, Instant expiresAt, @JsonUnwrapped OtpChallengeTiming timing) {}
 
     static class HttpEnabled implements Condition {
         @Override

@@ -230,6 +230,8 @@ class ArchitectureTest {
                 "lockAccounts", "com.apexbank.modules.finance.application.central.CentralLedgerPosting");
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "transfer",
                 "com.apexbank.modules.finance.application.central.TransferFunds");
+        assertExclusiveCaller("com.apexbank.modules.finance.application.central.CentralLedgerPosting", "transferReviewed",
+                "com.apexbank.modules.finance.application.central.TransferFunds");
         assertExclusiveCaller("com.apexbank.modules.finance.application.central.TransferFunds", "execute",
                 "com.apexbank.modules.account.application.transfer.ExecuteAccountTransfer");
         assertExclusiveCaller("com.apexbank.modules.account.domain.Account", "applyTransferDelta",

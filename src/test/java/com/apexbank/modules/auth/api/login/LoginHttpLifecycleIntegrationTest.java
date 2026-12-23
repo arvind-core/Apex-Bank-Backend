@@ -215,10 +215,32 @@ class LoginHttpLifecycleIntegrationTest {
                 .header(HttpHeaders.ORIGIN, "https://unrelated.example"))
                 .andExpect(status().isForbidden()).andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
 
-        clock.advance(Duration.ofSeconds(61));
-        mvc.perform(post(CHALLENGES + id + "/resend")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("RESENT")).andExpect(jsonPath("$.challengeId").value(id));
-        String currentCode = latestCode();
+        assertThat(pending.path("codeLength").asInt()).isEqualTo(6);
+        assertThat(Instant.parse(pending.path("resendAvailableAt").asString()))
+                .isEqualTo(clock.instant().plusSeconds(60));
+        assertThat(Instant.parse(pending.path("serverTime").asString())).isEqualTo(clock.instant());
+        String currentCode;
+        jdbc.sql("UPDATE bank_configuration SET otp_length = 7, otp_resend_cooldown_seconds = 55").update();
+        try {
+            clock.advance(Duration.ofSeconds(18));
+            mvc.perform(post(CHALLENGES + id + "/resend")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.resendOutcome").value("REUSED"))
+                    .andExpect(jsonPath("$.codeLength").value(6))
+                    .andExpect(jsonPath("$.expiresAt").value(pending.path("expiresAt").asString()))
+                    .andExpect(jsonPath("$.resendAvailableAt").value(clock.instant().plusSeconds(37).toString()))
+                    .andExpect(jsonPath("$.serverTime").value(clock.instant().toString()));
+            assertThat(latestCode()).isEqualTo(oldCode);
+            clock.advance(Duration.ofSeconds(37));
+            mvc.perform(post(CHALLENGES + id + "/resend")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("RESENT")).andExpect(jsonPath("$.challengeId").value(id))
+                    .andExpect(jsonPath("$.resendOutcome").value("REQUESTED"))
+                    .andExpect(jsonPath("$.expiresAt").value(pending.path("expiresAt").asString()))
+                    .andExpect(jsonPath("$.codeLength").value(7))
+                    .andExpect(jsonPath("$.resendAvailableAt").value(clock.instant().plusSeconds(55).toString()));
+            currentCode = latestCode(7, null);
+        } finally {
+            jdbc.sql("UPDATE bank_configuration SET otp_length = 6, otp_resend_cooldown_seconds = 60").update();
+        }
         mvc.perform(jsonPost(COMPLETE, challengeBody(id, oldCode)))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_OTP"));
 

@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
 import java.util.concurrent.TimeUnit;
 import com.apexbank.modules.auth.application.recovery.delivery.RecoveredLoginIdDelivery;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -727,7 +728,8 @@ class OtpChallengeVerifier {
                     new VerifiedChallenge(
                             challenge.getChallengeReference(),
                             challenge.getPurpose(),
-                            challenge.getExpiresAt()
+                            challenge.getExpiresAt(),
+                            challenge.getVerifiedAt()
                     )
             );
         }
@@ -736,8 +738,12 @@ class OtpChallengeVerifier {
     record VerifiedChallenge(
             UUID challengeReference,
             OtpPurpose purpose,
-            Instant expiresAt
+            Instant expiresAt,
+            Instant verifiedAt
     ) {
+        OtpChallengeTiming timing() {
+            return OtpChallengeTiming.verified(verifiedAt, expiresAt);
+        }
     }
 
     private enum VerificationFlow {

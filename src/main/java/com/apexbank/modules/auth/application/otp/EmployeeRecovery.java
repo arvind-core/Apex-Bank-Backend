@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
@@ -140,13 +142,13 @@ public class EmployeeRecovery {
                 var existing = singleActiveChallenge(candidates.stream().filter(challenge ->
                         real ? matches(challenge, owner, destination, identity) : challenge.isSynthetic()).toList(), now);
                 if (existing != null) {
-                    return IssuanceResult.reused(existing);
+                    return IssuanceResult.reused(existing, policy, now);
                 }
                 return real ? issuer.createRealChallengeWithContext(owner, purpose, destination.email(),
                         binding(identity, owner, destination), policy, now)
                         : issuer.createSyntheticChallenge(purpose, identity, policy, now);
             });
-            return deliver(result, ownerId, identity);
+            return deliver(result, ownerId, identity, false);
         } catch (DataAccessException | TransactionException unavailable) {
             throw RecoveryOtpIssuer.recoveryUnavailable();
         }
@@ -180,9 +182,9 @@ public class EmployeeRecovery {
                 return destination != null && destination.isCurrentAt(now)
                         && matches(challenge, owner, destination, hint.identity())
                         ? rotator.reuseOrRotateRealChallenge(challenge, destination.email(), policy, now, reference)
-                        : IssuanceResult.reused(challenge);
+                        : IssuanceResult.reused(challenge, policy, now);
             });
-            return deliver(result, hint.ownerId(), hint.identity());
+            return deliver(result, hint.ownerId(), hint.identity(), true);
         } catch (DataAccessException | TransactionException unavailable) {
             throw RecoveryOtpIssuer.recoveryUnavailable();
         }
@@ -286,7 +288,7 @@ public class EmployeeRecovery {
         }
     }
 
-    private Challenge deliver(IssuanceResult result, UUID ownerId, OtpRecoveryIdentity identity) {
+    private Challenge deliver(IssuanceResult result, UUID ownerId, OtpRecoveryIdentity identity, boolean resend) {
         var issued = result.issued();
         try {
             delivery.complete(issued, result.snapshot(), () -> {
@@ -311,7 +313,8 @@ public class EmployeeRecovery {
         } catch (DataAccessException | TransactionException unavailable) {
             RecoveryOtpIssuer.recoveryUnavailable();
         }
-        return new Challenge("VERIFICATION_REQUIRED", issued.challengeReference(), issued.expiresAt());
+        return new Challenge("VERIFICATION_REQUIRED", issued.challengeReference(), issued.expiresAt(),
+                resend ? issued.resendTiming() : issued.timing());
     }
 
     private UserAccount lockAccount(UUID ownerId) {
@@ -383,7 +386,7 @@ public class EmployeeRecovery {
         return OtpVerificationContract.rejected(OtpVerificationOutcome.INVALID_CHALLENGE);
     }
 
-    public record Challenge(String status, UUID challengeId, Instant expiresAt) {
+    public record Challenge(String status, UUID challengeId, Instant expiresAt, @JsonUnwrapped OtpChallengeTiming timing) {
         @Override public String toString() { return "EmployeeRecoveryChallenge[REDACTED]"; }
     }
 

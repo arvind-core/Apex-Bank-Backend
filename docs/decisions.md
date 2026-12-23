@@ -138,10 +138,9 @@ Use one Loans & EMIs section for loan products, applications, loan details, EMI 
 
 Use one consolidated Pending Requests list with filters by request type and status, access to request details, and status/expiry/cancellation information where applicable. Only show cancellation controls when the backend permits cancellation, and confirm before sending the cancellation request.
 
-The customer API provides the request type filter documented in
-[API §33.8.1](api.md#3381-customer-pending-requests). It reports status for
-each row. The active state and the cancellation control follow the owning
-workflow.
+The customer API supports request type and status filters together before
+pagination. The active state and cancellation control follow the owning
+workflow. [API §33.8.1](api.md#3381-customer-pending-requests)
 
 ### 8.12 — Notifications
 
@@ -867,6 +866,12 @@ identity changes and change-and-restore sequences. Application mutations must
 acquire account locks before touching associated identity or challenge rows.
 No password-derived value is persisted in LOGIN context.
 
+Persist the issued OTP length on the pending row. Report that length and a
+server-time sample with the effective resend deadline. An unknown legacy
+length stays absent until rotation. Recoveries expose the same public timing
+for real and synthetic challenges. Keep the existing resend statuses and
+make cooldown reuse explicit without exposing delivery outcomes.
+
 Approved continuation behavior: valid pending challenges may be reused within
 cooldown measured from the last code issuance. A permitted rotation changes the
 code on the same challenge, preserving its UUID, expiry, attempts and binding.
@@ -1318,6 +1323,22 @@ Use Git history and source as implementation checkpoints. The implementation age
 - Keep financial records and 24-hour idempotency outcomes independent of
   temporary request deletion.
 
+## Customer payment quotations
+
+- Reuse payment eligibility and pricing for review. Store a five-minute
+  customer-bound quotation separately from financial and scheduled records.
+  Cap validity at an earlier money-request deadline when applicable.
+- Validate an exact fee match at customer confirmation. For scheduled
+  payments, store that fee as the existing authorization ceiling and let
+  the worker apply a lower fee.
+- Make a quote single-use for each finalized attempt. Include the quote ID
+  in OTP and idempotency bindings so a retained replay stays independent
+  of quote expiry and cleanup.
+- Keep the original submission contract for clients that omit the quote ID.
+  Require the review flow for the new frontend.
+- Expire quotes using PostgreSQL time and include them in the bounded
+  customer request cleanup worker and local fallback.
+
 ## 19. Decisions intentionally deferred
 
 These are not silently settled by this file and must be handled in the relevant planning phase or during implementation where appropriate:
@@ -1360,7 +1381,8 @@ number operations return a service-unavailable error. A partial, malformed
 or duplicate configuration fails startup. Preserve the active keys across
 restarts and back them up according to deployment policy. Key rotation
 requires a coordinated data migration or credential reset strategy before
-replacing any key. Full-card reveal and CVV are deferred.
+replacing any key. Debit and credit card responses are masked-only. Full-card
+reveal and CVV retrieval are deferred.
 
 Authenticate as an eligible Admin to initialize the typed policy through
 the configuration API after the standard bank-configuration setup. Use

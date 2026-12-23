@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.api.registration;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.apexbank.modules.auth.api.security.OtpClientIpResolver;
 import com.apexbank.modules.auth.application.registration.RegistrationCompletionService;
 import com.apexbank.modules.auth.application.registration.RegistrationInitiationService;
@@ -89,7 +91,8 @@ public class RegistrationController {
                         new InitiationResponse(
                                 result.status(),
                                 result.challengeId(),
-                                result.expiresAt()
+                                result.expiresAt(),
+                                result.timing()
                         )
                 );
     }
@@ -166,7 +169,8 @@ public class RegistrationController {
     public record InitiationResponse(
             String status,
             UUID challengeId,
-            Instant expiresAt
+            Instant expiresAt,
+            @JsonUnwrapped OtpChallengeTiming timing
     ) {
     }
 

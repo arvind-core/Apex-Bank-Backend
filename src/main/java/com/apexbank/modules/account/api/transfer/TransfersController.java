@@ -51,6 +51,8 @@ import static com.apexbank.modules.account.api.AccountPaymentRequest.invalid;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.number;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.optionalText;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.payload;
+import static com.apexbank.modules.account.api.AccountPaymentRequest.paymentPayload;
+import static com.apexbank.modules.account.api.AccountPaymentRequest.quoteId;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.text;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.uuid;
 
@@ -110,44 +112,81 @@ class TransfersController {
     @PostMapping(path = TRANSFERS + "/account-ifsc", consumes = JSON, produces = JSON)
     ResponseEntity<?> accountIfsc(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request,
                                   InputStream input) {
-        var body = payload(json, request, input, Set.of("sourceAccountId", "destinationAccountNumber", "destinationIfsc",
-                "amount", "remark", "verificationChallengeId", "beneficiaryId"));
+        return accountIfsc(actor, request, input, false);
+    }
+
+    @PostMapping(path = TRANSFERS + "/account-ifsc/quote", consumes = JSON, produces = JSON)
+    ResponseEntity<?> quoteAccountIfsc(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request,
+                                       InputStream input) {
+        return accountIfsc(actor, request, input, true);
+    }
+
+    private ResponseEntity<?> accountIfsc(AuthenticatedIdentity actor, HttpServletRequest request, InputStream input,
+                                          boolean quote) {
+        var body = paymentPayload(json, request, input, Set.of("sourceAccountId", "destinationAccountNumber", "destinationIfsc",
+                "amount", "remark", "beneficiaryId"), quote, false);
         if (body.has("beneficiaryId")) {
             if (body.has("destinationAccountNumber") || body.has("destinationIfsc")) {
                 throw invalid();
             }
-            return submit(actor, request, body, Method.ACCOUNT_IFSC, null, uuid(text(body, "beneficiaryId")), null, null);
+            return transfer(actor, request, body, quote, Method.ACCOUNT_IFSC, null, uuid(text(body, "beneficiaryId")), null, null);
         }
-        return submit(actor, request, body, Method.ACCOUNT_IFSC, null, null,
+        return transfer(actor, request, body, quote, Method.ACCOUNT_IFSC, null, null,
                 number(body, "destinationAccountNumber"), ifsc(body, "destinationIfsc"));
     }
 
     @PostMapping(path = TRANSFERS + "/own-account", consumes = JSON, produces = JSON)
     ResponseEntity<?> ownAccount(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request,
                                   InputStream input) {
-        var body = payload(json, request, input, Set.of("sourceAccountId", "destinationAccountId", "amount", "remark",
-                "verificationChallengeId"));
-        return submit(actor, request, body, Method.OWN_ACCOUNT, uuid(text(body, "destinationAccountId")), null, null, null);
+        return ownAccount(actor, request, input, false);
+    }
+
+    @PostMapping(path = TRANSFERS + "/own-account/quote", consumes = JSON, produces = JSON)
+    ResponseEntity<?> quoteOwnAccount(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request,
+                                      InputStream input) {
+        return ownAccount(actor, request, input, true);
+    }
+
+    private ResponseEntity<?> ownAccount(AuthenticatedIdentity actor, HttpServletRequest request, InputStream input,
+                                          boolean quote) {
+        var body = paymentPayload(json, request, input, Set.of("sourceAccountId", "destinationAccountId", "amount", "remark"),
+                quote, false);
+        return transfer(actor, request, body, quote, Method.OWN_ACCOUNT, uuid(text(body, "destinationAccountId")), null, null, null);
     }
 
     @PostMapping(path = TRANSFERS + "/upi", consumes = JSON, produces = JSON)
     ResponseEntity<?> payUpi(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request, InputStream input) {
-        return payAddress(actor, request, input, Kind.UPI, "destinationUpiAddress");
+        return payAddress(actor, request, input, Kind.UPI, "destinationUpiAddress", false);
     }
 
     @PostMapping(path = TRANSFERS + "/phone", consumes = JSON, produces = JSON)
     ResponseEntity<?> payPhone(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request, InputStream input) {
-        return payAddress(actor, request, input, Kind.PHONE, "destinationPhoneNumber");
+        return payAddress(actor, request, input, Kind.PHONE, "destinationPhoneNumber", false);
+    }
+
+    @PostMapping(path = TRANSFERS + "/upi/quote", consumes = JSON, produces = JSON)
+    ResponseEntity<?> quoteUpi(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request, InputStream input) {
+        return payAddress(actor, request, input, Kind.UPI, "destinationUpiAddress", true);
+    }
+
+    @PostMapping(path = TRANSFERS + "/phone/quote", consumes = JSON, produces = JSON)
+    ResponseEntity<?> quotePhone(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request, InputStream input) {
+        return payAddress(actor, request, input, Kind.PHONE, "destinationPhoneNumber", true);
     }
 
     private ResponseEntity<?> payAddress(AuthenticatedIdentity actor, HttpServletRequest request, InputStream input,
-                                          Kind kind, String destinationField) {
-        var body = payload(json, request, input, Set.of("sourceAccountId", destinationField, "amount", "remark",
-                "upiPin", "verificationChallengeId"));
+                                         Kind kind, String destinationField, boolean quote) {
+        var body = paymentPayload(json, request, input, Set.of("sourceAccountId", destinationField, "amount", "remark"),
+                quote, true);
+        if (quote) {
+            var address = upiRecipients.address(text(body, destinationField), kind);
+            return response(HttpStatus.OK, transfers.quote(actor, uuid(text(body, "sourceAccountId")), null, null, null, null,
+                    address, Method.UPI, amount(body), optionalText(body, "remark")));
+        }
         var payment = paymentInput(request, body);
         var address = upiRecipients.address(text(body, destinationField), kind);
         return submitted(transfers.submitUpi(actor, payment.sourceId(), address, payment.amount(), payment.remark(),
-                text(body, "upiPin"), payment.key(), payment.proof(), payment.clientIp()));
+                text(body, "upiPin"), payment.key(), payment.proof(), payment.clientIp(), quoteId(body)));
     }
 
     @PostMapping(path = TRANSFERS + "/challenges/{challengeId}/verify", consumes = JSON, produces = JSON)
@@ -179,23 +218,32 @@ class TransfersController {
         return response(HttpStatus.OK, history.list(actor, query(params, uuid(accountId))));
     }
 
-    private ResponseEntity<?> submit(AuthenticatedIdentity actor, HttpServletRequest request, JsonNode body,
-                                     Method method, UUID destination, UUID beneficiary, String number, String ifsc) {
+    private ResponseEntity<?> transfer(AuthenticatedIdentity actor, HttpServletRequest request, JsonNode body, boolean quote,
+                                       Method method, UUID destination, UUID beneficiary, String number, String ifsc) {
+        if (quote) {
+            return response(HttpStatus.OK, transfers.quote(actor, uuid(text(body, "sourceAccountId")), destination, beneficiary,
+                    number, ifsc, null, method, amount(body), optionalText(body, "remark")));
+        }
         var payment = paymentInput(request, body);
         return submitted(transfers.submit(actor, payment.sourceId(), destination, beneficiary, number, ifsc, method,
-                payment.amount(), payment.remark(), payment.key(), payment.proof(), payment.clientIp()));
+                payment.amount(), payment.remark(), payment.key(), payment.proof(), payment.clientIp(), quoteId(body)));
     }
 
     private PaymentInput paymentInput(HttpServletRequest request, JsonNode body) {
+        var amount = amount(body);
+        String proof = optionalText(body, "verificationChallengeId");
+        var keys = Collections.list(request.getHeaders("Idempotency-Key"));
+        return new PaymentInput(uuid(text(body, "sourceAccountId")), amount, optionalText(body, "remark"),
+                keys.size() == 1 ? keys.getFirst() : null, proof == null ? null : uuid(proof),
+                AuthHttpActivation.requireDirectClientIp(environment, request));
+    }
+
+    private static BigDecimal amount(JsonNode body) {
         var amount = body.path("amount");
         if (!amount.isNumber()) {
             throw new ApexBankException("INVALID_TRANSFER_AMOUNT", HttpStatus.BAD_REQUEST, "A numeric amount is required.");
         }
-        String proof = optionalText(body, "verificationChallengeId");
-        var keys = Collections.list(request.getHeaders("Idempotency-Key"));
-        return new PaymentInput(uuid(text(body, "sourceAccountId")), amount.decimalValue(), optionalText(body, "remark"),
-                keys.size() == 1 ? keys.getFirst() : null, proof == null ? null : uuid(proof),
-                AuthHttpActivation.requireDirectClientIp(environment, request));
+        return amount.decimalValue();
     }
 
     private static ResponseEntity<?> submitted(Submission result) {

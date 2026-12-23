@@ -45,6 +45,8 @@ import tools.jackson.databind.json.JsonMapper;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.invalid;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.optionalText;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.payload;
+import static com.apexbank.modules.account.api.AccountPaymentRequest.paymentPayload;
+import static com.apexbank.modules.account.api.AccountPaymentRequest.quoteId;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.text;
 import static com.apexbank.modules.account.api.AccountPaymentRequest.uuid;
 
@@ -66,8 +68,17 @@ class ScheduledPaymentsController {
     @PostMapping(path = PATH, consumes = JSON, produces = JSON)
     ResponseEntity<?> create(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request,
                              InputStream input) {
-        var body = payload(json, request, input, Set.of("sourceAccountId", "sourceUpiId", "recipient", "amount",
-                "scheduledAt", "remark", "upiPin", "verificationChallengeId"));
+        return create(actor, request, input, false);
+    }
+
+    @PostMapping(path = PATH + "/quote", consumes = JSON, produces = JSON)
+    ResponseEntity<?> quote(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request, InputStream input) {
+        return create(actor, request, input, true);
+    }
+
+    private ResponseEntity<?> create(AuthenticatedIdentity actor, HttpServletRequest request, InputStream input, boolean quote) {
+        var body = paymentPayload(json, request, input, Set.of("sourceAccountId", "sourceUpiId", "recipient", "amount",
+                "scheduledAt", "remark"), quote, true);
         var recipient = body.path("recipient");
         if (!recipient.isObject() || !Set.of("type", "value").equals(recipient.propertyNames())) {
             throw invalid();
@@ -88,12 +99,16 @@ class ScheduledPaymentsController {
         } catch (DateTimeParseException invalidDate) {
             throw invalid();
         }
+        if (quote) {
+            return response(HttpStatus.OK, payments.quote(actor, uuid(text(body, "sourceAccountId")), text(body, "sourceUpiId"),
+                    address, amount.decimalValue(), at, optionalText(body, "remark")));
+        }
         var keys = Collections.list(request.getHeaders("Idempotency-Key"));
         var proof = optionalText(body, "verificationChallengeId");
         var result = payments.create(actor, uuid(text(body, "sourceAccountId")), text(body, "sourceUpiId"), address,
                 amount.decimalValue(), at, optionalText(body, "remark"), text(body, "upiPin"),
                 keys.size() == 1 ? keys.getFirst() : null, proof == null ? null : uuid(proof),
-                AuthHttpActivation.requireDirectClientIp(environment, request));
+                AuthHttpActivation.requireDirectClientIp(environment, request), quoteId(body));
         return switch (result) {
             case Created created -> {
                 if (!created.replayed()) {

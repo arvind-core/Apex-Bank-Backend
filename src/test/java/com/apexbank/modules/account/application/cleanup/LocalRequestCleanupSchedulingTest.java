@@ -79,7 +79,7 @@ class LocalRequestCleanupSchedulingTest {
         var transactions = mock(PlatformTransactionManager.class);
         var jdbc = mock(JdbcClient.class);
         var worker = new ScheduledRequestCleanup(Clock.systemUTC(), null, environment, null, null, null,
-                null, null, null, jdbc, transactions);
+                null, null, null, null, jdbc, transactions);
         worker.process(new RequestCleanupRequested(() -> { throw new AssertionError("Inactive worker read the budget"); }));
         verifyNoInteractions(transactions, jdbc);
     }

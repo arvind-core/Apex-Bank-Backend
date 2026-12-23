@@ -96,7 +96,7 @@ class CustomerEmailChangeHttpIntegrationTest extends LoginCompletionFixture {
 
         clearInvocations(email);
         var first = initiate(bearer, " " + target.toUpperCase(Locale.ROOT) + " ");
-        assertThat(first.propertyNames()).containsExactlyInAnyOrder("status", "challengeId", "expiresAt");
+        assertThat(first.propertyNames()).containsExactlyInAnyOrder("status", "challengeId", "expiresAt", "codeLength", "serverTime", "resendAvailableAt");
         assertThat(first.path("status").stringValue()).isEqualTo("VERIFICATION_REQUIRED");
         verify(email).send(eq(owner.email()), anyString(), anyString());
         var second = verifyCode(bearer, id(first), deliveredCode());

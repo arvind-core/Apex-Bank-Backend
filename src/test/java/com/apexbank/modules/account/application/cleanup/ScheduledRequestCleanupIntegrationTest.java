@@ -6,6 +6,7 @@ import com.apexbank.modules.account.application.branchtransfer.BranchTransferExp
 import com.apexbank.modules.account.application.cleanup.ScheduledRequestCleanup.Result;
 import com.apexbank.modules.account.application.closure.AccountClosures;
 import com.apexbank.modules.account.application.moneyrequest.MoneyRequests;
+import com.apexbank.modules.account.application.quotation.PaymentQuotes;
 import com.apexbank.modules.account.infrastructure.persistence.RequestCleanupScheduleStore;
 import com.apexbank.modules.account.infrastructure.persistence.RequestCleanupScheduleStore.Progress;
 import com.apexbank.modules.account.infrastructure.scheduling.ScheduledJobsHandler;
@@ -77,13 +78,16 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
     private static final LocalDate FIRST_DATE = LocalDate.of(2030, 1, 1);
     private static final Instant APPLICATION_NOW = FIRST_SLOT.plusNanos(123_456_999);
     private static final Instant APPLICATION_CUTOFF = APPLICATION_NOW.truncatedTo(ChronoUnit.MICROS);
-    private static final Result EMPTY_BATCH = new Result(0, 0, 0, 0);
+    private static final Result EMPTY_BATCH = new Result(0, 0, 0, 0, 0);
     private static final String MONEY = "money_request";
     private static final String CLOSURE = "account_closure_request";
     private static final String BRANCH = "branch_transfer_request";
     private static final String PROFILE = "customer_profile_change_request";
     private static final String BRANCH_AUDIT = "BRANCH_TRANSFER_REQUEST_EXPIRED";
     private static final String PROFILE_AUDIT = "CUSTOMER_PROFILE_CHANGE_EXPIRED";
+
+    @Autowired
+    private PaymentQuotes paymentQuotes;
 
     @Autowired private ScheduledRequestCleanup runner;
     @Autowired private RequestCleanupScheduleStore schedule;
@@ -116,6 +120,7 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
     @BeforeEach
     void preparePass() {
         jdbc.sql("DELETE FROM money_request").update();
+        jdbc.sql("DELETE FROM payment_quote").update();
         jdbc.sql("DELETE FROM account_closure_request").update();
         jdbc.sql("DELETE FROM branch_transfer_request WHERE status LIKE 'PENDING_%'").update();
         jdbc.sql("DELETE FROM customer_profile_change_request WHERE status = 'PENDING'").update();
@@ -136,6 +141,25 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
             assertThat(runner.runDueBatch(() -> 20_000)).isEmpty();
             assertThat(progress()).isEqualTo(new Progress(null, null));
         }
+    }
+
+    @Test
+    void removesOnlyExpiredPaymentQuotes() {
+        UUID expired = paymentQuote(databaseTime.now().minusSeconds(1));
+        UUID current = paymentQuote(databaseTime.now().plusSeconds(300));
+
+        assertThat(tick()).isEqualTo(new Result(0, 0, 0, 0, 1));
+        assertThat(exists("payment_quote", expired)).isFalse();
+        assertThat(exists("payment_quote", current)).isTrue();
+    }
+
+    private UUID paymentQuote(Instant expiry) {
+        return jdbc.sql("""
+                INSERT INTO payment_quote (id, user_account_id, instruction_digest, expires_at)
+                SELECT gen_random_uuid(), user_account_id, repeat('0', 64), :expiry FROM customer WHERE id = :customer
+                RETURNING id
+                """).param("customer", payer).param("expiry", expiry.atOffset(java.time.ZoneOffset.UTC))
+                .query(UUID.class).single();
     }
 
     @Test
@@ -199,7 +223,7 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
                 assertThat(jdbc.sql("SHOW statement_timeout").query(String.class).single()).isEqualTo("5s");
             }
             return 20_000;
-        })).contains(new Result(1, 0, 0, 0));
+        })).contains(new Result(1, 0, 0, 0, 0));
         assertThat(checks).hasValue(2);
     }
 
@@ -233,12 +257,12 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
             money(deadline);
         }
         List<UUID> ordered = jdbc.sql("SELECT id FROM money_request ORDER BY valid_till, id").query(UUID.class).list();
-        assertThat(tick()).isEqualTo(new Result(Math.min(count, 25), 0, 0, 0));
+        assertThat(tick()).isEqualTo(new Result(Math.min(count, 25), 0, 0, 0, 0));
         assertThat(jdbc.sql("SELECT id FROM money_request").query(UUID.class).list())
                 .containsExactlyElementsOf(ordered.subList(Math.min(count, 25), count));
         if (count >= 25) {
             assertThat(progress().activePass().slot()).isEqualTo(FIRST_DATE);
-            assertThat(tick()).isEqualTo(new Result(count - 25, 0, 0, 0));
+            assertThat(tick()).isEqualTo(new Result(count - 25, 0, 0, 0, 0));
         }
         assertThat(progress()).isEqualTo(new Progress(FIRST_DATE, null));
         assertThat(runner.runDueBatch(() -> 20_000)).isEmpty();
@@ -255,7 +279,7 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
             transfer(account, APPLICATION_CUTOFF);
             profile(customer(owner), APPLICATION_CUTOFF);
         }
-        assertThat(tick()).isEqualTo(new Result(25, 25, 25, 25));
+        assertThat(tick()).isEqualTo(new Result(25, 25, 25, 25, 0));
         var active = progress().activePass();
         assertThat(active.slot()).isEqualTo(FIRST_DATE);
         assertThat(active.applicationCutoff()).isEqualTo(APPLICATION_CUTOFF);
@@ -274,7 +298,7 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
         policy(23, 30);
         clock.now = FIRST_SLOT.plus(10, ChronoUnit.DAYS);
         var restarted = restarted(environment(true, "test"));
-        assertThat(restarted.runDueBatch(() -> 20_000)).contains(new Result(2, 2, 1, 1));
+        assertThat(restarted.runDueBatch(() -> 20_000)).contains(new Result(2, 2, 1, 1, 0));
         assertThat(progress()).isEqualTo(new Progress(FIRST_DATE, null));
         assertThat(exists(MONEY, lateMoney)).isTrue();
         assertThat(exists(CLOSURE, lateClosure)).isTrue();
@@ -282,7 +306,7 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
         assertThat(exists(PROFILE, lateProfile)).isTrue();
         assertThat(restarted.runDueBatch(() -> 20_000)).isEmpty();
         clock.now = Instant.parse("2030-01-31T17:30:00Z");
-        assertThat(restarted.runDueBatch(() -> 20_000)).contains(new Result(1, 1, 1, 1));
+        assertThat(restarted.runDueBatch(() -> 20_000)).contains(new Result(1, 1, 1, 1, 0));
         assertThat(progress()).isEqualTo(new Progress(FIRST_DATE.plusDays(30), null));
     }
 
@@ -386,7 +410,7 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
                             .param("id", locked.get(i)).query(UUID.class).single();
                 }
                 try {
-                    assertThat(pool.submit(this::tick).get(3, TimeUnit.SECONDS)).isEqualTo(new Result(1, 1, 1, 1));
+                    assertThat(pool.submit(this::tick).get(3, TimeUnit.SECONDS)).isEqualTo(new Result(1, 1, 1, 1, 0));
                 } catch (Exception failure) {
                     throw new AssertionError(failure);
                 }
@@ -395,7 +419,7 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
             });
         }
         clock.now = FIRST_SLOT.plus(1, ChronoUnit.DAYS);
-        assertThat(tick()).isEqualTo(new Result(1, 1, 1, 1));
+        assertThat(tick()).isEqualTo(new Result(1, 1, 1, 1, 0));
         assertAllExist(locked, false);
         assertExpiryAudits(locked);
         assertExpiryAudits(available);
@@ -415,7 +439,7 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
         } finally {
             jdbc.sql("ALTER TABLE " + table + " DROP CONSTRAINT reject_request_cleanup").update();
         }
-        assertThat(tick()).isEqualTo(new Result(1, 1, 1, 1));
+        assertThat(tick()).isEqualTo(new Result(1, 1, 1, 1, 0));
         assertAllExist(expired, false);
         assertExpiryAudits(expired);
         assertThat(runner.runDueBatch(() -> 20_000)).isEmpty();
@@ -523,7 +547,7 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
                 .query(UUID.class).single();
         preserved.add(snapshot("notification", notification));
 
-        assertThat(tick()).isEqualTo(new Result(1, 3, 2, 1));
+        assertThat(tick()).isEqualTo(new Result(1, 3, 2, 1, 0));
         assertAllExist(expired, false);
         assertThat(exists(CLOSURE, approved)).isFalse();
         assertThat(exists(CLOSURE, rejected)).isFalse();
@@ -597,7 +621,7 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
 
     private ScheduledRequestCleanup restarted(MockEnvironment environment) {
         return new ScheduledRequestCleanup(clock, databaseTime, environment, configuration, schedule,
-                moneyRequests, closures, branchTransfers, profileChanges, jdbc, transactions);
+                moneyRequests, closures, branchTransfers, profileChanges, paymentQuotes, jdbc, transactions);
     }
 
     private static MockEnvironment environment(boolean enabled, String... profiles) {

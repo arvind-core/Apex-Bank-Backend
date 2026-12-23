@@ -125,6 +125,10 @@ public class Account {
         advanceLifecycleTime(now);
     }
 
+    public boolean eligibleForTransferAt(Instant now) {
+        return status == Status.ACTIVE || status == Status.SUSPENDED && !now.isBefore(suspendedUntil);
+    }
+
     public Instant lifecycleDeadline() {
         return switch (status) {
             case SUSPENDED -> suspendedUntil;

@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
 import com.apexbank.modules.auth.application.registration.context.NormalizedIdentity;
 import com.apexbank.modules.auth.application.registration.context.RegistrationContext;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
@@ -90,7 +91,8 @@ public class RegistrationOtpOperations {
 
         return new IssuedRegistrationChallenge(
                 issued.challengeReference(),
-                issued.expiresAt()
+                issued.expiresAt(),
+                issued.timing()
         );
     }
 
@@ -221,7 +223,8 @@ public class RegistrationOtpOperations {
 
     public record IssuedRegistrationChallenge(
             UUID challengeReference,
-            Instant expiresAt
+            Instant expiresAt,
+            OtpChallengeTiming timing
     ) {
     }
 
