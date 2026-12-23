@@ -167,16 +167,10 @@ public class RecoveryOtpIssuer {
                     || challenge.getAttemptCount() >= policy.maxAttempts()) {
                 throw invalidChallenge();
             }
-            // A stale real challenge has no delivery side effect. Its metadata follows the
-            // same public contract as a pending synthetic or cooldown-limited challenge.
-            IssuanceResult result;
-            if (ownerId == null) {
-                result = rotator.reuseOrRotateSyntheticChallenge(challenge, policy, now, reference);
-            } else if (RecoveryChallengeState.matches(challenge, owner, email, abuseProtection)) {
-                result = rotator.reuseOrRotateRealChallenge(challenge, email, policy, now, reference);
-            } else {
-                result = IssuanceResult.reused(challenge, policy, now);
-            }
+            IssuanceResult result = !challenge.isSynthetic()
+                    && RecoveryChallengeState.matches(challenge, owner, email, abuseProtection)
+                    ? rotator.reuseOrRotateRealChallenge(challenge, email, policy, now, reference)
+                    : rotator.reuseOrRotateRecoveryWithoutDelivery(challenge, policy, now, reference);
             return new Mutation(result, ownerId);
         });
         return finishPublic(mutation, true);
@@ -355,7 +349,7 @@ public class RecoveryOtpIssuer {
                         existing, ownerId, purpose, identity);
 
                 return owner == null
-                        ? rotator.reuseOrRotateSyntheticChallenge(
+                        ? rotator.reuseOrRotateRecoveryWithoutDelivery(
                                 existing, policy, now,
                                 rotationReference)
                         : rotator.reuseOrRotateRealChallenge(
@@ -463,7 +457,7 @@ public class RecoveryOtpIssuer {
             }
 
             return ownerId == null
-                    ? rotator.reuseOrRotateSyntheticChallenge(
+                    ? rotator.reuseOrRotateRecoveryWithoutDelivery(
                             challenge, policy, now, reference)
                     : rotator.reuseOrRotateRealChallenge(
                             challenge, challenge.getTargetEmail(),

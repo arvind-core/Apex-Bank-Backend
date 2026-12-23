@@ -80,6 +80,9 @@ public class OtpChallenge {
     @Column(name = "code_length")
     private Integer codeLength;
 
+    @Column(name = "recovery_suppressed", nullable = false)
+    private boolean recoverySuppressed;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 32)
     private OtpChallengeStatus status;
@@ -271,6 +274,19 @@ public class OtpChallenge {
         updatedAt = now;
     }
 
+    public void suppressRecovery(Instant now) {
+        requireStatus(OtpChallengeStatus.PENDING);
+        validateTransitionTime(now);
+        requireNotExpired(now);
+        if (userAccount == null || !isRecoveryPurpose(purpose)) {
+            throw new IllegalStateException("Suppression requires an owned recovery challenge");
+        }
+        if (!recoverySuppressed) {
+            recoverySuppressed = true;
+            updatedAt = now;
+        }
+    }
+
     public void markVerified(
             Instant now,
             Instant consumptionDeadline
@@ -283,6 +299,10 @@ public class OtpChallenge {
             throw new IllegalStateException(
                     "Synthetic OTP challenge cannot be verified"
             );
+        }
+
+        if (recoverySuppressed) {
+            throw new IllegalStateException("Suppressed recovery challenge cannot be verified");
         }
 
         requireTimestamp(consumptionDeadline);

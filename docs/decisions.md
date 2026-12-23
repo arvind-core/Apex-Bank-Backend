@@ -868,9 +868,11 @@ No password-derived value is persisted in LOGIN context.
 
 Persist the issued OTP length on the pending row. Report that length and a
 server-time sample with the effective resend deadline. An unknown legacy
-length stays absent until rotation. Recoveries expose the same public timing
-for real and synthetic challenges. Keep the existing resend statuses and
-make cooldown reuse explicit without exposing delivery outcomes.
+length stays absent until rotation. Public recovery uses the same cooldown
+and rotation metadata for eligible, stale and synthetic challenges. V96 keeps
+a stale owned challenge suppressed once resend detects it. Rotation continues
+without delivery or restored eligibility. Keep the existing resend statuses
+and make cooldown reuse explicit without exposing delivery outcomes.
 
 Approved continuation behavior: valid pending challenges may be reused within
 cooldown measured from the last code issuance. A permitted rotation changes the

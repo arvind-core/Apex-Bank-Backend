@@ -42,7 +42,7 @@ final class RecoveryChallengeState {
 
     static boolean matches(OtpChallenge challenge, UserAccount owner, String destination) {
         var context = challenge.getContextPayload();
-        if (owner == null || destination == null || owner.getRole() != UserRole.CUSTOMER
+        if (challenge.isRecoverySuppressed() || owner == null || destination == null || owner.getRole() != UserRole.CUSTOMER
                 || challenge.getUserAccount() == null || !owner.getId().equals(challenge.getUserAccount().getId())
                 || !destination.equals(challenge.getTargetEmail()) || context == null || context.size() != 4
                 || !Integer.valueOf(1).equals(context.get(VERSION))

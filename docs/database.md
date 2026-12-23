@@ -1687,6 +1687,7 @@ Key fields:
 - `context_payload JSONB` — short-lived purpose-specific context such as the pending registration snapshot, including only the already-hashed password
 - code hash
 - `code_length` (V95) — issued digit count, with null for legacy challenges
+- `recovery_suppressed` (V96) — set when a pending owned recovery challenge is found stale during resend
 - status — `PENDING`, `VERIFIED` or `CONSUMED`
 - `verified_at`
 - `consumed_at`
@@ -1699,8 +1700,13 @@ last-issuance time on the same pending row. V95 leaves pre-existing lengths
 unknown. `expires_at` holds the verification deadline while pending and
 the consumption deadline once verified. The UUID, expiry, attempt counter and purpose-specific
 binding are preserved. Within cooldown the row and active code are reused.
-Public synthetic recovery records maintain the same metadata lifecycle
-without sending email. A check constraint enforces the permitted nullable-user purposes. Registration snapshots do not create identity rows before OTP verification and are deleted during successful consumption or expiry cleanup.
+Synthetic and suppressed recovery records advance the same metadata lifecycle
+without sending email. V96 constrains suppression to pending owned customer
+and employee recovery challenges. Suppression retains the owner, original
+purpose binding and expiry. Setting it during cooldown leaves the last
+issuance timestamp and length intact. A permitted rotation updates the
+verifier, last issuance timestamp and length together. A check constraint
+enforces the permitted nullable-user purposes. Registration snapshots do not create identity rows before OTP verification and are deleted during successful consumption or expiry cleanup.
 
 The applicable policy supplies `max_attempts`. Customer rules come from bank
 configuration and employee rules come from protected deployment configuration.

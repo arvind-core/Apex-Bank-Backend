@@ -166,23 +166,16 @@ public class EmployeeRecovery {
                 challenges.acquireRecoveryIdentityLock(hint.identity().lockKey());
                 var owner = lockAccount(hint.ownerId());
                 var challenge = lockChallenge(reference, hint);
+                var destination = emails.resolveEmployeeRecovery(owner).orElse(null);
                 Instant now = issuer.currentTime();
                 if (challenge.getStatus() != OtpChallengeStatus.PENDING || challenge.isExpiredAt(now)
                         || challenge.getAttemptCount() >= policy.maxAttempts()) {
                     throw invalidChallenge();
                 }
-                if (challenge.isSynthetic()) {
-                    return rotator.reuseOrRotateSyntheticChallenge(challenge, policy, now, reference);
-                }
-                var destination = emails.resolveEmployeeRecovery(owner).orElse(null);
-                now = issuer.currentTime();
-                if (challenge.isExpiredAt(now)) {
-                    throw invalidChallenge();
-                }
-                return destination != null && destination.isCurrentAt(now)
+                return !challenge.isSynthetic() && destination != null && destination.isCurrentAt(now)
                         && matches(challenge, owner, destination, hint.identity())
                         ? rotator.reuseOrRotateRealChallenge(challenge, destination.email(), policy, now, reference)
-                        : IssuanceResult.reused(challenge, policy, now);
+                        : rotator.reuseOrRotateRecoveryWithoutDelivery(challenge, policy, now, reference);
             });
             return deliver(result, hint.ownerId(), hint.identity(), true);
         } catch (DataAccessException | TransactionException unavailable) {
@@ -339,7 +332,7 @@ public class EmployeeRecovery {
     private boolean matches(OtpChallenge challenge, UserAccount owner, RecoveryDestination destination,
                             OtpRecoveryIdentity identity) {
         var context = challenge.getContextPayload();
-        if (!challenge.getPurpose().isEmployeeRecovery() || !owner.getId().equals(ownerId(challenge))
+        if (challenge.isRecoverySuppressed() || !challenge.getPurpose().isEmployeeRecovery() || !owner.getId().equals(ownerId(challenge))
                 || !destination.email().equals(challenge.getTargetEmail()) || context == null || context.size() != 6
                 || !Integer.valueOf(1).equals(context.get("recoveryBindingVersion"))
                 || !owner.getRole().name().equals(context.get("role"))

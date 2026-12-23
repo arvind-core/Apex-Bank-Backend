@@ -601,6 +601,7 @@
                   "    required.push(\"resendAvailableAt\", \"resendOutcome\");",
                   "    pm.expect(body.resendOutcome).to.be.oneOf([\"REUSED\", \"REQUESTED\"]);",
                   "    pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                  "    pm.expect(Date.parse(body.resendAvailableAt)).to.be.greaterThan(Date.parse(body.serverTime));",
                   "    if (body.codeLength !== undefined) {",
                   "        pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
                   "        pm.expect(body.codeLength).to.be.within(4, 8);",
@@ -635,7 +636,7 @@
                 "resend"
               ]
             },
-            "description": "Resend a supported pending challenge using challengeId. Applies the cooldown and preserves the reference, expiry and failed attempts. Expect HTTP 200. An empty-body resend returns the same challenge ID and original expiry. A cooldown response does not confirm another email. Check the disposable test inbox separately."
+            "description": "Resend a supported pending challenge using challengeId. Applies the cooldown and preserves the reference, expiry and failed attempts. Expect HTTP 200. An empty-body resend returns the same challenge ID and original expiry. A cooldown response does not confirm another email. Check the disposable test inbox separately. For recovery, eligible, stale and synthetic challenges follow the same cooldown and timing updates. A REQUESTED response advances the cooldown even when no email is sent."
           },
           "response": []
         },
@@ -1634,6 +1635,7 @@
                       "        required.push(\"resendAvailableAt\", \"resendOutcome\");",
                       "        pm.expect(body.resendOutcome).to.be.oneOf([\"REUSED\", \"REQUESTED\"]);",
                       "        pm.expect(Number.isFinite(Date.parse(body.resendAvailableAt))).to.equal(true);",
+                      "        pm.expect(Date.parse(body.resendAvailableAt)).to.be.greaterThan(Date.parse(body.serverTime));",
                       "        if (body.codeLength !== undefined) {",
                       "            pm.expect(Number.isInteger(body.codeLength)).to.equal(true);",
                       "            pm.expect(body.codeLength).to.be.within(4, 8);",
@@ -1676,7 +1678,7 @@
                     "resend"
                   ]
                 },
-                "description": "A pending challenge retains its reference and expiry. Mail is sent only when an eligible challenge rotates after cooldown. An empty-body resend returns the same challenge ID and original expiry. A cooldown response does not confirm another email. Check the disposable test inbox separately."
+                "description": "A pending challenge retains its reference and expiry. Mail is sent only when an eligible challenge rotates after cooldown. An empty-body resend returns the same challenge ID and original expiry. A cooldown response does not confirm another email. Check the disposable test inbox separately. For recovery, eligible, stale and synthetic challenges follow the same cooldown and timing updates. A REQUESTED response advances the cooldown even when no email is sent."
               },
               "response": []
             },

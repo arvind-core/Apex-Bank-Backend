@@ -2092,8 +2092,14 @@ lock serializes issuance and resend for the bound recovery identity. A candidate
 account is locked and rechecked against its current eligibility, identifier
 and authoritative email before issuing a real challenge. Missing and ineligible
 identities use synthetic challenges with the same response fields and expiry
-policy. Initiation reuses a current challenge. Explicit resend applies cooldown
-and rotation rules.
+policy. Initiation reuses a current challenge. Customer and employee resend
+apply the same cooldown and metadata rotation to pending eligible, stale and
+synthetic challenges. Resend marks a stale owned challenge as suppressed under
+the challenge lock, including during cooldown. The marker blocks delivery and
+verification on subsequent requests. At the cooldown boundary, suppressed and
+synthetic challenges rotate a non-deliverable verifier and publish the committed
+rotation through the existing Redis cache path. Cached matches remain advisory
+to PostgreSQL, which checks suppression before allowing verification.
 
 OTP email submission runs after commit, with a pre-dispatch check of the
 generation, account revision and destination. SMTP failures preserve the accepted

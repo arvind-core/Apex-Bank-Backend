@@ -54,19 +54,23 @@ class OtpChallengeRotator {
 
     // Invoked only within the issuer's transaction after authoritative locking.
 
-    IssuanceResult reuseOrRotateSyntheticChallenge(
+    IssuanceResult reuseOrRotateRecoveryWithoutDelivery(
             OtpChallenge challenge,
             OtpPolicy policy,
             Instant now,
             UUID rotationReference
     ) {
-        if (!challenge.isSynthetic()
-                || challenge.getStatus() != OtpChallengeStatus.PENDING
+        if (challenge.getStatus() != OtpChallengeStatus.PENDING
                 || challenge.isExpiredAt(now)
                 || challenge.getAttemptCount() >= policy.maxAttempts()) {
 
             throw new IllegalStateException(
                     "Invalid OTP challenge");
+        }
+
+        if (!challenge.isSynthetic()) {
+            // Keep the public issuance timestamp and length until rotation is allowed.
+            challenge.suppressRecovery(now);
         }
 
         if (now.isBefore(
@@ -114,6 +118,7 @@ class OtpChallengeRotator {
             UUID rotationReference
     ) {
         if (challenge.getStatus() != OtpChallengeStatus.PENDING
+                || challenge.isRecoverySuppressed()
                 || !normalizedEmail.equals(challenge.getTargetEmail())
                 || challenge.getAttemptCount() >= policy.maxAttempts()) {
 

@@ -67,6 +67,7 @@ class OtpChallengeSchemaIntegrationTest {
                 .containsEntry("context_payload", "jsonb")
                 .containsEntry("code_hash", "text")
                 .containsEntry("code_length", "int4")
+                .containsEntry("recovery_suppressed", "bool")
                 .containsEntry("status", "varchar")
                 .containsEntry("verified_at", "timestamptz")
                 .containsEntry("consumed_at", "timestamptz")
@@ -78,7 +79,7 @@ class OtpChallengeSchemaIntegrationTest {
                 .containsEntry("updated_at", "timestamptz")
                 .containsEntry("last_code_issued_at", "timestamptz")
                 .doesNotContainKey("max_attempts")
-                .hasSize(18);
+                .hasSize(19);
     }
 
     @Test

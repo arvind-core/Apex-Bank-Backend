@@ -1,7 +1,6 @@
 package com.apexbank.modules.auth.application.otp;
 
 import com.apexbank.TestcontainersConfiguration;
-import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.recovery.delivery.RecoveredLoginIdDelivery;
 import com.apexbank.modules.auth.application.session.SessionService;
@@ -66,7 +65,9 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -214,7 +215,10 @@ class CustomerRecoveryInitiationIntegrationTest {
         clearInvocations(emailSender);
         var stale = recovery.resend(first.challengeId(), ip());
         assertThat(stale.status()).isEqualTo("RESENT");
-        assertThat(challenge(first.challengeId()).getLastCodeIssuedAt()).isEqualTo(firstRow.getLastCodeIssuedAt());
+        var retained = challenge(first.challengeId());
+        assertThat(retained.getLastCodeIssuedAt()).isEqualTo(clock.instant());
+        assertThat(retained.getExpiresAt()).isEqualTo(firstRow.getExpiresAt());
+        assertThat(retained.isRecoverySuppressed()).isTrue();
         verifyNoInteractions(emailSender);
 
         var fresh = recovery.forgotPassword(customer.loginId(), ip());
@@ -253,33 +257,78 @@ class CustomerRecoveryInitiationIntegrationTest {
     }
 
     @Test
-    void realAndSyntheticResendsReportMatchingCooldownsAndActualCodeLengths() {
+    void recoveryResendMetadataMatchesBeforeAtAndAfterCooldownAcrossPolicyChanges() throws Exception {
         var customer = customer();
-        var real = recovery.forgotPassword(customer.loginId(), ip());
-        var synthetic = recovery.forgotPassword("absent-" + UUID.randomUUID(), ip());
+        var changed = customer();
+        UUID genuine = startHttp("forgot-password", "loginId", customer.loginId());
+        UUID stale = startHttp("forgot-password", "loginId", changed.loginId());
+        UUID synthetic = startHttp("forgot-password", "loginId", "absent-" + UUID.randomUUID());
+        String staleCode = otpSentTo(changed.email());
+        var original = challenge(stale);
+        var issuedAt = clock.instant();
+        jdbc.sql("UPDATE customer SET email = :email WHERE user_account_id = :id")
+                .param("email", UUID.randomUUID() + "@example.com").param("id", changed.id()).update();
+
         clock.advance(20);
-        var realReuse = recovery.resend(real.challengeId(), ip());
-        var syntheticReuse = recovery.resend(synthetic.challengeId(), ip());
-        assertThat(realReuse.timing()).isEqualTo(syntheticReuse.timing());
-        assertThat(realReuse.timing().codeLength()).isEqualTo(6);
-        assertThat(realReuse.timing().resendOutcome()).isEqualTo(OtpChallengeTiming.ResendOutcome.REUSED);
-        assertThat(realReuse.timing().resendAvailableAt()).isEqualTo(clock.instant().plusSeconds(40));
+        assertResendTiming(List.of(genuine, stale, synthetic), original.getExpiresAt(), "REUSED", 6, issuedAt.plusSeconds(60));
+        var suppressed = challenge(stale);
+        assertThat(suppressed.isRecoverySuppressed()).isTrue();
+        assertThat(suppressed.getCodeHash()).isEqualTo(original.getCodeHash());
+        assertThat(suppressed.getLastCodeIssuedAt()).isEqualTo(issuedAt);
+        verifyHttp(stale, staleCode).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_OTP"));
         verify(emailSender).send(eq(customer.email()), anyString(), anyString());
 
-        jdbc.sql("UPDATE bank_configuration SET otp_length = 5").update();
+        jdbc.sql("UPDATE bank_configuration SET otp_length = 5, otp_resend_cooldown_seconds = 50").update();
         try {
-            clock.advance(40);
-            var realRotation = recovery.resend(real.challengeId(), ip());
-            var syntheticRotation = recovery.resend(synthetic.challengeId(), ip());
-            assertThat(realRotation.timing()).isEqualTo(syntheticRotation.timing());
-            assertThat(realRotation.timing().codeLength()).isEqualTo(5);
-            assertThat(realRotation.timing().resendOutcome()).isEqualTo(OtpChallengeTiming.ResendOutcome.REQUESTED);
-            assertThat(realRotation.expiresAt()).isEqualTo(real.expiresAt());
-            assertThat(syntheticRotation.expiresAt()).isEqualTo(synthetic.expiresAt());
-            verify(emailSender, times(2)).send(eq(customer.email()), anyString(), anyString());
+            clock.advance(30);
+            assertResendTiming(List.of(genuine, stale, synthetic), original.getExpiresAt(), "REQUESTED", 5,
+                    clock.instant().plusSeconds(50));
+            assertThat(challenge(stale).getCodeHash()).isNotEqualTo(original.getCodeHash());
+
+            jdbc.sql("UPDATE bank_configuration SET otp_length = 7").update();
+            clock.advance(51);
+            assertResendTiming(List.of(genuine, stale, synthetic), original.getExpiresAt(), "REQUESTED", 7,
+                    clock.instant().plusSeconds(50));
+            var rotated = challenge(stale);
+            assertThat(rotated.isRecoverySuppressed()).isTrue();
+            assertThat(rotated.getUserAccount().getId()).isEqualTo(original.getUserAccount().getId());
+            assertThat(rotated.getContextPayload()).isEqualTo(original.getContextPayload());
+            assertThat(rotated.getTargetEmail()).isEqualTo(original.getTargetEmail());
+            assertThat(rotated.getAttemptCount()).isOne();
+            assertThat(rotated.getLastCodeIssuedAt()).isEqualTo(challenge(synthetic).getLastCodeIssuedAt());
+            resetHttp(stale, "Valid replacement password!").andExpect(status().isBadRequest());
+            verifyHttp(genuine, otpSentTo(customer.email(), 7)).andExpect(status().isOk());
+
+            verify(emailSender, times(3)).send(eq(customer.email()), anyString(), anyString());
+            verify(emailSender).send(eq(changed.email()), anyString(), anyString());
             verifyNoMoreInteractions(emailSender);
         } finally {
-            jdbc.sql("UPDATE bank_configuration SET otp_length = 6").update();
+            jdbc.sql("UPDATE bank_configuration SET otp_length = 6, otp_resend_cooldown_seconds = 60").update();
+        }
+    }
+
+    private void assertResendTiming(List<UUID> references, Instant expiresAt, String outcome,
+                                    int codeLength, Instant availableAt) throws Exception {
+        JsonNode expected = null;
+        for (UUID reference : references) {
+            var response = mvc.perform(post("/api/v1/auth/challenges/{id}/resend", reference).with(request -> {
+                request.setRemoteAddr(ip());
+                return request;
+            })).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("RESENT"))
+                    .andExpect(jsonPath("$.challengeId").value(reference.toString()))
+                    .andExpect(jsonPath("$.expiresAt").value(expiresAt.toString()))
+                    .andExpect(jsonPath("$.resendOutcome").value(outcome))
+                    .andExpect(jsonPath("$.codeLength").value(codeLength))
+                    .andExpect(jsonPath("$.resendAvailableAt").value(availableAt.toString()))
+                    .andExpect(jsonPath("$.serverTime").value(clock.instant().toString())).andReturn();
+            var body = (ObjectNode) json.readTree(response.getResponse().getContentAsByteArray());
+            body.remove("challengeId");
+            if (expected == null) {
+                expected = body;
+            } else {
+                assertThat(body).isEqualTo(expected);
+            }
         }
     }
 
@@ -613,9 +662,13 @@ class CustomerRecoveryInitiationIntegrationTest {
     }
 
     private String otpSentTo(String recipient) {
+        return otpSentTo(recipient, 6);
+    }
+
+    private String otpSentTo(String recipient, int length) {
         var message = org.mockito.ArgumentCaptor.forClass(String.class);
         verify(emailSender, atLeastOnce()).send(eq(recipient), anyString(), message.capture());
-        var matcher = java.util.regex.Pattern.compile("verification code is: ([0-9]{6})")
+        var matcher = java.util.regex.Pattern.compile("verification code is: ([0-9]{" + length + "})\n")
                 .matcher(message.getValue());
         if (!matcher.find()) {
             throw new AssertionError("Expected a recovery OTP in the submitted email");

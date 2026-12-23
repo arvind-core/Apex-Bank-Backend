@@ -210,7 +210,11 @@ For an explicitly supported resend of a valid pending OTP challenge:
 - The cooldown starts at the last code issuance. During cooldown the response reuses the challenge metadata without creating a code or sending email.
 - After cooldown, an authorized rotation updates the code on the same PostgreSQL challenge. Real challenges refresh the Redis active cache after commit under the existing cache policy. The identifier, expiry, failed attempts and binding stay the same. Only the previous code becomes invalid. A resend response reports challenge state, not email delivery.
 - A `VERIFIED` challenge is not replaced by a resend; it must be consumed by its intended operation or expire.
-- Public flows for which no account exists yet may use a nullable `user_account_id` and a persisted synthetic challenge so their responses do not reveal whether an account exists.
+- Public recovery for an unknown identity uses a persisted synthetic
+  challenge. Pending synthetic and stale owned challenges follow the same
+  cooldown and metadata rotation as eligible recovery challenges. A stale
+  owned challenge found during resend stays ineligible for delivery and
+  verification.
 
 Normal verification uses Redis when Redis is available, but PostgreSQL remains authoritative for challenge status, expiry, attempt count, purpose, consumption and the verified-consumption window. A successful Redis code match is not enough to report verification success if the durable PostgreSQL status update fails.
 

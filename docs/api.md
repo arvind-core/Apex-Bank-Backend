@@ -1359,7 +1359,7 @@ authorization.
 | Field | Meaning |
 |---|---|
 | `expiresAt` | Exclusive verification deadline while pending. On a verified challenge this existing field retains its verified consumption meaning. |
-| `codeLength` | Number of ASCII digits in the current issued code. A synthetic recovery record carries the equivalent policy length. A pre-V95 challenge omits this field until it rotates. |
+| `codeLength` | Number of ASCII digits in the current issued code. An undeliverable recovery rotation carries the equivalent policy length. A pre-V95 challenge omits this field until it rotates. |
 | `serverTime` | UTC server time sampled when the challenge state is evaluated. Use it as the reference for countdowns. |
 | `resendAvailableAt` | While pending, last issuance time plus the effective resend cooldown. The existing workflow controls whether resend uses the shared endpoint, a dedicated route or repeat initiation. |
 | `resendOutcome` | On explicit resend, `REUSED` means cooldown prevented rotation. `REQUESTED` acknowledges the request outside cooldown. Neither outcome confirms email delivery. |
@@ -1375,9 +1375,9 @@ validate the code. Existing purpose-specific bounds and verification rules
 remain in force. Operation responses that complete authentication directly
 or return no challenge retain their existing body.
 
-Public recovery metadata follows the same timing and resend contract for
-real and synthetic challenges. Neither initiation nor a resend acknowledgment
-is proof that an email was sent.
+Customer and employee recovery use the same timing and resend fields for
+eligible, stale and synthetic challenges. The response acknowledges challenge
+handling without confirming email delivery.
 
 ## 28.11 Resend OTP Challenge
 
@@ -1430,9 +1430,19 @@ email. A request outside cooldown returns `resendOutcome: "REQUESTED"`.
 The existing status and outcome acknowledge challenge handling. Email delivery
 has no public confirmation.
 
-A permitted resend after the cooldown replaces the OTP code on the existing challenge while preserving its identifier, operation binding, original expiry and accumulated failed-attempt count. The previous code becomes invalid. Public synthetic recovery challenges retain metadata behavior without sending email.
+At or after the cooldown boundary, an admitted resend rotates on the same
+pending challenge and advances `resendAvailableAt` using the effective policy.
+The ID, operation binding, original expiry and failed-attempt count are
+preserved. The previous code becomes invalid. For customer and employee
+recovery, a stale or synthetic challenge advances the same timing and
+code-length metadata without sending email. A pending owned recovery
+challenge found stale remains ineligible for verification and delivery on
+subsequent requests.
 
-Expired, exhausted, ineligible and non-pending challenges cannot be resent. Mandatory rate limiting applies even during cooldown. Enforcement failure returns HTTP 503 without performing the requested operation.
+Expired, exhausted and non-pending challenges cannot be resent.
+Ineligible challenges outside the public recovery contract are rejected.
+Mandatory rate limiting applies even during cooldown. Enforcement failure
+returns HTTP 503 without performing the requested operation.
 
 ---
 
@@ -1907,7 +1917,8 @@ ineligible identifiers. The server selects the employee identity, purpose,
 and stored email address. The OTP has eight digits and three attempts, lasts
 180 seconds, and can be resent after 60 seconds. A resend within cooldown
 returns the retained metadata. Rotation preserves the original deadline
-and attempt count. Pending decoys and stale bindings send no email.
+and attempt count. Pending stale and synthetic challenges follow the same
+resend timing as eligible challenges and send no email. See §28.11.
 
 Enter the code as a string to preserve leading zeroes. A successful User ID
 verification consumes its challenge and queues an email containing the login

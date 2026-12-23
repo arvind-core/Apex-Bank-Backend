@@ -538,8 +538,7 @@ class OtpChallengeVerifier {
                     );
                 });
 
-        // Synthetic challenges can never verify successfully.
-        if (!matches || challenge.isSynthetic() || !eligibleToVerify) {
+        if (!matches || challenge.isSynthetic() || challenge.isRecoverySuppressed() || !eligibleToVerify) {
             challenge.recordFailedAttempt(now);
 
             repository.saveAndFlush(challenge);
