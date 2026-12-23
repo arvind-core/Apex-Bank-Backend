@@ -15,16 +15,21 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
+import javax.net.ssl.SSLHandshakeException;
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Properties;
 import org.junit.jupiter.api.io.TempDir;
@@ -39,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 @Testcontainers
@@ -340,10 +346,11 @@ class EmailDeliveryIntegrationTest {
 
             tlsMailpit.start();
 
-            contextRunner(
-                    tlsMailpit.getHost(),
-                    tlsMailpit.getMappedPort(1025)
-            )
+            String host = tlsMailpit.getHost();
+            int smtpPort = tlsMailpit.getMappedPort(1025);
+            awaitSmtpGreeting(host, smtpPort);
+
+            contextRunner(host, smtpPort)
                     .withInitializer(context ->
                             context.getEnvironment()
                                     .setActiveProfiles("prod"))
@@ -353,7 +360,8 @@ class EmailDeliveryIntegrationTest {
                             "spring.mail.properties[mail.smtp.auth]=true",
                             "spring.mail.properties[mail.smtp.starttls.enable]=true",
                             "spring.mail.properties[mail.smtp.starttls.required]=true",
-                            "spring.mail.properties[mail.smtp.ssl.checkserveridentity]=true"
+                            "spring.mail.properties[mail.smtp.ssl.checkserveridentity]=true",
+                            "spring.mail.properties[mail.smtp.timeout]=10000"
                     )
                     .run(context -> {
                         assertThat(context).hasNotFailed();
@@ -362,22 +370,37 @@ class EmailDeliveryIntegrationTest {
                                 context.getBean(JavaMailSenderImpl.class);
 
                         assertTimeoutPreemptively(
-                                Duration.ofSeconds(10),
+                                Duration.ofSeconds(15),
                                 () -> assertThatThrownBy(
                                         sender::testConnection
-                                ).hasStackTraceContaining(
-                                        "javax.net.ssl.SSLHandshakeException"
-                                )
+                                ).hasCauseInstanceOf(SSLHandshakeException.class)
                         );
 
                         assertTimeoutPreemptively(
-                                Duration.ofSeconds(10),
+                                Duration.ofSeconds(15),
                                 () -> assertDeliveryFailure(
                                         context.getBean(EmailSender.class)
                                 )
                         );
                     });
         }
+    }
+
+    private static void awaitSmtpGreeting(String host, int port) {
+        // HTTP readiness can precede a usable SMTP connection on the mapped port.
+        await("Mailpit SMTP greeting")
+                .atMost(Duration.ofSeconds(30))
+                .ignoreException(IOException.class)
+                .until(() -> {
+                    try (var socket = new Socket()) {
+                        socket.connect(new InetSocketAddress(host, port), 1000);
+                        socket.setSoTimeout(1000);
+                        var response = new BufferedReader(new InputStreamReader(
+                                socket.getInputStream(), StandardCharsets.US_ASCII));
+                        String greeting = response.readLine();
+                        return greeting != null && greeting.startsWith("220 ");
+                    }
+                });
     }
 
     private static void assertDeliveryFailure(
