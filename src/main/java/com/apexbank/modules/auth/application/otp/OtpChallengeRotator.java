@@ -54,14 +54,13 @@ class OtpChallengeRotator {
 
     // Invoked only within the issuer's transaction after authoritative locking.
 
-    IssuanceResult reuseOrRotateSyntheticChallenge(
+    IssuanceResult reuseOrRotateRecoveryWithoutDelivery(
             OtpChallenge challenge,
             OtpPolicy policy,
             Instant now,
             UUID rotationReference
     ) {
-        if (!challenge.isSynthetic()
-                || challenge.getStatus() != OtpChallengeStatus.PENDING
+        if (challenge.getStatus() != OtpChallengeStatus.PENDING
                 || challenge.isExpiredAt(now)
                 || challenge.getAttemptCount() >= policy.maxAttempts()) {
 
@@ -69,17 +68,22 @@ class OtpChallengeRotator {
                     "Invalid OTP challenge");
         }
 
+        if (!challenge.isSynthetic()) {
+            // Keep the public issuance timestamp and length until rotation is allowed.
+            challenge.suppressRecovery(now);
+        }
+
         if (now.isBefore(
                 challenge.getLastCodeIssuedAt()
                         .plus(policy.resendCooldown()))) {
 
-            return IssuanceResult.reused(challenge);
+            return IssuanceResult.reused(challenge, policy, now);
         }
 
         requireRotationAuthorization(
                 challenge, rotationReference);
 
-        rotateSyntheticVerifier(challenge, now);
+        rotateSyntheticVerifier(challenge, policy.length(), now);
 
         repository.saveAndFlush(challenge);
 
@@ -103,7 +107,7 @@ class OtpChallengeRotator {
             });
         }
 
-        return IssuanceResult.changed(challenge, null);
+        return IssuanceResult.changed(challenge, null, policy, now);
     }
 
     IssuanceResult reuseOrRotateRealChallenge(
@@ -114,6 +118,7 @@ class OtpChallengeRotator {
             UUID rotationReference
     ) {
         if (challenge.getStatus() != OtpChallengeStatus.PENDING
+                || challenge.isRecoverySuppressed()
                 || !normalizedEmail.equals(challenge.getTargetEmail())
                 || challenge.getAttemptCount() >= policy.maxAttempts()) {
 
@@ -126,7 +131,7 @@ class OtpChallengeRotator {
                 challenge.getLastCodeIssuedAt()
                         .plus(policy.resendCooldown())
         )) {
-            return IssuanceResult.reused(challenge);
+            return IssuanceResult.reused(challenge, policy, now);
         }
 
         requireRotationAuthorization(
@@ -162,7 +167,7 @@ class OtpChallengeRotator {
                 new Delivery(
                         challenge.getTargetEmail(),
                         replacementCode
-                )
+                ), policy, now
         );
     }
 
@@ -185,7 +190,7 @@ class OtpChallengeRotator {
             );
 
             if (!challenge.getCodeHash().equals(candidateHash)) {
-                challenge.rotateCode(candidateHash, now);
+                challenge.rotateCode(candidateHash, now, candidateCode.length());
 
                 return candidateCode;
             }
@@ -198,6 +203,7 @@ class OtpChallengeRotator {
 
     private void rotateSyntheticVerifier(
             OtpChallenge challenge,
+            int codeLength,
             Instant now
     ) {
         for (int attempt = 0;
@@ -208,7 +214,7 @@ class OtpChallengeRotator {
                     hasher.generateSyntheticVerifier();
 
             if (!challenge.getCodeHash().equals(candidateHash)) {
-                challenge.rotateCode(candidateHash, now);
+                challenge.rotateCode(candidateHash, now, codeLength);
 
                 return;
             }

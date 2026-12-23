@@ -214,8 +214,9 @@ Supporting clients such as Redis, R2 and notification services remain outside th
 Customer Pending Requests is composed in the dashboard module. Its use case
 reuses the customer account eligibility boundary before querying request
 tables over JDBC. Identity checks, global count and bounded page reads share a
-read-only repeatable-read transaction. The projection has no workflow writes
-or provider calls. Type-specific APIs own all transitions.
+read-only repeatable-read transaction. The same type and status predicates
+scope count and ordered rows before pagination. The projection has no workflow
+writes or provider calls. Type-specific APIs own all transitions.
 
 The customer dashboard uses the same combined profile and account activation
 gate. It authorizes the eligible customer through the account access boundary
@@ -972,6 +973,27 @@ Debit-card and closure work follow the linked account. Pending profile
 review work is routed inside the same relocation transaction. Later money
 and review decisions recheck current routing and product eligibility.
 
+### Customer payment quotation and confirmation
+
+Account resolves the same source and destination used in settlement under the
+existing customer, account, UPI and workflow locks. Quote issuance evaluates
+effective account status without lifecycle reconciliation and reads the effective
+rail fee from the existing transfer policy. It writes only a temporary
+`payment_quote` row. The quote binds the normalized instruction, payer and
+resolved recipient identities, reviewed recipient name and exact pricing.
+Applicable Account + IFSC routing details and scheduled source UPI identity
+are also bound.
+
+New submissions revalidate the binding within the financial transaction using
+the fee selected for that posting. The OTP binding includes the submitted quote
+ID through the request fingerprint. Settlement consumes the quote after
+authorization and after acquiring financial locks, before recording the event.
+Insufficient funds uses the ordinary failed receipt and also consumes the
+quote. Schedule creation consumes its quote before writing the instruction
+and retains the authorized fee ceiling for worker execution. Any rollback
+leaves the quote available until it expires. Completion replays use the
+existing receipt before validating the temporary quote again.
+
 ### Saved beneficiaries
 
 Account owns saved-recipient verification, lookup and cooling. Auth owns the
@@ -1240,7 +1262,7 @@ work for a non-web handler and is not a public HTTP route.
 
 | Work | Local invocation | Packaged path and recovery |
 |---|---|---|
-| Authentication and request cleanup | Independent default-off switches. Each polls every minute after the initial minute. Request cleanup replaces the legacy expiry sweeps for its four request types. | `AUTHENTICATION_CLEANUP` and `REQUEST_CLEANUP` use saved cutoffs and bounded passes, with minimum remaining budgets of 15 and 20 seconds. Request cleanup removes up to 25 per store per pass. Permanent financial and audit rows are outside these sweeps. |
+| Authentication and request cleanup | Independent default-off switches. Each polls every minute after the initial minute. Request cleanup replaces the local expiry sweeps for the covered request types and payment quotes. | `AUTHENTICATION_CLEANUP` and `REQUEST_CLEANUP` use saved cutoffs and bounded passes, with minimum remaining budgets of 15 and 20 seconds. Request cleanup removes up to 25 per store per pass. Permanent financial and audit rows are outside these sweeps. |
 | Suspension and closure | Account servlet poll every 30 seconds. On-demand deadline checks also apply. | Stored generations, deadlines and idempotent state transitions govern completion. No dedicated Lambda dispatch in the scheduled handler. |
 | Individual branch transfer and decommission | Servlet polls every 30 seconds. Transfers require Account and Organization activation. Decommission requires Organization activation. | `BRANCH_TRANSFER_EXECUTION` and `BRANCH_DECOMMISSION_EXECUTION` carry a planned slot. PostgreSQL gates the India-local execution window and lease recovery. Funding approval remains a separate financial operation. |
 | Manager deactivation | Organization servlet opt-in, every 60 seconds, up to 25 candidates | Local only. See Manager deactivation above. |
@@ -2070,8 +2092,14 @@ lock serializes issuance and resend for the bound recovery identity. A candidate
 account is locked and rechecked against its current eligibility, identifier
 and authoritative email before issuing a real challenge. Missing and ineligible
 identities use synthetic challenges with the same response fields and expiry
-policy. Initiation reuses a current challenge. Explicit resend applies cooldown
-and rotation rules.
+policy. Initiation reuses a current challenge. Customer and employee resend
+apply the same cooldown and metadata rotation to pending eligible, stale and
+synthetic challenges. Resend marks a stale owned challenge as suppressed under
+the challenge lock, including during cooldown. The marker blocks delivery and
+verification on subsequent requests. At the cooldown boundary, suppressed and
+synthetic challenges rotate a non-deliverable verifier and publish the committed
+rotation through the existing Redis cache path. Cached matches remain advisory
+to PostgreSQL, which checks suppression before allowing verification.
 
 OTP email submission runs after commit, with a pre-dispatch check of the
 generation, account revision and destination. SMTP failures preserve the accepted
@@ -2189,8 +2217,9 @@ required, and any active prod profile vetoes the runner.
 
 The account application layer owns the request cleanup runner and its
 independent PostgreSQL progress row. It calls the money, closure and branch
-transfer application services and the public customer application boundary
-for profile changes. The shared typed event carries a live time supplier.
+transfer application services, the public customer application boundary
+for profile changes, and payment quotation cleanup. The shared typed event
+carries a live time supplier.
 The handler validates the one-field `{"type":"REQUEST_CLEANUP"}` event and
 checks for 20 seconds remaining before and after getting the application
 context. The synchronous listener checks again before starting one
@@ -2199,9 +2228,9 @@ five-second READ COMMITTED transaction with a local statement timeout.
 The transaction skips a locked progress row, reads current policy and
 claims the latest eligible Asia/Kolkata slot. The first batch freezes two
 UTC microsecond cutoffs from PostgreSQL and the injected application clock.
-The PostgreSQL cutoff applies to money and closure requests, and the
-application cutoff applies to approval-stage branch transfers and pending
-profile changes. Each deletion scan is capped at 25 rows in deadline and
+The PostgreSQL cutoff applies to money requests, closure requests, and
+payment quotes. The application cutoff applies to approval-stage branch
+transfers and pending profile changes. Each deletion scan is capped at 25 rows in deadline and
 ID order. Expiry audits for deleted branch and profile rows share the
 transaction with deletion and progress. A full batch in any store leaves
 the same slot and both cutoffs for a later invocation. A short batch across
@@ -2210,8 +2239,8 @@ all stores completes the pass even if some request rows were locked.
 `REQUEST_CLEANUP_ENABLED` defaults false and requires an active local or test
 profile. Any active prod vetoes it. Only opted-in local servlet processes
 without test or prod tick automatically, once a minute without any HTTP
-route dependency. Opt-in suppresses the four legacy request polls while
-the lifecycle worker still expires suspensions and finalizes closures.
+route dependency. Opt-in suppresses the local request and quotation sweeps
+while the lifecycle worker still expires suspensions and finalizes closures.
 Submission-time cleanup and stored-deadline checks keep their existing
 locks and clocks. Funding and its notifications, loans, cards, payment,
 lifecycle, statements, authentication, invitations, notifications,
@@ -2263,8 +2292,12 @@ cooldown it reuses metadata without submitting mail. After cooldown it
 rotates the code on the same pending row, preserves the challenge ID,
 original expiry, failed attempts and binding, and invalidates the old
 code. Redis rate-limit enforcement remains mandatory. See API §28.11 for
-the supported routes and audiences. Successful resend metadata does not
-prove delivery.
+the supported routes and audiences. Response timing comes from the locked
+challenge and the effective purpose-specific policy. The issued digit count
+is persisted with the verifier, while the resend deadline uses the current
+cooldown and stored last issuance. A cooldown result reports reuse. Public
+recovery does not expose delivery, and Redis retains its existing role in
+verification.
 
 OTP values must never be written to application logs.
 
@@ -2320,7 +2353,7 @@ Core principles:
 - Authentication credentials and tokens are not logged.
 - OTP values are not logged.
 - Card secrets are protected at rest.
-- CVV is not stored.
+- Debit and credit card detail and list APIs expose masked identifiers only. Full-card reveal and CVV retrieval have no API route. CVV is not stored.
 - Card PINs are never stored in plaintext.
 - Backend authorization is mandatory for protected operations.
 - Customer ownership and branch scope are verified server-side.

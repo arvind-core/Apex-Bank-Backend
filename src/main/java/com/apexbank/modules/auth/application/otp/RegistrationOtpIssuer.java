@@ -275,7 +275,8 @@ class RegistrationOtpIssuer {
                 fingerprint,
                 null,
                 expiry(now, policy),
-                now
+                now,
+                code.length()
         );
 
         repository.saveAndFlush(challenge);
@@ -302,7 +303,7 @@ class RegistrationOtpIssuer {
 
         return IssuanceResult.changed(
                 challenge,
-                new Delivery(email, code)
+                new Delivery(email, code), policy, now
         );
     }
 

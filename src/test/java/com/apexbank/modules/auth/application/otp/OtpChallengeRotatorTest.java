@@ -58,7 +58,7 @@ class OtpChallengeRotatorTest {
     @Test
     void syntheticChallengeWithinCooldownIsReusedWithoutSideEffects() {
         var challenge = syntheticChallenge();
-        var result = rotator.reuseOrRotateSyntheticChallenge(
+        var result = rotator.reuseOrRotateRecoveryWithoutDelivery(
                 challenge, POLICY, BEFORE_COOLDOWN, null
         );
         assertReused(result);
@@ -83,7 +83,7 @@ class OtpChallengeRotatorTest {
     @Test
     void syntheticRotationRequiresAuthorizedReferenceAtCooldownBoundary() {
         var challenge = syntheticChallenge();
-        assertThatThrownBy(() -> rotator.reuseOrRotateSyntheticChallenge(
+        assertThatThrownBy(() -> rotator.reuseOrRotateRecoveryWithoutDelivery(
                 challenge, POLICY, AFTER_COOLDOWN, UUID.randomUUID()
         )).isInstanceOfSatisfying(ApexBankException.class, exception -> {
             assertThat(exception.getErrorCode()).isEqualTo("OTP_ISSUANCE_RETRY_REQUIRED");
@@ -119,7 +119,7 @@ class OtpChallengeRotatorTest {
         when(challenge.getCodeHash()).thenReturn(HASH);
         when(hasher.generateSyntheticVerifier()).thenReturn(HASH);
 
-        assertThatThrownBy(() -> rotator.reuseOrRotateSyntheticChallenge(
+        assertThatThrownBy(() -> rotator.reuseOrRotateRecoveryWithoutDelivery(
                 challenge, POLICY, AFTER_COOLDOWN, REFERENCE
         )).isInstanceOf(IllegalStateException.class)
                 .hasMessage("Unable to generate a distinct OTP replacement");

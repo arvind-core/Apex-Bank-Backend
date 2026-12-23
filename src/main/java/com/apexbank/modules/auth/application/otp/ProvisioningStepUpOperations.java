@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
 import com.apexbank.modules.auth.application.login.EmployeeCurrentPasswordVerification;
@@ -148,12 +150,12 @@ public class ProvisioningStepUpOperations {
                             throw inProgress();
                         }
                         if (existing.getStatus() == OtpChallengeStatus.VERIFIED) {
-                            return new Mutation(IssuanceResult.reused(existing), null, "VERIFIED");
+                            return new Mutation(IssuanceResult.reused(existing, policy, now), null, "VERIFIED");
                         }
                         requirePending(existing, policy, now);
                         var result = existing.getChallengeReference().equals(rotationReference)
                                 ? rotator.reuseOrRotateRealChallenge(existing, admin.email(), policy, now, rotationReference)
-                                : IssuanceResult.reused(existing);
+                                : IssuanceResult.reused(existing, policy, now);
                         return new Mutation(result, null, "SECOND_FACTOR_REQUIRED");
                     }
                     stale = existing.getChallengeReference();
@@ -170,7 +172,7 @@ public class ProvisioningStepUpOperations {
             if (mutation.stale() != null) {
                 cache.invalidate(mutation.stale());
             }
-            return dispatch(owner, route, mutation.result(), mutation.status());
+            return dispatch(owner, route, mutation.result(), mutation.status(), false);
         } catch (DataAccessException | TransactionException | EmailDeliveryException failure) {
             throw unavailable();
         }
@@ -201,7 +203,7 @@ public class ProvisioningStepUpOperations {
             if (result.outcome() != OtpVerificationOutcome.VERIFIED) {
                 throw OtpVerificationContract.rejected(result.outcome());
             }
-            return new Challenge("VERIFIED", reference, result.verifiedChallenge().expiresAt());
+            return new Challenge("VERIFIED", reference, result.verifiedChallenge().expiresAt(), result.verifiedChallenge().timing());
         } catch (DataAccessException | TransactionException failure) {
             throw unavailable();
         }
@@ -222,7 +224,7 @@ public class ProvisioningStepUpOperations {
                 requirePending(row, policy, issuer.currentTime());
                 return rotator.reuseOrRotateRealChallenge(row, row.getTargetEmail(), policy, issuer.currentTime(), reference);
             });
-            return dispatch(owner, route, result, "SECOND_FACTOR_REQUIRED");
+            return dispatch(owner, route, result, "SECOND_FACTOR_REQUIRED", true);
         } catch (DataAccessException | TransactionException | EmailDeliveryException failure) {
             throw unavailable();
         }
@@ -261,7 +263,7 @@ public class ProvisioningStepUpOperations {
                 });
     }
 
-    private Challenge dispatch(UUID owner, Route route, IssuanceResult result, String status) {
+    private Challenge dispatch(UUID owner, Route route, IssuanceResult result, String status, boolean resend) {
         var issued = delivery.complete(result.issued(), result.snapshot(), () -> {
             boolean current = Boolean.TRUE.equals(transaction.execute(tx -> {
                 var row = lockChallenge(owner, route, result.issued().challengeReference());
@@ -272,7 +274,8 @@ public class ProvisioningStepUpOperations {
                 throw invalidChallenge();
             }
         });
-        return new Challenge(status, issued.challengeReference(), issued.expiresAt());
+        return new Challenge(status, issued.challengeReference(), issued.expiresAt(),
+                resend ? issued.resendTiming() : issued.timing());
     }
 
     private Route findRoute(UUID owner, UUID reference) {
@@ -393,7 +396,7 @@ public class ProvisioningStepUpOperations {
 
     private record Mutation(IssuanceResult result, UUID stale, String status) { }
 
-    public record Challenge(String status, UUID challengeId, Instant expiresAt) {
+    public record Challenge(String status, UUID challengeId, Instant expiresAt, @JsonUnwrapped OtpChallengeTiming timing) {
         @Override public String toString() { return "ProvisioningStepUpChallenge[REDACTED]"; }
     }
 }

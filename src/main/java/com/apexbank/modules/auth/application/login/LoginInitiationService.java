@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.login;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
 import com.apexbank.modules.auth.application.otp.LoginOtpOperations;
 import com.apexbank.shared.exception.ApexBankException;
 import org.springframework.dao.DataAccessException;
@@ -44,13 +45,13 @@ final class LoginInitiationService {
         log.atInfo().addKeyValue("event", "LOGIN_SECOND_FACTOR_REQUIRED")
                 .addKeyValue("operation", "LOGIN_INITIATION").addKeyValue("outcome", "SUCCEEDED")
                 .log("Login challenge committed; authentication incomplete");
-        return new Result("SECOND_FACTOR_REQUIRED", challenge.challengeId(), challenge.expiresAt());
+        return new Result("SECOND_FACTOR_REQUIRED", challenge.challengeId(), challenge.expiresAt(), challenge.timing());
     }
 
     Result resend(UUID challengeId, String trustedClientIp, boolean employee) {
         try {
             var challenge = otp.resend(challengeId, trustedClientIp, employee);
-            return new Result("SECOND_FACTOR_REQUIRED", challenge.challengeId(), challenge.expiresAt());
+            return new Result("SECOND_FACTOR_REQUIRED", challenge.challengeId(), challenge.expiresAt(), challenge.timing());
         } catch (DataAccessException | TransactionException failure) {
             throw unavailable("LOGIN_RESEND");
         }
@@ -65,7 +66,7 @@ final class LoginInitiationService {
                 "Authentication is temporarily unavailable.");
     }
 
-    record Result(String status, UUID challengeId, Instant expiresAt) {
+    record Result(String status, UUID challengeId, Instant expiresAt, OtpChallengeTiming timing) {
         @Override public String toString() { return "LoginInitiationResult[REDACTED]"; }
     }
 }

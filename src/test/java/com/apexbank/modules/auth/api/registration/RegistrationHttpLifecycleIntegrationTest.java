@@ -557,7 +557,9 @@ class RegistrationHttpLifecycleIntegrationTest {
                         ))
                 .andReturn();
 
-        assertSafeResponse(verification, 4);
+        assertSafeResponse(verification, 6);
+        assertThat(responseJson(verification).path("consumptionExpiresAt")).isEqualTo(responseJson(verification).path("expiresAt"));
+        assertThat(responseJson(verification).path("resendAvailableAt").isMissingNode()).isTrue();
 
         OtpChallenge verified = reload(reference);
 
@@ -1819,6 +1821,23 @@ class RegistrationHttpLifecycleIntegrationTest {
     }
 
     @Test
+    void legacyPendingRegistrationDoesNotGuessTheCodeLength() throws Exception {
+        UUID reference = initiate(customer(), PASSWORD);
+        var original = reload(reference);
+        jdbc.sql("UPDATE otp_challenge SET code_length = NULL WHERE challenge_reference = :id")
+                .param("id", reference).update();
+
+        mvc.perform(request(post(resendPath(reference)))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.resendOutcome").value("REUSED"))
+                .andExpect(jsonPath("$.codeLength").doesNotExist())
+                .andExpect(jsonPath("$.expiresAt").value(original.getExpiresAt().toString()));
+        assertThat(reload(reference).getCodeHash()).isEqualTo(original.getCodeHash());
+        verifyCode(reference, CODE).andExpect(status().isOk())
+                .andExpect(jsonPath("$.consumptionExpiresAt").isString())
+                .andExpect(jsonPath("$.resendAvailableAt").doesNotExist());
+    }
+
+    @Test
     void cooldownResendsStillConsumeResendQuota()
             throws Exception {
 
@@ -2518,7 +2537,10 @@ class RegistrationHttpLifecycleIntegrationTest {
                         ))
                 .andReturn();
 
-        assertSafeResponse(result, 3);
+        assertSafeResponse(result, 6);
+        var timing = responseJson(result);
+        assertThat(timing.path("codeLength").asInt()).isEqualTo(6);
+        assertThat(timing.path("serverTime").asString()).isEqualTo(clock.instant().toString());
 
         return UUID.fromString(
                 responseJson(result)
@@ -2572,7 +2594,13 @@ class RegistrationHttpLifecycleIntegrationTest {
                         .value(expiresAt.toString()))
                 .andReturn();
 
-        assertSafeResponse(result, 3);
+        assertSafeResponse(result, 7);
+        var timing = responseJson(result);
+        assertThat(timing.path("codeLength").asInt()).isEqualTo(6);
+        assertThat(timing.path("resendOutcome").asString()).isIn("REUSED", "REQUESTED");
+        var active = reload(reference);
+        assertThat(Instant.parse(timing.path("resendAvailableAt").asString()))
+                .isEqualTo(active.getLastCodeIssuedAt().plusSeconds(60));
     }
 
     private ResultActions complete(

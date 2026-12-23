@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
 import com.apexbank.modules.auth.application.otp.OtpChallengeIssuer.IssuanceResult;
 import com.apexbank.modules.auth.application.otp.OtpChallengeIssuer.IssuedChallenge;
@@ -105,7 +106,7 @@ public class RecoveryOtpIssuer {
                                 : RecoveryChallengeState.matches(challenge, owner, currentEmail)).toList(), now);
 
                 if (existing != null) {
-                    return new Mutation(IssuanceResult.reused(existing), null);
+                    return new Mutation(IssuanceResult.reused(existing, policy, now), null);
                 }
                 if (email == null) {
                     return new Mutation(factory.createSyntheticChallenge(purpose, identity, policy, now), null);
@@ -114,7 +115,7 @@ public class RecoveryOtpIssuer {
                         RecoveryChallengeState.context(identity, owner), policy, now);
                 return new Mutation(issued, owner.getId());
             });
-            return finishPublic(mutation);
+            return finishPublic(mutation, false);
         } catch (DataAccessException | TransactionException unavailable) {
             throw recoveryUnavailable();
         }
@@ -166,19 +167,13 @@ public class RecoveryOtpIssuer {
                     || challenge.getAttemptCount() >= policy.maxAttempts()) {
                 throw invalidChallenge();
             }
-            // A stale real challenge has no delivery side effect. Its metadata follows the
-            // same public contract as a pending synthetic or cooldown-limited challenge.
-            IssuanceResult result;
-            if (ownerId == null) {
-                result = rotator.reuseOrRotateSyntheticChallenge(challenge, policy, now, reference);
-            } else if (RecoveryChallengeState.matches(challenge, owner, email, abuseProtection)) {
-                result = rotator.reuseOrRotateRealChallenge(challenge, email, policy, now, reference);
-            } else {
-                result = IssuanceResult.reused(challenge);
-            }
+            IssuanceResult result = !challenge.isSynthetic()
+                    && RecoveryChallengeState.matches(challenge, owner, email, abuseProtection)
+                    ? rotator.reuseOrRotateRealChallenge(challenge, email, policy, now, reference)
+                    : rotator.reuseOrRotateRecoveryWithoutDelivery(challenge, policy, now, reference);
             return new Mutation(result, ownerId);
         });
-        return finishPublic(mutation);
+        return finishPublic(mutation, true);
     }
 
     private UserAccount lockCandidate(OtpPurpose purpose, String identifier) {
@@ -193,7 +188,7 @@ public class RecoveryOtpIssuer {
                 ? emailResolver.resolve(owner).orElse(null) : null;
     }
 
-    private Challenge finishPublic(Mutation mutation) {
+    private Challenge finishPublic(Mutation mutation, boolean resend) {
         var result = mutation.result();
         var issued = result.issued();
         try {
@@ -221,7 +216,7 @@ public class RecoveryOtpIssuer {
             log.atWarn().addKeyValue("event", "RECOVERY_OTP_DELIVERY_UNAVAILABLE")
                     .addKeyValue("outcome", "FAILED").log("Recovery OTP delivery temporarily unavailable");
         }
-        return new Challenge(issued.challengeReference(), issued.expiresAt());
+        return new Challenge(issued.challengeReference(), issued.expiresAt(), resend ? issued.resendTiming() : issued.timing());
     }
 
     private static boolean hasIdentity(OtpChallenge challenge, OtpRecoveryIdentity identity) {
@@ -254,7 +249,7 @@ public class RecoveryOtpIssuer {
 
     private static final class SupersededRecoveryDelivery extends RuntimeException { }
 
-    public record Challenge(UUID challengeId, Instant expiresAt) {
+    public record Challenge(UUID challengeId, Instant expiresAt, OtpChallengeTiming timing) {
         @Override public String toString() { return "RecoveryChallenge[REDACTED]"; }
     }
 
@@ -354,7 +349,7 @@ public class RecoveryOtpIssuer {
                         existing, ownerId, purpose, identity);
 
                 return owner == null
-                        ? rotator.reuseOrRotateSyntheticChallenge(
+                        ? rotator.reuseOrRotateRecoveryWithoutDelivery(
                                 existing, policy, now,
                                 rotationReference)
                         : rotator.reuseOrRotateRealChallenge(
@@ -462,7 +457,7 @@ public class RecoveryOtpIssuer {
             }
 
             return ownerId == null
-                    ? rotator.reuseOrRotateSyntheticChallenge(
+                    ? rotator.reuseOrRotateRecoveryWithoutDelivery(
                             challenge, policy, now, reference)
                     : rotator.reuseOrRotateRealChallenge(
                             challenge, challenge.getTargetEmail(),

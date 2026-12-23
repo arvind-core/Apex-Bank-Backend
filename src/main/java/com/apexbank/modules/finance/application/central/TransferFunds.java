@@ -10,6 +10,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -28,13 +29,13 @@ public class TransferFunds {
 
     /** The caller serializes outgoing operations by customer and holds both account locks. */
     @Transactional(propagation = Propagation.MANDATORY)
-    public UUID execute(Instruction instruction, AccountBalances accountBalances, boolean authorizationRequired, Authorization authorization) {
+    public UUID execute(Instruction instruction, AccountBalances accountBalances, boolean authorizationRequired,
+                        Authorization authorization, Consumer<Money> review, Consumer<Money> consumeReview) {
         var rules = configuration.getTransferPolicies();
-        var rail = switch (instruction.method()) {
-            case ACCOUNT_IFSC -> rules.accountIfsc();
-            case OWN_ACCOUNT -> rules.ownAccount();
-            case UPI -> rules.upi();
-        };
+        var rail = rail(instruction.method(), rules);
+        if (review != null) {
+            review.accept(rail.fee());
+        }
         requireAmountAllowed(instruction.amount(), rules, rail.maximum());
         checkDailyLimit(instruction, rules);
         if (authorizationRequired || instruction.amount().value().compareTo(rules.otpThreshold().value()) > 0) {
@@ -42,7 +43,26 @@ public class TransferFunds {
                     .compareTo(instruction.amount().value().add(rail.fee().value())) >= 0;
             authorization.require(rail.fee(), canSettle);
         }
+        if (consumeReview != null) {
+            return posting.transferReviewed(instruction, rail.fee(), accountBalances, () -> consumeReview.accept(rail.fee()));
+        }
         return posting.transfer(instruction, rail.fee(), accountBalances);
+    }
+
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public Money quoteFee(Instruction instruction) {
+        var rules = configuration.getTransferPolicies();
+        var rail = rail(instruction.method(), rules);
+        requireAmountAllowed(instruction.amount(), rules, rail.maximum());
+        return rail.fee();
+    }
+
+    private static BankConfigurationService.RailPolicy rail(Method method, TransferPolicies rules) {
+        return switch (method) {
+            case ACCOUNT_IFSC -> rules.accountIfsc();
+            case OWN_ACCOUNT -> rules.ownAccount();
+            case UPI -> rules.upi();
+        };
     }
 
     public static void requireAmountAllowed(Money amount, TransferPolicies rules, Money railMaximum) {

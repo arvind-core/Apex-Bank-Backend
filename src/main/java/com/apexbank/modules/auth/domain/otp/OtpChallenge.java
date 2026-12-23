@@ -77,6 +77,12 @@ public class OtpChallenge {
     )
     private String codeHash;
 
+    @Column(name = "code_length")
+    private Integer codeLength;
+
+    @Column(name = "recovery_suppressed", nullable = false)
+    private boolean recoverySuppressed;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 32)
     private OtpChallengeStatus status;
@@ -123,6 +129,23 @@ public class OtpChallenge {
             String idempotencyKey,
             Instant expiresAt,
             Instant now
+    ) {
+        return create(challengeReference, userAccount, purpose, targetEmail, contextPayload, codeHash,
+                requestFingerprint, idempotencyKey, expiresAt, now, null);
+    }
+
+    public static OtpChallenge create(
+            UUID challengeReference,
+            UserAccount userAccount,
+            OtpPurpose purpose,
+            String targetEmail,
+            Map<String, Object> contextPayload,
+            String codeHash,
+            String requestFingerprint,
+            String idempotencyKey,
+            Instant expiresAt,
+            Instant now,
+            Integer codeLength
     ) {
         if (challengeReference == null) {
             throw new IllegalArgumentException(
@@ -182,6 +205,7 @@ public class OtpChallenge {
         challenge.targetEmail = normalizedEmail;
         challenge.contextPayload = copyContext(contextPayload);
         challenge.codeHash = codeHash;
+        challenge.codeLength = validatedLength(codeLength);
         challenge.status = OtpChallengeStatus.PENDING;
         challenge.expiresAt = expiresAt;
         challenge.attemptCount = 0;
@@ -228,6 +252,10 @@ public class OtpChallenge {
             String replacementCodeHash,
             Instant now
     ) {
+        rotateCode(replacementCodeHash, now, null);
+    }
+
+    public void rotateCode(String replacementCodeHash, Instant now, Integer replacementLength) {
         requireStatus(OtpChallengeStatus.PENDING);
         validateTransitionTime(now);
         requireNotExpired(now);
@@ -240,9 +268,23 @@ public class OtpChallenge {
             );
         }
 
+        codeLength = validatedLength(replacementLength);
         codeHash = replacementCodeHash;
         lastCodeIssuedAt = now;
         updatedAt = now;
+    }
+
+    public void suppressRecovery(Instant now) {
+        requireStatus(OtpChallengeStatus.PENDING);
+        validateTransitionTime(now);
+        requireNotExpired(now);
+        if (userAccount == null || !isRecoveryPurpose(purpose)) {
+            throw new IllegalStateException("Suppression requires an owned recovery challenge");
+        }
+        if (!recoverySuppressed) {
+            recoverySuppressed = true;
+            updatedAt = now;
+        }
     }
 
     public void markVerified(
@@ -257,6 +299,10 @@ public class OtpChallenge {
             throw new IllegalStateException(
                     "Synthetic OTP challenge cannot be verified"
             );
+        }
+
+        if (recoverySuppressed) {
+            throw new IllegalStateException("Suppressed recovery challenge cannot be verified");
         }
 
         requireTimestamp(consumptionDeadline);
@@ -430,6 +476,13 @@ public class OtpChallenge {
         if (value != null) {
             requireNonBlank(value, fieldName);
         }
+    }
+
+    private static Integer validatedLength(Integer codeLength) {
+        if (codeLength != null && (codeLength < OtpPolicy.MIN_LENGTH || codeLength > OtpPolicy.MAX_LENGTH)) {
+            throw new IllegalArgumentException("Invalid issued OTP code length");
+        }
+        return codeLength;
     }
 
     private static void requireTimestamp(Instant timestamp) {

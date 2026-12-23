@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.recovery;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.apexbank.modules.auth.application.otp.RecoveryOtpIssuer;
 import com.apexbank.modules.auth.domain.identity.UserAccount;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
@@ -51,7 +53,7 @@ public class CustomerRecoveryService {
 
     public ChallengeResponse resend(UUID challengeId, String trustedIp) {
         var challenge = otp.resendCustomer(challengeId, trustedIp);
-        return new ChallengeResponse("RESENT", challenge.challengeId(), challenge.expiresAt());
+        return new ChallengeResponse("RESENT", challenge.challengeId(), challenge.expiresAt(), challenge.timing());
     }
 
     public void resetPassword(UUID challengeId, String newPassword, String trustedIp) {
@@ -60,7 +62,7 @@ public class CustomerRecoveryService {
 
     private ChallengeResponse initiate(OtpPurpose purpose, String identifier, String trustedIp) {
         var challenge = otp.initiateCustomer(purpose, identifier, trustedIp);
-        return new ChallengeResponse("VERIFICATION_REQUIRED", challenge.challengeId(), challenge.expiresAt());
+        return new ChallengeResponse("VERIFICATION_REQUIRED", challenge.challengeId(), challenge.expiresAt(), challenge.timing());
     }
 
     private static void requireSafeInput(String input) {
@@ -74,7 +76,8 @@ public class CustomerRecoveryService {
         return new ApexBankException("VALIDATION_FAILED", HttpStatus.BAD_REQUEST, "Invalid recovery request.");
     }
 
-    public record ChallengeResponse(String status, UUID challengeId, Instant expiresAt) {
+    public record ChallengeResponse(String status, UUID challengeId, Instant expiresAt,
+                                    @JsonUnwrapped OtpChallengeTiming timing) {
         @Override public String toString() { return "RecoveryChallengeResponse[REDACTED]"; }
     }
 

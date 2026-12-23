@@ -113,7 +113,7 @@ class CustomerEmailChangeOperations {
                         requireAttemptsRemaining(existing, policy);
                     }
                     access.requireAvailable(target);
-                    return new StartResult(IssuanceResult.reused(existing), existing.getPurpose(),
+                    return new StartResult(IssuanceResult.reused(existing, policy, now), existing.getPurpose(),
                             resumedStatus(existing), null);
                 }
                 audit.recordSystemEvent("EMAIL_CHANGE_CHALLENGE_INVALIDATED", "OTP_CHALLENGE", existing.getId().toString());
@@ -170,7 +170,8 @@ class CustomerEmailChangeOperations {
             return response(completeDelivery(ownerId, result.next()), CUSTOMER_EMAIL_CHANGE_NEW,
                     "NEW_EMAIL_VERIFICATION_REQUIRED");
         }
-        return new VerificationResponse(reference, purpose.name(), "VERIFIED", verification.verifiedChallenge().expiresAt());
+        return new VerificationResponse(reference, purpose.name(), "VERIFIED", verification.verifiedChallenge().expiresAt(),
+                verification.verifiedChallenge().timing());
     }
 
     private Transition verifyLocked(Owner owner, UUID reference, OtpPurpose purpose, String code, OtpPolicy policy,
@@ -253,7 +254,7 @@ class CustomerEmailChangeOperations {
     }
 
     private static VerificationResponse response(OtpChallengeIssuer.IssuedChallenge issued, OtpPurpose purpose, String status) {
-        return new VerificationResponse(issued.challengeReference(), purpose.name(), status, issued.expiresAt());
+        return new VerificationResponse(issued.challengeReference(), purpose.name(), status, issued.expiresAt(), issued.timing());
     }
 
     private record StartResult(IssuanceResult issuance, OtpPurpose purpose, String status, UUID removedReference) {}

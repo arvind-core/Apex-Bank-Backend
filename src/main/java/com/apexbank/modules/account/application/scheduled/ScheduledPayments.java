@@ -3,6 +3,9 @@ package com.apexbank.modules.account.application.scheduled;
 import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.query.AccountAccess;
+import com.apexbank.modules.account.application.quotation.PaymentQuotes;
+import com.apexbank.modules.account.application.quotation.PaymentQuotes.Quote;
+import com.apexbank.modules.account.infrastructure.persistence.AccountReadStore;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.domain.ScheduledPayment;
 import com.apexbank.modules.account.domain.ScheduledPayment.Party;
@@ -17,6 +20,8 @@ import com.apexbank.modules.auth.application.otp.CustomerAccountOtp;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp.Challenge;
 import com.apexbank.modules.auth.application.otp.UpiPinOperations.PaymentProof;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
+import com.apexbank.modules.configuration.application.BankConfigurationService.ScheduledPaymentPolicies;
+import com.apexbank.modules.configuration.application.BankConfigurationService.TransferPolicies;
 import com.apexbank.modules.finance.application.central.TransferFunds;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService;
 import com.apexbank.modules.idempotency.application.execution.IdempotencyService.Snapshot;
@@ -24,6 +29,7 @@ import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerpri
 import com.apexbank.modules.upi.application.UpiRecipients;
 import com.apexbank.modules.upi.application.UpiRecipients.Address;
 import com.apexbank.modules.upi.application.UpiRecipients.Kind;
+import com.apexbank.modules.upi.application.UpiRecipients.LockedMapping;
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.money.Money;
 import com.apexbank.shared.security.AuthenticatedIdentity;
@@ -65,21 +71,35 @@ public class ScheduledPayments {
     private final AuditRecorder audit;
     private final JsonMapper json;
     private final PlatformTransactionManager transactions;
+    private final AccountReadStore accountReads;
+    private final PaymentQuotes quotes;
+
+    @Transactional
+    public Quote quote(AuthenticatedIdentity actor, UUID sourceAccount, String sourceUpi, Address recipient,
+                       BigDecimal amount, Instant scheduledAt, String remark) {
+        UUID customer = access.lockCustomer(actor);
+        var request = instruction(sourceAccount, sourceUpi, recipient, amount, scheduledAt, remark);
+        var prepared = prepare(customer, request);
+        String recipientName = recipientName(prepared);
+        return quotes.issue(actor.userId(), prepared.quoteBinding(request, recipientName), request.amount(),
+                prepared.rules().upi().fee(), recipientName, null);
+    }
 
     public Submission create(AuthenticatedIdentity actor, UUID sourceAccount, String sourceUpi, Address recipient,
                              BigDecimal amount, Instant scheduledAt, String remark, String pin, String key,
                              UUID challenge, String clientIp) {
+        return create(actor, sourceAccount, sourceUpi, recipient, amount, scheduledAt, remark, pin, key, challenge, clientIp, null);
+    }
+
+    public Submission create(AuthenticatedIdentity actor, UUID sourceAccount, String sourceUpi, Address recipient,
+                             BigDecimal amount, Instant scheduledAt, String remark, String pin, String key,
+                             UUID challenge, String clientIp, UUID quoteId) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("Scheduled payment creation owns its transaction");
         }
         String keyDigest = IdempotencyService.digestKey(key);
-        var sourceAddress = upis.address(sourceUpi, Kind.UPI);
-        if (scheduledAt == null || !scheduledAt.equals(scheduledAt.truncatedTo(ChronoUnit.MICROS))) {
-            throw error("SCHEDULE_TIME_INVALID", HttpStatus.BAD_REQUEST, "Scheduled time must have at most microsecond precision.");
-        }
-        var request = new Instruction(sourceAccount, sourceAddress, recipient, positive(amount),
-                scheduledAt, normalizeRemark(remark));
-        var fingerprint = request.fingerprint();
+        var request = instruction(sourceAccount, sourceUpi, recipient, amount, scheduledAt, remark);
+        var fingerprint = PaymentQuotes.forSubmission(request.fingerprint(), quoteId);
         var scope = IdempotencyService.Scope.authenticated(actor.userId(), CREATE);
         var proof = transfers.authenticateScheduledPayment(actor, pin);
         try {
@@ -87,7 +107,7 @@ public class ScheduledPayments {
                 UUID customer = access.lockCustomer(actor);
                 transfers.revalidateUpiPayment(actor, proof);
                 var result = idempotency.executeWithSnapshotResult(scope, key, fingerprint, RETENTION,
-                        () -> createAuthorized(actor, customer, request, fingerprint, key, keyDigest, proof, challenge));
+                        () -> createAuthorized(actor, customer, request, fingerprint, key, keyDigest, proof, challenge, quoteId));
                 return new Created(view(result.snapshot()), result.replayed());
             });
         } catch (ChallengeRequired required) {
@@ -99,16 +119,23 @@ public class ScheduledPayments {
                                 throw new CreationCompleted(result);
                             });
                         });
-                return new NeedsVerification(new Challenge("SECOND_FACTOR_REQUIRED", pending.challengeId(), pending.expiresAt()));
+                return new NeedsVerification(new Challenge("SECOND_FACTOR_REQUIRED", pending.challengeId(), pending.expiresAt(), pending.timing()));
             } catch (CreationCompleted completed) {
                 return new Created(view(completed.snapshot), true);
             }
         }
     }
 
-    private Snapshot createAuthorized(AuthenticatedIdentity actor, UUID customer, Instruction request,
-                                      RequestFingerprint fingerprint, String key, String keyDigest,
-                                      PaymentProof proof, UUID challenge) {
+    private Instruction instruction(UUID sourceAccount, String sourceUpi, Address recipient, BigDecimal amount,
+                                    Instant scheduledAt, String remark) {
+        var sourceAddress = upis.address(sourceUpi, Kind.UPI);
+        if (scheduledAt == null || !scheduledAt.equals(scheduledAt.truncatedTo(ChronoUnit.MICROS))) {
+            throw error("SCHEDULE_TIME_INVALID", HttpStatus.BAD_REQUEST, "Scheduled time must have at most microsecond precision.");
+        }
+        return new Instruction(sourceAccount, sourceAddress, recipient, positive(amount), scheduledAt, normalizeRemark(remark));
+    }
+
+    private PreparedPayment prepare(UUID customer, Instruction request) {
         var policies = configuration.getScheduledPaymentPolicies();
         if (request.amount().value().compareTo(policies.maximumAmount().value()) > 0) {
             throw limitExceeded();
@@ -155,6 +182,29 @@ public class ScheduledPayments {
         } catch (IllegalArgumentException overflow) {
             throw limitExceeded();
         }
+        return new PreparedPayment(source, receiver, sourceUpi, receiverUpi, phone, policies, rules);
+    }
+
+    private String recipientName(PreparedPayment payment) {
+        return accountReads.transferIdentity(payment.receiver().getId()).accountHolderName();
+    }
+
+    private Snapshot createAuthorized(AuthenticatedIdentity actor, UUID customer, Instruction request,
+                                      RequestFingerprint fingerprint, String key, String keyDigest,
+                                      PaymentProof proof, UUID challenge, UUID quoteId) {
+        var prepared = prepare(customer, request);
+        var source = prepared.source();
+        var receiver = prepared.receiver();
+        var sourceUpi = prepared.sourceUpi();
+        var receiverUpi = prepared.receiverUpi();
+        UUID receiverId = receiver.getId();
+        var rules = prepared.rules();
+        Money fee = rules.upi().fee();
+        var quoteBinding = quoteId == null ? null : prepared.quoteBinding(request, recipientName(prepared));
+        if (quoteId != null) {
+            quotes.requireCurrent(quoteId, actor.userId(), quoteBinding, request.amount(), fee);
+        }
+
         var otpService = require(otp);
         boolean otpRequired = challenge != null || request.amount().value().compareTo(rules.otpThreshold().value()) > 0
                 || otpService.hasActiveTransferChallenge(actor.userId(), key, SCHEDULED_PAYMENT);
@@ -179,12 +229,15 @@ public class ScheduledPayments {
             }
         }
 
-        now = time.now();
-        validateTime(request.scheduledAt(), now, policies);
+        Instant now = time.now();
+        validateTime(request.scheduledAt(), now, prepared.policies());
+        if (quoteId != null) {
+            quotes.consume(quoteId, actor.userId(), quoteBinding, request.amount(), fee);
+        }
         var row = payments.saveAndFlush(ScheduledPayment.create(actor.userId(),
                 new Party(customer, source.getId(), sourceUpi.upiId(), sourceUpi.address()),
                 new Party(receiver.getCustomerId(), receiverId, receiverUpi.upiId(), receiverUpi.address()),
-                phone, request.amount(), fee, request.remark(), proof.revision(), proof.authRevision(),
+                prepared.phone(), request.amount(), fee, request.remark(), proof.revision(), proof.authRevision(),
                 otpRequired, request.scheduledAt(), now));
         audit.recordActorOutcome(actor.userId(), actor.role(), source.getBranchId(),
                 "SCHEDULED_PAYMENT_CREATED", "SCHEDULED_PAYMENT", row.getId().toString(),
@@ -234,8 +287,7 @@ public class ScheduledPayments {
     }
 
     static boolean eligible(Account account, Instant now) {
-        return account.getStatus() == Account.Status.ACTIVE
-                || account.getStatus() == Account.Status.SUSPENDED && !account.lifecycleDeadline().isAfter(now);
+        return account.eligibleForTransferAt(now);
     }
 
     private View view(Snapshot snapshot) {
@@ -306,6 +358,16 @@ public class ScheduledPayments {
                     .text("recipient", recipient.input()).decimal("amount", amount.value())
                     .text("scheduledAt", scheduledAt.toString());
             return (remark == null ? input.absent("remark") : input.text("remark", remark)).build();
+        }
+    }
+
+    private record PreparedPayment(Account source, Account receiver, LockedMapping sourceUpi, LockedMapping receiverUpi,
+                                   String phone, ScheduledPaymentPolicies policies, TransferPolicies rules) {
+        RequestFingerprint quoteBinding(Instruction request, String recipientName) {
+            return RequestFingerprint.builder("ScheduledPaymentQuote").text("request", request.fingerprint().digest())
+                    .uuid("payer", source.getCustomerId()).uuid("sourceUpi", sourceUpi.upiId())
+                    .uuid("recipient", receiver.getCustomerId()).uuid("receiverAccount", receiver.getId())
+                    .uuid("receiverUpi", receiverUpi.upiId()).text("recipientName", recipientName).build();
         }
     }
 

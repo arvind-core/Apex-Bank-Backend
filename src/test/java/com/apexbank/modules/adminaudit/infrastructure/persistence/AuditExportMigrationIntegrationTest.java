@@ -1,9 +1,13 @@
 package com.apexbank.modules.adminaudit.infrastructure.persistence;
 
 import com.apexbank.TestcontainersConfiguration;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.Objects;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.MigrationInfo;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,8 +33,11 @@ class AuditExportMigrationIntegrationTest {
     void pristinePostgresHasTheLatestValidatedMigration() {
         var flyway = Flyway.configure().dataSource(dataSource).load();
         flyway.validate();
-        assertThat(flyway.info().pending()).isEmpty();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("93");
+        var migrations = flyway.info();
+        var latest = Arrays.stream(migrations.all()).map(MigrationInfo::getVersion)
+                .filter(Objects::nonNull).max(Comparator.naturalOrder()).orElseThrow();
+        assertThat(migrations.pending()).isEmpty();
+        assertThat(migrations.current().getVersion()).isEqualTo(latest);
         assertThat(flyway.info().applied()).anyMatch(migration -> "82".equals(migration.getVersion().getVersion())
                 && migration.getState().isApplied());
         assertThat(jdbc.sql("SELECT count(*) FROM audit_export").query(Long.class).single()).isZero();

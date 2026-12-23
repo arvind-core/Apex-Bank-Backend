@@ -79,7 +79,7 @@ class TelegramOtp {
                     if (candidate.getStatus() == OtpChallengeStatus.PENDING) {
                         requireAttempts(candidate, policy);
                     }
-                    return OtpChallengeIssuer.IssuanceResult.reused(candidate);
+                    return OtpChallengeIssuer.IssuanceResult.reused(candidate, policy, now);
                 }
             }
             return issuer.createRealChallengeWithContext(owner.account(), purpose, owner.email(),
@@ -116,7 +116,7 @@ class TelegramOtp {
             throw OtpVerificationContract.rejected(result.outcome());
         }
         return new OtpChallengeApplicationService.VerificationResponse(reference, purpose.name(), "VERIFIED",
-                result.verifiedChallenge().expiresAt());
+                result.verifiedChallenge().expiresAt(), result.verifiedChallenge().timing());
     }
 
     OtpChallengeIssuer.IssuedChallenge resendAdmitted(AuthenticatedIdentity actor, OtpChallenge hint,

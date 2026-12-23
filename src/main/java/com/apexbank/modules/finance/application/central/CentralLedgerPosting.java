@@ -354,17 +354,23 @@ class CentralLedgerPosting {
 
     @Transactional(propagation = Propagation.MANDATORY)
     UUID transfer(TransferFunds.Instruction instruction, Money fee, TransferFunds.AccountBalances accountBalances) {
-        return postTransfer(instruction, fee, accountBalances, null);
+        return postTransfer(instruction, fee, accountBalances, null, null);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    UUID transferReviewed(TransferFunds.Instruction instruction, Money fee, TransferFunds.AccountBalances accountBalances,
+                          Runnable consumeReview) {
+        return postTransfer(instruction, fee, accountBalances, null, consumeReview);
     }
 
     @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = TransferFunds.ScheduledRejection.class)
     UUID transfer(TransferFunds.Instruction instruction, Money fee, TransferFunds.AccountBalances accountBalances,
                   UnaryOperator<TransferFunds.Instruction> beforePosting) {
-        return postTransfer(instruction, fee, accountBalances, beforePosting);
+        return postTransfer(instruction, fee, accountBalances, beforePosting, null);
     }
 
     private UUID postTransfer(TransferFunds.Instruction instruction, Money fee, TransferFunds.AccountBalances accountBalances,
-                              UnaryOperator<TransferFunds.Instruction> beforePosting) {
+                              UnaryOperator<TransferFunds.Instruction> beforePosting, Runnable consumeReview) {
         requireWritableTransaction();
         var source = instruction.source();
         var destination = instruction.destination();
@@ -379,6 +385,9 @@ class CentralLedgerPosting {
         if (source.balance().value().compareTo(totalDebit.value()) < 0) {
             if (beforePosting != null) {
                 instruction = beforePosting.apply(instruction);
+            }
+            if (consumeReview != null) {
+                consumeReview.run();
             }
             return recordTransfer(instruction, FinancialTransaction.Status.FAILED, Money.ZERO, "INSUFFICIENT_FUNDS").id();
         }
@@ -404,6 +413,9 @@ class CentralLedgerPosting {
         if (beforePosting != null) {
             instruction = beforePosting.apply(instruction);
             requireScheduledCapacity(instruction, fee, crossBranch, destinationPosition, locked);
+        }
+        if (consumeReview != null) {
+            consumeReview.run();
         }
         Instant timestamp = postingTime(locked, latest(instruction.timestamp(),
                 latest(sourcePosition.depositUpdatedAt(), destinationPosition.depositUpdatedAt())));

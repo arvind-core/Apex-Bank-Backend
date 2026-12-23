@@ -48,8 +48,8 @@ Customer Pending Requests reads `account_closure_request`,
 `credit_card_application`, `card_limit_request`, `money_request` and
 `scheduled_payment`. Ownership comes from each workflow's stored participant
 or owner, with account and card joins for owned display hints and navigation.
-The same filtered union supplies the global count and ordered page inside a
-repeatable-read transaction. Read-time deadline predicates apply even before
+The same active union with request-type and status predicates supplies the
+global count and ordered page inside a repeatable-read transaction. Read-time deadline predicates apply even before
 a cleanup job runs. The projection requires no schema changes.
 
 The customer dashboard reads `account` and `upi` for effective account state,
@@ -548,6 +548,21 @@ OTP proof reuse the existing expiring, customer-bound challenge record.
 
 # 6. Temporary Request Tables
 
+## `payment_quote` (V94)
+
+The quote row holds a random UUID, a foreign key to the owning user, the
+fingerprint of the reviewed instruction and pricing, the exclusive
+`expires_at` timestamp, and a `used` flag. Quotes hold no plain-text recipient,
+PIN, configuration or financial data. There is no foreign key from a
+financial transaction, idempotency receipt or scheduled payment to a quote.
+
+The posting or creation transaction marks a matching, unused and unexpired
+quote as used before finalization. The expiry index supports bounded deletion
+with `FOR UPDATE SKIP LOCKED` by the existing customer request cleanup worker
+and its local fallback. Cleanup uses PostgreSQL time. An expired row cannot
+authorize an instruction even if it remains in storage. Retained financial and
+creation receipts replay independently of quote cleanup.
+
 ## 6.1 `money_request`
 
 Purpose: temporary request for money from one customer to another.
@@ -780,11 +795,12 @@ are set and cleared together. An active date must follow the completed
 date, which can only advance.
 
 One READ COMMITTED transaction claims the progress row with
-`FOR UPDATE SKIP LOCKED`. The four ordered scans each take up to 25 rows
-by `valid_till, id` with `FOR UPDATE SKIP LOCKED`. Money and closure use
-the PostgreSQL cutoff. Branch transfer and profile change use the
-application cutoff. All compare `valid_till <= cutoff`. Branch transfer and
-profile expiry audits commit with their deletions and the progress update.
+`FOR UPDATE SKIP LOCKED`. The ordered scans each take up to 25 rows
+by deadline and ID with `FOR UPDATE SKIP LOCKED`. Money requests, closure
+requests, and payment quotes use the PostgreSQL cutoff. Branch transfer and
+profile change use the application cutoff. Every scan includes deadlines
+at or before its cutoff. Branch transfer and profile expiry audits commit
+with their deletions and the progress update.
 A full store keeps the pass active. A short batch across all stores
 completes the pass, and locked rows can wait for the next slot.
 
@@ -1143,7 +1159,9 @@ Key fields:
 - limits/settings
 - timestamps
 
-CVV is not stored. PIN is never stored in plaintext.
+Debit and credit card reads expose masked numbers. Stored PAN data supports
+internal card operations. The customer APIs have no full-card reveal or CVV
+retrieval. CVV is not stored. PIN is never stored in plaintext.
 
 One eligible account can have at most one active debit-card relationship in V1.
 
@@ -1668,6 +1686,8 @@ Key fields:
 - `target_email` — destination used for OTP delivery where applicable
 - `context_payload JSONB` — short-lived purpose-specific context such as the pending registration snapshot, including only the already-hashed password
 - code hash
+- `code_length` (V95) — issued digit count, with null for legacy challenges
+- `recovery_suppressed` (V96) — set when a pending owned recovery challenge is found stale during resend
 - status — `PENDING`, `VERIFIED` or `CONSUMED`
 - `verified_at`
 - `consumed_at`
@@ -1675,11 +1695,18 @@ Key fields:
 - attempt count
 - created/updated timestamps and `last_code_issued_at` for the resend cooldown
 
-A permitted rotation updates the verifier and last-issuance time on the
-same pending row. The UUID, expiry, attempt counter and purpose-specific
+A permitted rotation updates the verifier, issued digit count and
+last-issuance time on the same pending row. V95 leaves pre-existing lengths
+unknown. `expires_at` holds the verification deadline while pending and
+the consumption deadline once verified. The UUID, expiry, attempt counter and purpose-specific
 binding are preserved. Within cooldown the row and active code are reused.
-Public synthetic recovery records maintain the same metadata lifecycle
-without sending email. A check constraint enforces the permitted nullable-user purposes. Registration snapshots do not create identity rows before OTP verification and are deleted during successful consumption or expiry cleanup.
+Synthetic and suppressed recovery records advance the same metadata lifecycle
+without sending email. V96 constrains suppression to pending owned customer
+and employee recovery challenges. Suppression retains the owner, original
+purpose binding and expiry. Setting it during cooldown leaves the last
+issuance timestamp and length intact. A permitted rotation updates the
+verifier, last issuance timestamp and length together. A check constraint
+enforces the permitted nullable-user purposes. Registration snapshots do not create identity rows before OTP verification and are deleted during successful consumption or expiry cleanup.
 
 The applicable policy supplies `max_attempts`. Customer rules come from bank
 configuration and employee rules come from protected deployment configuration.

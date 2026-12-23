@@ -850,7 +850,7 @@ Behaviour:
 1. Validate credentials and enforce mandatory distributed login admission before password verification.
 2. Locate the authentication identity without revealing whether an account exists; verify the password and check current role-specific eligibility.
 3. Resolve the authoritative email and enforce mandatory OTP issuance limits. Revalidate credential state, eligibility and email under the account lock before creating or reusing a LOGIN challenge.
-4. Return only `SECOND_FACTOR_REQUIRED`, the challenge ID and expiry. The durable challenge binds the owner, role, authentication-state revision and authoritative email.
+4. Return `SECOND_FACTOR_REQUIRED`, the challenge ID and OTP timing metadata. The durable challenge binds the owner, role, authentication-state revision and authoritative email.
 5. Submit email after commit, with a pre-dispatch recheck. Do not issue tokens, establish authentication or update the last-login timestamp before second-factor completion.
 
 Invalid credentials:
@@ -873,7 +873,10 @@ Example:
 {
   "status": "SECOND_FACTOR_REQUIRED",
   "challengeId": "...",
-  "expiresAt": "2026-10-06T18:30:00Z"
+  "expiresAt": "2026-10-06T18:30:00Z",
+  "codeLength": 6,
+  "serverTime": "2026-10-06T18:25:00Z",
+  "resendAvailableAt": "2026-10-06T18:26:00Z"
 }
 ```
 
@@ -1059,7 +1062,10 @@ Example:
 {
   "status": "VERIFICATION_REQUIRED",
   "challengeId": "...",
-  "expiresAt": "..."
+  "expiresAt": "2026-10-06T18:35:00Z",
+  "codeLength": 6,
+  "serverTime": "2026-10-06T18:30:00Z",
+  "resendAvailableAt": "2026-10-06T18:31:00Z"
 }
 ```
 
@@ -1101,7 +1107,10 @@ Example:
 {
   "status": "VERIFICATION_REQUIRED",
   "challengeId": "...",
-  "expiresAt": "..."
+  "expiresAt": "2026-10-06T18:35:00Z",
+  "codeLength": 6,
+  "serverTime": "2026-10-06T18:30:00Z",
+  "resendAvailableAt": "2026-10-06T18:31:00Z"
 }
 ```
 
@@ -1323,9 +1332,11 @@ Success:
 ```json
 {
   "challengeId": "...",
-  "purpose": "UPI_TRANSFER",
+  "purpose": "REGISTER_CUSTOMER",
   "status": "VERIFIED",
-  "expiresAt": "2026-10-06T18:35:00Z"
+  "expiresAt": "2026-10-06T18:35:00Z",
+  "consumptionExpiresAt": "2026-10-06T18:35:00Z",
+  "serverTime": "2026-10-06T18:33:00Z"
 }
 ```
 
@@ -1336,6 +1347,37 @@ The `challengeId` path parameter must be a canonical hyphenated UUID. The `code`
 Successful verification does not create a customer identity, issue tokens, establish a session or consume the registration challenge.
 
 The protected operation must still validate the challenge owner, purpose, `VERIFIED` state, short consumption window, request fingerprint where applicable and expiry. It marks the challenge `CONSUMED` in the same PostgreSQL transaction as the protected change. Merely supplying a challenge identifier does not prove that verification succeeded.
+
+### OTP challenge timing
+
+Customer login, registration and recovery, employee login and recovery, and
+applicable OTP initiation and resend responses return these top-level fields.
+They use the policy for the challenge's purpose and audience. The same fields
+apply to existing authenticated challenge responses, including payment
+authorization.
+
+| Field | Meaning |
+|---|---|
+| `expiresAt` | Exclusive verification deadline while pending. On a verified challenge this existing field retains its verified consumption meaning. |
+| `codeLength` | Number of ASCII digits in the current issued code. An undeliverable recovery rotation carries the equivalent policy length. A pre-V95 challenge omits this field until it rotates. |
+| `serverTime` | UTC server time sampled when the challenge state is evaluated. Use it as the reference for countdowns. |
+| `resendAvailableAt` | While pending, last issuance time plus the effective resend cooldown. The existing workflow controls whether resend uses the shared endpoint, a dedicated route or repeat initiation. |
+| `resendOutcome` | On explicit resend, `REUSED` means cooldown prevented rotation. `REQUESTED` acknowledges the request outside cooldown. Neither outcome confirms email delivery. |
+| `consumptionExpiresAt` | The separate exclusive deadline for consuming a verified proof, when the response carries a verified challenge. |
+
+Use `max(0, resendAvailableAt - serverTime)` to initialize the resend
+countdown and stop offering resend at the verification deadline. During a
+cooldown reuse, the deadline still comes from the original issuance. Code
+length changes affect future issuance or rotation. The frontend must submit
+OTP values as strings and preserve leading zeroes. For a legacy challenge
+without `codeLength`, allow a structurally valid OTP string and let the server
+validate the code. Existing purpose-specific bounds and verification rules
+remain in force. Operation responses that complete authentication directly
+or return no challenge retain their existing body.
+
+Customer and employee recovery use the same timing and resend fields for
+eligible, stale and synthetic challenges. The response acknowledges challenge
+handling without confirming email delivery.
 
 ## 28.11 Resend OTP Challenge
 
@@ -1373,16 +1415,34 @@ Success:
 {
   "challengeId": "...",
   "status": "RESENT",
-  "expiresAt": "2026-10-06T18:35:00Z"
+  "expiresAt": "2026-10-06T18:35:00Z",
+  "codeLength": 6,
+  "serverTime": "2026-10-06T18:30:20Z",
+  "resendAvailableAt": "2026-10-06T18:31:00Z",
+  "resendOutcome": "REUSED"
 }
 ```
 This endpoint accepts no request body. The challenge identifier must be a canonical hyphenated UUID.
 
-A request within the resend cooldown returns the existing challenge metadata without generating a new code or submitting another email. The `RESENT` status alone does not guarantee that another email was submitted.
+A successful cooldown response retains the route's existing status and returns
+`resendOutcome: "REUSED"` without generating a code or submitting another
+email. A request outside cooldown returns `resendOutcome: "REQUESTED"`.
+The existing status and outcome acknowledge challenge handling. Email delivery
+has no public confirmation.
 
-A permitted resend after the cooldown replaces the OTP code on the existing challenge while preserving its identifier, operation binding, original expiry and accumulated failed-attempt count. The previous code becomes invalid. Public synthetic recovery challenges retain metadata behavior without sending email.
+At or after the cooldown boundary, an admitted resend rotates on the same
+pending challenge and advances `resendAvailableAt` using the effective policy.
+The ID, operation binding, original expiry and failed-attempt count are
+preserved. The previous code becomes invalid. For customer and employee
+recovery, a stale or synthetic challenge advances the same timing and
+code-length metadata without sending email. A pending owned recovery
+challenge found stale remains ineligible for verification and delivery on
+subsequent requests.
 
-Expired, exhausted, ineligible and non-pending challenges cannot be resent. Mandatory rate limiting applies even during cooldown. Enforcement failure returns HTTP 503 without performing the requested operation.
+Expired, exhausted and non-pending challenges cannot be resent.
+Ineligible challenges outside the public recovery contract are rejected.
+Mandatory rate limiting applies even during cooldown. Enforcement failure
+returns HTTP 503 without performing the requested operation.
 
 ---
 
@@ -1461,7 +1521,10 @@ Cache-Control: no-store
 {
   "status": "VERIFICATION_REQUIRED",
   "challengeId": "12345678-1234-4321-8765-123456789abc",
-  "expiresAt": "2026-12-08T10:05:00Z"
+  "expiresAt": "2026-12-08T10:05:00Z",
+  "codeLength": 6,
+  "serverTime": "2026-12-08T10:00:00Z",
+  "resendAvailableAt": "2026-12-08T10:01:00Z"
 }
 ```
 
@@ -1490,7 +1553,9 @@ Cache-Control: no-store
   "challengeId": "12345678-1234-4321-8765-123456789abc",
   "purpose": "REGISTER_CUSTOMER",
   "status": "VERIFIED",
-  "expiresAt": "2026-12-08T10:03:00Z"
+  "expiresAt": "2026-12-08T10:03:00Z",
+  "consumptionExpiresAt": "2026-12-08T10:03:00Z",
+  "serverTime": "2026-12-08T10:01:00Z"
 }
 ```
 
@@ -1663,7 +1728,8 @@ outside the eligible employee audience with the same `401 AUTHENTICATION_FAILED`
 Only an eligible Manager or Admin can initiate an employee challenge. The
 backend selects the role and destination. A Manager remains eligible during
 an unexpired deactivation grace period. Password verification alone returns
-challenge metadata. The OTP and challenge reference are JSON strings,
+challenge timing as specified in §28.10. The protected employee policy
+supplies the length and cooldown. The OTP and challenge reference are JSON strings,
 preserving leading zeroes and requiring a canonical UUID reference.
 
 Only the employee completion route authenticates an employee LOGIN
@@ -1851,7 +1917,8 @@ ineligible identifiers. The server selects the employee identity, purpose,
 and stored email address. The OTP has eight digits and three attempts, lasts
 180 seconds, and can be resent after 60 seconds. A resend within cooldown
 returns the retained metadata. Rotation preserves the original deadline
-and attempt count. Pending decoys and stale bindings send no email.
+and attempt count. Pending stale and synthetic challenges follow the same
+resend timing as eligible challenges and send no email. See §28.11.
 
 Enter the code as a string to preserve leading zeroes. A successful User ID
 verification consumes its challenge and queues an email containing the login
@@ -2595,14 +2662,20 @@ active. Browser requests follow the customer account same-origin rule.
 Responses use `Cache-Control: no-store`.
 
 The optional query parameters are `requestType` (one exact value from the table),
-`page` (0–1000, default 0), `pageSize` (1–100, default 20) and `sort`
-(`createdAt,desc` by default or `createdAt,asc`). Equal timestamps sort by
-type and then request UUID, both ascending. Pagination is global across the
-selected types. Unknown, repeated or malformed parameters return
+`status` (one exact status below), `page` (0–1000, default 0), `pageSize`
+(1–100, default 20) and `sort` (`createdAt,desc` by default or
+`createdAt,asc`). The filters combine with AND and apply before count and
+pagination. A valid type/status combination with no active matches returns an
+empty page. Equal timestamps sort by type and then request UUID, both ascending.
+Unknown, empty, repeated or malformed parameters return
 `400 VALIDATION_FAILED`. Missing, invalid or revoked bearer credentials return
 `401`, and a valid bearer for another role returns `403`.
 
-For example, `GET /api/v1/customers/me/pending-requests?requestType=MONEY_REQUEST&pageSize=10`
+Allowed status values are `PENDING`, `PENDING_CURRENT_BRANCH_APPROVAL`,
+`PENDING_DESTINATION_BRANCH_APPROVAL`, `SCHEDULED`, `PROCESSING`,
+`PENDING_REVIEW`, `OFFER_PENDING`, `ACCEPTED_AWAITING_FUNDS` and `APPLICATION`.
+
+For example, `GET /api/v1/customers/me/pending-requests?requestType=MONEY_REQUEST&status=PENDING&pageSize=10`
 returns `200 OK` with `items`, `page`, `pageSize`, `totalElements` and
 `totalPages`. An empty result has an empty array and zero totals. A page
 beyond the last page has an empty array and preserves the collection totals.
@@ -2623,7 +2696,7 @@ the read. The same clock governs cancellation and Manager decisions.
 | `requestType` | Owned pending states and deadline | Detail GET (relative to `/api/v1`) | Cancellation |
 | --- | --- | --- | --- |
 | `ACCOUNT_CLOSURE` | Account owner, `PENDING` before the exclusive deadline | `/account-closure-requests/{requestId}` | DELETE the detail path while listed |
-| `BRANCH_TRANSFER` | Account owner, either branch-approval stage before the exclusive deadline, plus `SCHEDULED` and `PROCESSING` after approval | `/branch-transfer-requests/{requestId}` | DELETE the detail path during either approval stage |
+| `BRANCH_TRANSFER` | Account owner, `PENDING_CURRENT_BRANCH_APPROVAL` or `PENDING_DESTINATION_BRANCH_APPROVAL` before the exclusive deadline, plus `SCHEDULED` and `PROCESSING` after approval | `/branch-transfer-requests/{requestId}` | DELETE the detail path during either approval stage |
 | `PROFILE_CHANGE` | Submitting customer, `PENDING` before the exclusive deadline | `/customer-profile-change-requests/{requestId}` | DELETE the detail path while listed |
 | `LOAN_APPLICATION` | Applicant, `PENDING_REVIEW` before the application deadline or `OFFER_PENDING` or `ACCEPTED_AWAITING_FUNDS` before the exclusive offer deadline. Offers retain the application UUID. | `/loan-applications/{requestId}` | POST `/loan-applications/{requestId}/cancellation` during pending review. Offer decisions use the existing offer workflow. |
 | `CREDIT_CARD_APPLICATION` | Applicant, `APPLICATION` before the exclusive deadline | `/credit-card-applications/{requestId}` | Unavailable |
@@ -4128,6 +4201,8 @@ Phone-number verification must not be used for login, OTP delivery or security a
 
 # 50. Account + IFSC Transfer
 
+The new customer frontend uses the [quotation flow](#165-customer-payment-quotations).
+
 ```http
 POST /api/v1/transfers/account-ifsc
 ```
@@ -5426,6 +5501,8 @@ The response uses the same fields and visibility rules as the list. An expired r
 
 ## 74.4 Accept money request
 
+The new customer frontend uses the [quotation flow](#165-customer-payment-quotations).
+
 ```http
 POST /api/v1/money-requests/{moneyRequestId}/accept
 ```
@@ -5651,6 +5728,8 @@ and OTP verification also require customer account verification activation.
 ---
 
 ## 77.1 Create Scheduled Payment
+
+The new customer frontend uses the [quotation flow](#165-customer-payment-quotations).
 
 ```http
 POST /api/v1/scheduled-payments
@@ -6285,7 +6364,7 @@ Response can include:
   international `used` amounts and `remainingLimit` for a current card
 - Activation state
 
-Full card number, PIN and other protected secrets are never returned through normal card-detail APIs.
+Debit card details are masked-only. The API has no full-card reveal or CVV retrieval route.
 
 ## 84.3 List debit cards
 
@@ -6744,7 +6823,7 @@ The response can include:
 - Automatic payment source account
 - Reward balance
 
-Sensitive secrets are never returned through the normal resource endpoint.
+Credit card details are masked-only. The API has no full-card reveal or CVV retrieval route.
 
 ## 87.3 Activate credit card
 
@@ -7199,11 +7278,9 @@ The card APIs follow these rules across debit and credit cards:
 
 ### Sensitive data
 
-Normal APIs return masked card identifiers only.
-
-Full simulated card numbers are encrypted at rest and are not included in ordinary collection/detail responses.
-
-CVV is not stored as a normal database field. The V1 implementation uses the previously defined protected derivation approach.
+Debit and credit card APIs return masked card identifiers only. Full
+simulated card numbers are encrypted at rest. The customer API has no
+full-card reveal or CVV retrieval route. The backend does not store CVV.
 
 PIN values are never stored or logged in plain text.
 
@@ -11732,3 +11809,75 @@ Notification provider failures do not reverse completed financial operations.
 - Generic unrestricted configuration key/value updates
 - Customer-facing SNS/SQS/DLQ/provider-management APIs
 - Permanent public customer-photo URLs
+
+---
+
+# 165. Customer Payment Quotations
+
+Use authenticated `POST` with JSON and the same customer role, origin rules,
+and HTTP activation as the corresponding submission route. Quote requests
+use the instruction fields below. They require no idempotency key, UPI PIN,
+or verification challenge.
+
+| Payment | Quote route under `/api/v1` | Instruction fields |
+|---|---|---|
+| Direct Account + IFSC | `/transfers/account-ifsc/quote` | `sourceAccountId`, `destinationAccountNumber`, `destinationIfsc`, `amount`, optional `remark` |
+| Saved beneficiary | `/transfers/account-ifsc/quote` | `sourceAccountId`, `beneficiaryId`, `amount`, optional `remark` |
+| Own-account transfer | `/transfers/own-account/quote` | `sourceAccountId`, `destinationAccountId`, `amount`, optional `remark` |
+| UPI address | `/transfers/upi/quote` | `sourceAccountId`, `destinationUpiAddress`, `amount`, optional `remark` |
+| Phone number | `/transfers/phone/quote` | `sourceAccountId`, `destinationPhoneNumber`, `amount`, optional `remark` |
+| Money-request acceptance | `/money-requests/{id}/accept/quote` | `sourceAccountId`. The pending request supplies principal, recipient and remark. |
+| Scheduled UPI authorization | `/scheduled-payments/quote` | `sourceAccountId`, textual `sourceUpiId`, `recipient` (`type` and `value`), `amount`, `scheduledAt`, optional `remark`. Both recipient types in §77.1 are supported. |
+
+A successful quotation returns `200 OK` with `Cache-Control: no-store`.
+
+```json
+{
+  "quoteId": "ba10df0f-6e12-4f18-9fbc-959e32b60810",
+  "principal": 500.00,
+  "fee": 1.25,
+  "totalDebit": 501.25,
+  "recipientName": "Example Customer",
+  "expiresAt": "2026-12-23T09:05:00Z"
+}
+```
+
+Amounts are exact INR values. A fee-free instruction returns `fee: 0.00`.
+The total is principal plus fee. Quote validity uses an exclusive database
+timestamp up to five minutes after issuance. A money request's expiry can
+shorten that window. Schedule creation rechecks the permitted scheduling
+window independently of quote expiry. Quotation
+checks source ownership, current recipient eligibility and beneficiary cooling.
+It neither reserves money nor guarantees that balances, limits or eligibility
+will still permit execution.
+
+The new frontend must obtain a quote, display the returned recipient name,
+principal, fee and total debit, and wait for customer confirmation. Submit
+the reviewed instruction to its existing payment route with `quoteId`, an
+`Idempotency-Key`, and the PIN where required. On `202`, follow the existing
+OTP verification flow and resubmit the same instruction, quote ID and key
+with the verified challenge. The server determines the OTP requirement
+from current policy. Existing unquoted clients retain the original contract
+by omitting `quoteId`. An explicit null or malformed quote ID returns
+`400 VALIDATION_FAILED`.
+
+A new submission with an expired, used, unknown, foreign or mismatching
+quote returns `409 PAYMENT_QUOTE_REVIEW_REQUIRED` without posting funds.
+Changes to the normalized instruction, resolved recipient or applied fee
+require a new quote. Ownership, eligibility and limit failures can return
+the existing payment errors. The frontend must request a new quote and
+confirmation when review is required and use a new idempotency key and
+proof for the new attempt. It must never retry by omitting `quoteId`.
+
+The quote is single-use for a new finalized attempt, including a finalized
+insufficient-funds receipt. A matching retained idempotency replay returns
+the original result even after quote expiry, cleanup, or request deletion.
+The quote ID is part of the replay and OTP bindings. Replaying an existing
+key with a different quote ID conflicts. Current PIN verification and
+existing eligibility rules for replays still apply.
+
+For scheduled payments, creation authorizes the reviewed fee as a ceiling
+and persists it with the instruction. The quote deadline applies to
+creation. The later worker uses the saved authorization, can charge a lower
+applicable fee, and rejects a fee above the ceiling with
+`AUTHORIZED_FEE_EXCEEDED`.

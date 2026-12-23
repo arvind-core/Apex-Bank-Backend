@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.registration;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
 import java.util.concurrent.TimeUnit;
 import com.apexbank.shared.exception.ApexBankException;
 import lombok.extern.slf4j.Slf4j;
@@ -145,7 +146,8 @@ public class RegistrationInitiationService {
         return new InitiationResponse(
                 "VERIFICATION_REQUIRED",
                 issued.challengeReference(),
-                issued.expiresAt()
+                issued.expiresAt(),
+                issued.timing()
         );
     }
 
@@ -165,7 +167,11 @@ public class RegistrationInitiationService {
     public record InitiationResponse(
             String status,
             UUID challengeId,
-            Instant expiresAt
+            Instant expiresAt,
+            OtpChallengeTiming timing
     ) {
+        public InitiationResponse(String status, UUID challengeId, Instant expiresAt) {
+            this(status, challengeId, expiresAt, null);
+        }
     }
 }

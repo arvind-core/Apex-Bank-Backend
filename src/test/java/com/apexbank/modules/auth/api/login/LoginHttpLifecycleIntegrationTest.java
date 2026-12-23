@@ -28,6 +28,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -215,10 +216,32 @@ class LoginHttpLifecycleIntegrationTest {
                 .header(HttpHeaders.ORIGIN, "https://unrelated.example"))
                 .andExpect(status().isForbidden()).andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
 
-        clock.advance(Duration.ofSeconds(61));
-        mvc.perform(post(CHALLENGES + id + "/resend")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("RESENT")).andExpect(jsonPath("$.challengeId").value(id));
-        String currentCode = latestCode();
+        assertThat(pending.path("codeLength").asInt()).isEqualTo(6);
+        assertThat(Instant.parse(pending.path("resendAvailableAt").asString()))
+                .isEqualTo(clock.otpTime().plusSeconds(60));
+        assertThat(Instant.parse(pending.path("serverTime").asString())).isEqualTo(clock.otpTime());
+        String currentCode;
+        jdbc.sql("UPDATE bank_configuration SET otp_length = 7, otp_resend_cooldown_seconds = 55").update();
+        try {
+            clock.advance(Duration.ofSeconds(18));
+            mvc.perform(post(CHALLENGES + id + "/resend")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.resendOutcome").value("REUSED"))
+                    .andExpect(jsonPath("$.codeLength").value(6))
+                    .andExpect(jsonPath("$.expiresAt").value(pending.path("expiresAt").asString()))
+                    .andExpect(jsonPath("$.resendAvailableAt").value(clock.otpTime().plusSeconds(37).toString()))
+                    .andExpect(jsonPath("$.serverTime").value(clock.otpTime().toString()));
+            assertThat(latestCode()).isEqualTo(oldCode);
+            clock.advance(Duration.ofSeconds(37));
+            mvc.perform(post(CHALLENGES + id + "/resend")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("RESENT")).andExpect(jsonPath("$.challengeId").value(id))
+                    .andExpect(jsonPath("$.resendOutcome").value("REQUESTED"))
+                    .andExpect(jsonPath("$.expiresAt").value(pending.path("expiresAt").asString()))
+                    .andExpect(jsonPath("$.codeLength").value(7))
+                    .andExpect(jsonPath("$.resendAvailableAt").value(clock.otpTime().plusSeconds(55).toString()));
+            currentCode = latestCode(7, null);
+        } finally {
+            jdbc.sql("UPDATE bank_configuration SET otp_length = 6, otp_resend_cooldown_seconds = 60").update();
+        }
         mvc.perform(jsonPost(COMPLETE, challengeBody(id, oldCode)))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_OTP"));
 
@@ -2195,8 +2218,10 @@ class LoginHttpLifecycleIntegrationTest {
     }
 
     static final class TestClock extends Clock {
-        private volatile Instant now = Instant.now();
+        // Exercise sub-microsecond input independently of the host clock resolution.
+        private volatile Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS).plusNanos(731);
 
+        Instant otpTime() { return now.truncatedTo(ChronoUnit.MICROS); }
         void advance(Duration duration) { now = now.plus(duration); }
         @Override public Instant instant() { return now; }
         @Override public ZoneId getZone() { return java.time.ZoneOffset.UTC; }

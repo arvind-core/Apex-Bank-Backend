@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
 import org.springframework.transaction.support.TransactionSynchronization;
 import lombok.extern.slf4j.Slf4j;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
@@ -368,7 +369,8 @@ class OtpChallengeIssuer {
                 fingerprint,
                 keyDigest,
                 expiry(now, policy),
-                now
+                now,
+                code.length()
         );
 
         repository.saveAndFlush(challenge);
@@ -394,7 +396,7 @@ class OtpChallengeIssuer {
         }
 
         return IssuanceResult.changed(
-                challenge, new Delivery(email, code));
+                challenge, new Delivery(email, code), policy, now);
     }
 
     IssuanceResult createSyntheticChallenge(
@@ -413,7 +415,8 @@ class OtpChallengeIssuer {
                 null,
                 null,
                 expiry(now, policy),
-                now
+                now,
+                policy.length()
         );
 
         repository.saveAndFlush(challenge);
@@ -438,7 +441,7 @@ class OtpChallengeIssuer {
             });
         }
 
-        return IssuanceResult.changed(challenge, null);
+        return IssuanceResult.changed(challenge, null, policy, now);
     }
 
     IssuedChallenge completeIssuance(
@@ -481,27 +484,40 @@ class OtpChallengeIssuer {
                 .truncatedTo(ChronoUnit.MICROS);
     }
 
+    private static OtpChallengeTiming timing(OtpChallenge challenge, OtpPolicy policy, Instant now) {
+        if (challenge.getStatus() == OtpChallengeStatus.VERIFIED) {
+            return OtpChallengeTiming.verified(now, challenge.getExpiresAt());
+        }
+        return new OtpChallengeTiming(challenge.getCodeLength(),
+                challenge.getLastCodeIssuedAt().plus(policy.resendCooldown()), now, null, null);
+    }
+
     record IssuanceResult(
             IssuedChallenge issued,
             OtpActiveCache.Snapshot snapshot
     ) {
         static IssuanceResult changed(
                 OtpChallenge challenge,
-                Delivery delivery
+                Delivery delivery,
+                OtpPolicy policy,
+                Instant now
         ) {
             return new IssuanceResult(
                     new IssuedChallenge(
                             challenge.getChallengeReference(),
                             challenge.getExpiresAt(),
                             delivery,
-                            true
+                            true,
+                            timing(challenge, policy, now)
                     ),
                     OtpActiveCache.Snapshot.from(challenge)
             );
         }
 
         static IssuanceResult reused(
-                OtpChallenge challenge
+                OtpChallenge challenge,
+                OtpPolicy policy,
+                Instant now
         ) {
             if (TransactionSynchronizationManager.isActualTransactionActive()
                     && TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -521,7 +537,8 @@ class OtpChallengeIssuer {
                             challenge.getChallengeReference(),
                             challenge.getExpiresAt(),
                             null,
-                            false
+                            false,
+                            timing(challenge, policy, now)
                     ),
                     null
             );
@@ -539,8 +556,16 @@ class OtpChallengeIssuer {
             UUID challengeReference,
             Instant expiresAt,
             Delivery delivery,
-            boolean codeChanged
+            boolean codeChanged,
+            OtpChallengeTiming timing
     ) {
+        IssuedChallenge(UUID reference, Instant expiresAt, Delivery delivery, boolean codeChanged) {
+            this(reference, expiresAt, delivery, codeChanged, null);
+        }
+
+        OtpChallengeTiming resendTiming() {
+            return timing == null ? null : timing.forResend(codeChanged);
+        }
 
         @Override
         public String toString() {

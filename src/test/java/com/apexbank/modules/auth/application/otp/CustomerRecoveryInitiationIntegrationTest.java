@@ -26,9 +26,11 @@ import java.net.http.HttpResponse;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -64,7 +66,9 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -152,8 +156,13 @@ class CustomerRecoveryInitiationIntegrationTest {
         var syntheticBody = json.readTree(unknown.getResponse().getContentAsByteArray());
         var knownRow = challenge(UUID.fromString(realBody.path("challengeId").stringValue()));
         var unknownRow = challenge(UUID.fromString(syntheticBody.path("challengeId").stringValue()));
-        assertThat(realBody.size()).isEqualTo(3);
-        assertThat(syntheticBody.size()).isEqualTo(3);
+        assertThat(realBody.propertyNames()).containsExactlyInAnyOrder(
+                "status", "challengeId", "expiresAt", "codeLength", "resendAvailableAt", "serverTime");
+        assertThat(syntheticBody.propertyNames()).isEqualTo(realBody.propertyNames());
+        for (String field : List.of("codeLength", "resendAvailableAt", "serverTime")) {
+            assertThat(syntheticBody.path(field)).isEqualTo(realBody.path(field));
+        }
+        assertThat(realBody.path("codeLength").asInt()).isEqualTo(6);
         assertThat(knownRow.getUserAccount().getId()).isEqualTo(customer.id());
         assertThat(((Number) knownRow.getContextPayload().get("authRevision")).longValue())
                 .isEqualTo(accounts.findById(customer.id()).orElseThrow().getAuthRevision());
@@ -207,7 +216,10 @@ class CustomerRecoveryInitiationIntegrationTest {
         clearInvocations(emailSender);
         var stale = recovery.resend(first.challengeId(), ip());
         assertThat(stale.status()).isEqualTo("RESENT");
-        assertThat(challenge(first.challengeId()).getLastCodeIssuedAt()).isEqualTo(firstRow.getLastCodeIssuedAt());
+        var retained = challenge(first.challengeId());
+        assertThat(retained.getLastCodeIssuedAt()).isEqualTo(clock.otpTime());
+        assertThat(retained.getExpiresAt()).isEqualTo(firstRow.getExpiresAt());
+        assertThat(retained.isRecoverySuppressed()).isTrue();
         verifyNoInteractions(emailSender);
 
         var fresh = recovery.forgotPassword(customer.loginId(), ip());
@@ -243,6 +255,82 @@ class CustomerRecoveryInitiationIntegrationTest {
         verify(emailSender).send(eq(customer.email()), anyString(), anyString());
         assertThat(challenges.findByOwnerAndPurpose(customer.id(), OtpPurpose.FORGOT_PASSWORD,
                 java.util.List.of(com.apexbank.modules.auth.domain.otp.OtpChallengeStatus.PENDING))).hasSize(1);
+    }
+
+    @Test
+    void recoveryResendMetadataMatchesBeforeAtAndAfterCooldownAcrossPolicyChanges() throws Exception {
+        var customer = customer();
+        var changed = customer();
+        UUID genuine = startHttp("forgot-password", "loginId", customer.loginId());
+        UUID stale = startHttp("forgot-password", "loginId", changed.loginId());
+        UUID synthetic = startHttp("forgot-password", "loginId", "absent-" + UUID.randomUUID());
+        String staleCode = otpSentTo(changed.email());
+        var original = challenge(stale);
+        var issuedAt = clock.otpTime();
+        jdbc.sql("UPDATE customer SET email = :email WHERE user_account_id = :id")
+                .param("email", UUID.randomUUID() + "@example.com").param("id", changed.id()).update();
+
+        clock.advance(20);
+        assertResendTiming(List.of(genuine, stale, synthetic), original.getExpiresAt(), "REUSED", 6, issuedAt.plusSeconds(60));
+        var suppressed = challenge(stale);
+        assertThat(suppressed.isRecoverySuppressed()).isTrue();
+        assertThat(suppressed.getCodeHash()).isEqualTo(original.getCodeHash());
+        assertThat(suppressed.getLastCodeIssuedAt()).isEqualTo(issuedAt);
+        verifyHttp(stale, staleCode).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_OTP"));
+        verify(emailSender).send(eq(customer.email()), anyString(), anyString());
+
+        jdbc.sql("UPDATE bank_configuration SET otp_length = 5, otp_resend_cooldown_seconds = 50").update();
+        try {
+            clock.advance(30);
+            assertResendTiming(List.of(genuine, stale, synthetic), original.getExpiresAt(), "REQUESTED", 5,
+                    clock.otpTime().plusSeconds(50));
+            assertThat(challenge(stale).getCodeHash()).isNotEqualTo(original.getCodeHash());
+
+            jdbc.sql("UPDATE bank_configuration SET otp_length = 7").update();
+            clock.advance(51);
+            assertResendTiming(List.of(genuine, stale, synthetic), original.getExpiresAt(), "REQUESTED", 7,
+                    clock.otpTime().plusSeconds(50));
+            var rotated = challenge(stale);
+            assertThat(rotated.isRecoverySuppressed()).isTrue();
+            assertThat(rotated.getUserAccount().getId()).isEqualTo(original.getUserAccount().getId());
+            assertThat(rotated.getContextPayload()).isEqualTo(original.getContextPayload());
+            assertThat(rotated.getTargetEmail()).isEqualTo(original.getTargetEmail());
+            assertThat(rotated.getAttemptCount()).isOne();
+            assertThat(rotated.getLastCodeIssuedAt()).isEqualTo(challenge(synthetic).getLastCodeIssuedAt());
+            resetHttp(stale, "Valid replacement password!").andExpect(status().isBadRequest());
+            verifyHttp(genuine, otpSentTo(customer.email(), 7)).andExpect(status().isOk());
+
+            verify(emailSender, times(3)).send(eq(customer.email()), anyString(), anyString());
+            verify(emailSender).send(eq(changed.email()), anyString(), anyString());
+            verifyNoMoreInteractions(emailSender);
+        } finally {
+            jdbc.sql("UPDATE bank_configuration SET otp_length = 6, otp_resend_cooldown_seconds = 60").update();
+        }
+    }
+
+    private void assertResendTiming(List<UUID> references, Instant expiresAt, String outcome,
+                                    int codeLength, Instant availableAt) throws Exception {
+        JsonNode expected = null;
+        for (UUID reference : references) {
+            var response = mvc.perform(post("/api/v1/auth/challenges/{id}/resend", reference).with(request -> {
+                request.setRemoteAddr(ip());
+                return request;
+            })).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("RESENT"))
+                    .andExpect(jsonPath("$.challengeId").value(reference.toString()))
+                    .andExpect(jsonPath("$.expiresAt").value(expiresAt.toString()))
+                    .andExpect(jsonPath("$.resendOutcome").value(outcome))
+                    .andExpect(jsonPath("$.codeLength").value(codeLength))
+                    .andExpect(jsonPath("$.resendAvailableAt").value(availableAt.toString()))
+                    .andExpect(jsonPath("$.serverTime").value(clock.otpTime().toString())).andReturn();
+            var body = (ObjectNode) json.readTree(response.getResponse().getContentAsByteArray());
+            body.remove("challengeId");
+            if (expected == null) {
+                expected = body;
+            } else {
+                assertThat(body).isEqualTo(expected);
+            }
+        }
     }
 
     @Test
@@ -575,9 +663,13 @@ class CustomerRecoveryInitiationIntegrationTest {
     }
 
     private String otpSentTo(String recipient) {
+        return otpSentTo(recipient, 6);
+    }
+
+    private String otpSentTo(String recipient, int length) {
         var message = org.mockito.ArgumentCaptor.forClass(String.class);
         verify(emailSender, atLeastOnce()).send(eq(recipient), anyString(), message.capture());
-        var matcher = java.util.regex.Pattern.compile("verification code is: ([0-9]{6})")
+        var matcher = java.util.regex.Pattern.compile("verification code is: ([0-9]{" + length + "})\n")
                 .matcher(message.getValue());
         if (!matcher.find()) {
             throw new AssertionError("Expected a recovery OTP in the submitted email");
@@ -655,8 +747,10 @@ class CustomerRecoveryInitiationIntegrationTest {
     }
 
     static class MutableClock extends Clock {
-        private volatile Instant now = Instant.now();
+        // Exercise sub-microsecond input independently of the host clock resolution.
+        private volatile Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS).plusNanos(731);
 
+        Instant otpTime() { return now.truncatedTo(ChronoUnit.MICROS); }
         void advance(long seconds) { now = now.plusSeconds(seconds); }
         @Override public Instant instant() { return now; }
         @Override public ZoneId getZone() { return ZoneOffset.UTC; }

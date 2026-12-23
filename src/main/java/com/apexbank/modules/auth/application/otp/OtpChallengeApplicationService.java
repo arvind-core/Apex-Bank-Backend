@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpPurpose;
 import com.apexbank.modules.auth.infrastructure.persistence.otp.OtpChallengeRepository;
@@ -167,7 +169,8 @@ public class OtpChallengeApplicationService {
                 verified.challengeReference(),
                 verified.purpose().name(),
                 "VERIFIED",
-                verified.expiresAt()
+                verified.expiresAt(),
+                verified.timing()
         );
     }
 
@@ -230,7 +233,7 @@ public class OtpChallengeApplicationService {
             } else if (recoveryAllowed && RecoveryChallengeState.isRecoveryPurpose(purpose)) {
                 abuse.admitRecoveryIp(context);
                 var result = recovery.resendAdmittedCustomer(challengeId, context, hint);
-                return new ResendResponse(result.challengeId(), "RESENT", result.expiresAt());
+                return new ResendResponse(result.challengeId(), "RESENT", result.expiresAt(), result.timing());
             } else if (telegramActor != null && purpose != null && purpose.isTelegramLinkage()) {
                 issued = telegram.getObject().resendAdmitted(telegramActor.get(), hint, context);
             } else if (emailChangeActor != null && EmailChangeChallengeState.isEmailChangePurpose(purpose)) {
@@ -253,7 +256,8 @@ public class OtpChallengeApplicationService {
         return new ResendResponse(
                 issued.challengeReference(),
                 "RESENT",
-                issued.expiresAt()
+                issued.expiresAt(),
+                issued.resendTiming()
         );
     }
 
@@ -267,14 +271,22 @@ public class OtpChallengeApplicationService {
             UUID challengeId,
             String purpose,
             String status,
-            Instant expiresAt
+            Instant expiresAt,
+            @JsonUnwrapped OtpChallengeTiming timing
     ) {
+        public VerificationResponse(UUID challengeId, String purpose, String status, Instant expiresAt) {
+            this(challengeId, purpose, status, expiresAt, null);
+        }
     }
 
     public record ResendResponse(
             UUID challengeId,
             String status,
-            Instant expiresAt
+            Instant expiresAt,
+            @JsonUnwrapped OtpChallengeTiming timing
     ) {
+        public ResendResponse(UUID challengeId, String status, Instant expiresAt) {
+            this(challengeId, status, expiresAt, null);
+        }
     }
 }

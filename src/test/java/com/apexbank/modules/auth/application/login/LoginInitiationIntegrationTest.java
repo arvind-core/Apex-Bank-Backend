@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.login;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming.ResendOutcome;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.auth.application.otp.LoginOtpOperations;
 import com.apexbank.modules.auth.domain.identity.Employee;
@@ -230,8 +231,8 @@ class LoginInitiationIntegrationTest {
         Fixture fixture = create(UserRole.CUSTOMER, true);
         var initial = login.initiateCustomer(fixture.loginId(), PASSWORD, ip());
         rejected(() -> login.initiateCustomer(fixture.loginId(), "wrong-password", ip()));
-        assertThat(login.initiateCustomer(fixture.loginId(), PASSWORD, ip())).isEqualTo(initial);
-        assertThat(login.resend(initial.challengeId(), ip(), false)).isEqualTo(initial);
+        assertSameChallenge(login.initiateCustomer(fixture.loginId(), PASSWORD, ip()), initial, null);
+        assertSameChallenge(login.resend(initial.challengeId(), ip(), false), initial, ResendOutcome.REUSED);
         assertThat(count(fixture)).isEqualTo(1L);
         assertThat(audit("LOGIN_CREDENTIALS_ACCEPTED", fixture.id())).isEqualTo(2L);
         verify(email, times(1)).send(anyString(), anyString(), anyString());
@@ -246,11 +247,11 @@ class LoginInitiationIntegrationTest {
             var second = executor.submit(() -> { start.await(); return login.initiateCustomer(fixture.loginId(), PASSWORD, ip()); });
             start.countDown();
             var result = first.get(30, TimeUnit.SECONDS);
-            assertThat(second.get(30, TimeUnit.SECONDS)).isEqualTo(result);
+            assertSameChallenge(second.get(30, TimeUnit.SECONDS), result, null);
             var initiate = executor.submit(() -> login.initiateCustomer(fixture.loginId(), PASSWORD, ip()));
             var resend = executor.submit(() -> login.resend(result.challengeId(), ip(), false));
-            assertThat(initiate.get(30, TimeUnit.SECONDS)).isEqualTo(result);
-            assertThat(resend.get(30, TimeUnit.SECONDS)).isEqualTo(result);
+            assertSameChallenge(initiate.get(30, TimeUnit.SECONDS), result, null);
+            assertSameChallenge(resend.get(30, TimeUnit.SECONDS), result, ResendOutcome.REUSED);
         }
         assertThat(count(fixture)).isEqualTo(1L);
         verify(email, times(1)).send(anyString(), anyString(), anyString());
@@ -268,6 +269,14 @@ class LoginInitiationIntegrationTest {
         assertThat(audit("OTP_CHALLENGE_ISSUED", stored.getId())).isEqualTo(1L);
         assertThat(login.initiateCustomer(fixture.loginId(), PASSWORD, ip()).challengeId()).isEqualTo(reference);
         verify(email, times(1)).send(anyString(), anyString(), anyString());
+    }
+
+    private static void assertSameChallenge(LoginInitiationService.Result actual, LoginInitiationService.Result original,
+                                            ResendOutcome outcome) {
+        assertThat(actual).usingRecursiveComparison().ignoringFields("timing.serverTime", "timing.resendOutcome")
+                .isEqualTo(original);
+        assertThat(actual.timing().serverTime()).isNotNull();
+        assertThat(actual.timing().resendOutcome()).isEqualTo(outcome);
     }
 
     private LoginInitiationService.Result initiate(UserRole role, Fixture fixture) {

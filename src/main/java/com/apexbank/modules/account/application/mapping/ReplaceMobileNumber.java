@@ -1,5 +1,7 @@
 package com.apexbank.modules.account.application.mapping;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.application.scheduled.ScheduledPaymentLifecycle;
 import com.apexbank.modules.account.domain.Account;
@@ -81,7 +83,7 @@ public class ReplaceMobileNumber {
             requireConsent(ids.size(), proposal.confirmScheduledPaymentDeletion());
             return generation(prepared, proposal, key, ids);
         });
-        return new Verification(challenge.status(), challenge.challengeId(), challenge.expiresAt(), affected.get());
+        return new Verification(challenge.status(), challenge.challengeId(), challenge.expiresAt(), affected.get(), challenge.timing());
     }
 
     public CustomerAccountOtp.Challenge verify(AuthenticatedIdentity actor, Proposal proposal, String key, UUID reference,
@@ -231,7 +233,8 @@ public class ReplaceMobileNumber {
         }
     }
 
-    public record Verification(String status, UUID challengeId, Instant expiresAt, int affectedScheduledPaymentCount) {}
+    public record Verification(String status, UUID challengeId, Instant expiresAt, int affectedScheduledPaymentCount,
+                               @JsonUnwrapped OtpChallengeTiming timing) {}
 
     public record Result(UUID defaultUpiId, UUID accountId, int deletedScheduledPaymentCount) {}
 

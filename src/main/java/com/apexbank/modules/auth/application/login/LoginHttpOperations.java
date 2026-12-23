@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.login;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.time.Instant;
@@ -43,7 +45,7 @@ public class LoginHttpOperations {
     }
 
     private static Challenge challenge(LoginInitiationService.Result result) {
-        return new Challenge(result.status(), result.challengeId(), result.expiresAt());
+        return new Challenge(result.status(), result.challengeId(), result.expiresAt(), result.timing());
     }
 
     private static Session session(LoginCompletionService.Result result) {
@@ -51,7 +53,8 @@ public class LoginHttpOperations {
                 result.user().userId(), result.user().role(), result.refreshToken());
     }
 
-    public record Challenge(String status, UUID challengeId, Instant expiresAt) {
+    public record Challenge(String status, UUID challengeId, Instant expiresAt,
+                            @JsonUnwrapped OtpChallengeTiming timing) {
         @Override public String toString() { return "LoginChallenge[REDACTED]"; }
     }
 

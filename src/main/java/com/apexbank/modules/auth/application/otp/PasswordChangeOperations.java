@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
@@ -133,7 +135,7 @@ public class PasswordChangeOperations {
             if (result.outcome() != OtpVerificationOutcome.VERIFIED) {
                 throw OtpVerificationContract.rejected(result.outcome());
             }
-            return new Challenge("VERIFIED", reference, result.verifiedChallenge().expiresAt());
+            return new Challenge("VERIFIED", reference, result.verifiedChallenge().expiresAt(), result.verifiedChallenge().timing());
         } catch (DataAccessException | TransactionException failure) {
             throw unavailable();
         }
@@ -236,7 +238,7 @@ public class PasswordChangeOperations {
                     var result = existing.getStatus() == OtpChallengeStatus.PENDING
                             && existing.getChallengeReference().equals(rotationReference)
                             ? rotator.reuseOrRotateRealChallenge(existing, locked.destination().email(), policy, now, rotationReference)
-                            : IssuanceResult.reused(existing);
+                            : IssuanceResult.reused(existing, policy, now);
                     return new Issuance(result, null, employee && existing.getStatus() == OtpChallengeStatus.VERIFIED);
                 }
                 if (!employee) {
@@ -283,7 +285,7 @@ public class PasswordChangeOperations {
             }
         });
         String status = mutation.verified() ? "VERIFIED" : "SECOND_FACTOR_REQUIRED";
-        return new Challenge(status, issued.challengeReference(), issued.expiresAt());
+        return new Challenge(status, issued.challengeReference(), issued.expiresAt(), issued.timing());
     }
 
     private OtpChallenge lockVerified(UUID reference, LockedIdentity locked, String newPassword) {
@@ -398,7 +400,7 @@ public class PasswordChangeOperations {
         @Override public String toString() { return "PasswordChangeIssuance[REDACTED]"; }
     }
 
-    public record Challenge(String status, UUID challengeId, Instant expiresAt) {
+    public record Challenge(String status, UUID challengeId, Instant expiresAt, @JsonUnwrapped OtpChallengeTiming timing) {
         @Override public String toString() { return "PasswordChangeChallenge[REDACTED]"; }
     }
 }

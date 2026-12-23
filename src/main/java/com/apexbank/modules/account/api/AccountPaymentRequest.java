@@ -4,6 +4,7 @@ import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.AuthBrowserOrigin;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.InputStream;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
@@ -32,6 +33,24 @@ public final class AccountPaymentRequest {
             throw invalid();
         }
         throw invalid();
+    }
+
+    public static JsonNode paymentPayload(JsonMapper json, HttpServletRequest request, InputStream input,
+                                          Set<String> instruction, boolean quote, boolean upi) {
+        if (quote) {
+            return payload(json, request, input, instruction);
+        }
+        var allowed = new HashSet<>(instruction);
+        allowed.add("quoteId");
+        allowed.add("verificationChallengeId");
+        if (upi) {
+            allowed.add("upiPin");
+        }
+        return payload(json, request, input, allowed);
+    }
+
+    public static UUID quoteId(JsonNode body) {
+        return body.has("quoteId") ? uuid(text(body, "quoteId")) : null;
     }
 
     public static String text(JsonNode body, String field) {

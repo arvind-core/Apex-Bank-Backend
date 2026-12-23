@@ -200,12 +200,21 @@ The OTP record does not store `max_attempts`. The active bank policy sets the cu
 
 OTP challenges use the lifecycle `PENDING → VERIFIED → CONSUMED`. A challenge may remain `VERIFIED` only for a short configured consumption window. The protected operation validates the owner, purpose, `VERIFIED` status, expiry, and any bound request context, then marks the challenge `CONSUMED` in the same PostgreSQL transaction as the protected state change. A verified challenge cannot be used twice.
 
+Pending challenge responses provide the issued code length when known, the
+server time, and the resend deadline. Legacy records have an unknown length
+until a new code is issued. Verification and proof consumption use separate
+deadlines. OTP entry preserves leading zeroes and submits the code as a string.
+
 For an explicitly supported resend of a valid pending OTP challenge:
 
 - The cooldown starts at the last code issuance. During cooldown the response reuses the challenge metadata without creating a code or sending email.
 - After cooldown, an authorized rotation updates the code on the same PostgreSQL challenge. Real challenges refresh the Redis active cache after commit under the existing cache policy. The identifier, expiry, failed attempts and binding stay the same. Only the previous code becomes invalid. A resend response reports challenge state, not email delivery.
 - A `VERIFIED` challenge is not replaced by a resend; it must be consumed by its intended operation or expire.
-- Public flows for which no account exists yet may use a nullable `user_account_id` and a persisted synthetic challenge so their responses do not reveal whether an account exists.
+- Public recovery for an unknown identity uses a persisted synthetic
+  challenge. Pending synthetic and stale owned challenges follow the same
+  cooldown and metadata rotation as eligible recovery challenges. A stale
+  owned challenge found during resend stays ineligible for delivery and
+  verification.
 
 Normal verification uses Redis when Redis is available, but PostgreSQL remains authoritative for challenge status, expiry, attempt count, purpose, consumption and the verified-consumption window. A successful Redis code match is not enough to report verification success if the durable PostgreSQL status update fails.
 
@@ -587,8 +596,9 @@ while an account is temporarily unavailable.
 
 Customers can open a consolidated Pending Requests list with active requests
 visible to them, each workflow's current status and deadline, and a link to
-the corresponding detail. The list reports cancellation eligibility and
-the owning workflow processes cancellation.
+the corresponding detail. Customers may filter by request type, status, or
+both before pagination. The list reports cancellation eligibility and the
+owning workflow processes cancellation.
 
 ---
 
@@ -682,6 +692,22 @@ Before money movement, the customer sees:
 For every transfer method, the backend determines whether OTP verification is required, including when the amount exceeds the active Admin-configured OTP threshold. The frontend never decides whether a second factor is required. If OTP verification is required, the backend creates a purpose-bound challenge and returns the required challenge state; the transfer is completed only after the customer verifies the challenge and submits the operation with `verificationChallengeId`.
 
 Successful financial activity cannot be cancelled through normal customer UI.
+
+Before confirmation, the customer frontend obtains an authoritative quotation
+for Account + IFSC payments, saved beneficiaries, own accounts, UPI addresses,
+phone numbers, Money Request acceptance and scheduled UPI authorization.
+The review shows the recipient name, principal, fee, total debit and quote
+expiry. The customer submits the reviewed instruction with its quote ID.
+
+Creating a quotation checks customer and recipient eligibility and saved
+beneficiary cooling. It requires no PIN or OTP and creates no financial
+transaction, balance reservation, authorization proof or schedule. Submission
+enforces the existing payment authentication and account rules. An expired
+quote or a change to the instruction, recipient or fee requires fresh review.
+Scheduled payment execution may charge a lower fee than the reviewed ceiling.
+
+Existing API clients may continue sending unquoted payment requests. The new
+frontend must use quotations for these payment actions.
 
 ---
 
@@ -1039,6 +1065,9 @@ Mailpit delivery worker.
 ---
 
 # 16. Debit Cards
+
+Customer debit and credit card details are masked-only in V1. Full-card reveal
+and CVV retrieval are outside the card API contract.
 
 Customers explicitly request debit cards.
 

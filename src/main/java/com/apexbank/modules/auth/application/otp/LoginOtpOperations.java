@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
 import com.apexbank.modules.auth.application.identity.VerifiedLoginState;
 import com.apexbank.shared.exception.ApexBankException;
 import java.time.Instant;
@@ -33,7 +34,7 @@ public class LoginOtpOperations {
         OtpRequestContext context = requestContext(trustedClientIp);
         try {
             var issued = issuer.issueLogin(state, context);
-            return new Challenge(issued.challengeReference(), issued.expiresAt());
+            return new Challenge(issued.challengeReference(), issued.expiresAt(), issued.timing());
         } catch (OtpChallengeIssuer.LoginChallengeRejected rejected) {
             throw rejection(rejected);
         }
@@ -43,7 +44,7 @@ public class LoginOtpOperations {
         OtpRequestContext context = requestContext(trustedClientIp);
         try {
             var issued = employee ? issuer.resendEmployeeLogin(reference, context) : issuer.resendLogin(reference, context);
-            return new Challenge(issued.challengeReference(), issued.expiresAt());
+            return new Challenge(issued.challengeReference(), issued.expiresAt(), issued.resendTiming());
         } catch (OtpChallengeIssuer.LoginChallengeRejected rejected) {
             throw rejection(rejected);
         }
@@ -106,7 +107,7 @@ public class LoginOtpOperations {
         }
     }
 
-    public record Challenge(UUID challengeId, Instant expiresAt) {
+    public record Challenge(UUID challengeId, Instant expiresAt, OtpChallengeTiming timing) {
         @Override public String toString() { return "LoginOtpChallenge[REDACTED]"; }
     }
 }
