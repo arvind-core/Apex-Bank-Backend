@@ -69,6 +69,20 @@ public abstract class DebitCardFixtures {
                 "Fixture Address", branchManager.employeeId()).branchId();
     }
 
+    protected void activationPolicy(String mode) {
+        jdbc.sql("""
+                UPDATE bank_configuration SET debit_card_policy = CAST(:policy AS jsonb) WHERE id = 1
+                """).param("policy", """
+                {"savingsEligible":true,"currentEligible":false,"expiryDays":365,
+                 "domesticTransaction":{"minimum":0,"defaultAmount":25,"maximum":100},
+                 "domesticMonthly":{"minimum":0,"defaultAmount":50,"maximum":100},
+                 "internationalTransaction":{"minimum":0,"defaultAmount":10,"maximum":100},
+                 "internationalMonthly":{"minimum":0,"defaultAmount":20,"maximum":100},
+                 "activationVerification":"%s","pinLength":4,"maxPinAttempts":3,"pinBlockSeconds":60,
+                 "requireManagerApprovalForLimitIncrease":true,"limitRequestValidityHours":24}
+                """.formatted(mode)).update();
+    }
+
     protected UUID account() {
         return account(actor(UserRole.CUSTOMER), AccountType.SAVINGS);
     }
@@ -136,6 +150,11 @@ public abstract class DebitCardFixtures {
             entities.persist(employee);
             return new Actor(user.getId(), role.name(), employee.getId());
         });
+    }
+
+    protected long persistedAuthRevision(Actor actor) {
+        return jdbc.sql("SELECT auth_revision FROM user_account WHERE id = :id")
+                .param("id", actor.userId()).query(Long.class).single();
     }
 
     protected static String key() {

@@ -8,7 +8,6 @@ import com.apexbank.modules.card.domain.CreditCard;
 import com.apexbank.modules.card.domain.CreditCardApplication;
 import com.apexbank.modules.card.domain.CreditCardBillingCycle;
 import com.apexbank.modules.card.infrastructure.persistence.CreditCardApplicationRepository;
-import com.apexbank.modules.card.infrastructure.security.DebitCardSecurity;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy;
 import com.apexbank.modules.customer.domain.identity.Customer;
@@ -49,6 +48,7 @@ public class CreditCardApplications {
     private final ManagerBranchAccess branches;
     private final CreditCardApplicationRepository applications;
     private final DebitCardSecurity security;
+    private final CardCvvKeys cvvKeys;
     private final AuditRecorder audit;
     private final IdempotencyService idempotency;
     private final EntityManager records;
@@ -158,7 +158,7 @@ public class CreditCardApplications {
         var number = security.generateCreditCardNumber(id, customerId);
         var card = CreditCard.issue(id, customerId, application.getBranchId(), number.ciphertext(), number.fingerprint(),
                 number.lastFour(), Money.positive(policy.creditLimit().initial()), now,
-                now.plus(Duration.ofDays(policy.expiryDays())));
+                now.plus(Duration.ofDays(policy.expiryDays())), cvvKeys.issuanceVersion());
         records.persist(card);
         records.flush();
         records.persist(CreditCardBillingCycle.open(id, LocalDate.ofInstant(now, CreditCardBillingCycle.BUSINESS_ZONE),

@@ -1,4 +1,4 @@
-package com.apexbank.modules.card.infrastructure.security;
+package com.apexbank.modules.card.application;
 
 import com.apexbank.shared.exception.ApexBankException;
 import com.apexbank.shared.security.PasswordEncoderConfig;
@@ -31,11 +31,12 @@ class DebitCardSecurityTest {
         var next = security.generateNumber(card, account);
         byte[] plaintext = decrypt(number.ciphertext(), card, account);
         var digits = new String(plaintext, StandardCharsets.US_ASCII);
-        assertThat(digits).matches("0[0-9]{15}").endsWith(number.lastFour());
-        assertThat(number.ciphertext()).hasSize(45).isNotEqualTo(next.ciphertext());
-        assertThat(new String(number.ciphertext(), StandardCharsets.ISO_8859_1)).doesNotContain(digits);
-        assertThat(number.fingerprint()).hasSize(32).isNotEqualTo(next.fingerprint());
-        assertThat(number.toString()).doesNotContain(number.lastFour(), digits);
+        assertThat(digits.matches("0[0-9]{15}") && digits.endsWith(number.lastFour())).isTrue();
+        assertThat(digits.equals(security.restoreNumber("debit-card", card, account, number.ciphertext()))).isTrue();
+        assertThat(number.ciphertext().length == 45 && !Arrays.equals(number.ciphertext(), next.ciphertext())).isTrue();
+        assertThat(new String(number.ciphertext(), StandardCharsets.ISO_8859_1).contains(digits)).isFalse();
+        assertThat(number.fingerprint().length == 32 && !Arrays.equals(number.fingerprint(), next.fingerprint())).isTrue();
+        assertThat(number.toString().contains(number.lastFour()) || number.toString().contains(digits)).isFalse();
         assertThatThrownBy(() -> decrypt(number.ciphertext(), card, UUID.randomUUID()))
                 .isInstanceOf(AEADBadTagException.class);
         number.ciphertext()[44] ^= 1;
@@ -43,11 +44,25 @@ class DebitCardSecurityTest {
     }
 
     @Test
+    void restoresTheOriginalNumberOnlyWithItsAuthenticatedClassificationAndIdentity() {
+        var card = UUID.randomUUID();
+        var customer = UUID.randomUUID();
+        var encrypted = security.generateCreditCardNumber(card, customer);
+        assertThat(security.restoreNumber("credit-card", card, customer, encrypted.ciphertext())
+                .endsWith(encrypted.lastFour())).isTrue();
+        assertThatThrownBy(() -> security.restoreNumber("debit-card", card, customer, encrypted.ciphertext()))
+                .isInstanceOfSatisfying(ApexBankException.class,
+                        failure -> assertThat(failure.getErrorCode()).isEqualTo("CARD_REVEAL_UNAVAILABLE"));
+        assertThatThrownBy(() -> security.restoreNumber("credit-card", UUID.randomUUID(), customer, encrypted.ciphertext()))
+                .isInstanceOf(ApexBankException.class).hasNoCause();
+    }
+
+    @Test
     void saltsAndBindsAnArgon2idCredentialToItsCardAndPepper() {
         var card = UUID.randomUUID();
         String hash = security.hashPin(card, "012847");
-        assertThat(hash).startsWith("$argon2id$").doesNotContain("012847");
-        assertThat(security.hashPin(card, "012847")).isNotEqualTo(hash);
+        assertThat(hash.startsWith("$argon2id$") && !hash.contains("012847")).isTrue();
+        assertThat(security.hashPin(card, "012847").equals(hash)).isFalse();
         assertThat(security.matchesPin(card, "012847", hash)).isTrue();
         assertThat(security.matchesPin(card, "012848", hash)).isFalse();
         assertThat(security.matchesPin(UUID.randomUUID(), "012847", hash)).isFalse();

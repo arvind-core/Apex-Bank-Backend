@@ -94,6 +94,13 @@ public interface OtpChallengeRepository
             """)
     Optional<OtpChallenge> findOwnedChallengeForUpdate(@Param("reference") UUID reference, @Param("ownerId") UUID ownerId);
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<OtpChallenge> findByUserAccount_IdAndPurposeAndIdempotencyKey(UUID ownerId, OtpPurpose purpose, String idempotencyKey);
+
+    @Transactional(readOnly = true)
+    Optional<OtpChallenge> findOneByUserAccount_IdAndPurposeAndIdempotencyKey(UUID ownerId, OtpPurpose purpose, String idempotencyKey);
+
     @Transactional(readOnly = true)
     @Query("""
             SELECT c

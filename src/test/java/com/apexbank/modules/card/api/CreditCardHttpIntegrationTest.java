@@ -15,7 +15,7 @@ import com.apexbank.modules.card.application.CreditCardBilling;
 import com.apexbank.modules.card.application.CreditCardPayments;
 import com.apexbank.modules.card.application.CreditCardRewards;
 import com.apexbank.modules.card.domain.CreditCardBillingCycle;
-import com.apexbank.modules.card.infrastructure.security.DebitCardSecurity;
+import com.apexbank.modules.card.application.DebitCardSecurity;
 import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
@@ -114,6 +114,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "apexbank.account.opening-retention=PT1H",
         "apexbank.auth.jwt.enabled=true",
         "apexbank.auth.otp.enabled=true",
+        "apexbank.auth.session.enabled=true",
+        "apexbank.auth.session.rate-limit.max-requests=30",
+        "apexbank.auth.session.rate-limit.window=PT1M",
+        "apexbank.card.number-reveal.enabled=true",
+        "apexbank.card.cvv-reveal.enabled=true",
+        "apexbank.card.cvv-reveal.active-key-version=1",
         "apexbank.auth.otp.rate-limit.issue-identity.max-requests=12",
         "apexbank.auth.otp.rate-limit.issue-ip.max-requests=200",
         "apexbank.auth.otp.rate-limit.verify-ip.max-requests=200",
@@ -128,7 +134,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class CreditCardHttpIntegrationTest extends DebitCardFixtures {
     private static final String APPLICATIONS = "/api/v1/credit-card-applications";
     private static final String CARDS = "/api/v1/credit-cards";
-    private static final Pattern OTP_CODE = Pattern.compile("verification code is: ([0-9]{6})");
+    private static final Pattern OTP_CODE = Pattern.compile("verification code is: ([0-9]{4,8})");
     private final Map<String, String> codes = new ConcurrentHashMap<>();
 
     @Autowired private NotificationReconciliation notificationReconciliation;
@@ -151,17 +157,23 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
     @Autowired private DataSource dataSource;
     @Autowired @Qualifier("debitCardRedis") private GenericContainer<?> redis;
     @MockitoBean private EmailSender email;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    private com.apexbank.modules.auth.infrastructure.security.otp.SecureRandomOtpGenerator otpGenerator;
 
     @DynamicPropertySource
     static void secrets(DynamicPropertyRegistry properties) {
         for (var name : List.of("apexbank.auth.jwt.access-signing-key", "apexbank.auth.jwt.refresh-signing-key",
                 "apexbank.auth.otp.hmac-key", "apexbank.card.debit.encryption-key", "apexbank.card.debit.fingerprint-key",
-                "apexbank.card.debit.pin-pepper")) {
+                "apexbank.card.debit.pin-pepper", "apexbank.auth.session.rate-limit.hmac-key")) {
             byte[] bytes = new byte[32];
             new SecureRandom().nextBytes(bytes);
             String encoded = Base64.getEncoder().encodeToString(bytes);
             properties.add(name, () -> encoded);
         }
+        byte[] cvvKey = new byte[32];
+        new SecureRandom().nextBytes(cvvKey);
+        String mapping = "1:" + Base64.getEncoder().encodeToString(cvvKey);
+        properties.add("apexbank.card.cvv-reveal.derivation-keys", () -> mapping);
     }
 
     @BeforeEach
@@ -175,6 +187,206 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
             }
             return null;
         }).when(email).send(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void creditRevealsAreIndependentAndCorruptCiphertextLeavesTheProofRetryable() throws Exception {
+        clock.moveTo(Instant.now());
+        var owner = customerInBranch(75);
+        UUID card = activeCard(owner);
+        String base = CARDS + "/" + card;
+        String access = "Bearer " + tokens.issueCustomerSessionAccessToken(owner.userId(),
+                tokens.issueRefreshToken(owner.userId(), persistedAuthRevision(owner)).tokenValue()).tokenValue();
+        mvc.perform(get(base).header(HttpHeaders.AUTHORIZATION, access)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.cvvRevealAvailable").value(true)).andExpect(jsonPath("$.numberRevealAvailable").value(true))
+                .andExpect(jsonPath("$.automaticPaymentAccountId").doesNotExist());
+
+        String path = base + "/number-reveal";
+        var proof = creditRevealProof(owner, access, path);
+        byte[] original = jdbc.sql("SELECT number_ciphertext FROM credit_card WHERE id = :id").param("id", card)
+                .query(byte[].class).single();
+        byte[] corrupt = original.clone();
+        corrupt[44] ^= 1;
+        jdbc.sql("UPDATE credit_card SET number_ciphertext = :number WHERE id = :id")
+                .param("number", corrupt).param("id", card).update();
+        mvc.perform(withBody(post(path), proof).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("CARD_REVEAL_UNAVAILABLE"))
+                .andExpect(jsonPath("$.cardNumber").doesNotExist());
+
+        // CVV uses only immutable identity and the assigned key, even while the number ciphertext is corrupt.
+        String cvvPath = base + "/cvv-reveal";
+        var cvv = body(mvc.perform(withBody(post(cvvPath), creditRevealProof(owner, access, cvvPath))
+                .header(HttpHeaders.AUTHORIZATION, access)).andExpect(status().isOk()).andReturn());
+        assertThat(cvv.propertyNames()).containsExactlyInAnyOrder("cvv", "displayDurationSeconds");
+        assertThat(cvv.get("cvv").asString().matches("[0-9]{3}")).isTrue();
+        assertThat(cvv.get("displayDurationSeconds").asInt()).isEqualTo(30);
+
+        jdbc.sql("UPDATE credit_card SET number_ciphertext = :number WHERE id = :id")
+                .param("number", original).param("id", card).update();
+        var number = body(mvc.perform(withBody(post(path), proof).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isOk()).andReturn());
+        assertThat(number.propertyNames()).containsExactlyInAnyOrder("cardNumber", "displayDurationSeconds");
+        assertThat(number.get("cardNumber").asString().matches("0[0-9]{15}")).isTrue();
+        assertThat(number.get("displayDurationSeconds").asInt()).isEqualTo(30);
+        assertThat(audits(card, "CREDIT_CARD_NUMBER_REVEALED")).isEqualTo(1);
+        assertThat(audits(card, "CREDIT_CARD_CVV_REVEALED")).isEqualTo(1);
+        mvc.perform(withBody(post(path), proof).header(HttpHeaders.AUTHORIZATION, access)).andExpect(status().isConflict());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"number-reveal", "cvv-reveal"})
+    void creditChallengePreservesIssuedLengthAndAttemptCountThroughResend(String operation) throws Exception {
+        clock.moveTo(Instant.now());
+        var owner = customerInBranch(75);
+        UUID card = activeCard(owner);
+        String path = CARDS + "/" + card + "/" + operation;
+        String access = "Bearer " + tokens.issueCustomerSessionAccessToken(owner.userId(),
+                tokens.issueRefreshToken(owner.userId(), persistedAuthRevision(owner)).tokenValue()).tokenValue();
+        var start = Map.of("requestId", UUID.randomUUID());
+        int originalLength = jdbc.sql("SELECT otp_length FROM bank_configuration WHERE id = 1").query(Integer.class).single();
+        jdbc.sql("UPDATE bank_configuration SET otp_length = 4 WHERE id = 1").update();
+        org.mockito.Mockito.doReturn("0123", "0456").when(otpGenerator).generate(4);
+        try {
+            var pending = body(mvc.perform(withBody(post(path), start).header(HttpHeaders.AUTHORIZATION, access))
+                    .andExpect(status().isAccepted()).andExpect(jsonPath("$.codeLength").value(4)).andReturn());
+            String old = takeCode(owner);
+            String challenge = pending.get("challengeId").asString();
+            String verify = path + "/challenges/" + challenge + "/verify";
+            mvc.perform(withBody(post(verify), Map.of("code", "synthetic-invalid"))
+                    .header(HttpHeaders.AUTHORIZATION, access)).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+            mvc.perform(withBody(post(verify), Map.of("code", "0000")).header(HttpHeaders.AUTHORIZATION, access))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_OTP"));
+
+            Instant cooldown = Instant.parse(pending.get("resendAvailableAt").asString());
+            clock.freeze(cooldown.minusMillis(1));
+            mvc.perform(withBody(post(path), start).header(HttpHeaders.AUTHORIZATION, access))
+                    .andExpect(status().isAccepted()).andExpect(jsonPath("$.serverTime").isString());
+            assertThat(codes).isEmpty();
+
+            clock.freeze(cooldown);
+            var rotated = body(mvc.perform(withBody(post(path), start).header(HttpHeaders.AUTHORIZATION, access))
+                    .andExpect(status().isAccepted()).andReturn());
+            String fresh = takeCode(owner);
+            assertThat(rotated.get("challengeId")).isEqualTo(pending.get("challengeId"));
+            assertThat(rotated.get("expiresAt")).isEqualTo(pending.get("expiresAt"));
+            assertThat(Instant.parse(rotated.get("serverTime").asString())).isEqualTo(cooldown);
+            assertThat(old.startsWith("0") && fresh.startsWith("0") && !old.equals(fresh)).isTrue();
+            assertThat(jdbc.sql("SELECT attempt_count FROM otp_challenge WHERE challenge_reference = :id")
+                    .param("id", UUID.fromString(challenge)).query(Integer.class).single()).isOne();
+            mvc.perform(withBody(post(verify), Map.of("code", old)).header(HttpHeaders.AUTHORIZATION, access))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_OTP"));
+            var verified = body(mvc.perform(withBody(post(verify), Map.of("code", fresh))
+                    .header(HttpHeaders.AUTHORIZATION, access)).andExpect(status().isOk()).andReturn());
+            assertThat(verified.get("expiresAt")).isEqualTo(verified.get("consumptionExpiresAt"));
+            clock.freeze(Instant.parse(verified.get("consumptionExpiresAt").asString()));
+            mvc.perform(withBody(post(path), Map.of("requestId", start.get("requestId"), "verificationChallengeId", challenge))
+                    .header(HttpHeaders.AUTHORIZATION, access)).andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("CARD_REVEAL_AUTHENTICATION_REQUIRED"));
+        } finally {
+            clock.moveTo(Instant.now());
+            jdbc.sql("UPDATE bank_configuration SET otp_length = :length WHERE id = 1")
+                    .param("length", originalLength).update();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ISSUED", "BLOCKED", "EXPIRED_BY_TIME", "CLOSED"})
+    void creditRevealRequiresAnActivatedActiveUnexpiredCard(String state) throws Exception {
+        clock.moveTo(Instant.now());
+        var owner = customerInBranch(75);
+        UUID card = "ISSUED".equals(state) ? issue(owner) : activeCard(owner);
+        if ("EXPIRED_BY_TIME".equals(state)) {
+            jdbc.sql("UPDATE credit_card SET expires_at = activated_at + interval '1 microsecond' WHERE id = :id")
+                    .param("id", card).update();
+        } else if (!"ISSUED".equals(state)) {
+            jdbc.sql("UPDATE credit_card SET status = :status WHERE id = :id")
+                    .param("status", state).param("id", card).update();
+        }
+        String access = "Bearer " + tokens.issueCustomerSessionAccessToken(owner.userId(),
+                tokens.issueRefreshToken(owner.userId(), persistedAuthRevision(owner)).tokenValue()).tokenValue();
+        String detail = CARDS + "/" + card;
+        mvc.perform(get(detail).header(HttpHeaders.AUTHORIZATION, access)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.numberRevealAvailable").value(false))
+                .andExpect(jsonPath("$.cvvRevealAvailable").value(false));
+        for (String field : List.of("/number-reveal", "/cvv-reveal")) {
+            mvc.perform(withBody(post(detail + field), Map.of("requestId", UUID.randomUUID()))
+                    .header(HttpHeaders.AUTHORIZATION, access))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CARD_REVEAL_NOT_ALLOWED"));
+        }
+    }
+
+    private Map<String, ?> creditRevealProof(Actor owner, String access, String path) throws Exception {
+        UUID request = UUID.randomUUID();
+        String challenge = body(mvc.perform(withBody(post(path), Map.of("requestId", request))
+                .header(HttpHeaders.AUTHORIZATION, access)).andExpect(status().isAccepted()).andReturn())
+                .get("challengeId").asString();
+        mvc.perform(withBody(post(path + "/challenges/" + challenge + "/verify"), Map.of("code", takeCode(owner)))
+                .header(HttpHeaders.AUTHORIZATION, access)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.cardNumber").doesNotExist()).andExpect(jsonPath("$.cvv").doesNotExist());
+        return Map.of("requestId", request, "verificationChallengeId", challenge);
+    }
+
+    private long audits(UUID card, String action) {
+        return jdbc.sql("SELECT count(*) FROM audit_log WHERE entity_id = :card AND action = :action")
+                .param("card", card.toString()).param("action", action).query(Long.class).single();
+    }
+
+    @Test
+    void revelationQuotaIsSharedAcrossProductsAndProofsAreProductBound() throws Exception {
+        clock.moveTo(Instant.now());
+        activationPolicy("SESSION");
+        var owner = customerInBranch(75);
+        UUID credit = activeCard(owner);
+        UUID account = jdbc.sql("""
+                SELECT a.id FROM account a JOIN customer c ON c.id = a.customer_id WHERE c.user_account_id = :id
+                """).param("id", owner.userId()).query(UUID.class).single();
+        String debitCollection = "/api/v1/debit-cards";
+        String debit = body(mvc.perform(authorized(owner, withBody(post(debitCollection), Map.of("accountId", account))
+                .header("Idempotency-Key", key()))).andExpect(status().isCreated()).andReturn()).get("cardId").asString();
+        String debitPath = debitCollection + "/" + debit;
+        mvc.perform(authorized(owner, post(debitPath + "/activate"))).andExpect(status().isOk());
+        String access = "Bearer " + tokens.issueCustomerSessionAccessToken(owner.userId(),
+                tokens.issueRefreshToken(owner.userId(), persistedAuthRevision(owner)).tokenValue()).tokenValue();
+        String creditPath = CARDS + "/" + credit;
+        var creditProof = creditRevealProof(owner, access, creditPath + "/number-reveal");
+        mvc.perform(withBody(post(debitPath + "/number-reveal"), creditProof).header(HttpHeaders.AUTHORIZATION, access))
+                .andExpect(status().isForbidden());
+
+        for (String route : List.of(debitPath + "/number-reveal", debitPath + "/cvv-reveal",
+                creditPath + "/cvv-reveal", debitPath + "/cvv-reveal")) {
+            mvc.perform(withBody(post(route), Map.of("requestId", UUID.randomUUID()))
+                    .header(HttpHeaders.AUTHORIZATION, access)).andExpect(status().isAccepted());
+        }
+        mvc.perform(withBody(post(creditPath + "/number-reveal"), Map.of("requestId", UUID.randomUUID()))
+                .header(HttpHeaders.AUTHORIZATION, access)).andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("RATE_LIMIT_EXCEEDED"));
+    }
+
+    @Test
+    void creditCvvConcurrentVerificationAndFinalRequestsProduceOneDisclosure() throws Exception {
+        clock.moveTo(Instant.now());
+        var owner = customerInBranch(75);
+        UUID card = activeCard(owner);
+        String access = "Bearer " + tokens.issueCustomerSessionAccessToken(owner.userId(),
+                tokens.issueRefreshToken(owner.userId(), persistedAuthRevision(owner)).tokenValue()).tokenValue();
+        String path = CARDS + "/" + card + "/cvv-reveal";
+        UUID attempt = UUID.randomUUID();
+        String challenge = body(mvc.perform(withBody(post(path), Map.of("requestId", attempt))
+                .header(HttpHeaders.AUTHORIZATION, access)).andExpect(status().isAccepted()).andReturn())
+                .get("challengeId").asString();
+        String verify = path + "/challenges/" + challenge + "/verify";
+        var code = Map.of("code", takeCode(owner));
+        var verifications = race(withBody(post(verify), code).header(HttpHeaders.AUTHORIZATION, access),
+                withBody(post(verify), code).header(HttpHeaders.AUTHORIZATION, access));
+        assertThat(verifications).extracting(result -> result.getResponse().getStatus()).containsExactlyInAnyOrder(200, 400);
+        assertThat(verifications).allSatisfy(result -> assertThat(body(result).has("cvv")).isFalse());
+
+        var proof = Map.of("requestId", attempt, "verificationChallengeId", challenge);
+        var disclosures = race(withBody(post(path), proof).header(HttpHeaders.AUTHORIZATION, access),
+                withBody(post(path), proof).header(HttpHeaders.AUTHORIZATION, access));
+        assertThat(disclosures).extracting(result -> result.getResponse().getStatus()).containsExactlyInAnyOrder(200, 409);
+        assertThat(audits(card, "CREDIT_CARD_CVV_REVEALED")).isEqualTo(1);
     }
 
     @Test
@@ -620,6 +832,8 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
     void creditCardPinAndOtpFailClosedWhileRedisCannotRespond() throws Exception {
         var customer = customerInBranch(75);
         var card = activeCard(customer);
+        String access = "Bearer " + tokens.issueCustomerSessionAccessToken(customer.userId(),
+                tokens.issueRefreshToken(customer.userId(), persistedAuthRevision(customer)).tokenValue()).tokenValue();
         var before = assessmentSnapshot(card);
         var beforeChallenges = jdbc.sql("SELECT count(*) FROM otp_challenge WHERE user_account_id = :user")
                 .param("user", customer.userId()).query(Long.class).single();
@@ -630,6 +844,11 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
                     .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("CREDIT_CARD_PIN_UNAVAILABLE"));
             mvc.perform(authorized(customer, post(CARDS + "/" + card + "/block")))
                     .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("OTP_RATE_LIMIT_UNAVAILABLE"));
+            mvc.perform(withBody(post(CARDS + "/" + card + "/number-reveal"), Map.of("requestId", UUID.randomUUID()))
+                    .header(HttpHeaders.AUTHORIZATION, access))
+                    .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("OTP_RATE_LIMIT_UNAVAILABLE"));
+            mvc.perform(get(CARDS + "/" + card).header(HttpHeaders.AUTHORIZATION, access))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.numberRevealAvailable").value(false));
         } finally {
             docker.unpauseContainerCmd(redis.getContainerId()).exec();
         }
@@ -741,6 +960,51 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }
+    }
+
+    @Test
+    void v97PreservesPopulatedV96CardsOwnershipOtpAndFinancialHistory() throws IOException {
+        String schema = "card_reveal_upgrade_" + key().replace("-", "");
+        var migrations = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema);
+        var customer = actor(UserRole.CUSTOMER);
+        UUID credit = UUID.randomUUID();
+        UUID legacyOtp = UUID.randomUUID();
+        try {
+            migrations.target("51").load().migrate();
+            seedV51DebitHistory(schema, customer);
+            migrations.target("53").load().migrate();
+            seedV53Card(schema, customer, credit, UUID.randomUUID(), true);
+            migrations.target("96").load().migrate();
+            jdbc.sql("INSERT INTO " + schema + ".otp_challenge " + """
+                    (id, challenge_reference, purpose, context_payload, code_hash, status, attempt_count,
+                     expires_at, created_at, updated_at, last_code_issued_at, code_length)
+                    VALUES (:id, :id, 'FORGOT_USER_ID', '{}', 'test-only-hash', 'PENDING', 0,
+                            now() + interval '5 minutes', now(), now(), now(), 6)
+                    """).param("id", legacyOtp).update();
+            List<String> tables = List.of("debit_card", "credit_card", "customer", "account",
+                    "financial_transaction", "ledger_entry", "otp_challenge");
+            var before = tables.stream().map(table -> v97Snapshot(schema, table)).toList();
+
+            var upgraded = migrations.target("97").load();
+            assertThat(upgraded.migrate().migrationsExecuted).isOne();
+            upgraded.validate();
+            assertThat(tables.stream().map(table -> v97Snapshot(schema, table)).toList().equals(before)).isTrue();
+            for (String table : List.of("debit_card", "credit_card")) {
+                assertThat(jdbc.sql("SELECT cvv_key_version FROM " + schema + "." + table)
+                        .query(Integer.class).single()).isOne();
+                assertThatThrownBy(() -> jdbc.sql("UPDATE " + schema + "." + table + " SET cvv_key_version = 2").update())
+                        .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+            }
+            assertThat(jdbc.sql("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1")
+                    .query(String.class).single()).isEqualTo("97");
+        } finally {
+            jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
+        }
+    }
+
+    private List<String> v97Snapshot(String schema, String table) {
+        return jdbc.sql("SELECT (to_jsonb(row) - 'cvv_key_version')::text FROM " + schema + "." + table + " row ORDER BY row.id")
+                .query(String.class).list();
     }
 
     @ParameterizedTest

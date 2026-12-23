@@ -10,4 +10,6 @@ public interface SessionSecurityStore {
     boolean claimRotation(UUID tokenId, Instant expiresAt);
 
     boolean revoke(UUID tokenId, Instant expiresAt);
+
+    boolean isBlocked(UUID tokenId);
 }

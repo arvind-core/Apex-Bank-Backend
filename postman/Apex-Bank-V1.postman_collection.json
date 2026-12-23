@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d8e2b5a0-7f1c-4c3e-9b2a-5f6e7d8c9b0a",
     "name": "Apex Bank — V1 API Collection",
-    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **V1 HTTP contract:** `docs/api.md` documents the endpoint methods, paths, and activation.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Local verification:** Enable the feature gates described by each API section. Requests include positive, negative and replay variants. Use synthetic data and disposable local infrastructure. Planned integrations, packaged worker invocations and production activation are documented separately.\n- **Payment review:** Run the matching quote request before customer payment submission (API §165). Legacy clients can omit quoteId.\n- **OTP timing:** Use serverTime and resendAvailableAt for the countdown. codeLength is the issued length when known. Explicit resends report a resendOutcome without delivery confirmation.\n- **Cards:** Debit and credit card identifiers are masked-only. Full-card reveal and CVV retrieval have no API route.",
+    "description": "Authoritative Postman API testing collection for Apex Bank (V1 HTTP API Contract).\n\n### Contract Baseline\n- **V1 HTTP contract:** `docs/api.md` documents the endpoint methods, paths, and activation.\n- **API Prefix:** `/api/v1` (`{{baseUrl}}` = `http://localhost:8080/api/v1`).\n- **Authentication:** Short-lived (5-minute) Bearer JWT access token in `Authorization` header (`{{customerAccessToken}}`, `{{managerAccessToken}}`, `{{adminAccessToken}}`). Session renewal uses a 2-hour `HttpOnly` cookie on `Path=/api/v1/auth`.\n- **Standard Error Envelope:** `{ \"code\", \"message\", \"details\", \"fieldErrors\", \"traceId\" }`.\n- **Local verification:** Enable the feature gates described by each API section. Requests include positive, negative and replay variants. Use synthetic data and disposable local infrastructure. Planned integrations, packaged worker invocations and production activation are documented separately.\n- **Payment review:** Run the matching quote request before customer payment submission (API §165). Legacy clients can omit quoteId.\n- **OTP timing:** Use serverTime and resendAvailableAt for the countdown. codeLength is the issued length when known. Explicit resends report a resendOutcome without delivery confirmation.\n- **Cards:** Ordinary card requests return masked identifiers. Use the dedicated card revelation folders with fresh customer OTP for one field per authorization.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -8751,8 +8751,582 @@
     },
     {
       "name": "09 - Debit Cards",
-      "description": "**Domain Group:** Debit Cards (`docs/api.md` Sections 84–85)\n**Part of Planning Group:** Cards (36 total endpoints in `api.md` Section 164.15; 12 concrete Debit Card endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (12)\n1. `POST /api/v1/debit-cards` (84.1 — `Idempotency-Key` required)\n2. `GET /api/v1/debit-cards` (84.3)\n3. `GET /api/v1/debit-cards/{cardId}` (84.2)\n4. `POST /api/v1/debit-cards/{cardId}/activate` (84.4)\n5. `PUT /api/v1/debit-cards/{cardId}/pin` (84.5)\n6. `POST /api/v1/debit-cards/{cardId}/block` (84.6)\n7. `POST /api/v1/debit-cards/{cardId}/unblock` (84.7)\n8. `PATCH /api/v1/debit-cards/{cardId}/controls` (84.8)\n9. `POST /api/v1/debit-cards/{cardId}/limit-requests` (84.9)\n10. `POST /api/v1/debit-cards/{cardId}/replacement` (84.10 — `Idempotency-Key` required)\n11. `POST /api/v1/debit-cards/{cardId}/purchases` (84.10.1 — `Idempotency-Key` required)\n12. `GET /api/v1/debit-cards/{cardId}/transactions` (84.11 — Paginated)",
+      "description": "**Domain Group:** Debit Cards (`docs/api.md` Sections 84–85)\n**Part of Planning Group:** Cards (12 existing Debit Card endpoints plus four dedicated revelation routes in API §94.1).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (12)\n1. `POST /api/v1/debit-cards` (84.1 — `Idempotency-Key` required)\n2. `GET /api/v1/debit-cards` (84.3)\n3. `GET /api/v1/debit-cards/{cardId}` (84.2)\n4. `POST /api/v1/debit-cards/{cardId}/activate` (84.4)\n5. `PUT /api/v1/debit-cards/{cardId}/pin` (84.5)\n6. `POST /api/v1/debit-cards/{cardId}/block` (84.6)\n7. `POST /api/v1/debit-cards/{cardId}/unblock` (84.7)\n8. `PATCH /api/v1/debit-cards/{cardId}/controls` (84.8)\n9. `POST /api/v1/debit-cards/{cardId}/limit-requests` (84.9)\n10. `POST /api/v1/debit-cards/{cardId}/replacement` (84.10 — `Idempotency-Key` required)\n11. `POST /api/v1/debit-cards/{cardId}/purchases` (84.10.1 — `Idempotency-Key` required)\n12. `GET /api/v1/debit-cards/{cardId}/transactions` (84.11 — Paginated)",
       "item": [
+        {
+          "name": "Card Number Revelation",
+          "description": "API §94.1. Use an activated owned card and a customer bearer from a current local session. Run Initiate once per attempt. Repeat only when needed. Keep successful responses out of saved examples and console output.",
+          "item": [
+            {
+              "name": "Initiate",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set(\"debitCardNumberRevealRequestId\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                      "pm.collectionVariables.unset(\"debitCardNumberRevealChallengeId\");"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Challenge response status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                      "if ([200, 202].includes(pm.response.code)) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Challenge metadata only\", () => {",
+                      "        const pending = pm.response.code === 202;",
+                      "        const fields = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "        const expected = pending ? fields.concat([\"codeLength\", \"resendAvailableAt\"]) : fields.concat(\"consumptionExpiresAt\");",
+                      "        pm.expect(body.status === (pending ? \"SECOND_FACTOR_REQUIRED\" : \"VERIFIED\") &&",
+                      "            expected.every(field => Object.hasOwn(body, field)) &&",
+                      "            Object.keys(body).every(field => expected.includes(field) || (pending && field === \"resendOutcome\"))).to.be.true;",
+                      "    });",
+                      "    if (typeof body.challengeId === \"string\") pm.collectionVariables.set(\"debitCardNumberRevealChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"requestId\": \"{{debitCardNumberRevealRequestId}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/number-reveal",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "debit-cards",
+                    "{{debitCardId}}",
+                    "number-reveal"
+                  ]
+                },
+                "description": "Generates a new requestId and requests an email OTP."
+              },
+              "response": []
+            },
+            {
+              "name": "Repeat Initiation or Resend",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Challenge response status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                      "if ([200, 202].includes(pm.response.code)) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Challenge metadata only\", () => {",
+                      "        const pending = pm.response.code === 202;",
+                      "        const fields = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "        const expected = pending ? fields.concat([\"codeLength\", \"resendAvailableAt\"]) : fields.concat(\"consumptionExpiresAt\");",
+                      "        pm.expect(body.status === (pending ? \"SECOND_FACTOR_REQUIRED\" : \"VERIFIED\") &&",
+                      "            expected.every(field => Object.hasOwn(body, field)) &&",
+                      "            Object.keys(body).every(field => expected.includes(field) || (pending && field === \"resendOutcome\"))).to.be.true;",
+                      "    });",
+                      "    if (typeof body.challengeId === \"string\") pm.collectionVariables.set(\"debitCardNumberRevealChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"requestId\": \"{{debitCardNumberRevealRequestId}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/number-reveal",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "debit-cards",
+                    "{{debitCardId}}",
+                    "number-reveal"
+                  ]
+                },
+                "description": "Reuses the original requestId. Use serverTime and resendAvailableAt. Acceptance does not confirm delivery."
+              },
+              "response": []
+            },
+            {
+              "name": "Verify OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.environment.set(\"debitCardNumberRevealOtp\", \"\");",
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Verified without disclosure\", () => {",
+                      "    pm.expect(pm.response.code).to.equal(200);",
+                      "    const body = pm.response.json();",
+                      "    const fields = [\"status\", \"challengeId\", \"expiresAt\", \"consumptionExpiresAt\", \"serverTime\"];",
+                      "    pm.expect(body.status === \"VERIFIED\" && Object.keys(body).length === fields.length &&",
+                      "        fields.every(field => Object.hasOwn(body, field))).to.be.true;",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"code\": \"{{debitCardNumberRevealOtp}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/number-reveal/challenges/{{debitCardNumberRevealChallengeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "debit-cards",
+                    "{{debitCardId}}",
+                    "number-reveal",
+                    "challenges",
+                    "{{debitCardNumberRevealChallengeId}}",
+                    "verify"
+                  ]
+                },
+                "description": "Enter the email code as a string in the local secret variable debitCardNumberRevealOtp immediately before sending. This request clears the variable after a response."
+              },
+              "response": []
+            },
+            {
+              "name": "Disclose Once",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Only the authorized credential and visibility duration\", () => {",
+                      "    pm.expect(pm.response.code).to.equal(200);",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(Object.keys(body).length === 2 && typeof body.cardNumber === \"string\" &&",
+                      "        /^[0-9]{16}$/.test(body.cardNumber) && body.displayDurationSeconds === 30).to.be.true;",
+                      "});",
+                      "if (pm.response.code === 200) {",
+                      "    pm.collectionVariables.unset(\"debitCardNumberRevealRequestId\");",
+                      "    pm.collectionVariables.unset(\"debitCardNumberRevealChallengeId\");",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"requestId\": \"{{debitCardNumberRevealRequestId}}\",\n  \"verificationChallengeId\": \"{{debitCardNumberRevealChallengeId}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/number-reveal",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "debit-cards",
+                    "{{debitCardId}}",
+                    "number-reveal"
+                  ]
+                },
+                "description": "Submits the verified proof once. Start a fresh authorization if the successful response is lost."
+              },
+              "response": []
+            }
+          ]
+        },
+        {
+          "name": "CVV Revelation",
+          "description": "API §94.1. Use an activated owned card and a customer bearer from a current local session. Run Initiate once per attempt. Repeat only when needed. Keep successful responses out of saved examples and console output.",
+          "item": [
+            {
+              "name": "Initiate",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set(\"debitCardCvvRevealRequestId\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                      "pm.collectionVariables.unset(\"debitCardCvvRevealChallengeId\");"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Challenge response status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                      "if ([200, 202].includes(pm.response.code)) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Challenge metadata only\", () => {",
+                      "        const pending = pm.response.code === 202;",
+                      "        const fields = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "        const expected = pending ? fields.concat([\"codeLength\", \"resendAvailableAt\"]) : fields.concat(\"consumptionExpiresAt\");",
+                      "        pm.expect(body.status === (pending ? \"SECOND_FACTOR_REQUIRED\" : \"VERIFIED\") &&",
+                      "            expected.every(field => Object.hasOwn(body, field)) &&",
+                      "            Object.keys(body).every(field => expected.includes(field) || (pending && field === \"resendOutcome\"))).to.be.true;",
+                      "    });",
+                      "    if (typeof body.challengeId === \"string\") pm.collectionVariables.set(\"debitCardCvvRevealChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"requestId\": \"{{debitCardCvvRevealRequestId}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/cvv-reveal",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "debit-cards",
+                    "{{debitCardId}}",
+                    "cvv-reveal"
+                  ]
+                },
+                "description": "Generates a new requestId and requests an email OTP."
+              },
+              "response": []
+            },
+            {
+              "name": "Repeat Initiation or Resend",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Challenge response status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                      "if ([200, 202].includes(pm.response.code)) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Challenge metadata only\", () => {",
+                      "        const pending = pm.response.code === 202;",
+                      "        const fields = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "        const expected = pending ? fields.concat([\"codeLength\", \"resendAvailableAt\"]) : fields.concat(\"consumptionExpiresAt\");",
+                      "        pm.expect(body.status === (pending ? \"SECOND_FACTOR_REQUIRED\" : \"VERIFIED\") &&",
+                      "            expected.every(field => Object.hasOwn(body, field)) &&",
+                      "            Object.keys(body).every(field => expected.includes(field) || (pending && field === \"resendOutcome\"))).to.be.true;",
+                      "    });",
+                      "    if (typeof body.challengeId === \"string\") pm.collectionVariables.set(\"debitCardCvvRevealChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"requestId\": \"{{debitCardCvvRevealRequestId}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/cvv-reveal",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "debit-cards",
+                    "{{debitCardId}}",
+                    "cvv-reveal"
+                  ]
+                },
+                "description": "Reuses the original requestId. Use serverTime and resendAvailableAt. Acceptance does not confirm delivery."
+              },
+              "response": []
+            },
+            {
+              "name": "Verify OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.environment.set(\"debitCardCvvRevealOtp\", \"\");",
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Verified without disclosure\", () => {",
+                      "    pm.expect(pm.response.code).to.equal(200);",
+                      "    const body = pm.response.json();",
+                      "    const fields = [\"status\", \"challengeId\", \"expiresAt\", \"consumptionExpiresAt\", \"serverTime\"];",
+                      "    pm.expect(body.status === \"VERIFIED\" && Object.keys(body).length === fields.length &&",
+                      "        fields.every(field => Object.hasOwn(body, field))).to.be.true;",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"code\": \"{{debitCardCvvRevealOtp}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/cvv-reveal/challenges/{{debitCardCvvRevealChallengeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "debit-cards",
+                    "{{debitCardId}}",
+                    "cvv-reveal",
+                    "challenges",
+                    "{{debitCardCvvRevealChallengeId}}",
+                    "verify"
+                  ]
+                },
+                "description": "Enter the email code as a string in the local secret variable debitCardCvvRevealOtp immediately before sending. This request clears the variable after a response."
+              },
+              "response": []
+            },
+            {
+              "name": "Disclose Once",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Only the authorized credential and visibility duration\", () => {",
+                      "    pm.expect(pm.response.code).to.equal(200);",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(Object.keys(body).length === 2 && typeof body.cvv === \"string\" &&",
+                      "        /^[0-9]{3}$/.test(body.cvv) && body.displayDurationSeconds === 30).to.be.true;",
+                      "});",
+                      "if (pm.response.code === 200) {",
+                      "    pm.collectionVariables.unset(\"debitCardCvvRevealRequestId\");",
+                      "    pm.collectionVariables.unset(\"debitCardCvvRevealChallengeId\");",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"requestId\": \"{{debitCardCvvRevealRequestId}}\",\n  \"verificationChallengeId\": \"{{debitCardCvvRevealChallengeId}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/debit-cards/{{debitCardId}}/cvv-reveal",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "debit-cards",
+                    "{{debitCardId}}",
+                    "cvv-reveal"
+                  ]
+                },
+                "description": "Submits the verified proof once. Start a fresh authorization if the successful response is lost."
+              },
+              "response": []
+            }
+          ]
+        },
         {
           "name": "Request Debit Card Issuance",
           "event": [
@@ -8855,7 +9429,7 @@
                 "debit-cards"
               ]
             },
-            "description": "Lists the authenticated customer’s current and historical cards. Card numbers are masked-only. The card API has no full-number reveal or CVV retrieval."
+            "description": "Lists the authenticated customer’s current and historical cards. Ordinary card responses use masked numbers. Dedicated revelation requests are documented in API §94.1."
           },
           "response": []
         },
@@ -8891,7 +9465,7 @@
                 "{{debitCardId}}"
               ]
             },
-            "description": "Returns an owned card with a masked number and current limits. Card numbers are masked-only. The card API has no full-number reveal or CVV retrieval."
+            "description": "Returns an owned card with a masked number and current limits. Ordinary card responses use masked numbers. Dedicated revelation requests are documented in API §94.1."
           },
           "response": []
         },
@@ -11007,6 +11581,580 @@
       "description": "Apply, have the current branch Manager review, then activate the issued card and set its PIN. Read the creditCardPolicy setting before setup. Clear a saved idempotency key when starting a different operation. Preserve it when verifying or replaying the same operation. For billing and rewards, verify cycle balances and maintain the selected automatic payment account. Use the same credit-card challenge request for repayment or account-selection OTP.",
       "item": [
         {
+          "name": "Card Number Revelation",
+          "description": "API §94.1. Use an activated owned card and a customer bearer from a current local session. Run Initiate once per attempt. Repeat only when needed. Keep successful responses out of saved examples and console output.",
+          "item": [
+            {
+              "name": "Initiate",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set(\"creditCardNumberRevealRequestId\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                      "pm.collectionVariables.unset(\"creditCardNumberRevealChallengeId\");"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Challenge response status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                      "if ([200, 202].includes(pm.response.code)) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Challenge metadata only\", () => {",
+                      "        const pending = pm.response.code === 202;",
+                      "        const fields = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "        const expected = pending ? fields.concat([\"codeLength\", \"resendAvailableAt\"]) : fields.concat(\"consumptionExpiresAt\");",
+                      "        pm.expect(body.status === (pending ? \"SECOND_FACTOR_REQUIRED\" : \"VERIFIED\") &&",
+                      "            expected.every(field => Object.hasOwn(body, field)) &&",
+                      "            Object.keys(body).every(field => expected.includes(field) || (pending && field === \"resendOutcome\"))).to.be.true;",
+                      "    });",
+                      "    if (typeof body.challengeId === \"string\") pm.collectionVariables.set(\"creditCardNumberRevealChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"requestId\": \"{{creditCardNumberRevealRequestId}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/number-reveal",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "credit-cards",
+                    "{{creditCardId}}",
+                    "number-reveal"
+                  ]
+                },
+                "description": "Generates a new requestId and requests an email OTP."
+              },
+              "response": []
+            },
+            {
+              "name": "Repeat Initiation or Resend",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Challenge response status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                      "if ([200, 202].includes(pm.response.code)) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Challenge metadata only\", () => {",
+                      "        const pending = pm.response.code === 202;",
+                      "        const fields = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "        const expected = pending ? fields.concat([\"codeLength\", \"resendAvailableAt\"]) : fields.concat(\"consumptionExpiresAt\");",
+                      "        pm.expect(body.status === (pending ? \"SECOND_FACTOR_REQUIRED\" : \"VERIFIED\") &&",
+                      "            expected.every(field => Object.hasOwn(body, field)) &&",
+                      "            Object.keys(body).every(field => expected.includes(field) || (pending && field === \"resendOutcome\"))).to.be.true;",
+                      "    });",
+                      "    if (typeof body.challengeId === \"string\") pm.collectionVariables.set(\"creditCardNumberRevealChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"requestId\": \"{{creditCardNumberRevealRequestId}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/number-reveal",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "credit-cards",
+                    "{{creditCardId}}",
+                    "number-reveal"
+                  ]
+                },
+                "description": "Reuses the original requestId. Use serverTime and resendAvailableAt. Acceptance does not confirm delivery."
+              },
+              "response": []
+            },
+            {
+              "name": "Verify OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.environment.set(\"creditCardNumberRevealOtp\", \"\");",
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Verified without disclosure\", () => {",
+                      "    pm.expect(pm.response.code).to.equal(200);",
+                      "    const body = pm.response.json();",
+                      "    const fields = [\"status\", \"challengeId\", \"expiresAt\", \"consumptionExpiresAt\", \"serverTime\"];",
+                      "    pm.expect(body.status === \"VERIFIED\" && Object.keys(body).length === fields.length &&",
+                      "        fields.every(field => Object.hasOwn(body, field))).to.be.true;",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"code\": \"{{creditCardNumberRevealOtp}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/number-reveal/challenges/{{creditCardNumberRevealChallengeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "credit-cards",
+                    "{{creditCardId}}",
+                    "number-reveal",
+                    "challenges",
+                    "{{creditCardNumberRevealChallengeId}}",
+                    "verify"
+                  ]
+                },
+                "description": "Enter the email code as a string in the local secret variable creditCardNumberRevealOtp immediately before sending. This request clears the variable after a response."
+              },
+              "response": []
+            },
+            {
+              "name": "Disclose Once",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Only the authorized credential and visibility duration\", () => {",
+                      "    pm.expect(pm.response.code).to.equal(200);",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(Object.keys(body).length === 2 && typeof body.cardNumber === \"string\" &&",
+                      "        /^[0-9]{16}$/.test(body.cardNumber) && body.displayDurationSeconds === 30).to.be.true;",
+                      "});",
+                      "if (pm.response.code === 200) {",
+                      "    pm.collectionVariables.unset(\"creditCardNumberRevealRequestId\");",
+                      "    pm.collectionVariables.unset(\"creditCardNumberRevealChallengeId\");",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"requestId\": \"{{creditCardNumberRevealRequestId}}\",\n  \"verificationChallengeId\": \"{{creditCardNumberRevealChallengeId}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/number-reveal",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "credit-cards",
+                    "{{creditCardId}}",
+                    "number-reveal"
+                  ]
+                },
+                "description": "Submits the verified proof once. Start a fresh authorization if the successful response is lost."
+              },
+              "response": []
+            }
+          ]
+        },
+        {
+          "name": "CVV Revelation",
+          "description": "API §94.1. Use an activated owned card and a customer bearer from a current local session. Run Initiate once per attempt. Repeat only when needed. Keep successful responses out of saved examples and console output.",
+          "item": [
+            {
+              "name": "Initiate",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set(\"creditCardCvvRevealRequestId\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                      "pm.collectionVariables.unset(\"creditCardCvvRevealChallengeId\");"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Challenge response status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                      "if ([200, 202].includes(pm.response.code)) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Challenge metadata only\", () => {",
+                      "        const pending = pm.response.code === 202;",
+                      "        const fields = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "        const expected = pending ? fields.concat([\"codeLength\", \"resendAvailableAt\"]) : fields.concat(\"consumptionExpiresAt\");",
+                      "        pm.expect(body.status === (pending ? \"SECOND_FACTOR_REQUIRED\" : \"VERIFIED\") &&",
+                      "            expected.every(field => Object.hasOwn(body, field)) &&",
+                      "            Object.keys(body).every(field => expected.includes(field) || (pending && field === \"resendOutcome\"))).to.be.true;",
+                      "    });",
+                      "    if (typeof body.challengeId === \"string\") pm.collectionVariables.set(\"creditCardCvvRevealChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"requestId\": \"{{creditCardCvvRevealRequestId}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/cvv-reveal",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "credit-cards",
+                    "{{creditCardId}}",
+                    "cvv-reveal"
+                  ]
+                },
+                "description": "Generates a new requestId and requests an email OTP."
+              },
+              "response": []
+            },
+            {
+              "name": "Repeat Initiation or Resend",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Challenge response status\", () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                      "if ([200, 202].includes(pm.response.code)) {",
+                      "    const body = pm.response.json();",
+                      "    pm.test(\"Challenge metadata only\", () => {",
+                      "        const pending = pm.response.code === 202;",
+                      "        const fields = [\"status\", \"challengeId\", \"expiresAt\", \"serverTime\"];",
+                      "        const expected = pending ? fields.concat([\"codeLength\", \"resendAvailableAt\"]) : fields.concat(\"consumptionExpiresAt\");",
+                      "        pm.expect(body.status === (pending ? \"SECOND_FACTOR_REQUIRED\" : \"VERIFIED\") &&",
+                      "            expected.every(field => Object.hasOwn(body, field)) &&",
+                      "            Object.keys(body).every(field => expected.includes(field) || (pending && field === \"resendOutcome\"))).to.be.true;",
+                      "    });",
+                      "    if (typeof body.challengeId === \"string\") pm.collectionVariables.set(\"creditCardCvvRevealChallengeId\", body.challengeId);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"requestId\": \"{{creditCardCvvRevealRequestId}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/cvv-reveal",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "credit-cards",
+                    "{{creditCardId}}",
+                    "cvv-reveal"
+                  ]
+                },
+                "description": "Reuses the original requestId. Use serverTime and resendAvailableAt. Acceptance does not confirm delivery."
+              },
+              "response": []
+            },
+            {
+              "name": "Verify OTP",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.environment.set(\"creditCardCvvRevealOtp\", \"\");",
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Verified without disclosure\", () => {",
+                      "    pm.expect(pm.response.code).to.equal(200);",
+                      "    const body = pm.response.json();",
+                      "    const fields = [\"status\", \"challengeId\", \"expiresAt\", \"consumptionExpiresAt\", \"serverTime\"];",
+                      "    pm.expect(body.status === \"VERIFIED\" && Object.keys(body).length === fields.length &&",
+                      "        fields.every(field => Object.hasOwn(body, field))).to.be.true;",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"code\": \"{{creditCardCvvRevealOtp}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/cvv-reveal/challenges/{{creditCardCvvRevealChallengeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "credit-cards",
+                    "{{creditCardId}}",
+                    "cvv-reveal",
+                    "challenges",
+                    "{{creditCardCvvRevealChallengeId}}",
+                    "verify"
+                  ]
+                },
+                "description": "Enter the email code as a string in the local secret variable creditCardCvvRevealOtp immediately before sending. This request clears the variable after a response."
+              },
+              "response": []
+            },
+            {
+              "name": "Disclose Once",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"No-store response\", () => pm.expect(/(?:^|,\\s*)no-store(?:,|$)/i.test(pm.response.headers.get(\"Cache-Control\") || \"\")).to.be.true);",
+                      "pm.test(\"Only the authorized credential and visibility duration\", () => {",
+                      "    pm.expect(pm.response.code).to.equal(200);",
+                      "    const body = pm.response.json();",
+                      "    pm.expect(Object.keys(body).length === 2 && typeof body.cvv === \"string\" &&",
+                      "        /^[0-9]{3}$/.test(body.cvv) && body.displayDurationSeconds === 30).to.be.true;",
+                      "});",
+                      "if (pm.response.code === 200) {",
+                      "    pm.collectionVariables.unset(\"creditCardCvvRevealRequestId\");",
+                      "    pm.collectionVariables.unset(\"creditCardCvvRevealChallengeId\");",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerAccessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"requestId\": \"{{creditCardCvvRevealRequestId}}\",\n  \"verificationChallengeId\": \"{{creditCardCvvRevealChallengeId}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/credit-cards/{{creditCardId}}/cvv-reveal",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "credit-cards",
+                    "{{creditCardId}}",
+                    "cvv-reveal"
+                  ]
+                },
+                "description": "Submits the verified proof once. Start a fresh authorization if the successful response is lost."
+              },
+              "response": []
+            }
+          ]
+        },
+        {
           "name": "Read Credit Card Policy",
           "event": [
             {
@@ -11438,7 +12586,7 @@
                 "credit-cards"
               ]
             },
-            "description": " Card numbers are masked-only. The card API has no full-number reveal or CVV retrieval."
+            "description": " Ordinary card responses use masked numbers. Dedicated revelation requests are documented in API §94.1."
           },
           "response": []
         },

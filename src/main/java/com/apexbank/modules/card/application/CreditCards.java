@@ -7,12 +7,12 @@ import com.apexbank.modules.auth.application.otp.CustomerAccountOtp.CardAction;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp.Challenge;
 import com.apexbank.modules.card.domain.CreditCard;
 import com.apexbank.modules.card.infrastructure.security.DebitCardPinAttempts;
-import com.apexbank.modules.card.infrastructure.security.DebitCardSecurity;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy.ActivationVerification;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy.Security;
 import com.apexbank.modules.idempotency.application.fingerprint.RequestFingerprint;
 import com.apexbank.shared.exception.ApexBankException;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.apexbank.shared.security.AuthenticatedIdentity;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
@@ -45,6 +45,7 @@ public class CreditCards {
     private final EntityManager records;
     private final Clock clock;
     private final PlatformTransactionManager transactions;
+    private final CardRevealAvailability revealAvailability;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<View> list(AuthenticatedIdentity actor) {
@@ -55,7 +56,8 @@ public class CreditCards {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public View get(AuthenticatedIdentity actor, UUID cardId) {
-        return view(read(actor, cardId));
+        var card = read(actor, cardId);
+        return view(card, now(), revealAvailability.forCreditDetail(actor, card));
     }
 
     public Result change(AuthenticatedIdentity actor, UUID cardId, Change command, UUID proof, String ip) {
@@ -245,9 +247,15 @@ public class CreditCards {
     }
 
     private View view(CreditCard card) {
-        return new View(card.getId(), "************" + card.getLastFour(), card.getLastFour(), card.statusAt(now()).name(),
+        return view(card, now(), null);
+    }
+
+    private static View view(CreditCard card, Instant now, CardRevealAvailability.Capabilities capabilities) {
+        return new View(card.getId(), "************" + card.getLastFour(), card.getLastFour(), card.statusAt(now).name(),
                 card.getExpiresAt(), card.getCreditLimit(), card.availableCredit(), card.getOutstandingAmount(),
-                card.getCreditBalance(), card.isOnlineEnabled(), card.isInternationalEnabled(), card.getAutomaticPaymentAccountId());
+                card.getCreditBalance(), card.isOnlineEnabled(), card.isInternationalEnabled(), card.getAutomaticPaymentAccountId(),
+                capabilities == null ? null : capabilities.numberRevealAvailable(),
+                capabilities == null ? null : capabilities.cvvRevealAvailable());
     }
 
     public enum Action {
@@ -282,7 +290,9 @@ public class CreditCards {
     public record View(UUID cardId, String maskedCardNumber, String lastFour, String status, Instant expiresAt,
                        BigDecimal creditLimit, BigDecimal availableCredit, BigDecimal outstandingAmount,
                        BigDecimal creditBalance, boolean onlineEnabled, boolean internationalEnabled,
-                       UUID automaticPaymentAccountId) {}
+                       UUID automaticPaymentAccountId,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean numberRevealAvailable,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean cvvRevealAvailable) {}
 
     public sealed interface Result permits Pending, Completed {}
     public record Pending(Challenge verification) implements Result {}

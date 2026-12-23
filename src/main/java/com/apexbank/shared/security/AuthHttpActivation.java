@@ -104,6 +104,16 @@ public final class AuthHttpActivation {
         return customerAccounts(environment) && directOtp(environment);
     }
 
+    public static boolean cardNumberReveal(Environment environment) {
+        return customerAccountVerification(environment) && enabled(environment, "session.enabled")
+                && environment.getProperty("apexbank.card.number-reveal.enabled", boolean.class, false);
+    }
+
+    public static boolean cardCvvReveal(Environment environment) {
+        return customerAccountVerification(environment) && enabled(environment, "session.enabled")
+                && environment.getProperty("apexbank.card.cvv-reveal.enabled", boolean.class, false);
+    }
+
     public static String requireDirectClientIp(Environment environment, HttpServletRequest request) {
         String address = request == null ? null : request.getRemoteAddr();
         if (!directConnection(environment) || address == null || address.isBlank()) {

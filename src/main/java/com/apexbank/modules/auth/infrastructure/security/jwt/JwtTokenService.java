@@ -54,15 +54,24 @@ final class JwtTokenService implements TokenOperations {
             UUID userId,
             UserRole role
     ) {
-        return issueAccessToken(userId, role, null);
+        return issueAccessToken(userId, role, null, null);
     }
 
     @Override
     public IssuedToken issueManagerAccessToken(UUID userId, UUID generation) {
-        return issueAccessToken(userId, UserRole.MANAGER, Objects.requireNonNull(generation));
+        return issueAccessToken(userId, UserRole.MANAGER, Objects.requireNonNull(generation), null);
     }
 
-    private IssuedToken issueAccessToken(UUID userId, UserRole role, UUID generation) {
+    @Override
+    public IssuedToken issueCustomerSessionAccessToken(UUID userId, String refreshToken) {
+        var session = verifyRefreshToken(refreshToken);
+        if (!userId.equals(session.userId())) {
+            throw new InvalidTokenException();
+        }
+        return issueAccessToken(userId, UserRole.CUSTOMER, null, session);
+    }
+
+    private IssuedToken issueAccessToken(UUID userId, UserRole role, UUID generation, VerifiedRefreshToken session) {
 
         requireUserId(userId);
 
@@ -81,6 +90,11 @@ final class JwtTokenService implements TokenOperations {
                 .claim("role", role.name());
         if (generation != null) {
             claims.claim(JwtTokenType.MANAGER_ACCESS_GENERATION, generation.toString());
+        }
+
+        if (session != null) {
+            claims.claim("authRevision", session.authRevision())
+                    .claim("customerSessionId", session.tokenId().toString());
         }
 
         return encode(

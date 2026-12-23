@@ -6,7 +6,7 @@ import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.card.application.CreditCardMaintenance;
 import com.apexbank.modules.card.domain.CreditCard;
 import com.apexbank.modules.card.domain.CreditCardBillingCycle;
-import com.apexbank.modules.card.infrastructure.security.DebitCardSecurity;
+import com.apexbank.modules.card.application.DebitCardSecurity;
 import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.configuration.application.DebitCardConfiguration;
 import com.apexbank.modules.configuration.domain.CreditCardPolicy;

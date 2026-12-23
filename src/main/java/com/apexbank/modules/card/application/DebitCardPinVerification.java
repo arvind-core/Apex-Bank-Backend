@@ -2,7 +2,6 @@ package com.apexbank.modules.card.application;
 
 import com.apexbank.modules.card.domain.DebitCard;
 import com.apexbank.modules.card.infrastructure.security.DebitCardPinAttempts;
-import com.apexbank.modules.card.infrastructure.security.DebitCardSecurity;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
 import com.apexbank.modules.configuration.domain.DebitCardPolicy;
 import com.apexbank.shared.exception.ApexBankException;

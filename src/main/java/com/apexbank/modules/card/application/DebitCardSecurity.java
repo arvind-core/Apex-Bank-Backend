@@ -1,4 +1,4 @@
-package com.apexbank.modules.card.infrastructure.security;
+package com.apexbank.modules.card.application;
 
 import com.apexbank.shared.exception.ApexBankException;
 import java.nio.ByteBuffer;
@@ -80,6 +80,36 @@ public class DebitCardSecurity {
             throw unavailable();
         } finally {
             Arrays.fill(digits, (byte) 0);
+        }
+    }
+
+    boolean numberAvailable() {
+        return encryptionKey != null;
+    }
+
+    String restoreNumber(String domain, UUID cardId, UUID ownerId, byte[] ciphertext) {
+        if (!numberAvailable() || ciphertext == null || ciphertext.length != 1 + NONCE_BYTES + 16 + 16
+                || ciphertext[0] != FORMAT_VERSION) {
+            throw CardRevelations.unavailable();
+        }
+        byte[] digits = null;
+        try {
+            var cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, encryptionKey, new GCMParameterSpec(128, ciphertext, 1, NONCE_BYTES));
+            cipher.updateAAD(numberContext(domain, cardId, ownerId));
+            digits = cipher.doFinal(ciphertext, 1 + NONCE_BYTES, ciphertext.length - 1 - NONCE_BYTES);
+            for (byte digit : digits) {
+                if (digit < '0' || digit > '9') {
+                    throw CardRevelations.unavailable();
+                }
+            }
+            return new String(digits, StandardCharsets.US_ASCII);
+        } catch (GeneralSecurityException failure) {
+            throw CardRevelations.unavailable();
+        } finally {
+            if (digits != null) {
+                Arrays.fill(digits, (byte) 0);
+            }
         }
     }
 

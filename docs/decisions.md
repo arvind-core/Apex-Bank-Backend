@@ -1383,8 +1383,9 @@ number operations return a service-unavailable error. A partial, malformed
 or duplicate configuration fails startup. Preserve the active keys across
 restarts and back them up according to deployment policy. Key rotation
 requires a coordinated data migration or credential reset strategy before
-replacing any key. Debit and credit card responses are masked-only. Full-card
-reveal and CVV retrieval are deferred.
+replacing any key. Ordinary debit and credit card responses display masked
+numbers. Dedicated simulated credential revelation is governed by the
+customer card revelation decision below.
 
 Authenticate as an eligible Admin to initialize the typed policy through
 the configuration API after the standard bank-configuration setup. Use
@@ -1494,7 +1495,31 @@ There is no additional deployed scheduler in this milestone.
 At this debit-card milestone credit-card workflows were deferred. Simulated
 credit-card application, servicing, billing, payments and rewards are now
 covered in API §§86–97. Real payment networks, gateway integrations, foreign
-exchange, card tiers, full-card reveal and CVV remain deferred.
+exchange and card tiers remain deferred.
+
+## Protected customer card revelation
+
+The original V1 card decisions deferred full-card-number and CVV revelation.
+This decision supersedes those deferrals for protected customer disclosure
+on simulated cards. Ordinary card reads remain masked. The customer card
+details contract includes separate capabilities for full simulated number
+and simulated CVV. Both require fresh email OTP, a current
+customer bearer, ownership and effective card eligibility. Disclosure is
+single-use and its audit and proof consumption commit atomically. Debit
+eligibility includes the linked account lifecycle. Credit eligibility is
+independent of an automatic-payment account.
+
+The number uses its existing AES-GCM format and original identity binding.
+The CVV uses a dedicated HMAC-SHA-256 key with versioned inputs and rejection
+sampling for an unbiased three-digit string. Historic cards retain the
+key version assigned at issuance. Invalid or unavailable key configuration
+makes CVV disclosure unavailable. Existing card issuance uses version 1
+when CVV disclosure is unavailable due to missing or invalid configuration.
+The dedicated versioned keys are independently generated, and the CVV is
+never stored. The client may display the selected credential for at most
+30 seconds after disclosure. Existing simulated payment and purchase
+workflows keep their current inputs and authentication. Real card-network
+integration remains deferred.
 
 
 ## Trust Score policy activation

@@ -20,6 +20,7 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.web.SecurityFilterChain;
+import java.util.List;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.authentication.ProviderManager;
@@ -199,6 +200,17 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(creditApplications, creditApplications + "/**",
                             creditReview, creditReview + "/**").denyAll();
+
+                    for (String cards : List.of("/api/v1/debit-cards", "/api/v1/credit-cards")) {
+                        if (AuthHttpActivation.cardNumberReveal(environment)) {
+                            auth.requestMatchers(HttpMethod.POST, cards + "/{cardId}/number-reveal",
+                                    cards + "/{cardId}/number-reveal/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                        }
+                        if (AuthHttpActivation.cardCvvReveal(environment)) {
+                            auth.requestMatchers(HttpMethod.POST, cards + "/{cardId}/cvv-reveal",
+                                    cards + "/{cardId}/cvv-reveal/challenges/{challengeId}/verify").hasRole("CUSTOMER");
+                        }
+                    }
 
                     String creditCards = "/api/v1/credit-cards";
                     if (customerAccountsHttpEnabled) {

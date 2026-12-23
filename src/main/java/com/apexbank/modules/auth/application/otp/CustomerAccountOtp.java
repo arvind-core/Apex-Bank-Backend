@@ -91,7 +91,59 @@ public class CustomerAccountOtp {
 
     public Challenge startCardAction(AuthenticatedIdentity identity, UUID cardId, CardAction action,
                                      RequestFingerprint request, String ip, Supplier<String> lockCard) {
+        if (action.purpose.isCardReveal()) {
+            throw new IllegalArgumentException("A reveal attempt is required");
+        }
         return startBound(identity, cardId, action.purpose, request.digest(), action.name(), ip, lockCard, null);
+    }
+
+    public Challenge startCardReveal(AuthenticatedIdentity identity, UUID cardId, CardAction action,
+                                     UUID attempt, RequestFingerprint request, String ip, Supplier<String> lockCard) {
+        requireReveal(action);
+        return startBound(identity, cardId, action.purpose, request.digest(), attempt.toString(), ip, lockCard, null);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public <T> T completeCardReveal(AuthenticatedIdentity identity, UUID cardId, CardAction action, UUID attempt,
+                                     RequestFingerprint request, String generation, UUID reference, Supplier<T> prepare) {
+        requireReveal(action);
+        var owner = lockOwner(identity);
+        String digest = IdempotencyService.digestKey(attempt.toString());
+        var attempted = challenges.findByUserAccount_IdAndPurposeAndIdempotencyKey(owner.getId(), action.purpose, digest)
+                .filter(row -> reference.equals(row.getChallengeReference())
+                        && request.digest().equals(row.getRequestFingerprint()))
+                .orElseThrow(CustomerAccountOtp::revealRequired);
+        if (attempted.getStatus() == OtpChallengeStatus.CONSUMED) {
+            throw revealAttemptConflict();
+        }
+        String email = emails.resolve(owner).orElseThrow(CustomerAccountOtp::revealRequired);
+        if (!matches(attempted, cardId, generation, owner, email)) {
+            throw revealRequired();
+        }
+        try {
+            consumer.authorizeCustomerAction(attempted, owner.getId(), action.purpose, request.digest(), digest, false);
+            T value = prepare.get();
+            consumer.authorizeCustomerAction(attempted, owner.getId(), action.purpose, request.digest(), digest, true);
+            return value;
+        } catch (OtpChallengeConsumer.ConsumptionRejectedException rejected) {
+            throw revealRequired();
+        }
+    }
+
+    private static void requireReveal(CardAction action) {
+        if (!action.purpose.isCardReveal()) {
+            throw new IllegalArgumentException("A reveal purpose is required");
+        }
+    }
+
+    private static ApexBankException revealRequired() {
+        return new ApexBankException("CARD_REVEAL_AUTHENTICATION_REQUIRED", HttpStatus.FORBIDDEN,
+                "Current verification is required for this card revelation.");
+    }
+
+    private static ApexBankException revealAttemptConflict() {
+        return new ApexBankException("CARD_REVEAL_NOT_ALLOWED", HttpStatus.CONFLICT,
+                "Start a new card revelation attempt.");
     }
 
     public Challenge startPhoneReplacement(AuthenticatedIdentity identity, RequestFingerprint request, String key,
@@ -197,7 +249,11 @@ public class CustomerAccountOtp {
         var context = OtpChallengeApplicationService.requestContext(ip);
         abuse.admitIssue(false, context);
         var policy = policies.resolve();
-        UUID rotation = issuer.plannedRotation(challenges.findByOwnerAndPurpose(ownerId, purpose, ACTIVE).stream()
+        var candidates = purpose.isCardReveal()
+                ? challenges.findOneByUserAccount_IdAndPurposeAndIdempotencyKey(ownerId, purpose, digest).stream()
+                        .filter(row -> row.getStatus() == OtpChallengeStatus.PENDING).toList()
+                : challenges.findByOwnerAndPurpose(ownerId, purpose, ACTIVE);
+        UUID rotation = issuer.plannedRotation(candidates.stream()
                 .filter(row -> inTransferIntent(row, intent)
                         && subjectId.toString().equals(row.getContextPayload().get(subjectKey(purpose)))
                         && fingerprint.equals(row.getRequestFingerprint()) && digest.equals(row.getIdempotencyKey()))
@@ -209,19 +265,29 @@ public class CustomerAccountOtp {
             String generation = lockSubject.get();
             String email = emails.resolve(owner).orElseThrow(CustomerAccountOtp::required);
             Instant now = issuer.currentTime();
-            var active = challenges.findByOwnerAndPurposeForUpdate(ownerId, purpose, ACTIVE).stream()
-                    .filter(row -> inTransferIntent(row, intent)).toList();
-            if (purpose == TRANSFER && active.stream().anyMatch(row -> !row.isExpiredAt(now)
-                    && digest.equals(row.getIdempotencyKey()) && !fingerprint.equals(row.getRequestFingerprint()))) {
-                throw new ApexBankException("IDEMPOTENCY_CONFLICT", HttpStatus.CONFLICT,
-                        "This key already identifies a different transfer authorization.");
+            OtpChallenge previous;
+            if (purpose.isCardReveal()) {
+                previous = challenges.findByUserAccount_IdAndPurposeAndIdempotencyKey(ownerId, purpose, digest).orElse(null);
+                if (previous != null && (previous.getStatus() == OtpChallengeStatus.CONSUMED || previous.isExpiredAt(now)
+                        || !fingerprint.equals(previous.getRequestFingerprint())
+                        || !matches(previous, subjectId, generation, owner, email))) {
+                    throw revealAttemptConflict();
+                }
+            } else {
+                var active = challenges.findByOwnerAndPurposeForUpdate(ownerId, purpose, ACTIVE).stream()
+                        .filter(row -> inTransferIntent(row, intent)).toList();
+                if (purpose == TRANSFER && active.stream().anyMatch(row -> !row.isExpiredAt(now)
+                        && digest.equals(row.getIdempotencyKey()) && !fingerprint.equals(row.getRequestFingerprint()))) {
+                    throw new ApexBankException("IDEMPOTENCY_CONFLICT", HttpStatus.CONFLICT,
+                            "This key already identifies a different transfer authorization.");
+                }
+                previous = OtpChallengeIssuer.singleActiveChallenge(active.stream()
+                        .filter(row -> subjectId.toString().equals(row.getContextPayload().get(subjectKey(purpose)))
+                                && (intent != TransferIntent.SCHEDULED_PAYMENT && purpose != OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING
+                                    && !purpose.isLoanAction()
+                                    || digest.equals(row.getIdempotencyKey())))
+                        .toList(), now);
             }
-            var previous = OtpChallengeIssuer.singleActiveChallenge(active.stream()
-                    .filter(row -> subjectId.toString().equals(row.getContextPayload().get(subjectKey(purpose)))
-                            && (intent != TransferIntent.SCHEDULED_PAYMENT && purpose != OtpPurpose.CUSTOMER_DEBIT_CARD_SERVICING
-                                && !purpose.isLoanAction()
-                                || digest.equals(row.getIdempotencyKey())))
-                    .toList(), now);
             if (purpose == PHONE && previous != null && digest.equals(previous.getIdempotencyKey())) {
                 if (!fingerprint.equals(previous.getRequestFingerprint())) {
                     throw new ApexBankException("IDEMPOTENCY_CONFLICT", HttpStatus.CONFLICT,
@@ -253,7 +319,11 @@ public class CustomerAccountOtp {
             }
             var binding = Map.<String, Object>of(subjectKey(purpose), subjectId.toString(), "generation", generation,
                     "authRevision", Long.toString(owner.getAuthRevision()));
-            return new Issued(issuer.createBoundRealChallenge(UUID.randomUUID(), owner, purpose, email,
+            UUID reference = UUID.randomUUID();
+            if (purpose.isCardReveal()) {
+                abuse.admitCardRevealInitiation(owner.getId(), reference);
+            }
+            return new Issued(issuer.createBoundRealChallenge(reference, owner, purpose, email,
                     binding, fingerprint, digest, policy, now), stale, "SECOND_FACTOR_REQUIRED");
         });
         if (issued.stale() != null) {
@@ -590,7 +660,11 @@ public class CustomerAccountOtp {
         CREDIT_LIMIT(OtpPurpose.CUSTOMER_CREDIT_CARD_LIMIT),
         CREDIT_AUTOPAY(OtpPurpose.CUSTOMER_CREDIT_CARD_AUTOPAY),
         CREDIT_REPAYMENT(OtpPurpose.CUSTOMER_CREDIT_CARD_REPAYMENT),
-        CREDIT_SETTLEMENT(OtpPurpose.CUSTOMER_CREDIT_CARD_CREDIT_SETTLEMENT);
+        CREDIT_SETTLEMENT(OtpPurpose.CUSTOMER_CREDIT_CARD_CREDIT_SETTLEMENT),
+        DEBIT_NUMBER_REVEAL(OtpPurpose.CUSTOMER_DEBIT_CARD_NUMBER_REVEAL),
+        DEBIT_CVV_REVEAL(OtpPurpose.CUSTOMER_DEBIT_CARD_CVV_REVEAL),
+        CREDIT_NUMBER_REVEAL(OtpPurpose.CUSTOMER_CREDIT_CARD_NUMBER_REVEAL),
+        CREDIT_CVV_REVEAL(OtpPurpose.CUSTOMER_CREDIT_CARD_CVV_REVEAL);
 
         private final OtpPurpose purpose;
 

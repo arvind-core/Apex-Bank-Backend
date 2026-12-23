@@ -6364,7 +6364,8 @@ Response can include:
   international `used` amounts and `remainingLimit` for a current card
 - Activation state
 
-Debit card details are masked-only. The API has no full-card reveal or CVV retrieval route.
+Debit card details include `numberRevealAvailable` and
+`cvvRevealAvailable`. See §94.1 for OTP-protected disclosure.
 
 ## 84.3 List debit cards
 
@@ -6823,7 +6824,8 @@ The response can include:
 - Automatic payment source account
 - Reward balance
 
-Credit card details are masked-only. The API has no full-card reveal or CVV retrieval route.
+Credit card details include `numberRevealAvailable` and
+`cvvRevealAvailable`. See §94.1 for OTP-protected disclosure.
 
 ## 87.3 Activate credit card
 
@@ -7278,9 +7280,10 @@ The card APIs follow these rules across debit and credit cards:
 
 ### Sensitive data
 
-Debit and credit card APIs return masked card identifiers only. Full
-simulated card numbers are encrypted at rest. The customer API has no
-full-card reveal or CVV retrieval route. The backend does not store CVV.
+Ordinary debit and credit card APIs return masked card identifiers. Full
+simulated card numbers are encrypted at rest. Dedicated reveal operations
+return the requested credential after fresh email OTP. The backend does
+not store CVV.
 
 PIN values are never stored or logged in plain text.
 
@@ -7318,6 +7321,116 @@ Audit records are separate from application logs.
 A card-related financial operation is not considered successful merely because the card's business status changed.
 
 Where money moves, the required account/card/branch/ledger records are committed in one database transaction.
+
+---
+
+## 94.1 Reveal a simulated card number or CVV
+
+All eight routes use `POST` and `Content-Type: application/json`.
+
+| Initiation and final submission | Verify |
+|---|---|
+| `/api/v1/debit-cards/{cardId}/number-reveal` | `/api/v1/debit-cards/{cardId}/number-reveal/challenges/{challengeId}/verify` |
+| `/api/v1/debit-cards/{cardId}/cvv-reveal` | `/api/v1/debit-cards/{cardId}/cvv-reveal/challenges/{challengeId}/verify` |
+| `/api/v1/credit-cards/{cardId}/number-reveal` | `/api/v1/credit-cards/{cardId}/number-reveal/challenges/{challengeId}/verify` |
+| `/api/v1/credit-cards/{cardId}/cvv-reveal` | `/api/v1/credit-cards/{cardId}/cvv-reveal/challenges/{challengeId}/verify` |
+
+### Access and activation
+
+Each field has a separate default-off switch, `CARD_NUMBER_REVEAL_ENABLED`
+or `CARD_CVV_REVEAL_ENABLED`. Direct HTTP requires the `local` or `test`
+profile without `prod`, forwarding strategy `none`, Customer Account HTTP,
+JWT, OTP and session enforcement. Send a customer bearer issued by login or
+session renewal after activation. The server checks session revocation,
+authentication revision, ownership and effective eligibility at each stage.
+Managers and administrators are denied. Unknown and foreign cards both
+return `CARD_NOT_FOUND`.
+
+Browser requests must be same-origin. When present, `Origin` must match the
+direct localhost or 127.0.0.1 backend scheme and port, and `Sec-Fetch-Site`
+must be `same-origin`. Non-browser clients may omit both headers. The direct
+socket address provides the client IP.
+
+Only activated, active, unexpired cards qualify. Debit cards also require an
+eligible linked account, with effective account status evaluated under the
+existing lifecycle rules. Credit eligibility is independent of the
+automatic-payment account. For card detail reads the boolean fields
+`numberRevealAvailable` and `cvvRevealAvailable` reflect feature, session,
+lifecycle and configured credential availability. List responses omit these
+capabilities. Ordinary API responses exclude both credential fields.
+
+### Bodies and timing
+
+- **Initiate or repeat** with `{"requestId":"<attempt-uuid>"}`. A pending
+  attempt returns HTTP 202 with `status: SECOND_FACTOR_REQUIRED`,
+  `challengeId`, `expiresAt`, `codeLength`, `resendAvailableAt` and
+  `serverTime`. Use a fresh UUID for each new authorization and the same UUID
+  for repeat initiation against the same card and field. The server returns
+  the actual issued code length. All timestamps are ISO 8601 instants.
+- **Resend** by repeating initiation. Before `resendAvailableAt`, the
+  pending challenge is reused. At or after that instant, an eligible repeat
+  rotates the code and invalidates the previous one. The reference,
+  original pending expiry and failed-attempt count are retained. Acceptance
+  does not confirm email delivery. An already verified attempt returns HTTP
+  200 with the verified response below. A consumed or expired attempt
+  requires a new UUID.
+- **Verify** with `{"code":"<email-otp>"}` on the exact matching
+  verification route. Send the code as an ASCII digit string of the
+  reported length, preserving leading zeros. HTTP 200 returns
+  `status: VERIFIED`, `challengeId`, `expiresAt`,
+  `consumptionExpiresAt` and `serverTime`. In the verified response,
+  `expiresAt` and `consumptionExpiresAt` both give the proof deadline.
+- **Disclose** on the initiation route with
+  `{"requestId":"<same-attempt-uuid>","verificationChallengeId":"<verified-challenge-uuid>"}`.
+  The proof is single-use and bound to the customer, session, card, field
+  and attempt. Renewing or revoking the bound session requires a fresh
+  attempt. The success response contains exactly one credential and
+  the visibility instruction. Number returns
+  `{"cardNumber":"<full-simulated-card-number>","displayDurationSeconds":30}`.
+  CVV returns `{"cvv":"<three-ASCII-digit-string>","displayDurationSeconds":30}`.
+  There is no idempotent replay of a disclosure. If the final response is
+  lost, start a fresh attempt and verify a new OTP.
+
+Each body is a JSON object with the fields shown. UUIDs must be canonical
+hyphenated strings, and UUID text may be upper or lower case. Unknown or
+duplicate fields, nulls, wrong types, trailing values and query parameters
+are rejected. Send the verification code in the body exclusively. All
+responses, including errors, carry `Cache-Control: no-store`.
+
+### Failures and limits
+
+| HTTP | Code and condition |
+|---|---|
+| 400 | `VALIDATION_FAILED` for malformed input, `INVALID_OTP` for a wrong code, or `INVALID_CHALLENGE` for an invalid verification state. |
+| 401 | `AUTHENTICATION_REQUIRED` for a missing or invalid bearer, `AUTHENTICATION_FAILED` for an ineligible identity, or `CARD_REVEAL_AUTHENTICATION_REQUIRED` for a bearer without a current reveal session. |
+| 403 | `ACCESS_DENIED` for role, origin or disabled routes. `STRONG_AUTHENTICATION_REQUIRED` applies when the verification challenge cannot be matched. `CARD_REVEAL_AUTHENTICATION_REQUIRED` applies when the supplied proof cannot authorize final disclosure. |
+| 404 | `CARD_NOT_FOUND` for unknown or foreign cards. |
+| 409 | `CARD_REVEAL_NOT_ALLOWED` for ineligible card state or a retired attempt, `CHALLENGE_EXPIRED` for an expired pending OTP, or `OTP_ATTEMPTS_EXCEEDED` when the attempt budget is exhausted. |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` for a request with an unsupported content type. |
+| 429 | `RATE_LIMIT_EXCEEDED`. Five new attempts per authenticated customer in a rolling 15-minute window are shared across cards and fields. Admission is charged before issuance, so a later delivery failure can still count toward the limit. Reusing the same pending attempt does not charge this quota. Existing OTP admission, resend and verification limits still apply. |
+| 503 | `CARD_REVEAL_UNAVAILABLE` for credential, quota or disclosure infrastructure failure. Existing OTP and session infrastructure errors include `OTP_RATE_LIMIT_UNAVAILABLE`, `OTP_DELIVERY_UNAVAILABLE`, `OTP_CLIENT_IP_UNAVAILABLE` and `SESSION_UNAVAILABLE`. |
+
+A disabled field has a false capability and its routes are denied. An
+enabled field with unavailable keys cannot disclose. Ordinary card access
+continues independently of disclosure.
+
+### Frontend contract
+
+Display the ordinary masked number and render each eye button only when its
+capability is true. Start a flow only after that eye is clicked. Do not
+prefetch or combine credentials. Use the server timing and handle both
+credentials and OTPs as strings. Never show a delivery confirmation based
+on a resend response.
+
+Keep the credential only in transient component memory. Exclude it from URLs,
+analytics, persistent application state, localStorage, sessionStorage,
+IndexedDB and query caches. Disable automatic retries of final disclosure.
+Clear and hide it after at most 30 seconds, on a second eye click, on
+navigation away, on switching cards, when the tab becomes hidden, and on
+logout or session expiry. A new display requires fresh OTP authorization.
+`displayDurationSeconds` controls the frontend display. A disclosed static
+simulated CVV is still valid for that card and the server cannot prevent a
+client from retaining it.
 
 ---
 
@@ -11721,7 +11834,9 @@ The common error envelope and status-code rules apply across all resources.
 503  required dependency temporarily unavailable
 ```
 
-The API never exposes stack traces, SQL errors, credentials, raw OTP values, PINs, CVVs or unrelated infrastructure identifiers.
+The API never exposes stack traces, SQL errors, raw OTP values, PINs or
+unrelated infrastructure identifiers. Simulated card credentials are available
+only through the authorized single-field responses in §94.1.
 
 ## 164.7 Idempotency consistency
 

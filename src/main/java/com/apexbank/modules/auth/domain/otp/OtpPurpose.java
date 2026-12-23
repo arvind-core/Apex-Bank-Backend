@@ -37,6 +37,10 @@ public enum OtpPurpose {
     CUSTOMER_CREDIT_CARD_AUTOPAY,
     CUSTOMER_CREDIT_CARD_REPAYMENT,
     CUSTOMER_CREDIT_CARD_CREDIT_SETTLEMENT,
+    CUSTOMER_DEBIT_CARD_NUMBER_REVEAL,
+    CUSTOMER_DEBIT_CARD_CVV_REVEAL,
+    CUSTOMER_CREDIT_CARD_NUMBER_REVEAL,
+    CUSTOMER_CREDIT_CARD_CVV_REVEAL,
     CUSTOMER_LOAN_MANDATE,
     CUSTOMER_LOAN_OFFER_ACCEPTANCE,
     CUSTOMER_LOAN_PAYMENT_ACCOUNT,
@@ -60,7 +64,16 @@ public enum OtpPurpose {
 
     public boolean isDebitCardAction() {
         return this == CUSTOMER_DEBIT_CARD_ACTIVATION || this == CUSTOMER_DEBIT_CARD_PIN_MANAGEMENT
-                || this == CUSTOMER_DEBIT_CARD_SERVICING;
+                || this == CUSTOMER_DEBIT_CARD_SERVICING || this == CUSTOMER_DEBIT_CARD_NUMBER_REVEAL
+                || this == CUSTOMER_DEBIT_CARD_CVV_REVEAL;
+    }
+
+    public boolean isCardReveal() {
+        return switch (this) {
+            case CUSTOMER_DEBIT_CARD_NUMBER_REVEAL, CUSTOMER_DEBIT_CARD_CVV_REVEAL,
+                    CUSTOMER_CREDIT_CARD_NUMBER_REVEAL, CUSTOMER_CREDIT_CARD_CVV_REVEAL -> true;
+            default -> false;
+        };
     }
 
     public boolean isCustomerAccountAction() {

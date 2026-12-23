@@ -70,6 +70,27 @@ class OtpRateLimiterIntegrationTest {
     private GenericContainer<?> rateLimitRedisContainer;
 
     @Test
+    void cardRevealAdmissionUsesASeparateBoundedRollingWindow() {
+        UUID customer = UUID.randomUUID();
+        String key = keyFactory.cardRevealKey(customer);
+        UUID oldest = UUID.randomUUID();
+        limiter.enforceCardRevealInitiation(customer, oldest);
+        for (int i = 0; i < 4; i++) {
+            limiter.enforceCardRevealInitiation(customer, UUID.randomUUID());
+        }
+        assertThatThrownBy(() -> limiter.enforceCardRevealInitiation(customer, UUID.randomUUID()))
+                .isInstanceOfSatisfying(ApexBankException.class,
+                        failure -> assertThat(failure.getErrorCode()).isEqualTo("RATE_LIMIT_EXCEEDED"));
+        limiter.enforceCardRevealInitiation(UUID.randomUUID(), UUID.randomUUID());
+
+        redisTemplate.opsForZSet().add(key, oldest.toString(), 0);
+        limiter.enforceCardRevealInitiation(customer, UUID.randomUUID());
+        assertThat(redisTemplate.opsForZSet().score(key, oldest.toString())).isNull();
+        assertThat(redisTemplate.opsForZSet().size(key)).isEqualTo(5);
+        assertThat(redisTemplate.getExpire(key, TimeUnit.SECONDS)).isBetween(899L, 900L);
+    }
+
+    @Test
     void enforcesThresholdAndDoesNotExtendExpiration() {
 
         String identity = UUID.randomUUID().toString();

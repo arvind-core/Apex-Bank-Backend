@@ -46,6 +46,8 @@ public class CreditCard {
     private Status status;
     @Column(nullable = false, updatable = false)
     private Instant expiresAt;
+    @Column(nullable = false, updatable = false)
+    private int cvvKeyVersion;
     private Instant activatedAt;
     @Getter(AccessLevel.NONE)
     private String pinHash;
@@ -74,6 +76,14 @@ public class CreditCard {
 
     public static CreditCard issue(UUID id, UUID customerId, UUID branchId, byte[] ciphertext, byte[] fingerprint,
                                    String lastFour, Money limit, Instant now, Instant expiresAt) {
+        return issue(id, customerId, branchId, ciphertext, fingerprint, lastFour, limit, now, expiresAt, 1);
+    }
+
+    public static CreditCard issue(UUID id, UUID customerId, UUID branchId, byte[] ciphertext, byte[] fingerprint,
+                                   String lastFour, Money limit, Instant now, Instant expiresAt, int cvvKeyVersion) {
+        if (cvvKeyVersion < 1) {
+            throw new IllegalArgumentException("Invalid CVV key version");
+        }
         if (!expiresAt.isAfter(now)) {
             throw new IllegalArgumentException("Card expiry must follow issuance");
         }
@@ -90,6 +100,7 @@ public class CreditCard {
         card.status = Status.ISSUED;
         card.authorizationRevision = UUID.randomUUID();
         card.expiresAt = expiresAt;
+        card.cvvKeyVersion = cvvKeyVersion;
         card.createdAt = now;
         card.updatedAt = now;
         return card;
