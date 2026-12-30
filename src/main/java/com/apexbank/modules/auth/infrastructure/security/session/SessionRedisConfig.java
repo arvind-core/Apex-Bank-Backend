@@ -12,12 +12,12 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplicat
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
-import org.springframework.context.annotation.Profile;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-@Profile({"local & !prod", "test & !prod"})
+@Conditional(com.apexbank.shared.security.AuthHttpActivation.SupportedProfile.class)
 @ConditionalOnProperty(name = {"apexbank.auth.jwt.enabled", "apexbank.auth.session.enabled"}, havingValue = "true")
 @Import(AuthRateLimitRedisConfig.class)
 class SessionRedisConfig {

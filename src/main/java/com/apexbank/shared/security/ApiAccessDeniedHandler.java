@@ -31,18 +31,20 @@ public class ApiAccessDeniedHandler implements AccessDeniedHandler {
             HttpServletResponse response,
             AccessDeniedException accessDeniedException
     ) throws IOException {
-        String traceId = resolveTraceId(request);
-        RequestLogContext.markError(request, "ACCESS_DENIED");
+        writeError(request, response, HttpStatus.FORBIDDEN, "ACCESS_DENIED",
+                "You do not have permission to perform this operation.");
+    }
 
-        ApiErrorResponse body = new ApiErrorResponse(
-                "ACCESS_DENIED",
-                "You do not have permission to perform this operation.",
-                null,
-                List.of(),
-                traceId
-        );
+    void ambiguousHeaders(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        writeError(request, response, HttpStatus.BAD_REQUEST, "VALIDATION_FAILED",
+                "Request contains ambiguous HTTP headers.");
+    }
 
-        response.setStatus(HttpStatus.FORBIDDEN.value());
+    private void writeError(HttpServletRequest request, HttpServletResponse response, HttpStatus status,
+                            String code, String message) throws IOException {
+        RequestLogContext.markError(request, code);
+        ApiErrorResponse body = new ApiErrorResponse(code, message, null, List.of(), resolveTraceId(request));
+        response.setStatus(status.value());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         jsonMapper.writeValue(response.getWriter(), body);

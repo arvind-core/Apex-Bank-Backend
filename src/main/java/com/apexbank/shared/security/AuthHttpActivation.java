@@ -12,30 +12,30 @@ public final class AuthHttpActivation {
     }
 
     public static boolean registration(Environment environment) {
-        return directOtp(environment) && enabled(environment, "otp.http-enabled");
+        return httpOtp(environment) && enabled(environment, "otp.http-enabled");
     }
 
     public static boolean recovery(Environment environment) {
-        return directOtp(environment) && enabled(environment, "recovery.http-enabled");
+        return httpOtp(environment) && enabled(environment, "recovery.http-enabled");
     }
 
     public static boolean passwordChange(Environment environment) {
-        return directOtp(environment) && enabled(environment, "jwt.enabled")
+        return httpOtp(environment) && enabled(environment, "jwt.enabled")
                 && enabled(environment, "password-change.http-enabled");
     }
 
     public static boolean customerEmailChange(Environment environment) {
-        return directOtp(environment) && enabled(environment, "jwt.enabled")
+        return httpOtp(environment) && enabled(environment, "jwt.enabled")
                 && enabled(environment, "email-change.http-enabled");
     }
 
     public static boolean login(Environment environment) {
-        return directOtp(environment) && enabled(environment, "login.http-enabled")
+        return httpOtp(environment) && enabled(environment, "login.http-enabled")
                 && enabled(environment, "login.enabled") && enabled(environment, "jwt.enabled");
     }
 
     public static boolean employee(Environment environment) {
-        return directOtp(environment) && enabled(environment, "login.enabled") && enabled(environment, "jwt.enabled")
+        return httpOtp(environment) && enabled(environment, "login.enabled") && enabled(environment, "jwt.enabled")
                 && enabled(environment, "session.enabled") && enabled(environment, "login.employee-otp.enabled")
                 && enabled(environment, "employee-security.enabled") && enabled(environment, "employee-security.http-enabled");
     }
@@ -49,31 +49,31 @@ public final class AuthHttpActivation {
     }
 
     public static boolean session(Environment environment) {
-        return directConnection(environment) && enabled(environment, "jwt.enabled")
+        return httpConnection(environment) && enabled(environment, "jwt.enabled")
                 && enabled(environment, "session.enabled") && enabled(environment, "session.http-enabled");
     }
 
     public static boolean customerProfile(Environment environment) {
-        return directConnection(environment) && enabled(environment, "jwt.enabled")
+        return httpConnection(environment) && enabled(environment, "jwt.enabled")
                 && "true".equalsIgnoreCase(environment.getProperty("apexbank.customer.profile.http-enabled"));
     }
 
     public static boolean customerTelegram(Environment environment) {
-        return customerProfile(environment) && directOtp(environment)
+        return customerProfile(environment) && httpOtp(environment)
                 && enabled(environment, "telegram.http-enabled");
     }
 
     public static boolean customerMobileNumberChange(Environment environment) {
-        return customerProfile(environment) && directOtp(environment);
+        return customerProfile(environment) && httpOtp(environment);
     }
 
     public static boolean centralLedger(Environment environment) {
-        return directConnection(environment) && enabled(environment, "jwt.enabled")
+        return httpConnection(environment) && enabled(environment, "jwt.enabled")
                 && "true".equalsIgnoreCase(environment.getProperty("apexbank.finance.central-ledger.http-enabled"));
     }
 
     public static boolean organization(Environment environment) {
-        return directConnection(environment) && enabled(environment, "jwt.enabled")
+        return httpConnection(environment) && enabled(environment, "jwt.enabled")
                 && "true".equalsIgnoreCase(environment.getProperty("apexbank.organization.http-enabled"));
     }
 
@@ -82,7 +82,7 @@ public final class AuthHttpActivation {
     }
 
     public static boolean customerAccounts(Environment environment) {
-        return directConnection(environment) && enabled(environment, "jwt.enabled")
+        return httpConnection(environment) && enabled(environment, "jwt.enabled")
                 && "true".equalsIgnoreCase(environment.getProperty("apexbank.account.http-enabled"));
     }
 
@@ -92,7 +92,7 @@ public final class AuthHttpActivation {
     }
 
     public static boolean notifications(Environment environment) {
-        return directConnection(environment) && enabled(environment, "jwt.enabled")
+        return httpConnection(environment) && enabled(environment, "jwt.enabled")
                 && environment.getProperty("apexbank.notification.http-enabled", boolean.class, false);
     }
 
@@ -101,7 +101,11 @@ public final class AuthHttpActivation {
     }
 
     public static boolean customerAccountVerification(Environment environment) {
-        return customerAccounts(environment) && directOtp(environment);
+        return customerAccounts(environment) && httpOtp(environment);
+    }
+
+    public static boolean bindCustomerSession(Environment environment) {
+        return customerAccountVerification(environment) && enabled(environment, "session.enabled");
     }
 
     public static boolean cardNumberReveal(Environment environment) {
@@ -114,22 +118,42 @@ public final class AuthHttpActivation {
                 && environment.getProperty("apexbank.card.cvv-reveal.enabled", boolean.class, false);
     }
 
-    public static String requireDirectClientIp(Environment environment, HttpServletRequest request) {
-        String address = request == null ? null : request.getRemoteAddr();
-        if (!directConnection(environment) || address == null || address.isBlank()) {
+    public static String requireTrustedClientIp(Environment environment, HttpServletRequest request) {
+        String address = null;
+        if (request != null) {
+            var verified = ProductionIngress.verified(request);
+            if (verified != null) {
+                address = verified.ip();
+            } else if (!environment.matchesProfiles("prod")) {
+                address = request.getRemoteAddr();
+            }
+        }
+        if (!httpConnection(environment) || address == null || address.isBlank()) {
             throw new ApexBankException("OTP_CLIENT_IP_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
                     "OTP functionality is temporarily unavailable.");
         }
         return address;
     }
 
-    private static boolean directOtp(Environment environment) {
-        return enabled(environment, "otp.enabled") && directConnection(environment);
+    private static boolean httpOtp(Environment environment) {
+        return enabled(environment, "otp.enabled") && httpConnection(environment);
     }
 
-    private static boolean directConnection(Environment environment) {
-        return environment.acceptsProfiles(Profiles.of("local & !prod", "test & !prod"))
+    private static boolean httpConnection(Environment environment) {
+        return ProductionIngress.enabled(environment) || environment.acceptsProfiles(Profiles.of("local & !prod", "test & !prod"))
                 && "none".equalsIgnoreCase(environment.getProperty("server.forward-headers-strategy"));
+    }
+
+    public static boolean supportedProfile(Environment environment) {
+        return environment.matchesProfiles("(local | test) & !prod") || ProductionIngress.enabled(environment);
+    }
+
+    public static final class SupportedProfile implements org.springframework.context.annotation.Condition {
+        @Override
+        public boolean matches(org.springframework.context.annotation.ConditionContext context,
+                               org.springframework.core.type.AnnotatedTypeMetadata metadata) {
+            return supportedProfile(context.getEnvironment());
+        }
     }
 
     private static boolean enabled(Environment environment, String property) {

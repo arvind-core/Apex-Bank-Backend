@@ -7000,7 +7000,7 @@
     },
     {
       "name": "05 - UPI Management & PIN",
-      "description": "**Domain Group:** UPI Identities & UPI PIN Operations (`docs/api.md` Sections 58–64)\n**Part of Planning Group:** Transfers / Transactions / UPI (13 total endpoints in `api.md` Section 164.15; 7 concrete UPI endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (7)\n1. `GET /api/v1/upis` (59)\n2. `POST /api/v1/accounts/{accountId}/upis` (60 — `Idempotency-Key` required)\n3. `DELETE /api/v1/upis/{upiId}` (61)\n4. `POST /api/v1/upis/{upiId}/set-primary` (62)\n5. `POST /api/v1/upis/pin/setup` (64.1)\n6. `POST /api/v1/upis/pin/change` (64.2)\n7. `POST /api/v1/upis/pin/reset` (64.3)",
+      "description": "**Domain Group:** UPI Identities & UPI PIN Operations (`docs/api.md` Sections 58–64)\n**Part of Planning Group:** Transfers / Transactions / UPI (13 total endpoints in `api.md` Section 164.15; 8 concrete UPI endpoints).\n**Required Role:** `CUSTOMER`\n\n### Documented V1 Endpoints (8)\n1. `GET /api/v1/upis` (59)\n2. `POST /api/v1/accounts/{accountId}/upis` (60 — `Idempotency-Key` required)\n3. `DELETE /api/v1/upis/{upiId}` (61)\n4. `POST /api/v1/upis/{upiId}/set-primary` (62)\n5. `POST /api/v1/upis/pin/setup` (64.1)\n6. `POST /api/v1/upis/pin/change` (64.2)\n7. `POST /api/v1/upis/pin/reset` (64.3)\n8. `GET /api/v1/upis/pin/status`",
       "item": [
         {
           "name": "Change Default Phone UPI Destination",
@@ -7291,6 +7291,48 @@
             },
             "description": "Confirm removal of the UPI and the outgoing schedules shown in the preceding warning."
           },
+          "response": []
+        },
+        {
+          "name": "Get UPI PIN Status",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/upis/pin/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "upis",
+                "pin",
+                "status"
+              ]
+            },
+            "description": "Eligible customer bearer, including before account opening. False offers setup only. True offers change and reset even during lockout."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"PIN status only\", () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.headers.get(\"Cache-Control\")).to.eql(\"no-store, private\");",
+                  "  pm.expect(pm.response.json()).to.have.all.keys(\"configured\");",
+                  "  pm.expect(pm.response.json().configured).to.be.a(\"boolean\");",
+                  "});"
+                ]
+              }
+            }
+          ],
           "response": []
         },
         {

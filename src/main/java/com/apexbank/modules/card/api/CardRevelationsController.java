@@ -48,7 +48,7 @@ class CardRevelationsController {
         var operation = operation(cards, field);
         var id = uuid(cardId);
         var attempt = uuid(text(body, "requestId"));
-        String ip = AuthHttpActivation.requireDirectClientIp(environment, request);
+        String ip = AuthHttpActivation.requireTrustedClientIp(environment, request);
         if (body.has(PROOF)) {
             return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                     .body(revelations.disclose(actor, id, operation, attempt, uuid(text(body, PROOF))));
@@ -64,7 +64,7 @@ class CardRevelationsController {
                              @PathVariable String challengeId, HttpServletRequest request, InputStream input) throws IOException {
         var body = read(json, request, input, Set.of("code"), false);
         var verified = revelations.verify(actor, uuid(cardId), operation(cards, field), uuid(challengeId),
-                text(body, "code"), AuthHttpActivation.requireDirectClientIp(environment, request));
+                text(body, "code"), AuthHttpActivation.requireTrustedClientIp(environment, request));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(verified);
     }
 

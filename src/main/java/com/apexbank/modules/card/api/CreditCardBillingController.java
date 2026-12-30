@@ -90,7 +90,7 @@ class CreditCardBillingController {
             throw invalid();
         }
         return switch (payments.pay(actor, uuid(cardId), uuid(text(body, "sourceAccountId")), payment, remark, key(request),
-                optionalUuid(body, "verificationChallengeId"), AuthHttpActivation.requireDirectClientIp(environment, request))) {
+                optionalUuid(body, "verificationChallengeId"), AuthHttpActivation.requireTrustedClientIp(environment, request))) {
             case CreditCardPayments.Completed completed -> ok(completed.receipt());
             case CreditCardPayments.Pending pending -> ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(pending.verification());
         };
@@ -110,7 +110,7 @@ class CreditCardBillingController {
             throw invalid();
         }
         return switch (paymentAccounts.set(actor, uuid(cardId), optionalUuid(body, "accountId"),
-                optionalUuid(body, "verificationChallengeId"), AuthHttpActivation.requireDirectClientIp(environment, request))) {
+                optionalUuid(body, "verificationChallengeId"), AuthHttpActivation.requireTrustedClientIp(environment, request))) {
             case CreditCardPaymentAccounts.Selected selected -> ok(selected.selection());
             case CreditCardPaymentAccounts.Pending pending -> ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(pending.verification());
         };
@@ -163,7 +163,7 @@ class CreditCardBillingController {
             throw invalid();
         }
         return switch (settlement.settle(actor, uuid(cardId), uuid(text(body, "destinationAccountId")), requested, key(request),
-                optionalUuid(body, "verificationChallengeId"), AuthHttpActivation.requireDirectClientIp(environment, request))) {
+                optionalUuid(body, "verificationChallengeId"), AuthHttpActivation.requireTrustedClientIp(environment, request))) {
             case CreditCardCreditSettlement.Completed completed -> ok(completed.receipt());
             case CreditCardCreditSettlement.Pending pending -> ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(pending.verification());
         };

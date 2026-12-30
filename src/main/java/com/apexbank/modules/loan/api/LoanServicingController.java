@@ -57,7 +57,7 @@ class LoanServicingController {
             @PathVariable String loanId, HttpServletRequest request, InputStream input) {
         var body = read(json, request, input, Set.of("accountId"));
         var proof = servicing.startMandate(actor, uuid(loanId), uuid(text(body, "accountId")), key(request),
-                AuthHttpActivation.requireDirectClientIp(environment, request));
+                AuthHttpActivation.requireTrustedClientIp(environment, request));
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(proof);
     }
 
@@ -66,7 +66,7 @@ class LoanServicingController {
             @PathVariable String loanId, @PathVariable String challengeId, HttpServletRequest request, InputStream input) {
         var body = read(json, request, input, Set.of("accountId", "code"));
         var proof = servicing.verifyMandate(actor, uuid(loanId), uuid(text(body, "accountId")), key(request), uuid(challengeId),
-                text(body, "code"), AuthHttpActivation.requireDirectClientIp(environment, request));
+                text(body, "code"), AuthHttpActivation.requireTrustedClientIp(environment, request));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(proof);
     }
 
@@ -83,7 +83,7 @@ class LoanServicingController {
             @PathVariable String loanId, HttpServletRequest request, InputStream input) {
         var body = read(json, request, input, Set.of("sourceAccountId", "paymentMode", "numberOfEmis"));
         var proof = servicing.startPayment(actor, uuid(loanId), payment(body), key(request),
-                AuthHttpActivation.requireDirectClientIp(environment, request));
+                AuthHttpActivation.requireTrustedClientIp(environment, request));
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(proof);
     }
 
@@ -92,7 +92,7 @@ class LoanServicingController {
             @PathVariable String loanId, @PathVariable String challengeId, HttpServletRequest request, InputStream input) {
         var body = read(json, request, input, Set.of("sourceAccountId", "paymentMode", "numberOfEmis", "code"));
         var proof = servicing.verifyPayment(actor, uuid(loanId), payment(body), key(request), uuid(challengeId), text(body, "code"),
-                AuthHttpActivation.requireDirectClientIp(environment, request));
+                AuthHttpActivation.requireTrustedClientIp(environment, request));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(proof);
     }
 
@@ -119,7 +119,7 @@ class LoanServicingController {
             @PathVariable String loanId, HttpServletRequest request, InputStream input) {
         var body = read(json, request, input, Set.of("sourceAccountId", "asOf", "servicingVersion"));
         var proof = servicing.startClosure(actor, uuid(loanId), closure(body), key(request),
-                AuthHttpActivation.requireDirectClientIp(environment, request));
+                AuthHttpActivation.requireTrustedClientIp(environment, request));
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(proof);
     }
 
@@ -128,7 +128,7 @@ class LoanServicingController {
             @PathVariable String loanId, @PathVariable String challengeId, HttpServletRequest request, InputStream input) {
         var body = read(json, request, input, Set.of("sourceAccountId", "asOf", "servicingVersion", "code"));
         var proof = servicing.verifyClosure(actor, uuid(loanId), closure(body), key(request), uuid(challengeId), text(body, "code"),
-                AuthHttpActivation.requireDirectClientIp(environment, request));
+                AuthHttpActivation.requireTrustedClientIp(environment, request));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(proof);
     }
 

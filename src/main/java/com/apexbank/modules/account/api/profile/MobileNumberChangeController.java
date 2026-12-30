@@ -47,7 +47,7 @@ class MobileNumberChangeController {
     ResponseEntity<ReplaceMobileNumber.Verification> start(@AuthenticationPrincipal AuthenticatedIdentity actor,
             @RequestHeader(name = "Idempotency-Key", required = false) String key, HttpServletRequest request, InputStream input) {
         var body = read(request, input, Set.of("mobileNumber", "confirmScheduledPaymentDeletion"));
-        var result = mobile.start(actor, proposal(body), key, AuthHttpActivation.requireDirectClientIp(environment, request));
+        var result = mobile.start(actor, proposal(body), key, AuthHttpActivation.requireTrustedClientIp(environment, request));
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(result);
     }
 
@@ -60,7 +60,7 @@ class MobileNumberChangeController {
             throw invalid();
         }
         var result = mobile.verify(actor, proposal(body), key, challengeId, body.path("code").stringValue(),
-                AuthHttpActivation.requireDirectClientIp(environment, request));
+                AuthHttpActivation.requireTrustedClientIp(environment, request));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
     }
 
@@ -69,7 +69,7 @@ class MobileNumberChangeController {
             @RequestHeader(name = "Idempotency-Key", required = false) String key, HttpServletRequest request, InputStream input) {
         var body = read(request, input, Set.of("mobileNumber", "confirmScheduledPaymentDeletion", "verificationChallengeId"));
         var result = mobile.complete(actor, proposal(body), key, reference(body.get("verificationChallengeId")),
-                AuthHttpActivation.requireDirectClientIp(environment, request));
+                AuthHttpActivation.requireTrustedClientIp(environment, request));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
     }
 

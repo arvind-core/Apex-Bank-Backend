@@ -74,7 +74,7 @@ class LoanOffersController {
             var body = read(json, request, input, Set.of("offerId", "accountId", "automaticEmiConsent"));
             return ResponseEntity.accepted().cacheControl(CacheControl.noStore())
                     .body(offers.startProof(actor, response(applicationId, body, Response.ACCEPT),
-                            key(request), AuthHttpActivation.requireDirectClientIp(environment, request)));
+                            key(request), AuthHttpActivation.requireTrustedClientIp(environment, request)));
         }
 
         @PostMapping(path = "/{challengeId}/verify", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -83,7 +83,7 @@ class LoanOffersController {
             var body = read(json, request, input, Set.of("offerId", "accountId", "automaticEmiConsent", "code"));
             return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                     .body(offers.verifyProof(actor, response(applicationId, body, Response.ACCEPT), key(request), uuid(challengeId),
-                            text(body, "code"), AuthHttpActivation.requireDirectClientIp(environment, request)));
+                            text(body, "code"), AuthHttpActivation.requireTrustedClientIp(environment, request)));
         }
     }
 

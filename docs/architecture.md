@@ -96,7 +96,7 @@ The backend is the central application boundary. Supporting services handle infr
 
 **Deployment:** Vercel
 
-The frontend is deployed on Vercel and uses a same-origin rewrite for `/api/:path*` to proxy requests to the AWS API Gateway HTTP API. The browser calls the Vercel origin; the frontend does not call PostgreSQL, Redis, R2 or other infrastructure directly.
+The planned Vercel deployment uses a same-origin authenticated server-side function to forward `/api/v1/**` to the AWS API Gateway HTTP API. The browser calls the Vercel origin; the frontend does not call PostgreSQL, Redis, R2 or other infrastructure directly.
 
 The frontend is one application with role-based experiences for:
 
@@ -1341,8 +1341,7 @@ information. V98 preserves legacy metadata with a null checksum. Legacy
 content fails closed, and cleanup remains available for exact bound keys.
 For planned upgrades, pause new generation requests, drain existing work
 and let downloadable artifacts expire where practical, then replace all
-statement writers together. No external schedules are installed. Any
-active `prod` profile vetoes statement HTTP activation.
+statement writers together. No external schedules are installed. Production statement HTTP requires authenticated ingress.
 
 The scheduler itself is not treated as the source of truth. If a schedule fires late, twice or after a related request has been cancelled, the backend must safely evaluate the current database state.
 
@@ -2060,9 +2059,8 @@ its successor. Existing stateless access tokens can remain valid for five minute
 Redis data loss, eviction, or failover that loses acknowledged writes can remove
 blocks before JWT expiry. Production activation requires verification of
 persistence, eviction policy, failover and clock synchronization. Session
-operations are opt-in for `local` or `test` without the `prod` profile.
-The session HTTP switch separately requires direct connections and leaves
-registration activation independent. The session controller requires a custom
+operations require opt-in for direct local/test access or authenticated production
+ingress. Session HTTP and registration keep separate switches. The session controller requires a custom
 header, checks browser origin and fetch metadata, and rejects ambiguous refresh
 cookies. It relies on the standard bearer filter when a bearer credential is
 present. The logout decoder verifies the signed identity of expired credentials
@@ -2619,7 +2617,7 @@ In particular:
 
 # 21. Deployment Architecture
 
-The frontend and backend are deployed independently. The Vercel rewrite forwards `/api/:path*` to API Gateway so the browser uses a same-origin API path. The backend uses Spring's framework forwarded-header handling only behind the configured trusted proxy path; it must not blindly trust arbitrary client-supplied `X-Forwarded-For` values. Rate limiting combines an authenticated-user key with a client IP derived only from a trusted forwarding chain, and direct API Gateway access must not bypass equivalent protection. The initial Spring configuration uses `server.forward-headers-strategy: framework`; the forwarding chain must be configured so untrusted direct client headers are not accepted as authoritative.
+The [production HTTP ingress](#production-http-ingress) supersedes the former rewrite and framework forwarding design.
 
 ```text
 Frontend repository
@@ -2940,3 +2938,67 @@ from the scheduled allowlist. Each checks queue identity and consumer activation
 45 seconds for cold initialization and 30 seconds per record, and reports unprocessed IDs.
 The local SNS timer is excluded in production. Telegram linking retains its request-driven
 five-second fenced polling budget, durable offset and Redis mirror.
+
+## Production HTTP ingress
+
+Browser → Vercel React SPA and same-origin server function → HTTPS API Gateway HTTP API →
+Lambda Web Adapter → Spring Boot. The [HTTP switch](../README.md#phase-3b-production-http)
+is independent of Phase 3A provider and worker authorization. Earlier direct-only HTTP
+examples describe local/test use. The production chain requires sole `prod`, explicit
+activation and complete settings before any banking route can run.
+
+### Vercel function handoff
+
+1. Accept only canonical `/api/v1/**` paths and GET `/actuator/health/liveness`.
+   Reject absolute destinations, traversal, encoded separators and ambiguous framing.
+   Preserve path and query against one fixed HTTPS gateway origin. Disable redirect
+   following and caching. Never replay credentials or automatically retry mutations.
+2. For direct Vercel hosting use the platform's
+   [x-vercel-forwarded-for](https://vercel.com/docs/headers/request-headers#x-vercel-forwarded-for).
+   Verify overwrite behavior in staging with spoofed headers and re-evaluate if another
+   proxy is placed in front. Fail closed unless it supplies one numeric IPv4 or IPv6 address.
+   Strip every inbound copy of both Apex headers, hop-by-hop and forwarding fields.
+   Set exactly one `X-Apex-Client-IP` from that metadata and one `X-Apex-Ingress-Token`
+   from private `APEX_INGRESS_TOKEN`. Never return either header to browsers.
+3. Preserve method, exact JSON or multipart bytes and boundary, Accept, Content-Type,
+   Authorization, Cookie, Idempotency-Key, X-Trace-Id, Origin, Sec-Fetch-Site and
+   X-ApexBank-Session. Reject duplicate security fields before any combining. Recompute
+   length (including zero for empty JSON, maximum 1 MiB for JSON with stricter route limits retained) and deliver unencoded bodies without Transfer-Encoding at the servlet boundary.
+   Preserve absent Origin and fetch metadata. When supplied they must equal
+   `APEX_PUBLIC_ORIGIN` and `same-origin` respectively. No credentials, wildcard, path,
+   query or fragment belong in the origin. Refresh/logout still require
+   `X-ApexBank-Session: 1`. Never synthesize browser proof.
+4. Return original status and bytes, Content-Type, Content-Disposition, Cache-Control,
+   X-Content-Type-Options, Retry-After, WWW-Authenticate, trace and security headers and
+   every Set-Cookie separately. Preserve the host-only Secure HttpOnly SameSite=Lax
+   refresh cookie at `/api/v1/auth`, including rotation and clearing.
+
+Spring ignores generic forwarding headers. Before JWT authentication, the ingress filter
+compares secret bytes in constant time, parses numeric literals without DNS and stores
+the normalized address and configured origin on the request. Host, Forwarded, X-Real-IP,
+X-Forwarded-* and the adapter peer cannot select a rate-limit key or origin. Missing,
+combined or invalid assertions fail with 403 before dispatch. Existing Redis IP and
+identity limits still apply. Only GET liveness bypasses ingress. Other actuator,
+internal and unmatched routes are denied on this public runtime.
+
+### Capability and release checks
+
+| Surface | Additional dependencies retained |
+| --- | --- |
+| Registration, recovery, login, password and email changes | Individual HTTP flags, OTP, configured rate limits and delivery, JWT where required |
+| Sessions and staff | JWT, session and Redis configuration, matching HTTP flag, employee OTP and security, separate recovery/reactivation flags and organization for reactivation |
+| Profiles, photos, Telegram and dashboard | Profile and JWT, private R2 for photos, Telegram and OTP for linking, accounts for dashboard |
+| Accounts, UPI, payments, beneficiaries, pending requests, schedules, cards and loans | Customer account and JWT, OTP for verified operations, existing PIN and card keys, separate session and disclosure gates |
+| Statements, inbox, manager and admin operations | Statement plus account, notification, organization and central ledger switches as applicable, existing role checks, export and storage workers separately enabled |
+
+The sole prod profile excludes the local recovery email timer even when HTTP recovery
+is enabled. Configure the Phase 3A recovery worker separately. Production exposes only
+health through Actuator, hides details and components and permits only GET liveness.
+Keep fixtures, bootstrap, local timers, deferred features and worker entry points off the
+public gateway. Restrict invocation permissions to intended gateway routes and authorized
+worker sources, disable public Lambda Function URLs and require TLS on external hops.
+Never log headers, credentials, OTPs, PINs, financial secrets or request bodies at any
+layer. Validate direct gateway rejection, minimal liveness, browser cookies, limits and
+duplicate header handling in staging. Verify Vercel, Gateway, Lambda and adapter payload
+ceilings, base64 overhead and byte fidelity for photos, statements and audit exports.
+Keep endpoint-specific limits. Actual deployment and provider behavior remain unverified.

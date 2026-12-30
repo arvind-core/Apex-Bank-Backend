@@ -17,7 +17,6 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
-import org.springframework.core.env.Profiles;
 
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
@@ -27,11 +26,11 @@ class EmployeeSecurityConfig {
 
     EmployeeSecurityConfig(Environment environment, EmployeeSecurityProperties properties) {
         if (!properties.enabled()
-                || !environment.acceptsProfiles(Profiles.of("local & !prod", "test & !prod"))
+                || !AuthHttpActivation.supportedProfile(environment)
                 || !Boolean.TRUE.equals(environment.getProperty("apexbank.auth.login.enabled", Boolean.class))
                 || !Boolean.TRUE.equals(environment.getProperty("apexbank.auth.otp.enabled", Boolean.class))
                 || !Boolean.TRUE.equals(environment.getProperty("apexbank.auth.login.employee-otp.enabled", Boolean.class))) {
-            throw new IllegalStateException("Employee security requires local/test login and protected OTP configuration");
+            throw new IllegalStateException("Employee security requires supported login and protected OTP configuration");
         }
 
         boolean reusedKey = Stream.of("login.rate-limit.hmac-key", "otp.hmac-key", "otp.rate-limit.hmac-key",

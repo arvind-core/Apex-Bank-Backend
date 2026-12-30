@@ -40,3 +40,16 @@ apexbank:
     export-worker-enabled: ${AUDIT_EXPORT_WORKER_ENABLED:false}
   email:
     from: ${SMTP_FROM:}
+
+server:
+  forward-headers-strategy: none
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-components: never
+      show-details: never

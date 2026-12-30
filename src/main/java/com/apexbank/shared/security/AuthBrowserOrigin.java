@@ -7,14 +7,14 @@ import java.util.List;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 
-/** Origin restriction for direct local and test authentication requests. */
+/** Origin restriction for direct and ingress-authenticated authentication requests. */
 public final class AuthBrowserOrigin {
     private AuthBrowserOrigin() { }
 
     public static void requireSameOrigin(HttpServletRequest request) {
         var origins = Collections.list(request.getHeaders(HttpHeaders.ORIGIN));
         var fetchSites = Collections.list(request.getHeaders("Sec-Fetch-Site"));
-        if ((!origins.isEmpty() && !matchesLocalOrigin(request, origins))
+        if ((!origins.isEmpty() && !matchesOrigin(request, origins))
                 || (!fetchSites.isEmpty() && !fetchSites.equals(List.of("same-origin")))) {
             throw denied();
         }
@@ -28,7 +28,11 @@ public final class AuthBrowserOrigin {
         }
     }
 
-    private static boolean matchesLocalOrigin(HttpServletRequest request, List<String> origins) {
+    private static boolean matchesOrigin(HttpServletRequest request, List<String> origins) {
+        var verified = ProductionIngress.verified(request);
+        if (verified != null) {
+            return origins.equals(List.of(verified.origin()));
+        }
         String host = request.getServerName();
         if (!"localhost".equalsIgnoreCase(host) && !"127.0.0.1".equals(host)) {
             return false;

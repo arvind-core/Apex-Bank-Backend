@@ -1240,8 +1240,7 @@ after singleton setup. See the
 
 The five statement routes require `STATEMENT_HTTP_ENABLED=true`,
 `CUSTOMER_ACCOUNT_HTTP_ENABLED=true` and `JWT_ENABLED=true` with direct
-`local` or `test` and `server.forward-headers-strategy=none`. Any active
-`prod` profile vetoes statement HTTP activation. Generation, delivery, cleanup and storage have separate opt-ins.
+`local` or `test` and `server.forward-headers-strategy=none`. Production also requires the Phase 3B boundary. Generation, delivery, cleanup and storage have separate opt-ins.
 Redis accelerates access when available. The Admin
 `statements` category sets the India-local generation hour and the
 temporary metadata retention for future requests.
@@ -1524,7 +1523,7 @@ checksum lives in PostgreSQL.
 
 To run local object recovery, set `PROFILE_PHOTO_CLEANUP_ENABLED=true`. It
 uses persisted object records and retries after provider failures. Keep the
-same bucket configured while active or pending records exist. Photo HTTP stays closed in production. External cleanup requires the Phase 3A opt-ins. Automated tests use local
+same bucket configured while active or pending records exist. Production photos require Phase 3B and private storage. External cleanup requires the Phase 3A opt-ins. Automated tests use local
 containers and an HTTP stub for S3 requests. A live provider smoke test must
 be performed separately. See [the API contract](docs/api.md#339-profile-photo-apis).
 
@@ -1895,7 +1894,7 @@ Registration uses its own `registrationPassword` variable.
 
 Set `CUSTOMER_PROFILE_HTTP_ENABLED=true` and `JWT_ENABLED=true` in the direct
 `local` profile with `server.forward-headers-strategy=none`. The profile route
-is disabled by default and blocked when `prod` is active.
+defaults off and requires Phase 3B in production.
 
 Send the customer access token to `GET /api/v1/customers/me` to read the
 customer's own profile. The response uses the immutable login ID as `userId`
@@ -2127,9 +2126,7 @@ Run the complete project verification:
 
 ### Production activation restrictions
 
-Registration must remain inaccessible in the `prod` profile.
-
-The trusted production ingress path through the frontend hosting environment, API Gateway and backend runtime has not yet been implemented and verified.
+Keep registration off until the Phase 3B proxy and gateway have been deployed and verified.
 
 Before production activation, verify:
 
@@ -2144,7 +2141,7 @@ Before production activation, verify:
 MockMvc tests establish application-level HTTP boundary behavior, not network-level request-smuggling resistance.
 
 Employee HTTP authentication is available with explicit direct local or test
-opt-in. Production activation and employee recovery require separate approval.
+opt-in. Production requires the authenticated proxy and the corresponding feature switches.
 Verify Redis durability, eviction and failover before activating session
 endpoints in production. Production SMTP and scheduled
 cleanup infrastructure require separate deployment.
@@ -2218,7 +2215,7 @@ needed by each scheduled Lambda. It defaults to empty and has no wildcard. For e
 `APEXBANK_PRODUCTION_JOBS=ACCOUNT_EXPIRY,REQUEST_CLEANUP` also needs
 `REQUEST_CLEANUP_ENABLED=true` for the second job. See the
 [worker inventory](docs/architecture.md#production-worker-inventory) for the full contract.
-Keep production HTTP switches off. Phase 3B covers trusted ingress and client IP handling.
+Provider activation alone grants no HTTP access.
 
 Supply the existing database and TLS Redis settings and inject secrets privately into each runtime.
 The following provider settings are independent of HTTP activation.
@@ -2236,7 +2233,7 @@ The following provider settings are independent of HTTP activation.
   stay unconfirmed. Never automatically replay them.
 - Set `TELEGRAM_BOT_LIVE_ENABLED=true`, `TELEGRAM_BOT_USERNAME` (without @, ending in bot)
   and `TELEGRAM_BOT_TOKEN`. Disable HTTP client diagnostics and competing pollers or webhooks.
-  Linking polls only on demand. Production HTTP linking and OTP routes remain closed.
+  Linking polls only on demand. HTTP linking and OTP require their own switches and Phase 3B in production.
 - For payment schedule synchronization set `AWS_SCHEDULER_ENABLED=true`,
   `APEXBANK_SCHEDULER_REGION`, `AWS_SCHEDULER_GROUP_NAME`, `AWS_SCHEDULED_JOBS_LAMBDA_ARN`
   and `AWS_SCHEDULER_EXECUTION_ROLE_ARN`. Use scoped runtime roles and restrict invocation
@@ -2252,3 +2249,33 @@ This is implementation support. No infrastructure, credentials, schedules or pro
 are supplied. Validate IAM, destination privacy, connectivity, certificate trust, bot identity,
 delivery outcomes, cold-start budgets, retries, alarms and dead-letter handling in an authorized
 environment before enabling traffic.
+
+## Phase 3B production HTTP
+
+Keep `PRODUCTION_HTTP_ENABLED=false` (default) until staging verification. Use only
+`SPRING_PROFILES_ACTIVE=prod`, keep `server.forward-headers-strategy=none` and supply
+`APEX_PUBLIC_ORIGIN` as one exact HTTPS browser origin, for example `https://bank.example`.
+Generate 32 independent random bytes with a cryptographically secure generator and encode
+as 64 lowercase hexadecimal characters for `APEX_INGRESS_TOKEN`. Inject privately into the
+backend and server-side proxy only. Never use a VITE_ variable, client storage or Postman
+collection for this secret. Set `PRODUCTION_HTTP_ENABLED=true` only on the HTTP runtime.
+Invalid enabled production settings fail startup. Keep workers separately configured.
+
+Follow the [proxy handoff and release checks](docs/architecture.md#production-http-ingress).
+Existing direct local/test instructions, Vite and individual feature flags still apply.
+Production uses the same feature prerequisites behind authenticated ingress. Public startup
+uses only GET `/actuator/health/liveness`. The customer app should read
+[UPI PIN status](docs/api.md#upi-pin-configuration-status) before offering setup or change/reset.
+No live gateway, proxy or provider verification is implied.
+
+### Phase 3B regression checks
+
+Run with Docker available. The disabled and enabled HTTP suites load `prod` alone.
+The enabled lifecycle suite reuses synthetic portal journeys and replaces outbound
+mail with a disposable Mailpit sender. Binary and card fixtures exercise the ingress
+filter with the existing test-profile application and security chain.
+
+```bash
+./mvnw -Dtest=ProductionIngressTest,ProductionHttpDisabledIntegrationTest,ProductionHttpLifecycleIntegrationTest,RegistrationHttpActivationTest,LoginHttpLifecycleIntegrationTest,SessionHttpIntegrationTest,SecurityFoundationTest,ProfilePhotoHttpIntegrationTest,StatementIntegrationTest,CreditCardHttpIntegrationTest,ArchitectureTest test
+./mvnw clean verify
+```

@@ -6,6 +6,20 @@ The API is the contract between the separate frontend and backend applications. 
 
 The design follows the project requirements and database model. It is intentionally practical: the API should be consistent and safe without introducing unnecessary API gateways, service layers or distributed patterns.
 
+## Production HTTP transport
+
+All direct local/test HTTP examples have a production counterpart behind the
+[authenticated proxy](architecture.md#production-http-ingress) with the same feature
+and authorization gates. Browsers send relative paths and never supply ingress secrets.
+Only GET `/actuator/health/liveness` is publicly accessible without ingress authentication.
+
+Production HTTP defaults off. Disabled requests retain the 401 anonymous and 403
+authenticated denial contracts. With production HTTP on, invalid ingress returns
+403 before bearer validation. Customer, manager and admin paths require an explicit
+method and route match. The proxy supplies `X-Apex-Ingress-Token` and
+`X-Apex-Client-IP` privately. The backend never derives origin or address from
+forwarding headers. Production requires `server.forward-headers-strategy=none`.
+
 ---
 
 # 1. Purpose
@@ -130,9 +144,9 @@ Protected endpoints use an authenticated user context via a short-lived JWT acce
 Authorization: Bearer <access-token>
 ```
 
-Session renewal uses a 2-hour stateless JWT refresh token (containing `userId`, a unique `tokenId`, and a positive integer `authRevision`) stored in an `HttpOnly` session cookie (without `Max-Age` or `Expires`). The cookie is named `apexbank_refresh_token`, is host-only, omits the `Domain` attribute, uses `Path=/api/v1/auth`, and is marked `Secure` and `HttpOnly` with `SameSite=Lax` for the same-origin Vercel rewrite. Clearing uses the same name, path and security attributes with an empty value and `Max-Age=0`.
+Session renewal uses a 2-hour stateless JWT refresh token (containing `userId`, a unique `tokenId`, and a positive integer `authRevision`) stored in an `HttpOnly` session cookie (without `Max-Age` or `Expires`). The cookie is named `apexbank_refresh_token`, is host-only, omits the `Domain` attribute, uses `Path=/api/v1/auth`, and is marked `Secure` and `HttpOnly` with `SameSite=Lax` for the same-origin Vercel server-side proxy. Clearing uses the same name, path and security attributes with an empty value and `Max-Age=0`.
 
-Redis blocks rotated and revoked refresh token identifiers until their original expiry. An enforcement outage returns a sanitized `503`. Refresh issues no credentials and logout retains the cookie for retry. Client IP rate limits use forwarded headers only when derived from the configured trusted Vercel proxy path; arbitrary client-supplied forwarding headers are not trusted.
+Redis blocks rotated and revoked refresh token identifiers until their original expiry. An enforcement outage returns a sanitized `503`. Refresh issues no credentials and logout retains the cookie for retry. Production IP limits use only the authenticated X-Apex-Client-IP assertion.
 
 Authentication establishes the current user. Authorization decides whether that user may perform the requested operation.
 
@@ -811,8 +825,7 @@ The authentication API identifies the user and completes the required authentica
 
 ## 28.1 Login
 
-Customer login HTTP requires explicit activation in a direct-connection `local`
-or `test` environment without the `prod` profile. Login, OTP and JWT must be
+Customer login requires explicit HTTP activation through direct local/test access or authenticated production ingress. Login, OTP and JWT must be
 enabled. Registration has a separate activation switch. The first-stage `LOGIN_CREDENTIALS_ACCEPTED` system audit event is not a
 successful login, does not establish an authenticated actor, and does not issue
 access or refresh tokens or update `last_login_at`.
@@ -1021,10 +1034,8 @@ bearer token.
 ## 28.4 Forgot User ID
 
 Customer recovery HTTP requires `apexbank.auth.otp.enabled=true`,
-`apexbank.auth.recovery.http-enabled=true`, the `local` or `test` profile without
-`prod`, and `server.forward-headers-strategy=none`. Both switches default to
-false. Registration, login and session HTTP have separate switches. Production
-recovery remains disabled pending trusted-ingress verification.
+`apexbank.auth.recovery.http-enabled=true`, direct local/test access or authenticated production ingress, and `server.forward-headers-strategy=none`. Both switches default to
+false. Registration, login and session HTTP have separate switches. Keep production recovery off until deployed ingress and the external recovery worker are verified.
 
 ```http
 POST /api/v1/auth/forgot-user-id
@@ -1179,8 +1190,7 @@ Change the password for an already authenticated user.
 
 Authentication requires a valid customer access token. The endpoint requires
 `apexbank.auth.otp.enabled=true`, `apexbank.auth.jwt.enabled=true`, and
-`apexbank.auth.password-change.http-enabled=true`. It is available with the
-`local` or `test` profile without `prod` and `server.forward-headers-strategy=none`.
+`apexbank.auth.password-change.http-enabled=true`. Use direct local/test access or authenticated production ingress with `server.forward-headers-strategy=none`.
 Browser requests must use the same origin.
 
 Start with `currentPassword` and `newPassword`. The backend validates both and
@@ -1228,11 +1238,9 @@ Possible errors include `CURRENT_PASSWORD_INVALID`, `INVALID_CHALLENGE`,
 
 ## 28.8 Refresh Access Token
 
-Customer session HTTP is opt-in in direct-connection `local` and `test`
-profiles without `prod`. JWT, the session foundation, and session HTTP must be
+Customer session HTTP is opt-in for direct local/test access or authenticated production ingress. JWT, the session foundation, and session HTTP must be
 enabled. Both session POSTs require the single header `X-ApexBank-Session: 1`
-and an empty request body. Browser requests must originate from the same local
-backend origin, such as `http://localhost:8080`. Both routes use
+and an empty request body. Use the direct backend origin locally and the exact HTTPS `APEX_PUBLIC_ORIGIN` in production. An absent Origin is allowed. Supplied Sec-Fetch-Site must be `same-origin`. Both routes use
 `Cache-Control: no-store`.
 
 ```http
@@ -1456,14 +1464,14 @@ The registration workflow is available only when all activation conditions are s
 
 - `apexbank.auth.otp.enabled=true`
 - `apexbank.auth.otp.http-enabled=true`
-- The `local` or `test` Spring profile is active and `prod` is not active.
+- Use direct local/test access or authenticated production ingress.
 - `server.forward-headers-strategy=none`
 
 Both OTP activation properties default to false.
 
 These operations require no authenticated session when enabled. When registration is disabled, registration routes deny access and the shared OTP endpoints reject registration challenges. Shared verification and resend still accept eligible customer recovery challenges when recovery HTTP is enabled. Shared resend also accepts customer LOGIN when login HTTP is enabled.
 
-Production registration remains disabled until the trusted client-IP resolution and ingress security requirements have been implemented and verified.
+Keep production registration off until the deployed ingress has been verified.
 
 ### Start registration
 
@@ -1710,7 +1718,7 @@ Production activation requires separate verification of the trusted ingress chai
 
 Explicitly enable `apexbank.auth.employee-security.http-enabled` in a direct
 `local` or `test` servlet environment with `server.forward-headers-strategy=none`.
-The `prod` profile disables these routes. JWT, login, OTP, the protected employee
+Production requires authenticated ingress. JWT, login, OTP, the protected employee
 OTP policy, the employee security policy and session enforcement must be
 enabled and fully configured. The customer login and session HTTP switches are
 independent. Mandatory Redis admission is enforced at request time.
@@ -1900,8 +1908,7 @@ All employee credential lifecycle responses use `Cache-Control: no-store`.
 Enable `apexbank.auth.employee-recovery.http-enabled` explicitly alongside
 all employee authentication prerequisites in §28.13, in a direct `local` or
 `test` servlet environment with `server.forward-headers-strategy=none`. The
-switch defaults to off. An active `prod` profile disables recovery, including
-in mixed profiles. These routes use the same browser origin and request
+switch defaults to off. Production requires authenticated ingress. These routes use the same browser origin and request
 framing rules as employee login. Responses use `Cache-Control: no-store`.
 
 | Method and path | Request | Success |
@@ -2069,8 +2076,7 @@ Customer resources are always resolved from the authenticated user. The client m
 The profile read is implemented for direct connections in the `local` and
 `test` profiles. It requires `JWT_ENABLED=true`,
 `CUSTOMER_PROFILE_HTTP_ENABLED=true`, and `server.forward-headers-strategy=none`.
-The profile switch defaults to disabled, and activation is blocked whenever
-`prod` is active.
+Production requires authenticated ingress.
 
 ```http
 GET /api/v1/customers/me
@@ -2347,8 +2353,7 @@ through the local notification reconciliation boundary.
 The flow is disabled by default. To enable it for a direct connection in
 `local` or `test`, set `CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED=true`,
 `JWT_ENABLED=true`, and `OTP_CRYPTO_ENABLED=true` with
-`server.forward-headers-strategy=none`. An active `prod` profile blocks
-activation. All stages require the customer's access bearer token. Browser
+`server.forward-headers-strategy=none`. Production requires authenticated ingress. All stages require the customer's access bearer token. Browser
 requests must use the same backend origin. The shared challenge routes
 continue to handle public registration and recovery by challenge purpose.
 
@@ -2472,8 +2477,7 @@ Start the optional Telegram account-linking flow with an email OTP step-up.
 The three Telegram routes require `TELEGRAM_LINK_HTTP_ENABLED=true`,
 `CUSTOMER_PROFILE_HTTP_ENABLED=true`, `JWT_ENABLED=true` and
 `OTP_CRYPTO_ENABLED=true` on a direct local/test profile with
-`server.forward-headers-strategy=none`. Any active `prod` profile disables
-them. Responses use `Cache-Control: no-store`.
+`server.forward-headers-strategy=none`. Production requires authenticated ingress. Responses use `Cache-Control: no-store`.
 
 Authentication:
 
@@ -2657,8 +2661,7 @@ GET /api/v1/customers/me/pending-requests
 Returns active workflow requests visible to the authenticated, currently eligible
 CUSTOMER. Enable `JWT_ENABLED`, `CUSTOMER_PROFILE_HTTP_ENABLED` and
 `CUSTOMER_ACCOUNT_HTTP_ENABLED` for direct `local` or `test` HTTP with
-`server.forward-headers-strategy=none`. Activation is blocked when `prod` is
-active. Browser requests follow the customer account same-origin rule.
+`server.forward-headers-strategy=none`. Production requires authenticated ingress. Browser requests follow the customer account same-origin rule.
 Responses use `Cache-Control: no-store`.
 
 The optional query parameters are `requestType` (one exact value from the table),
@@ -2755,7 +2758,7 @@ The frontend never uploads directly to R2 and never receives R2 credentials.
 All photo routes require a current CUSTOMER bearer, `JWT_ENABLED=true`,
 `CUSTOMER_PROFILE_HTTP_ENABLED=true`, a direct connection with
 `server.forward-headers-strategy=none`, and the `local` or `test` profile.
-Activation is blocked when `prod` is active. Responses use
+Production requires authenticated ingress. Responses use
 `Cache-Control: no-store`.
 
 POST and PUT require exactly one `Idempotency-Key` header. DELETE accepts an
@@ -2955,7 +2958,7 @@ The frontend must not hard-code available account types or branch choices.
 Both routes are off by default. Enable JWT and set
 `CUSTOMER_ACCOUNT_HTTP_ENABLED=true` (`apexbank.account.http-enabled`) in a
 direct `local` or `test` profile with `server.forward-headers-strategy=none`.
-A production profile disables these routes. Requests use a current, eligible
+Production requires authenticated ingress. Requests use a current, eligible
 customer bearer. Browser requests must be same-origin. Successful responses use
 `Cache-Control: no-store`.
 
@@ -4889,9 +4892,22 @@ can assign a reserved UPI to an eligible account using this route.
 
 # 64. UPI PIN APIs
 
-Use an eligible customer bearer session with the local/test Account and OTP
+Use an eligible customer bearer session with Account and OTP
 activation. Submit PINs as six-character strings of ASCII digits, including
 any leading zero. These routes return `Cache-Control: no-store`.
+
+## UPI PIN configuration status
+
+`GET /api/v1/upis/pin/status` requires an eligible CUSTOMER bearer under the account,
+JWT and OTP gates. No bank account, UPI address, PIN, OTP, request body or idempotency
+key is needed. HTTP 200 returns `Content-Type: application/json` and
+`Cache-Control: no-store, private`. The entire body is either `{"configured":false}`
+(show Setup only) or `{"configured":true}` (show Change and Reset only).
+Only persisted credentials count. Pending or failed setup leaves false. Change, reset
+and temporary lockout keep true. Errors never imply false. Existing 401/403 and
+dependency errors apply. With session enforcement enabled, status requires the
+current session-bound access token. Renew any older unbound token. Rotation,
+revocation or a changed authentication revision invalidates the old status read. GET `/api/v1/upis` remains unchanged.
 
 ## 64.1 Setup UPI PIN
 
@@ -9934,8 +9950,7 @@ The internal `MANAGER_DEACTIVATION` event supports production invocation. Schedu
 
 Use direct `local` or `test` with employee HTTP authentication (§28.13),
 Organization HTTP, and the default-off
-`apexbank.auth.manager-reactivation.http-enabled` switch. An active `prod`
-profile blocks the operation. An eligible Admin uses the current password and
+`apexbank.auth.manager-reactivation.http-enabled` switch. Production requires authenticated ingress. An eligible Admin uses the current password and
 completes `REACTIVATE_MANAGER` step-up (§28.14) with the same Manager employee
 UUID, reason, and `Idempotency-Key`.
 
@@ -10310,7 +10325,7 @@ For both mutations, reuse the same key and request after a timeout. The committe
 The financial dashboard reads require a current eligible
 Admin bearer, both organization and Central Ledger HTTP opt-ins, and
 `server.forward-headers-strategy=none` under a direct `local` or `test` profile.
-Any active `prod` profile disables the routes. Same-origin browser rules apply
+Production requires authenticated ingress. Same-origin browser rules apply
 and successful responses use `Cache-Control: no-store`.
 
 All three reads return one UTC `asOf` and one consistent database snapshot.
@@ -10574,7 +10589,7 @@ the following live policies.
 All routes in §136 require an eligible Admin bearer and
 `apexbank.organization.http-enabled=true` and `apexbank.auth.jwt.enabled=true`
 under direct `local` or `test` with `server.forward-headers-strategy=none`.
-An active `prod` profile disables the routes. Browser requests must meet
+Production requires authenticated ingress. Browser requests must meet
 the same-origin rule. Responses use `Cache-Control: no-store`. Unknown
 categories and setting keys return a scoped `404`.
 
@@ -10753,8 +10768,7 @@ This keeps the configuration audit trail understandable and avoids rewriting his
 
 Use a current eligible Admin bearer with JWT and organization HTTP enabled.
 These routes require a direct `local` or `test` connection with
-`server.forward-headers-strategy=none`. The `prod` profile blocks the routes
-even when combined with another profile. If supplied, browser origin and
+`server.forward-headers-strategy=none`. Production requires authenticated ingress. If supplied, browser origin and
 fetch-site headers must identify the same direct origin. Responses use
 `Cache-Control: no-store`.
 
@@ -11121,7 +11135,7 @@ also requires a current assignment to the branch.
 
 The routes require `apexbank.notification.http-enabled=true`, JWT enabled
 and a direct `local` or `test` profile with `server.forward-headers-strategy=none`.
-Any active `prod` profile disables the routes. Responses use `Cache-Control:
+Production requires authenticated ingress. Responses use `Cache-Control:
 no-store`. Each request validates the current identity and role. A deep link
 is an allowlisted relative application path and its target authorizes its
 own request.
@@ -11337,8 +11351,7 @@ The API never exposes provider credentials, raw queue errors, internal exception
 Statements are generated from permanent financial transaction history using
 a read-only Spring JDBC projection of account effects. The local request API
 requires `STATEMENT_HTTP_ENABLED=true`, customer-account HTTP and JWT
-activation, and direct `local` or `test` with forwarding disabled. Any active
-`prod` profile vetoes activation. The five routes use the authenticated
+activation, and direct `local` or `test` with forwarding disabled. Production requires authenticated ingress. The five routes use the authenticated
 customer as their sole ownership scope.
 
 They are not a second financial data store.

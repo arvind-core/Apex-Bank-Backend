@@ -19,7 +19,7 @@ import java.util.function.Predicate;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
-import org.springframework.context.annotation.Profile;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.IllegalTransactionStateException;
@@ -30,7 +30,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Slf4j
 @Service
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-@Profile({"local & !prod", "test & !prod"})
+@Conditional(com.apexbank.shared.security.AuthHttpActivation.SupportedProfile.class)
 @ConditionalOnProperty(name = {"apexbank.auth.jwt.enabled", "apexbank.auth.session.enabled"}, havingValue = "true")
 public class SessionService {
     private final TokenOperations tokens;
@@ -41,6 +41,7 @@ public class SessionService {
     private final Clock clock;
     private final TransactionTemplate transaction;
     private final boolean cardRevealEnabled;
+    private final boolean bindCustomerSession;
 
     SessionService(TokenOperations tokens, SessionSecurityStore store, UserAccountRepository accounts,
                    IdentityEligibilityService eligibility, ManagerReactivationStore reactivation, Clock clock,
@@ -52,6 +53,7 @@ public class SessionService {
         this.reactivation = reactivation;
         this.clock = clock;
         this.transaction = new TransactionTemplate(transactionManager);
+        this.bindCustomerSession = AuthHttpActivation.bindCustomerSession(environment);
         this.cardRevealEnabled = AuthHttpActivation.cardNumberReveal(environment) || AuthHttpActivation.cardCvvReveal(environment);
     }
 
@@ -164,7 +166,7 @@ public class SessionService {
             throw rejected();
         }
         UUID generation = reactivation.accessGeneration(account);
-        boolean bindSession = cardRevealEnabled && account.getRole() == UserRole.CUSTOMER;
+        boolean bindSession = bindCustomerSession && account.getRole() == UserRole.CUSTOMER;
         var access = bindSession ? null : generation == null ? tokens.issueAccessToken(account.getId(), account.getRole())
                 : tokens.issueManagerAccessToken(account.getId(), generation);
         var refresh = tokens.issueRefreshToken(account.getId(), account.getAuthRevision());

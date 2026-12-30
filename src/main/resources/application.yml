@@ -75,6 +75,7 @@ logging:
 
 apexbank:
   production:
+    http-enabled: ${PRODUCTION_HTTP_ENABLED:false}
     enabled: ${APEXBANK_PRODUCTION_ENABLED:false}
     jobs: ${APEXBANK_PRODUCTION_JOBS:}
   business-time-zone: Asia/Kolkata

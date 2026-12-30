@@ -161,6 +161,7 @@ class SecurityFoundationTest {
     @WithMockUser(roles = "CUSTOMER")
     void upiRoutesAreDeniedWhenAccountHttpIsDisabled() throws Exception {
         String id = "00000000-0000-0000-0000-000000000000";
+        mockMvc.perform(get("/api/v1/upis/pin/status")).andExpect(status().isForbidden());
         mockMvc.perform(get("/api/v1/upis")).andExpect(status().isForbidden());
         mockMvc.perform(post("/api/v1/accounts/" + id + "/upis")).andExpect(status().isForbidden());
         mockMvc.perform(delete("/api/v1/upis/" + id)).andExpect(status().isForbidden());

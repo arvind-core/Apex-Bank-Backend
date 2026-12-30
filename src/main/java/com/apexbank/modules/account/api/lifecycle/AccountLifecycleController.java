@@ -49,7 +49,7 @@ class AccountLifecycleController {
         }
         String key = idempotencyKey(request);
         return response(lifecycle.start(actor, accountId, body.operation(), hours(body.durationHours()), key,
-                AuthHttpActivation.requireDirectClientIp(environment, request)));
+                AuthHttpActivation.requireTrustedClientIp(environment, request)));
     }
 
     @PostMapping(path = VERIFICATION + "/{challengeId}/verify", consumes = JSON, produces = JSON)
@@ -60,7 +60,7 @@ class AccountLifecycleController {
             throw invalid();
         }
         return response(lifecycle.verify(actor, accountId, challengeId, body.code().stringValue(),
-                AuthHttpActivation.requireDirectClientIp(environment, request)));
+                AuthHttpActivation.requireTrustedClientIp(environment, request)));
     }
 
     @PostMapping(path = ACCOUNT + "/suspend", consumes = JSON, produces = JSON)

@@ -2558,3 +2558,11 @@ deadlines, retention cutoffs, notification receipts and polling checkpoints. Red
 a mirror for Telegram polling and statement lookup. Keep private `profile-photos/` and
 `statements/` destinations stable. Statement reads still require SHA-256 verification.
 Drain outstanding uploads and exact-key deletions before retiring bucket access.
+
+### UPI PIN status read
+
+Use the eligible customer ID from AccountAccess in a read-only repeatable-read transaction.
+`SELECT EXISTS (SELECT 1 FROM customer_upi_pin WHERE customer_id = :customer)` uses the
+existing customer key. No account join, hash, revision, attempt counter, business audit
+write, notification, schema change or migration is required. Session validation remains
+separate from credential existence.

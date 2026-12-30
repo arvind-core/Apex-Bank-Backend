@@ -2712,7 +2712,7 @@ Frontend may perform validation to improve user experience, but backend validati
 
 # 42. Frontend ↔ Backend Contract
 
-Frontend and backend are separate deployables. The browser uses a same-origin Vercel rewrite for `/api/:path*` to the AWS API Gateway HTTP API, so the frontend does not need cross-origin credential handling for normal API requests. The backend must still validate authentication and authorization on every request.
+Frontend and backend are separate deployables. The browser uses a same-origin authenticated Vercel server-side proxy for `/api/v1/**` to the AWS API Gateway HTTP API, so the frontend does not need cross-origin credential handling for normal API requests. The backend must still validate authentication and authorization on every request.
 
 For each API, the contract should define the required details, including when applicable:
 
@@ -3083,3 +3083,11 @@ External invocations must preserve bounded work, India-local deadlines, lease re
 and idempotency. An unconfirmed statement submission must never trigger automatic replay.
 Provider settings do not enable HTTP routes. Live provider acceptance and deployment
 remain separate from [configuration support](../README.md#phase-3a-production-configuration).
+
+### Phase 3B HTTP and PIN status
+
+Production banking HTTP defaults closed. Require the [authenticated proxy contract](architecture.md#production-http-ingress),
+sole prod profile, explicit activation and existing capability and role checks. Retain direct
+local/test behavior and minimal public liveness. Eligible accountless customers can read
+`GET /api/v1/upis/pin/status` and configure a PIN. Offer setup only when configured is
+false and change/reset only when true, even during lockout. Never infer state from errors.
