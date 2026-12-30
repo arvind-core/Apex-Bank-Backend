@@ -65,4 +65,32 @@ class SmtpAttachmentEmailSenderTest {
             }
         }
     }
+
+    @Test
+    void productionSubmissionUsesAuthenticatedTransportOnceAndFailsClosedOnDrift() {
+        var transport = new FixtureSender();
+        transport.setHost("smtp.example.test");
+        transport.setUsername("synthetic");
+        transport.setPassword("synthetic");
+        for (String key : new String[]{"auth", "starttls.enable", "starttls.required", "ssl.checkserveridentity"}) {
+            transport.getJavaMailProperties().setProperty("mail.smtp." + key, "true");
+        }
+        var env = new org.springframework.mock.env.MockEnvironment()
+                .withProperty("apexbank.production.enabled", "true");
+        env.setActiveProfiles("prod");
+        var config = new EmailConfig();
+        var properties = new EmailProperties("bank@example.test");
+        assertThat(config.attachmentEmailSender(transport, properties, env).available()).isFalse();
+        env.setProperty("apexbank.statement.delivery-enabled", "true");
+        var sender = config.attachmentEmailSender(transport, properties, env);
+        assertThat(send(sender)).isEqualTo(Outcome.ACCEPTED);
+        transport.failure = new SocketTimeoutException();
+        assertThat(send(sender)).isEqualTo(Outcome.AMBIGUOUS);
+        transport.getJavaMailProperties().setProperty("mail.smtp.timeout", "3001");
+        org.assertj.core.api.Assertions.assertThatThrownBy(sender::available).isInstanceOf(IllegalStateException.class);
+        transport.getJavaMailProperties().setProperty("mail.smtp.timeout", "3000");
+        transport.getJavaMailProperties().setProperty("mail.smtp.ssl.checkserveridentity", "false");
+        org.assertj.core.api.Assertions.assertThatThrownBy(sender::available).isInstanceOf(IllegalStateException.class);
+        assertThat(transport.calls).isEqualTo(2);
+    }
 }

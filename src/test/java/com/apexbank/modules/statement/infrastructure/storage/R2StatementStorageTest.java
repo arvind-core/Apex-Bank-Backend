@@ -111,4 +111,22 @@ class R2StatementStorageTest {
                         "apexbank.customer.profile.r2.secret-access-key=" + "c".repeat(64))
                 .run(context -> assertThat(context.getBean(StatementStorage.class).destination()).isEmpty());
     }
+
+    @org.junit.jupiter.api.Test
+    void productionDestinationRequiresExplicitActivationAndCompleteCredentials() {
+        var runner = new ApplicationContextRunner().withUserConfiguration(StatementStorageConfiguration.class)
+                .withPropertyValues("spring.profiles.active=prod", "apexbank.statement.storage-enabled=true",
+                        "apexbank.customer.profile.r2.enabled=true", "apexbank.customer.profile.r2.account-id=" + "a".repeat(32),
+                        "apexbank.customer.profile.r2.bucket=private-test",
+                        "apexbank.customer.profile.r2.access-key-id=" + "b".repeat(32));
+        runner.run(context -> assertThat(context.getBean(StatementStorage.class).destination()).isEmpty());
+        var active = runner.withPropertyValues("apexbank.production.enabled=true");
+        active.run(context -> assertThat(context).hasFailed());
+        var valid = active.withPropertyValues("apexbank.customer.profile.r2.secret-access-key=" + "c".repeat(64));
+        valid.run(context -> assertThat(context.getBean(StatementStorage.class).destination()).isPresent());
+        valid.withPropertyValues("apexbank.customer.profile.r2.bucket=unsafe/path")
+                .run(context -> assertThat(context).hasFailed());
+        valid.withPropertyValues("spring.profiles.active=local,prod")
+                .run(context -> assertThat(context.getBean(StatementStorage.class).destination()).isEmpty());
+    }
 }

@@ -1241,7 +1241,7 @@ after singleton setup. See the
 The five statement routes require `STATEMENT_HTTP_ENABLED=true`,
 `CUSTOMER_ACCOUNT_HTTP_ENABLED=true` and `JWT_ENABLED=true` with direct
 `local` or `test` and `server.forward-headers-strategy=none`. Any active
-`prod` profile vetoes statement activation. Generation, delivery, cleanup and storage have separate opt-ins.
+`prod` profile vetoes statement HTTP activation. Generation, delivery, cleanup and storage have separate opt-ins.
 Redis accelerates access when available. The Admin
 `statements` category sets the India-local generation hour and the
 temporary metadata retention for future requests.
@@ -1459,9 +1459,7 @@ continues within its time budget and reports a failed-candidate count. A later p
 failed item. Repeated failures among the first 100 due offers can delay later offers because each
 pass starts with the same ordered scan.
 
-The scheduled-jobs handler dispatches `LOAN_ORIGINATION_RECOVERY` only with local or test
-activation. Production scheduling stays disabled pending approval of production worker activation,
-the recovery cadence and retries, and end-to-end delivery verification in staging.
+The scheduled-jobs handler supports `LOAN_ORIGINATION_RECOVERY` in local and test runs and through the Phase 3A production allowlist. Staging cadence and retries remain unverified.
 
 To replace an active loan's automatic payment account, use the loan mandate requests in Postman.
 Choose an active owned account, start the challenge, verify the Mailpit code and submit the account
@@ -1526,8 +1524,7 @@ checksum lives in PostgreSQL.
 
 To run local object recovery, set `PROFILE_PHOTO_CLEANUP_ENABLED=true`. It
 uses persisted object records and retries after provider failures. Keep the
-same bucket configured while active or pending records exist. Photo HTTP and
-recovery are unavailable with the `prod` profile. Automated tests use local
+same bucket configured while active or pending records exist. Photo HTTP stays closed in production. External cleanup requires the Phase 3A opt-ins. Automated tests use local
 containers and an HTTP stub for S3 requests. A live provider smoke test must
 be performed separately. See [the API contract](docs/api.md#339-profile-photo-apis).
 
@@ -2018,7 +2015,7 @@ eligibility once a minute. The flag defaults to false. Tests and non-web
 processes have no automatic tick. An isolated `local` or `test` process can
 invoke the existing scheduled handler with exactly
 `{"type":"AUTHENTICATION_CLEANUP"}` and at least 15 seconds remaining.
-An active `prod` profile vetoes execution.
+Production execution requires the Phase 3A allowlist.
 
 The Admin authentication category exposes `authenticationCleanupHourIst`
 (0–23, default 4) and `authenticationCleanupIntervalDays` (1–30, default 1).
@@ -2048,8 +2045,7 @@ Set `REQUEST_CLEANUP_ENABLED=true` for disposable local or test data. It
 defaults to false. The opted-in `local` servlet worker checks once a minute
 without requiring HTTP routes. The scheduled-job handler accepts exactly
 `{"type":"REQUEST_CLEANUP"}` with at least 20 seconds remaining. No automatic
-tick runs in test or non-web processes, and any active `prod` profile vetoes
-the worker. Scheduled mode replaces the four legacy request polls while
+tick runs in test, production or non-web processes. Scheduled mode replaces the four legacy request polls while
 suspension and closure lifecycle polling continues. The flag off preserves
 the existing direct local fallback.
 
@@ -2213,3 +2209,46 @@ for a fresh approval attempt after funds are available. Notification delivery
 remains a separate integration. See the [Manager funding API](docs/api.md#118-manager-funding-request-apis)
 and [Admin funding API](docs/api.md#133-admin-funding-request-apis) for filters
 and replay rules.
+
+## Phase 3A production configuration
+
+Use only `SPRING_PROFILES_ACTIVE=prod` and explicitly set `APEXBANK_PRODUCTION_ENABLED=true`.
+The default is false. Set `APEXBANK_PRODUCTION_JOBS` to the exact comma-separated event names
+needed by each scheduled Lambda. It defaults to empty and has no wildcard. For example,
+`APEXBANK_PRODUCTION_JOBS=ACCOUNT_EXPIRY,REQUEST_CLEANUP` also needs
+`REQUEST_CLEANUP_ENABLED=true` for the second job. See the
+[worker inventory](docs/architecture.md#production-worker-inventory) for the full contract.
+Keep production HTTP switches off. Phase 3B covers trusted ingress and client IP handling.
+
+Supply the existing database and TLS Redis settings and inject secrets privately into each runtime.
+The following provider settings are independent of HTTP activation.
+
+- Use `R2_ENABLED=true`, `R2_ACCOUNT_ID` (32 lowercase hex), `R2_BUCKET`,
+  `R2_ACCESS_KEY_ID` (32 hex) and `R2_SECRET_ACCESS_KEY` (64 hex). Provision a private
+  bucket with scoped object access and no public domain. Use a 3–63 character lowercase
+  alphanumeric bucket name with only internal hyphens. Add `STATEMENT_STORAGE_ENABLED=true`
+  for statements. Keep the destination stable until cleanup has drained both prefixes.
+- The production mail bean requires `SMTP_HOST`, `SMTP_PORT` (default 587), `SMTP_USERNAME`,
+  `SMTP_PASSWORD` and `SMTP_FROM`. Use authenticated SMTP with mandatory STARTTLS,
+  trusted certificates and hostname verification. Connect, read and write timeouts each
+  default to 3000 ms and must be positive and at most 3000 ms in Phase 3A. Attachment
+  delivery additionally requires `STATEMENT_DELIVERY_ENABLED=true`. Ambiguous submissions
+  stay unconfirmed. Never automatically replay them.
+- Set `TELEGRAM_BOT_LIVE_ENABLED=true`, `TELEGRAM_BOT_USERNAME` (without @, ending in bot)
+  and `TELEGRAM_BOT_TOKEN`. Disable HTTP client diagnostics and competing pollers or webhooks.
+  Linking polls only on demand. Production HTTP linking and OTP routes remain closed.
+- For payment schedule synchronization set `AWS_SCHEDULER_ENABLED=true`,
+  `APEXBANK_SCHEDULER_REGION`, `AWS_SCHEDULER_GROUP_NAME`, `AWS_SCHEDULED_JOBS_LAMBDA_ARN`
+  and `AWS_SCHEDULER_EXECUTION_ROLE_ARN`. Use scoped runtime roles and restrict invocation
+  to approved sources. Enabling synchronization can create per-payment schedules at runtime.
+- For SNS publication set `NOTIFICATION_AWS_PUBLISHER_ENABLED=true` and
+  `NOTIFICATION_AWS_TOPIC_ARN`. For SQS consumers use `NOTIFICATION_AWS_CONSUMER_ENABLED=true`,
+  `NOTIFICATION_AWS_EMAIL_QUEUE_ARN` and `NOTIFICATION_AWS_TELEGRAM_QUEUE_ARN` with distinct
+  queues, channel filters, raw delivery and partial batch failure reporting. Telegram requires
+  `NOTIFICATION_TELEGRAM_DELIVERY_ENABLED=true` and a configured bot on the consumer.
+  `NOTIFICATION_DELIVERY_ENABLED` controls local polling only.
+
+This is implementation support. No infrastructure, credentials, schedules or provider accounts
+are supplied. Validate IAM, destination privacy, connectivity, certificate trust, bot identity,
+delivery outcomes, cold-start budgets, retries, alarms and dead-letter handling in an authorized
+environment before enabling traffic.

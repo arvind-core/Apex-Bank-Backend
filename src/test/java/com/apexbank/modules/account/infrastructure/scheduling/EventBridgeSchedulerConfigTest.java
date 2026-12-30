@@ -39,4 +39,14 @@ class EventBridgeSchedulerConfigTest {
         enabled.withPropertyValues("apexbank.scheduling.aws.region=us-east-1")
                 .run(context -> assertThat(context).hasFailed());
     }
+
+    @Test
+    void productionSchedulerRequiresUnmixedExplicitOptIn() {
+        var prod = enabled.withPropertyValues("spring.profiles.active=prod");
+        prod.run(context -> assertThat(context).doesNotHaveBean(SchedulerClient.class));
+        prod.withPropertyValues("apexbank.production.enabled=true")
+                .run(context -> assertThat(context).hasSingleBean(SchedulerClient.class));
+        enabled.withPropertyValues("spring.profiles.active=prod,local", "apexbank.production.enabled=true")
+                .run(context -> assertThat(context).doesNotHaveBean(SchedulerClient.class));
+    }
 }

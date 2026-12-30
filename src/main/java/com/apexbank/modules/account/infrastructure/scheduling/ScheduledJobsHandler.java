@@ -1,5 +1,7 @@
 package com.apexbank.modules.account.infrastructure.scheduling;
 
+import com.apexbank.shared.scheduling.MaintenanceRequested;
+import com.apexbank.shared.scheduling.Production;
 import com.amazonaws.services.lambda.runtime.Context;
 import com.amazonaws.services.lambda.runtime.RequestStreamHandler;
 import com.apexbank.ApexBankBackendApplication;
@@ -59,11 +61,11 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
     public ScheduledJobsHandler() {
         this.execution = this::executeInSpring;
         this.recovery = this::recoverInSpring;
-        this.creditCards = remaining -> applicationContext().publishEvent(new CreditCardMaintenanceRequested(remaining));
-        this.loanRecovery = remaining -> dispatchLoanRecovery(applicationContext(), remaining);
-        this.loanCollections = remaining -> applicationContext().publishEvent(new LoanCollectionRequested(remaining));
-        this.branchTransfers = (slot, remaining) -> applicationContext().getBean(BranchTransferExecution.class).process(slot, remaining);
-        this.branchDecommission = (slot, remaining) -> applicationContext().getBean(BranchDecommissionExecution.class)
+        this.creditCards = remaining -> applicationContext("CREDIT_CARD_MAINTENANCE").publishEvent(new CreditCardMaintenanceRequested(remaining));
+        this.loanRecovery = remaining -> dispatchLoanRecovery(applicationContext("LOAN_ORIGINATION_RECOVERY"), remaining);
+        this.loanCollections = remaining -> applicationContext("LOAN_COLLECTION").publishEvent(new LoanCollectionRequested(remaining));
+        this.branchTransfers = (slot, remaining) -> applicationContext("BRANCH_TRANSFER_EXECUTION").getBean(BranchTransferExecution.class).process(slot, remaining);
+        this.branchDecommission = (slot, remaining) -> applicationContext("BRANCH_DECOMMISSION_EXECUTION").getBean(BranchDecommissionExecution.class)
                 .process(slot, remaining);
     }
 
@@ -150,7 +152,7 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
                 throw new IllegalArgumentException("Invalid scheduled authentication cleanup event");
             }
             if (context.getRemainingTimeInMillis() >= AuthenticationCleanupRequested.MIN_REMAINING_MILLIS) {
-                var application = applicationContext();
+                var application = applicationContext("AUTHENTICATION_CLEANUP");
                 if (context.getRemainingTimeInMillis() >= AuthenticationCleanupRequested.MIN_REMAINING_MILLIS) {
                     application.publishEvent(new AuthenticationCleanupRequested(context::getRemainingTimeInMillis));
                 }
@@ -163,7 +165,7 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
                 throw new IllegalArgumentException("Invalid scheduled request cleanup event");
             }
             if (context.getRemainingTimeInMillis() >= RequestCleanupRequested.MIN_REMAINING_MILLIS) {
-                var application = applicationContext();
+                var application = applicationContext("REQUEST_CLEANUP");
                 if (context.getRemainingTimeInMillis() >= RequestCleanupRequested.MIN_REMAINING_MILLIS) {
                     application.publishEvent(new RequestCleanupRequested(context::getRemainingTimeInMillis));
                 }
@@ -178,7 +180,10 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
             }
             if (context.getRemainingTimeInMillis() >= 6_000) {
                 Kind kind = "STATEMENT_GENERATION".equals(event.get("type")) ? Kind.GENERATION : Kind.MAINTENANCE;
-                applicationContext().publishEvent(new StatementJobRequested(kind, context::getRemainingTimeInMillis));
+                var application = applicationContext((String) event.get("type"));
+                if (context.getRemainingTimeInMillis() >= 6_000) {
+                    application.publishEvent(new StatementJobRequested(kind, context::getRemainingTimeInMillis));
+                }
             }
             return;
         }
@@ -238,6 +243,26 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
             return;
         }
 
+        if (event != null && event.get("type") instanceof String type && !"SCHEDULED_PAYMENT".equals(type)) {
+            MaintenanceRequested.Kind kind;
+            try {
+                kind = MaintenanceRequested.Kind.valueOf(type);
+            } catch (IllegalArgumentException invalid) {
+                throw new IllegalArgumentException("Invalid scheduled payment event");
+            }
+            if (event.size() != 1 || context == null) {
+                throw new IllegalArgumentException("Invalid maintenance event");
+            }
+            var request = new MaintenanceRequested(kind, context::getRemainingTimeInMillis);
+            if (request.canStart()) {
+                var application = applicationContext(type);
+                if (kind.enabled(application.getEnvironment()) && request.canStart()) {
+                    application.publishEvent(request);
+                }
+            }
+            return;
+        }
+
         UUID paymentId = validateEvent(event);
 
         requirePaymentTime(context);
@@ -252,12 +277,15 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
     }
 
     private void executeInSpring(UUID paymentId, Context context) {
-        var application = applicationContext();
+        if (context == null) {
+            throw new IllegalArgumentException("Missing payment invocation context");
+        }
+        var application = applicationContext("SCHEDULED_PAYMENT");
         requirePaymentTime(context);
         application.getBean(ExecuteScheduledPayment.class).execute(paymentId);
     }
 
-    private synchronized ConfigurableApplicationContext applicationContext() {
+    private synchronized ConfigurableApplicationContext applicationContext(String type) {
         if (applicationContext == null) {
             applicationContext = new SpringApplicationBuilder(
                     ApexBankBackendApplication.class
@@ -269,6 +297,11 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
                     .run();
         }
 
+        var environment = applicationContext.getEnvironment();
+        if (environment.matchesProfiles("prod") && !Production.job(environment, type)) {
+            throw new IllegalStateException("LOAN_ORIGINATION_RECOVERY".equals(type)
+                    ? "Loan origination recovery is not active" : "Production job is not active");
+        }
         return applicationContext;
     }
 
@@ -303,7 +336,7 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
     }
 
     private void recoverInSpring(IntSupplier remainingMillis) {
-        applicationContext()
+        applicationContext("SCHEDULED_PAYMENT_RECOVERY")
                 .getBean(ScheduledPaymentRecovery.class)
                 .recover(remainingMillis);
     }

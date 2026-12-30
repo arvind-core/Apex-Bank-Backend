@@ -1,5 +1,6 @@
 package com.apexbank.modules.notification.infrastructure.queue;
 
+import com.apexbank.shared.scheduling.Production;
 import com.amazonaws.services.lambda.runtime.Context;
 import com.amazonaws.services.lambda.runtime.RequestStreamHandler;
 import com.apexbank.ApexBankBackendApplication;
@@ -101,7 +102,7 @@ abstract class SqsNotificationHandler implements RequestStreamHandler {
         }
         var environment = new StandardEnvironment();
         String queue = awsProperty(environment, queueProperty);
-        if (!environment.matchesProfiles("(local | test) & !prod")
+        if ((!Production.enabled(environment) && !environment.matchesProfiles("(local | test) & !prod"))
                 || !"true".equalsIgnoreCase(awsProperty(environment, "apexbank.notification.aws.consumer-enabled"))
                 || channel == Channel.TELEGRAM && !"true".equalsIgnoreCase(environment.getProperty(
                         "apexbank.notification.telegram-delivery-enabled",
@@ -130,7 +131,7 @@ abstract class SqsNotificationHandler implements RequestStreamHandler {
                     .properties(Map.of("spring.datasource.hikari.data-source-properties[connectTimeout]", "5",
                             "spring.datasource.hikari.data-source-properties[socketTimeout]", "6"))
                     .run();
-            if (!application.getEnvironment().matchesProfiles("(local | test) & !prod")) {
+            if (!Production.enabled(application.getEnvironment()) && !application.getEnvironment().matchesProfiles("(local | test) & !prod")) {
                 application.close();
                 application = null;
                 throw new IllegalStateException("Notification SQS consumer is disabled");

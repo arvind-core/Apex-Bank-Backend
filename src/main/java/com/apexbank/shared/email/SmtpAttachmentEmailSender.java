@@ -18,15 +18,21 @@ import org.springframework.mail.javamail.MimeMessageHelper;
 
 final class SmtpAttachmentEmailSender implements AttachmentEmailSender {
     private static final int MAX_BYTES = 4 * 1024 * 1024;
-    private static final Set<String> ALLOWED_PROPERTIES = Set.of("mail.smtp.connectiontimeout", "mail.smtp.timeout",
+    static final Set<String> ALLOWED_PROPERTIES = Set.of("mail.smtp.connectiontimeout", "mail.smtp.timeout",
             "mail.smtp.writetimeout", "mail.smtp.auth", "mail.smtp.starttls.enable", "mail.smtp.starttls.required",
-            "mail.debug", "mail.debug.auth");
+            "mail.smtp.ssl.checkserveridentity", "mail.debug", "mail.debug.auth");
 
     private final JavaMailSender sender;
     private final String from;
     private final boolean local;
+    private final boolean production;
 
     SmtpAttachmentEmailSender(JavaMailSender sender, String from, boolean local) {
+        this(sender, from, local, false);
+    }
+
+    SmtpAttachmentEmailSender(JavaMailSender sender, String from, boolean local, boolean production) {
+        this.production = production;
         this.sender = sender;
         this.from = from;
         this.local = local;
@@ -34,6 +40,10 @@ final class SmtpAttachmentEmailSender implements AttachmentEmailSender {
 
     @Override
     public boolean available() {
+        if (production) {
+            EmailConfig.validateProductionConfiguration(sender, 3000);
+            return true;
+        }
         if (!local || !(sender instanceof JavaMailSenderImpl smtp)
                 || !("127.0.0.1".equals(smtp.getHost()) || "::1".equals(smtp.getHost()))
                 || !"smtp".equals(smtp.getProtocol()) || smtp.getPort() < 1 || smtp.getPort() > 65535
@@ -41,7 +51,8 @@ final class SmtpAttachmentEmailSender implements AttachmentEmailSender {
             return false;
         }
         Properties properties = smtp.getJavaMailProperties();
-        return ALLOWED_PROPERTIES.containsAll(properties.stringPropertyNames())
+        return !properties.containsKey("mail.smtp.ssl.checkserveridentity")
+                && ALLOWED_PROPERTIES.containsAll(properties.stringPropertyNames())
                 && properties.stringPropertyNames().stream().allMatch(key ->
                     key.endsWith("timeout") || "false".equalsIgnoreCase(properties.getProperty(key)))
                 && boundedTimeout(properties, "mail.smtp.connectiontimeout")

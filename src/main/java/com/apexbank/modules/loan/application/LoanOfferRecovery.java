@@ -1,5 +1,7 @@
 package com.apexbank.modules.loan.application;
 
+import com.apexbank.shared.scheduling.ProviderCondition;
+import org.springframework.context.annotation.Conditional;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.account.application.scheduled.LoanOriginationRecoveryRequested;
 import com.apexbank.modules.audit.application.AuditRecorder;
@@ -34,6 +36,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 @Profile(LoanOriginationRecoveryRequested.WORKER_PROFILE)
+@Conditional(ProviderCondition.class)
 @RequiredArgsConstructor
 public class LoanOfferRecovery {
     private static final int BATCH_SIZE = 100;

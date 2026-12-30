@@ -1,5 +1,6 @@
 package com.apexbank.shared.email;
 
+import com.apexbank.shared.scheduling.Production;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -21,7 +22,7 @@ class EmailConfig {
             Environment environment
     ) {
         if (environment.matchesProfiles("prod")) {
-            validateProductionConfiguration(javaMailSender);
+            validateProductionConfiguration(javaMailSender, Production.enabled(environment) ? 3000 : 10000);
         }
 
         return new SmtpEmailSender(
@@ -31,12 +32,17 @@ class EmailConfig {
 
     @Bean
     AttachmentEmailSender attachmentEmailSender(JavaMailSender sender, EmailProperties properties, Environment environment) {
+        if (Production.enabled(environment)
+                && environment.getProperty("apexbank.statement.delivery-enabled", boolean.class, false)) {
+            validateProductionConfiguration(sender, 3000);
+            return new SmtpAttachmentEmailSender(sender, properties.from(), false, true);
+        }
         return new SmtpAttachmentEmailSender(sender, properties.from(),
                 environment.matchesProfiles("local & !prod", "test & !prod"));
     }
 
-    private static void validateProductionConfiguration(
-            JavaMailSender javaMailSender
+    static void validateProductionConfiguration(
+            JavaMailSender javaMailSender, int maximumMillis
     ) {
         if (!(javaMailSender instanceof JavaMailSenderImpl sender)) {
             throw unsafeConfiguration();
@@ -45,6 +51,9 @@ class EmailConfig {
         Properties properties = sender.getJavaMailProperties();
 
         if (!StringUtils.hasText(sender.getHost())
+                || !sender.getHost().matches("(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:[.][A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*")
+                || !SmtpAttachmentEmailSender.ALLOWED_PROPERTIES.containsAll(properties.keySet())
+                || !SmtpAttachmentEmailSender.ALLOWED_PROPERTIES.containsAll(properties.stringPropertyNames())
                 || !StringUtils.hasText(sender.getUsername())
                 || !StringUtils.hasText(sender.getPassword())
                 || sender.getPort() < 1
@@ -61,9 +70,9 @@ class EmailConfig {
                 || properties.containsKey("mail.smtp.ssl.socketFactory.class")
                 || isEnabled(properties, "mail.debug")
                 || isEnabled(properties, "mail.debug.auth")
-                || !hasPositiveTimeout(properties, "mail.smtp.connectiontimeout")
-                || !hasPositiveTimeout(properties, "mail.smtp.timeout")
-                || !hasPositiveTimeout(properties, "mail.smtp.writetimeout")) {
+                || !boundedTimeout(properties, maximumMillis, "mail.smtp.connectiontimeout")
+                || !boundedTimeout(properties, maximumMillis, "mail.smtp.timeout")
+                || !boundedTimeout(properties, maximumMillis, "mail.smtp.writetimeout")) {
 
             throw unsafeConfiguration();
         }
@@ -78,14 +87,13 @@ class EmailConfig {
         );
     }
 
-    private static boolean hasPositiveTimeout(
-            Properties properties,
+    private static boolean boundedTimeout(
+            Properties properties, int maximumMillis,
             String key
     ) {
         try {
-            return Integer.parseInt(
-                    properties.getProperty(key)
-            ) > 0;
+            int millis = Integer.parseInt(properties.getProperty(key));
+            return millis > 0 && millis <= maximumMillis;
 
         } catch (NumberFormatException exception) {
             return false;

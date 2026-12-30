@@ -1,5 +1,7 @@
 package com.apexbank.modules.organization.application.management;
 
+import com.apexbank.shared.scheduling.MaintenanceRequested;
+import org.springframework.context.event.EventListener;
 import com.apexbank.modules.auth.application.identity.DueManagerDeactivations;
 import com.apexbank.modules.auth.application.identity.DueManagerDeactivations.Candidate;
 import java.util.concurrent.TimeUnit;
@@ -19,7 +21,11 @@ public class ManagerDeactivationReconciliation {
     // Progress through due rows even when processing fails. Every wrap or restart can retry retained rows.
     private Candidate cursor;
 
-    public synchronized void runDueBatch() {
+    public void runDueBatch() {
+        reconcileBatch();
+    }
+
+    private synchronized void reconcileBatch() {
         long started = System.nanoTime();
         var candidates = schedules.findDue(cursor, BATCH_SIZE);
         if (candidates.isEmpty() && cursor != null) {
@@ -49,5 +55,13 @@ public class ManagerDeactivationReconciliation {
             log.warn("Manager deactivation reconciliation: applied={}, skipped={}, failed={}. Failed work remains eligible.",
                     applied, skipped, failed);
         }
+    }
+
+    @EventListener
+    public void onMaintenance(MaintenanceRequested event) {
+        if (event.kind() != MaintenanceRequested.Kind.MANAGER_DEACTIVATION || !event.canStart()) {
+            return;
+        }
+        reconcileBatch();
     }
 }

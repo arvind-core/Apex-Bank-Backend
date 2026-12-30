@@ -36,5 +36,7 @@ logging:
         application: ${spring.application.name}
 
 apexbank:
+  audit:
+    export-worker-enabled: ${AUDIT_EXPORT_WORKER_ENABLED:false}
   email:
     from: ${SMTP_FROM:}

@@ -1,5 +1,10 @@
 package com.apexbank.modules.notification.infrastructure.queue;
 
+import com.apexbank.shared.scheduling.ProviderCondition;
+import org.springframework.context.annotation.Profile;
+import org.springframework.context.annotation.Conditional;
+import com.apexbank.shared.scheduling.MaintenanceRequested;
+import org.springframework.context.event.EventListener;
 import com.apexbank.modules.notification.application.NotificationDelivery;
 import com.apexbank.modules.notification.application.NotificationDelivery.Channel;
 import java.time.Duration;
@@ -10,7 +15,6 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -79,9 +83,8 @@ final class SnsNotificationPublisher {
     }
 
     @Configuration(proxyBeanMethods = false)
-    @Profile("(local | test) & !prod")
+    @Conditional(ProviderCondition.class)
     @ConditionalOnProperty(name = "apexbank.notification.aws.publisher-enabled", havingValue = "true")
-    @EnableScheduling
     static class Activation {
         @Bean(defaultCandidate = false)
         SnsClient notificationSnsClient(Environment environment) {
@@ -102,6 +105,13 @@ final class SnsNotificationPublisher {
                     environment.getProperty("apexbank.notification.aws.topic-arn"));
         }
 
+        @Configuration(proxyBeanMethods = false)
+        @Profile("(local | test) & !prod")
+        @ConditionalOnProperty(name = "apexbank.notification.aws.publisher-enabled", havingValue = "true")
+        @EnableScheduling
+        static class LocalScheduling {}
+
+        @Profile("(local | test) & !prod")
         @Bean(defaultCandidate = false)
         ThreadPoolTaskScheduler notificationSnsScheduler() {
             var scheduler = new ThreadPoolTaskScheduler();
@@ -109,5 +119,14 @@ final class SnsNotificationPublisher {
             scheduler.setThreadNamePrefix("notification-sns-");
             return scheduler;
         }
+    }
+
+    @EventListener
+    public void onMaintenance(MaintenanceRequested event) {
+        if ((event.kind() != MaintenanceRequested.Kind.NOTIFICATION_PUBLICATION
+                && event.kind() != MaintenanceRequested.Kind.TELEGRAM_PUBLICATION) || !event.canStart()) {
+            return;
+        }
+        publish(event.kind() == MaintenanceRequested.Kind.NOTIFICATION_PUBLICATION ? Channel.EMAIL : Channel.TELEGRAM);
     }
 }

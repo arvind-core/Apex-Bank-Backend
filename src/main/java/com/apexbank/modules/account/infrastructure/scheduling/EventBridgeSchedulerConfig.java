@@ -1,5 +1,7 @@
 package com.apexbank.modules.account.infrastructure.scheduling;
 
+import com.apexbank.shared.scheduling.Production;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -10,6 +12,7 @@ import software.amazon.awssdk.services.scheduler.SchedulerClient;
 import java.time.Duration;
 
 @Configuration(proxyBeanMethods = false)
+@Conditional(Production.SchedulerCondition.class)
 @ConditionalOnProperty(
         prefix = "apexbank.scheduling.aws",
         name = "enabled",

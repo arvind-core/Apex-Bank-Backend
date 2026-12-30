@@ -164,4 +164,22 @@ class R2ProfilePhotoStorageTest {
                            String condition, byte[] body) {
         @Override public String toString() { return "Request[REDACTED]"; }
     }
+
+    @org.junit.jupiter.api.Test
+    void productionDestinationRequiresExplicitActivationAndCompleteCredentials() {
+        var runner = new ApplicationContextRunner().withUserConfiguration(R2ProfilePhotoConfiguration.class)
+                .withPropertyValues("spring.profiles.active=prod", "apexbank.statement.storage-enabled=true",
+                        "apexbank.customer.profile.r2.enabled=true", "apexbank.customer.profile.r2.account-id=" + "a".repeat(32),
+                        "apexbank.customer.profile.r2.bucket=private-test",
+                        "apexbank.customer.profile.r2.access-key-id=" + "b".repeat(32));
+        runner.run(context -> assertThat(context.getBean(R2ProfilePhotoStorage.class).destinationFingerprint()).isEmpty());
+        var active = runner.withPropertyValues("apexbank.production.enabled=true");
+        active.run(context -> assertThat(context).hasFailed());
+        var valid = active.withPropertyValues("apexbank.customer.profile.r2.secret-access-key=" + "c".repeat(64));
+        valid.run(context -> assertThat(context.getBean(R2ProfilePhotoStorage.class).destinationFingerprint()).isPresent());
+        valid.withPropertyValues("apexbank.customer.profile.r2.bucket=unsafe/path")
+                .run(context -> assertThat(context).hasFailed());
+        valid.withPropertyValues("spring.profiles.active=local,prod")
+                .run(context -> assertThat(context.getBean(R2ProfilePhotoStorage.class).destinationFingerprint()).isEmpty());
+    }
 }

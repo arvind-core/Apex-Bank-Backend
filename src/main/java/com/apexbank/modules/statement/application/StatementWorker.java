@@ -1,5 +1,6 @@
 package com.apexbank.modules.statement.application;
 
+import com.apexbank.shared.scheduling.Production;
 import static com.apexbank.modules.statement.domain.StatementTiming.DELIVERY_BUDGET_MILLIS;
 import static com.apexbank.modules.statement.domain.StatementTiming.MAIL_BUDGET_MILLIS;
 import static com.apexbank.modules.statement.domain.StatementTiming.STORAGE_BUDGET_MILLIS;
@@ -49,7 +50,7 @@ public class StatementWorker {
 
     @EventListener
     public void process(StatementJobRequested event) {
-        if (!environment.matchesProfiles("local & !prod", "test & !prod")) {
+        if (!Production.enabled(environment) && !environment.matchesProfiles("local & !prod", "test & !prod")) {
             return;
         }
         if (TransactionSynchronizationManager.isActualTransactionActive()) {

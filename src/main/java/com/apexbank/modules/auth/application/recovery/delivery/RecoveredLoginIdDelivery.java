@@ -1,5 +1,9 @@
 package com.apexbank.modules.auth.application.recovery.delivery;
 
+import java.util.function.BooleanSupplier;
+import com.apexbank.shared.scheduling.Production;
+import com.apexbank.shared.scheduling.MaintenanceRequested;
+import org.springframework.context.event.EventListener;
 import com.apexbank.modules.auth.application.identity.AuthenticationEmailResolver;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import com.apexbank.modules.auth.infrastructure.persistence.identity.UserAccountRepository;
@@ -58,12 +62,16 @@ public class RecoveredLoginIdDelivery {
     }
 
     int processBatch(boolean customer, boolean employee) {
+        return processBatch(customer, employee, () -> true);
+    }
+
+    private int processBatch(boolean customer, boolean employee, BooleanSupplier canStart) {
         if (TransactionSynchronizationManager.isActualTransactionActive()
                 || TransactionSynchronizationManager.isSynchronizationActive()) {
             throw new IllegalTransactionStateException("Recovery email processing requires a standalone invocation");
         }
         int processed = 0;
-        while (processed < BATCH_SIZE) {
+        while (processed < BATCH_SIZE && canStart.getAsBoolean()) {
             Instant now = clock.instant();
             var claimed = transaction.execute(status -> intents.claim(now, now.plus(LEASE), customer, employee));
             if (claimed.isEmpty()) {
@@ -82,7 +90,8 @@ public class RecoveredLoginIdDelivery {
         Instant retryAt = null;
         String outcome = "SUPPRESSED";
         Instant checkedAt = clock.instant();
-        if (message != null && (!claim.employee() || (AuthHttpActivation.employeeRecovery(environment)
+        if (message != null && (!claim.employee() || ((AuthHttpActivation.employeeRecovery(environment)
+                || Production.job(environment, "RECOVERY_EMAIL"))
                 && checkedAt.isBefore(claim.expiresAt()) && (message.deactivationDeadline() == null
                 || checkedAt.isBefore(message.deactivationDeadline()))))) {
             try {
@@ -128,5 +137,17 @@ public class RecoveredLoginIdDelivery {
 
     private record Message(String recipient, String loginId, Instant deactivationDeadline) {
         @Override public String toString() { return "RecoveryEmail[REDACTED]"; }
+    }
+
+    @EventListener
+    public void onMaintenance(MaintenanceRequested event) {
+        if (event.kind() != MaintenanceRequested.Kind.RECOVERY_EMAIL || !event.canStart()) {
+            return;
+        }
+        boolean customer = environment.getProperty("apexbank.auth.recovery.worker-enabled", Boolean.class, true);
+        boolean employee = environment.getProperty("apexbank.auth.employee-recovery.worker-enabled", Boolean.class, true);
+        if (customer || employee) {
+            processBatch(customer, employee, event::canStart);
+        }
     }
 }

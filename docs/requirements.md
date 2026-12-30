@@ -2352,7 +2352,7 @@ statements, authentication and invitations, notifications, idempotency and
 photos are outside the four-type worker.
 
 The worker is off by default and supports explicit local and test opt-in.
-An active production profile vetoes it. Only an opted-in local servlet
+Production requires explicit external invocation and job approval. Only an opted-in local servlet
 process ticks automatically. With the flag off the existing local request
 polls apply. Suspension expiry and closure finalization keep their own
 local lifecycle poll. Cloud activation requires separate approval and cost
@@ -3074,3 +3074,12 @@ Deployment
 ```
 
 Each stage should use the decisions made in the previous stage rather than re-inventing business rules.
+
+### Phase 3A provider readiness
+
+Production provider access requires explicit activation under the sole prod profile.
+Scheduled jobs require separate allowlisting and retain feature-specific switches.
+External invocations must preserve bounded work, India-local deadlines, lease recovery
+and idempotency. An unconfirmed statement submission must never trigger automatic replay.
+Provider settings do not enable HTTP routes. Live provider acceptance and deployment
+remain separate from [configuration support](../README.md#phase-3a-production-configuration).

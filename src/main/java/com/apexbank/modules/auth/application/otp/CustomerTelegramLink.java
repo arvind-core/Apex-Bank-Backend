@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.shared.scheduling.ProviderCondition;
+import org.springframework.context.annotation.Conditional;
 import com.apexbank.modules.auth.application.challenge.OtpChallengeTiming;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.apexbank.modules.audit.application.AuditRecorder;
@@ -19,7 +21,6 @@ import java.util.UUID;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
-import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
@@ -30,7 +31,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-@Profile("(local | test) & !prod")
+@Conditional(ProviderCondition.class)
 @ConditionalOnProperty(name = {"apexbank.auth.otp.enabled", "apexbank.auth.telegram.http-enabled"}, havingValue = "true")
 public class CustomerTelegramLink {
     private static final Duration LIFE = Duration.ofMinutes(30);

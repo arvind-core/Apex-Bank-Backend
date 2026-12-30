@@ -1263,14 +1263,14 @@ work for a non-web handler and is not a public HTTP route.
 | Work | Local invocation | Packaged path and recovery |
 |---|---|---|
 | Authentication and request cleanup | Independent default-off switches. Each polls every minute after the initial minute. Request cleanup replaces the local expiry sweeps for the covered request types and payment quotes. | `AUTHENTICATION_CLEANUP` and `REQUEST_CLEANUP` use saved cutoffs and bounded passes, with minimum remaining budgets of 15 and 20 seconds. Request cleanup removes up to 25 per store per pass. Permanent financial and audit rows are outside these sweeps. |
-| Suspension and closure | Account servlet poll every 30 seconds. On-demand deadline checks also apply. | Stored generations, deadlines and idempotent state transitions govern completion. No dedicated Lambda dispatch in the scheduled handler. |
+| Suspension and closure | Account servlet poll every 30 seconds. On-demand deadline checks also apply. | Stored generations, deadlines and idempotent state transitions govern completion. Use `ACCOUNT_EXPIRY`. |
 | Individual branch transfer and decommission | Servlet polls every 30 seconds. Transfers require Account and Organization activation. Decommission requires Organization activation. | `BRANCH_TRANSFER_EXECUTION` and `BRANCH_DECOMMISSION_EXECUTION` carry a planned slot. PostgreSQL gates the India-local execution window and lease recovery. Funding approval remains a separate financial operation. |
-| Manager deactivation | Organization servlet opt-in, every 60 seconds, up to 25 candidates | Local only. See Manager deactivation above. |
+| Manager deactivation | Organization servlet opt-in, every 60 seconds, up to 25 candidates | Use `MANAGER_DEACTIVATION` for the bounded scan. |
 | Scheduled UPI payment | Default-off Account servlet poll every 30 seconds, up to 50 missed and 50 due IDs | `SCHEDULED_PAYMENT` carries the payment UUID. `SCHEDULED_PAYMENT_RECOVERY` reconciles execution and synchronization intent within the stored retry horizon. The local poll itself does not register a provider schedule. |
 | Cards | Account servlet debit expiry every 30 seconds and credit maintenance every 60 seconds by default | `CREDIT_CARD_MAINTENANCE` covers credit expiry, billing rollover, due-date auto-pay, overdue assessments and reward expiry. Due-day and committed outcome checks prevent duplicate posting. |
 | Loans | Account servlet application expiry, origination recovery and collection every 30 seconds | `LOAN_ORIGINATION_RECOVERY` and `LOAN_COLLECTION` retry from persisted work. Collection uses India-local slots, bounded reads and per-candidate transactions. Application expiry is separate from repayment. |
 | Recovery mail | Recovery-enabled servlet, every second, with separate customer and employee worker switches which default to true behind default-off HTTP activation. The direct `test` profile can use disposable mail. | Claimed delivery intent is rechecked against current eligibility and its deadline. |
-| Notifications and Telegram | Opt-in notification reconciliation and delivery poll every five seconds, and cleanup every minute. Notification scheduling can use `local` or `test` without `prod`. The separate opt-in SNS publisher also polls every five seconds. | Email and Telegram SQS handlers use distinct queues, persisted attempts and leases, and partial-batch failures (up to ten records). The consumer also requires opt-in and `local` or `test` without `prod`. Customer Telegram link polling is request-driven with a durable checkpoint, separate from notification dispatch. |
+| Notifications and Telegram | Opt-in notification reconciliation and delivery poll every five seconds, and cleanup every minute. Notification scheduling can use `local` or `test` without `prod`. The separate opt-in SNS publisher also polls every five seconds. | Email and Telegram SQS handlers use distinct queues, persisted attempts and leases, and partial-batch failures (up to ten records). The consumer requires local/test opt-in or the Phase 3A production gates. Customer Telegram link polling is request-driven with a durable checkpoint, separate from notification dispatch. |
 | Photos and profile review | Profile servlet cleanup every 30 seconds with the photo cleanup opt-in. Legacy profile request expiry uses the same cadence when request cleanup is off. | Provisional and retired photo objects have fenced cleanup. Profile requests stop being actionable at their deadline. |
 | Statements | Separate minute ticks for generation and maintenance, with per-feature switches defaulting off | `STATEMENT_GENERATION` and `STATEMENT_MAINTENANCE` dispatch with invocation budgets. Recovery and delivery follow the stored windows below. |
 | Audit exports | Organization servlet opt-in, every five seconds | Persisted export and delivery state is separate from retained audit rows. |
@@ -1278,7 +1278,7 @@ work for a non-web handler and is not a public HTTP route.
 The executable JAR and scheduled-jobs ZIP are built by Maven.
 `.mvn/DeploymentArtifacts.java` validates contents and exercises packaged
 statement, authentication cleanup and request cleanup dispatch in an isolated
-application context. Deployment and provider activation remain Phase 16.
+application context. Deployment and live provider verification remain outstanding.
 
 The statement worker uses the next India-local generation slot and claims
 work during the following 24 hours. PostgreSQL row locks and expiring tokens
@@ -1342,7 +1342,7 @@ content fails closed, and cleanup remains available for exact bound keys.
 For planned upgrades, pause new generation requests, drain existing work
 and let downloadable artifacts expire where practical, then replace all
 statement writers together. No external schedules are installed. Any
-active `prod` profile vetoes statement activation.
+active `prod` profile vetoes statement HTTP activation.
 
 The scheduler itself is not treated as the source of truth. If a schedule fires late, twice or after a related request has been cancelled, the backend must safely evaluate the current database state.
 
@@ -1588,8 +1588,7 @@ deliveries. The stored expiry becomes authoritative again after a decision.
 ### Local delivery and external adapter contract
 
 Inbox HTTP, reconciliation, delivery, and cleanup are independent opt-ins in
-direct local or test operation. Any active production profile excludes the
-new HTTP routes and workers. The local email worker uses the existing
+direct local or test operation. Production excludes the HTTP routes and local timers. External dispatch uses the Phase 3A settings. The local email worker uses the existing
 `EmailSender` with loopback SMTP for Mailpit. Optional Telegram delivery
 requires a separate switch and an installed sender. There is no default
 Telegram sender. See the [local flags](../README.md#local-notifications).
@@ -2236,8 +2235,7 @@ both before and after obtaining the application context. The runner checks
 again immediately before beginning its five-second transaction. A database
 failure propagates from the handler so a later eligible tick can retry.
 An opted-in local servlet scheduler uses the same runner once a minute.
-The activation flag defaults to false. Explicit local or test profiles are
-required, and any active prod profile vetoes the runner.
+The activation flag defaults to false. Use explicit local or test activation or the production handler allowlist.
 
 ### Scheduled customer request cleanup
 
@@ -2262,8 +2260,7 @@ transaction with deletion and progress. A full batch in any store leaves
 the same slot and both cutoffs for a later invocation. A short batch across
 all stores completes the pass even if some request rows were locked.
 
-`REQUEST_CLEANUP_ENABLED` defaults false and requires an active local or test
-profile. Any active prod vetoes it. Only opted-in local servlet processes
+`REQUEST_CLEANUP_ENABLED` defaults false. Production requires the handler allowlist. Only opted-in local servlet processes
 without test or prod tick automatically, once a minute without any HTTP
 route dependency. Opt-in suppresses the local request and quotation sweeps
 while the lifecycle worker still expires suspensions and finalizes closures.
@@ -2908,3 +2905,38 @@ The V1 system can be summarized as:
 The architecture keeps the financial core simple and strongly controlled while using managed services for the supporting concerns that benefit from them.
 
 The most important design principle is that infrastructure should support the business model rather than define it: PostgreSQL protects the financial state, the Spring Boot backend enforces the rules, and supporting services handle caching, scheduling, notifications, objects and operational visibility without becoming alternate sources of truth.
+
+### Production worker inventory
+
+The [production setup](../README.md#phase-3a-production-configuration) supplements the local
+invocation table. The non-web `ScheduledJobsHandler` validates each event, reuses its Spring
+context and checks the exact job allowlist on each production dispatch. The following names
+are case-sensitive. Each row requires the master switch and the selected job name.
+
+| Event type | Additional requirements and scope |
+|---|---|
+| `STATEMENT_GENERATION` | `STATEMENT_GENERATION_ENABLED` and statement storage. Use the stored India-local generation slot. |
+| `STATEMENT_MAINTENANCE` | Minute tick. `STATEMENT_DELIVERY_ENABLED` covers initial delivery and resend. `STATEMENT_CLEANUP_ENABLED` controls retention. Configure storage for object work. |
+| `PROFILE_PHOTO_CLEANUP` | `PROFILE_PHOTO_CLEANUP_ENABLED` and R2. At most eight fenced exact-key attempts. |
+| `AUTHENTICATION_CLEANUP`, `REQUEST_CLEANUP` | Respectively `AUTHENTICATION_CLEANUP_ENABLED` and `REQUEST_CLEANUP_ENABLED`. Minute ticks resume saved passes. Request cleanup includes closures, transfers, money requests, profile changes and quotes. |
+| `PROFILE_CHANGE_EXPIRY` | Separate fallback only when request cleanup is off. |
+| `ACCOUNT_EXPIRY`, `DEBIT_CARD_EXPIRY`, `CREDIT_CARD_MAINTENANCE` | Independent lifecycle, debit expiry and credit processing using current eligibility and stored deadlines. |
+| `SCHEDULED_PAYMENT`, `SCHEDULED_PAYMENT_RECOVERY` | Single payment execution and bounded reconciliation respectively. Recovery requires the AWS Scheduler adapter. |
+| `LOAN_APPLICATION_EXPIRY`, `LOAN_ORIGINATION_RECOVERY`, `LOAN_COLLECTION` | Independent expiry, recovery and collection batches. |
+| `BRANCH_TRANSFER_EXECUTION`, `BRANCH_DECOMMISSION_EXECUTION` | Supply the original planned slot even on retries. |
+| `MANAGER_DEACTIVATION`, `AUDIT_EXPORT`, `RECOVERY_EMAIL` | Due manager scan, sealed export validation (requires `AUDIT_EXPORT_WORKER_ENABLED`) and delivery of previously authorized customer and employee recovery intents, respectively. |
+| `NOTIFICATION_RECONCILIATION`, `NOTIFICATION_CLEANUP` | Enable `NOTIFICATION_RECONCILIATION_ENABLED` or `NOTIFICATION_CLEANUP_ENABLED` respectively. |
+| `NOTIFICATION_PUBLICATION`, `TELEGRAM_PUBLICATION` | SNS publisher opt-in. One email or Telegram receipt per invocation respectively. Telegram requires the channel opt-in. |
+
+New maintenance events require at least 45 seconds remaining before and after initialization.
+Listeners check live time before work and between independent claims. Existing specialized
+workers retain their own admission checks, including 35 seconds for SMTP and 45 seconds for
+statement delivery with retrieval. These checks reserve time and cannot cancel an in-flight
+provider submission. Size external timeouts for cold starts and the intended batch.
+Use Asia/Kolkata for business schedules. Do not substitute invocation time for a stored deadline.
+
+`EmailNotificationHandler` and `TelegramNotificationHandler` consume SQS events separately
+from the scheduled allowlist. Each checks queue identity and consumer activation, requires
+45 seconds for cold initialization and 30 seconds per record, and reports unprocessed IDs.
+The local SNS timer is excluded in production. Telegram linking retains its request-driven
+five-second fenced polling budget, durable offset and Redis mirror.

@@ -1,6 +1,7 @@
 package com.apexbank.modules.account.infrastructure.scheduling;
 
 import com.amazonaws.services.lambda.runtime.Context;
+import com.apexbank.shared.scheduling.MaintenanceRequested;
 import com.apexbank.shared.scheduling.AuthenticationCleanupRequested;
 import com.apexbank.shared.scheduling.RequestCleanupRequested;
 import com.apexbank.shared.scheduling.StatementJobRequested;
@@ -389,5 +390,83 @@ class ScheduledJobsHandlerTest {
         ), null))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Execution unavailable");
+    }
+
+    @Test
+    void productionMaintenanceRequiresAllowlistFeatureAndLiveBudget() {
+        try (var app = new AnnotationConfigApplicationContext()) {
+            app.getEnvironment().setActiveProfiles("prod");
+            var flags = new org.springframework.mock.env.MockPropertySource()
+                    .withProperty("apexbank.production.enabled", "true")
+                    .withProperty("apexbank.production.jobs", "PROFILE_PHOTO_CLEANUP");
+            app.getEnvironment().getPropertySources().addFirst(flags);
+            var calls = new ArrayList<MaintenanceRequested>();
+            app.addApplicationListener(event -> {
+                if (event instanceof org.springframework.context.PayloadApplicationEvent<?> payload
+                        && payload.getPayload() instanceof MaintenanceRequested request) {
+                    calls.add(request);
+                }
+            });
+            app.refresh();
+            var worker = new ScheduledJobsHandler();
+            ReflectionTestUtils.setField(worker, "applicationContext", app);
+            var context = mock(Context.class);
+            when(context.getRemainingTimeInMillis()).thenReturn(60_000);
+            Map<String, Object> event = Map.of("type", "PROFILE_PHOTO_CLEANUP");
+            worker.handleRequest(event, context);
+            assertThat(calls).isEmpty();
+            flags.setProperty("apexbank.customer.profile.photo-cleanup-enabled", "true");
+            when(context.getRemainingTimeInMillis()).thenReturn(60_000, 44_999);
+            worker.handleRequest(event, context);
+            assertThat(calls).isEmpty();
+            when(context.getRemainingTimeInMillis()).thenReturn(60_000);
+            worker.handleRequest(event, context);
+            assertThat(calls).hasSize(1);
+            when(context.getRemainingTimeInMillis()).thenReturn(1);
+            assertThat(calls.getFirst().canStart()).isFalse();
+            when(context.getRemainingTimeInMillis()).thenReturn(60_000);
+            assertThatThrownBy(() -> worker.handleRequest(Map.of("type", "ACCOUNT_EXPIRY"), context))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> worker.handleRequest(Map.of("type", "ACCOUNT_EXPIRY", "force", true), context))
+                    .isInstanceOf(IllegalArgumentException.class);
+            app.getEnvironment().addActiveProfile("test");
+            assertThatThrownBy(() -> worker.handleRequest(event, context)).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(MaintenanceRequested.Kind.class)
+    void dispatchesOnlyTheSelectedProductionMaintenanceKind(MaintenanceRequested.Kind kind) {
+        try (var app = new AnnotationConfigApplicationContext()) {
+            app.getEnvironment().setActiveProfiles("prod");
+            var flags = new org.springframework.mock.env.MockPropertySource()
+                    .withProperty("apexbank.production.jobs", kind.name())
+                    .withProperty("apexbank.customer.profile.photo-cleanup-enabled", "true")
+                    .withProperty("apexbank.audit.export-worker-enabled", "true")
+                    .withProperty("apexbank.account.request-cleanup-enabled", "false")
+                    .withProperty("apexbank.notification.reconciliation-enabled", "true")
+                    .withProperty("apexbank.notification.cleanup-enabled", "true")
+                    .withProperty("apexbank.notification.aws.publisher-enabled", "true")
+                    .withProperty("apexbank.notification.telegram-delivery-enabled", "true")
+                    .withProperty("apexbank.production.enabled", "false");
+            app.getEnvironment().getPropertySources().addFirst(flags);
+            var calls = new ArrayList<MaintenanceRequested.Kind>();
+            app.addApplicationListener(event -> {
+                if (event instanceof org.springframework.context.PayloadApplicationEvent<?> payload
+                        && payload.getPayload() instanceof MaintenanceRequested request) {
+                    calls.add(request.kind());
+                }
+            });
+            app.refresh();
+            var worker = new ScheduledJobsHandler();
+            ReflectionTestUtils.setField(worker, "applicationContext", app);
+            var context = mock(Context.class);
+            when(context.getRemainingTimeInMillis()).thenReturn(90_000);
+            Map<String, Object> event = Map.of("type", kind.name());
+            assertThatThrownBy(() -> worker.handleRequest(event, context)).isInstanceOf(IllegalStateException.class);
+            flags.setProperty("apexbank.production.enabled", "true");
+            worker.handleRequest(event, context);
+            assertThat(calls).containsExactly(kind);
+        }
     }
 }

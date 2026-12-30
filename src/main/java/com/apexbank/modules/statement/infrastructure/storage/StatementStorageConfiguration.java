@@ -1,5 +1,6 @@
 package com.apexbank.modules.statement.infrastructure.storage;
 
+import com.apexbank.shared.scheduling.Production;
 import com.apexbank.modules.statement.domain.StatementObject.Destination;
 import java.net.URI;
 import org.springframework.context.annotation.Bean;
@@ -11,7 +12,7 @@ class StatementStorageConfiguration {
     @Bean
     R2StatementStorage statementStorage(Environment environment) {
         String photoPrefix = "apexbank.customer.profile.r2.";
-        if (environment.matchesProfiles("local & !test & !prod")
+        if ((Production.enabled(environment) || environment.matchesProfiles("local & !test & !prod"))
                 && environment.getProperty("apexbank.statement.storage-enabled", boolean.class, false)
                 && environment.getProperty(photoPrefix + "enabled", boolean.class, false)) {
             String account = environment.getProperty(photoPrefix + "account-id", "");
@@ -23,6 +24,10 @@ class StatementStorageConfiguration {
                 return R2StatementStorage.connect(new Destination(account, bucket),
                         URI.create("https://" + account + ".r2.cloudflarestorage.com"), access, secret);
             }
+        }
+        if (Production.enabled(environment)
+                && environment.getProperty("apexbank.statement.storage-enabled", boolean.class, false)) {
+            throw new IllegalStateException("Invalid production statement storage configuration");
         }
         return new R2StatementStorage(null, null);
     }
