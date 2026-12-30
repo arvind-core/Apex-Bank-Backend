@@ -1589,8 +1589,9 @@ verification are pending. Phase 3B owns trusted ingress, client-IP extraction an
 
 Supersede the external rewrite and framework forwarding proposal. A private proxy token
 authenticates one client-IP assertion before bearer processing. Disable forwarded-header
-interpretation and compare browser metadata with a fixed public origin. Keep HTTP opt-in
-independent of worker authorization. See the [deployment contract](architecture.md#production-http-ingress).
+interpretation and compare browser metadata with a fixed public origin. Require the Phase 3A master opt-in
+before enabling production HTTP. The separate HTTP switch grants no worker authorization.
+Job allowlists, provider gates and feature checks still apply. See the [deployment contract](architecture.md#production-http-ingress).
 Use credential existence for PIN status independently of accounts and temporary blocks.
 With session enforcement, customer login and refresh bind access tokens to the refresh
 identifier and authentication revision for status reads even when card disclosure is off.

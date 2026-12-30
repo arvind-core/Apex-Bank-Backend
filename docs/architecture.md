@@ -2943,7 +2943,9 @@ five-second fenced polling budget, durable offset and Redis mirror.
 
 Browser → Vercel React SPA and same-origin server function → HTTPS API Gateway HTTP API →
 Lambda Web Adapter → Spring Boot. The [HTTP switch](../README.md#phase-3b-production-http)
-is independent of Phase 3A provider and worker authorization. Earlier direct-only HTTP
+requires `APEXBANK_PRODUCTION_ENABLED=true` plus `PRODUCTION_HTTP_ENABLED=true`.
+Neither grants provider access or authorizes jobs. Worker-only runtimes leave HTTP off
+and need no ingress credentials. Earlier direct-only HTTP
 examples describe local/test use. The production chain requires sole `prod`, explicit
 activation and complete settings before any banking route can run.
 
@@ -2999,6 +3001,8 @@ public gateway. Restrict invocation permissions to intended gateway routes and a
 worker sources, disable public Lambda Function URLs and require TLS on external hops.
 Never log headers, credentials, OTPs, PINs, financial secrets or request bodies at any
 layer. Validate direct gateway rejection, minimal liveness, browser cookies, limits and
-duplicate header handling in staging. Verify Vercel, Gateway, Lambda and adapter payload
+duplicate header handling in staging. Check header and cookie coalescing and
+Content-Length versus Transfer-Encoding across Gateway and Lambda Web Adapter.
+The adapter supplies HTTP to the servlet, without a Java gateway event handler. Verify Vercel, Gateway, Lambda and adapter payload
 ceilings, base64 overhead and byte fidelity for photos, statements and audit exports.
 Keep endpoint-specific limits. Actual deployment and provider behavior remain unverified.

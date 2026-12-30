@@ -2,6 +2,11 @@ package com.apexbank.modules.auth.api.login;
 
 import com.apexbank.shared.email.EmailSender;
 import com.apexbank.shared.security.ProductionHttpFixture;
+import java.util.UUID;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.testcontainers.containers.GenericContainer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,7 +29,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /** Repeat all three portal lifecycles with Spring creating the actual prod beans and filter chain. */
 @ActiveProfiles(profiles = "prod", inheritProfiles = false)
 @TestPropertySource(locations = "/production-http-fixture.properties", properties = {
-        "PRODUCTION_HTTP_ENABLED=true", "apexbank.auth.session.http-enabled=true",
+        "APEXBANK_PRODUCTION_ENABLED=true", "PRODUCTION_HTTP_ENABLED=true", "apexbank.auth.session.http-enabled=true",
         "apexbank.auth.recovery.http-enabled=true", "apexbank.auth.password-change.http-enabled=true"
 })
 class ProductionHttpLifecycleIntegrationTest extends LoginHttpLifecycleIntegrationTest {
@@ -32,6 +37,99 @@ class ProductionHttpLifecycleIntegrationTest extends LoginHttpLifecycleIntegrati
     EmailSender emailSender;
 
     private MockMvc gateway;
+    @Autowired StringRedisTemplate redis;
+    @Autowired GenericContainer<?> loginHttpRedis;
+
+    private MockHttpServletRequestBuilder asserted(MockHttpServletRequestBuilder request, String address, int variant) {
+        String spoof = "198.51.100." + variant;
+        return request.header("X-Apex-Ingress-Token", ProductionHttpFixture.TOKEN)
+                .header("X-Apex-Client-IP", address).header("X-Forwarded-For", spoof)
+                .header("Forwarded", "for=" + spoof).header("X-Real-IP", spoof)
+                .with(peer -> { peer.setRemoteAddr(spoof); return peer; });
+    }
+
+    private MockHttpServletRequestBuilder login(int identity) {
+        return post("/api/v1/auth/login").contentType("application/json")
+                .content("""
+                        {"loginId":"rate-user-%d","password":"Synthetic password 123!"}
+                        """.formatted(identity));
+    }
+
+    private MockHttpServletRequestBuilder logout() {
+        return post("/api/v1/auth/logout").header("X-ApexBank-Session", "1");
+    }
+
+    @Test
+    void loginFailureBlockFollowsOnlyTrustedIpAcrossDistinctIdentities() throws Exception {
+        String ip = "192.0.2.90";
+        for (int i = 1; i <= 15; i++) {
+            gateway.perform(asserted(login(i), ip, i)).andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
+        }
+        gateway.perform(asserted(login(16), ip, 16)).andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_TEMPORARILY_BLOCKED"));
+        gateway.perform(asserted(login(16), "192.0.2.91", 16)).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
+    }
+
+    @Test
+    void sessionAdmissionSharesEquivalentIpv6AddressesAndSeparatesClients() throws Exception {
+        for (int i = 1; i <= 30; i++) {
+            gateway.perform(asserted(logout(), i % 2 == 0 ? "2001:db8::1" : "2001:0DB8:0:0:0:0:0:1", i))
+                    .andExpect(status().isNoContent());
+        }
+        gateway.perform(asserted(logout(), "2001:db8::1", 31)).andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("RATE_LIMIT_EXCEEDED"));
+        gateway.perform(asserted(logout(), "2001:db8::2", 31)).andExpect(status().isNoContent());
+    }
+
+    @Test
+    void rejectedIngressNeverReachesAdmissionOrOtp(@Autowired JdbcClient jdbc) throws Exception {
+        var keys = redis.keys("apexbank:auth:*");
+        String effects = "SELECT (SELECT count(*) FROM otp_challenge) AS otp, (SELECT count(*) FROM audit_log) AS audit";
+        var before = jdbc.sql(effects).query().singleRow();
+        String ip = "192.0.2.99";
+        String token = ProductionHttpFixture.TOKEN;
+        gateway.perform(login(71).header("X-Apex-Client-IP", ip)).andExpect(status().isForbidden());
+        gateway.perform(login(72).header("X-Apex-Client-IP", ip).header("X-Apex-Ingress-Token", "invalid"))
+                .andExpect(status().isForbidden());
+        gateway.perform(asserted(login(73), ip, 73).header("X-Apex-Ingress-Token", token)).andExpect(status().isForbidden());
+        gateway.perform(asserted(login(74), ip, 74).header("X-Apex-Client-IP", ip)).andExpect(status().isForbidden());
+        gateway.perform(logout().header("X-Apex-Ingress-Token", token)).andExpect(status().isForbidden());
+        assertThat(redis.keys("apexbank:auth:*").equals(keys)).isTrue();
+        assertThat(jdbc.sql(effects).query().singleRow()).isEqualTo(before);
+    }
+
+    @Test
+    void redisOutageFailsClosedBeforeLoginAndCookieClearing() throws Exception {
+        try {
+            assertThat(loginHttpRedis.execInContainer("redis-cli", "CLIENT", "PAUSE", "10000", "ALL")
+                    .getStdout().trim()).isEqualTo("OK");
+            gateway.perform(asserted(login(81), "192.0.2.81", 81)).andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.code").value("LOGIN_RATE_LIMIT_UNAVAILABLE"));
+            gateway.perform(asserted(logout(), "192.0.2.81", 81)).andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.code").value("SESSION_UNAVAILABLE"))
+                    .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+        } finally {
+            assertThat(loginHttpRedis.execInContainer("redis-cli", "CLIENT", "UNPAUSE").getExitCode()).isZero();
+        }
+    }
+
+    @Test
+    void unsupportedMethodsAndAlternatePathsAreClosed() throws Exception {
+        String path = "/api/v1/upis/pin/status";
+        gateway.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options(path))
+                .andExpect(status().isForbidden());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options(path))
+                .andExpect(status().isUnauthorized()).andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
+        String bearer = "Bearer " + tokens.issueAccessToken(UUID.randomUUID(),
+                com.apexbank.modules.auth.domain.identity.UserRole.ADMIN).tokenValue();
+        mvc.perform(post(path).header("Authorization", bearer)).andExpect(status().isForbidden());
+        mvc.perform(get(path + "/").header("Authorization", bearer)).andExpect(status().isForbidden());
+        gateway.perform(get("/actuator/health/liveness/")).andExpect(status().isForbidden());
+        gateway.perform(post("/actuator/health/liveness")).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/upis/pin%2Fstatus")).andExpect(status().isBadRequest());
+    }
 
     @DynamicPropertySource
     static void ingress(DynamicPropertyRegistry properties) {
@@ -84,6 +182,15 @@ class ProductionHttpLifecycleIntegrationTest extends LoginHttpLifecycleIntegrati
                 .andExpect(jsonPath("$.components").doesNotExist()).andExpect(jsonPath("$.details").doesNotExist());
         mvc.perform(get("/api/v1/upis/pin/status").header(HttpHeaders.AUTHORIZATION, "Bearer invalid"))
                 .andExpect(status().isUnauthorized());
+        String customer = "Bearer " + tokens.issueAccessToken(UUID.randomUUID(),
+                com.apexbank.modules.auth.domain.identity.UserRole.CUSTOMER).tokenValue();
+        UUID id = UUID.randomUUID();
+        for (var request : new MockHttpServletRequestBuilder[]{
+                get("/api/v1/customers/me"), post("/api/v1/customers/me/profile-photo"),
+                get("/api/v1/statements/{id}/file", id), post("/api/v1/debit-cards/{id}/number-reveal", id),
+                post("/api/v1/credit-cards/{id}/cvv-reveal", id)}) {
+            mvc.perform(request.header(HttpHeaders.AUTHORIZATION, customer)).andExpect(status().isForbidden());
+        }
         assertThat(context.containsBean("statementsController")).isFalse();
         for (var role : com.apexbank.modules.auth.domain.identity.UserRole.values()) {
             String bearer = "Bearer " + tokens.issueAccessToken(java.util.UUID.randomUUID(), role).tokenValue();
@@ -149,8 +256,11 @@ class ProductionHttpLifecycleIntegrationTest extends LoginHttpLifecycleIntegrati
                 .andExpect(status().isOk()).andExpect(jsonPath("$.configured").value(false));
         mvc.perform(post(refresh).header(HttpHeaders.COOKIE, original).header("X-ApexBank-Session", "1"))
                 .andExpect(status().isUnauthorized());
-        mvc.perform(post("/api/v1/auth/logout").header(HttpHeaders.COOKIE, rotated.split(";", 2)[0])
-                .header("X-ApexBank-Session", "1")).andExpect(status().isNoContent());
+        String cleared = mvc.perform(post("/api/v1/auth/logout").header(HttpHeaders.COOKIE, rotated.split(";", 2)[0])
+                .header("X-ApexBank-Session", "1")).andExpect(status().isNoContent())
+                .andReturn().getResponse().getHeader(HttpHeaders.SET_COOKIE);
+        assertThat(cleared).contains("Secure", "HttpOnly", "SameSite=Lax", "Max-Age=0", "Path=/api/v1/auth")
+                .doesNotContain("Domain=");
         mvc.perform(get(statusPath).header(HttpHeaders.AUTHORIZATION, bearer)).andExpect(status().isUnauthorized());
     }
 }

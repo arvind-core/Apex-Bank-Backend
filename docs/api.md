@@ -13,7 +13,8 @@ All direct local/test HTTP examples have a production counterpart behind the
 and authorization gates. Browsers send relative paths and never supply ingress secrets.
 Only GET `/actuator/health/liveness` is publicly accessible without ingress authentication.
 
-Production HTTP defaults off. Disabled requests retain the 401 anonymous and 403
+Production HTTP requires both `APEXBANK_PRODUCTION_ENABLED=true` and
+`PRODUCTION_HTTP_ENABLED=true` under sole `prod`. Both default off. Disabled requests retain the 401 anonymous and 403
 authenticated denial contracts. With production HTTP on, invalid ingress returns
 403 before bearer validation. Customer, manager and admin paths require an explicit
 method and route match. The proxy supplies `X-Apex-Ingress-Token` and

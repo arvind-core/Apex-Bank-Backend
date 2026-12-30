@@ -3087,7 +3087,7 @@ remain separate from [configuration support](../README.md#phase-3a-production-co
 ### Phase 3B HTTP and PIN status
 
 Production banking HTTP defaults closed. Require the [authenticated proxy contract](architecture.md#production-http-ingress),
-sole prod profile, explicit activation and existing capability and role checks. Retain direct
+sole prod profile, both master and HTTP opt-ins, and existing capability and role checks. Retain direct
 local/test behavior and minimal public liveness. Eligible accountless customers can read
 `GET /api/v1/upis/pin/status` and configure a PIN. Offer setup only when configured is
 false and change/reset only when true, even during lockout. Never infer state from errors.

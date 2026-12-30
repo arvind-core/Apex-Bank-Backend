@@ -1,5 +1,6 @@
 package com.apexbank.shared.security;
 
+import com.apexbank.shared.scheduling.Production;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -9,7 +10,6 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.springframework.core.env.Environment;
@@ -34,8 +34,10 @@ final class ProductionIngress extends OncePerRequestFilter {
         if (!env.matchesProfiles("prod") || !env.getProperty("apexbank.production.http-enabled", boolean.class, false)) {
             return false;
         }
-        if (!Arrays.equals(env.getActiveProfiles(), new String[]{"prod"})
-                || !"none".equalsIgnoreCase(env.getProperty("server.forward-headers-strategy"))
+        if (!Production.enabled(env)) {
+            throw new IllegalStateException("Production HTTP requires only the prod profile and APEXBANK_PRODUCTION_ENABLED=true");
+        }
+        if (!"none".equalsIgnoreCase(env.getProperty("server.forward-headers-strategy"))
                 || !env.getProperty("APEX_INGRESS_TOKEN", "").matches("[0-9a-f]{64}")
                 || !validOrigin(env.getProperty("APEX_PUBLIC_ORIGIN", ""))) {
             throw new IllegalStateException("Invalid production HTTP profile, forwarding, ingress token or public origin");

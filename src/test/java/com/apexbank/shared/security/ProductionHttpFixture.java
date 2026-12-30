@@ -17,7 +17,8 @@ public final class ProductionHttpFixture {
     private ProductionHttpFixture() {}
 
     static MockEnvironment environment() {
-        var env = new MockEnvironment().withProperty("server.forward-headers-strategy", "none")
+        var env = new MockEnvironment().withProperty("apexbank.production.enabled", "true")
+                .withProperty("server.forward-headers-strategy", "none")
                 .withProperty("apexbank.production.http-enabled", "true")
                 .withProperty("APEX_INGRESS_TOKEN", TOKEN).withProperty("APEX_PUBLIC_ORIGIN", ORIGIN);
         env.setActiveProfiles("prod");

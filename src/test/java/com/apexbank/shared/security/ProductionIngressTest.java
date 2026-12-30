@@ -13,6 +13,44 @@ class ProductionIngressTest {
     private static final String SECRET = "X-Apex-Ingress-Token";
     private static final String IP = "X-Apex-Client-IP";
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"false,false", "true,false", "false,true", "true,true"})
+    void requiresBothSwitches(boolean master, boolean http) {
+        var env = environment().withProperty("apexbank.production.enabled", String.valueOf(master))
+                .withProperty("apexbank.production.http-enabled", String.valueOf(http))
+                .withProperty("apexbank.account.http-enabled", "true").withProperty("apexbank.auth.jwt.enabled", "true");
+        if (http && !master) {
+            assertThatIllegalStateException().isThrownBy(() -> AuthHttpActivation.customerAccounts(env))
+                    .withMessageContaining("APEXBANK_PRODUCTION_ENABLED");
+        } else {
+            assertThat(AuthHttpActivation.customerAccounts(env)).isEqualTo(master && http);
+            assertThat(AuthHttpActivation.statements(env)).isFalse();
+        }
+        assertThat(com.apexbank.shared.scheduling.Production.job(env, "ACCOUNT_EXPIRY")).isFalse();
+    }
+
+    @Test
+    void jobOnlyProductionNeedsNoHttpCredentials() {
+        var env = new org.springframework.mock.env.MockEnvironment().withProperty("apexbank.production.enabled", "true")
+                .withProperty("apexbank.production.jobs", "ACCOUNT_EXPIRY");
+        env.setActiveProfiles("prod");
+        assertThat(ProductionIngress.enabled(env)).isFalse();
+        assertThat(com.apexbank.shared.scheduling.Production.job(env, "ACCOUNT_EXPIRY")).isTrue();
+        assertThat(com.apexbank.shared.scheduling.Production.job(env, "REQUEST_CLEANUP")).isFalse();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"local", "test"})
+    void directProfilesRequireNoIngress(String profile) {
+        var env = new org.springframework.mock.env.MockEnvironment().withProperty("server.forward-headers-strategy", "none");
+        env.setActiveProfiles(profile);
+        var request = new MockHttpServletRequest();
+        request.setRemoteAddr("192.0.2.20");
+        request.addHeader("X-Apex-Client-IP", "192.0.2.21");
+        request.addHeader("Forwarded", "for=192.0.2.22");
+        assertThat(AuthHttpActivation.requireTrustedClientIp(env, request)).isEqualTo("192.0.2.20");
+    }
+
     @Test
     void activationRequiresDedicatedProfileAndCompleteConfiguration() {
         var env = new org.springframework.mock.env.MockEnvironment();

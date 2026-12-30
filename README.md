@@ -2252,7 +2252,12 @@ environment before enabling traffic.
 
 ## Phase 3B production HTTP
 
-Keep `PRODUCTION_HTTP_ENABLED=false` (default) until staging verification. Use only
+Both `APEXBANK_PRODUCTION_ENABLED` and `PRODUCTION_HTTP_ENABLED` default to false.
+With HTTP off, either master setting leaves banking HTTP closed and minimal liveness
+public. Workers need no ingress secret or public origin. In prod, requesting HTTP with
+the master off fails startup. Enable both only on the HTTP runtime. This grants no
+job authorization. Keep `APEXBANK_PRODUCTION_JOBS` empty there and configure worker
+allowlists and provider prerequisites separately. For production HTTP use only
 `SPRING_PROFILES_ACTIVE=prod`, keep `server.forward-headers-strategy=none` and supply
 `APEX_PUBLIC_ORIGIN` as one exact HTTPS browser origin, for example `https://bank.example`.
 Generate 32 independent random bytes with a cryptographically secure generator and encode
@@ -2272,10 +2277,11 @@ No live gateway, proxy or provider verification is implied.
 
 Run with Docker available. The disabled and enabled HTTP suites load `prod` alone.
 The enabled lifecycle suite reuses synthetic portal journeys and replaces outbound
-mail with a disposable Mailpit sender. Binary and card fixtures exercise the ingress
-filter with the existing test-profile application and security chain.
+mail with a disposable Mailpit sender. Production transport tests use service doubles behind
+the installed security chain and controllers. Separate test-profile fixtures exercise
+real card, statement and photo services.
 
 ```bash
-./mvnw -Dtest=ProductionIngressTest,ProductionHttpDisabledIntegrationTest,ProductionHttpLifecycleIntegrationTest,RegistrationHttpActivationTest,LoginHttpLifecycleIntegrationTest,SessionHttpIntegrationTest,SecurityFoundationTest,ProfilePhotoHttpIntegrationTest,StatementIntegrationTest,CreditCardHttpIntegrationTest,ArchitectureTest test
+./mvnw -Dtest=ProductionIngressTest,ProductionHttpDisabledIntegrationTest,ProductionMasterOnlyIntegrationTest,ProductionHttpLifecycleIntegrationTest,ProductionTransportIntegrationTest,RegistrationHttpActivationTest,LoginHttpLifecycleIntegrationTest,SessionHttpIntegrationTest,SecurityFoundationTest,ProfilePhotoHttpIntegrationTest,StatementIntegrationTest,CreditCardHttpIntegrationTest,DebitCardHttpIntegrationTest,ArchitectureTest,LoginRateLimitIntegrationTest,OtpRateLimiterIntegrationTest,OtpSecurityPipelineIntegrationTest,ScheduledJobsHandlerTest,StatementWorkerProfileTest,AuthenticationDataCleanupIntegrationTest test
 ./mvnw clean verify
 ```
