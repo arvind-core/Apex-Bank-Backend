@@ -1297,11 +1297,23 @@ deadlines are observed. Each tick costs an invocation and a database scan
 even when no work is due. Subsequent ticks can recover missed slots within
 the stored 24-hour window.
 
-The storage adapter validates destination, key, MIME type, binding metadata
-and size before confirming the object. Recovery examines a persisted intent
-before allocating a new opaque key. Abandoned intent cleanup starts after a
-two-minute quarantine beyond its upload lease. Cleanup deletes only exact
-stored references and confirms deletion before purging metadata.
+The generation worker commits an upload intent containing the storage
+destination, key, expected size and SHA-256 checksum of the final rendered
+bytes before issuing a conditional PUT. Upload confirmation and recovery
+after a lost acknowledgement verify the exact fetched bytes against that
+persisted checksum and validate their destination, key, MIME type, binding
+metadata, size and format. Recovery examines the original intent before
+allocating a new opaque key. A confirmed mismatch fails the work before
+submission. Transient storage failures keep the existing bounded retries.
+
+Downloads, resend preflight, and both initial and resend attachment
+retrieval perform the same verification. The verified bytes are the bytes
+returned or attached. Downloads recheck ownership, expiry and artifact
+identity after the read. Cleanup uses the exact stored destination and key,
+including for corrupted and legacy objects with a complete binding.
+Abandoned intents retain the two-minute quarantine beyond their upload
+lease. Cleanup confirms deletion before metadata and its checksum can be
+purged.
 
 Initial attachments and resends have separate delivery attempts. Immediately
 before SMTP submission the delivery transaction checks the eligible owner,
@@ -1311,12 +1323,26 @@ three attempts. Uncertain acceptance or a lost lease after starting
 submission is terminal and ambiguous. Email can change after the final
 database check, and an SMTP acceptance can precede a crash before it is
 recorded. The workflow cannot guarantee exactly-once delivery. A failed
-resend preserves the original file and cooldown.
+resend preserves the original file and cooldown. After the customer and
+statement locks are acquired, the API checks fresh time before a new
+enqueue. Expiry must be strictly more than 105 seconds away, allowing for
+the nominal 60-second maintenance interval plus 10 seconds for storage
+and 35 seconds for SMTP. This admission rule provides a scheduling
+opportunity. Pending receipts can coalesce and authorized retained receipts
+can replay without a new send. Workers use the actual 45-second processing
+budget with a strict lease deadline capped by file expiry. Retries must
+fit their delay and processing budget. Maintenance retires impossible
+queued work and resolves expired leases according to submission state.
 
 R2, SMTP and Redis calls run outside database transactions. Redis expiry
-uses the database deadline. PostgreSQL governs each owner's key and
-deadline. No external schedules are installed. Any active `prod` profile
-vetoes statement activation.
+uses the database deadline. PostgreSQL governs ownership, the stored key,
+the deadline and the checksum. Redis only caches address and cooldown
+information. V98 preserves legacy metadata with a null checksum. Legacy
+content fails closed, and cleanup remains available for exact bound keys.
+For planned upgrades, pause new generation requests, drain existing work
+and let downloadable artifacts expire where practical, then replace all
+statement writers together. No external schedules are installed. Any
+active `prod` profile vetoes statement activation.
 
 The scheduler itself is not treated as the source of truth. If a schedule fires late, twice or after a related request has been cancelled, the backend must safely evaluate the current database state.
 

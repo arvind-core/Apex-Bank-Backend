@@ -134,6 +134,11 @@ public class Statements {
                 Map.of("nextAllowedAt", next, "retryAfterSeconds", seconds));
     }
 
+    public static ApexBankException resendWindowClosed() {
+        return new ApexBankException("STATEMENT_RESEND_WINDOW_CLOSED", HttpStatus.UNPROCESSABLE_CONTENT,
+                "The statement is too close to expiry to resend by email. You can still download it until it expires.");
+    }
+
     public static ApexBankException unavailable() {
         return new ApexBankException("STATEMENT_SERVICE_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
                 "Statement capability is temporarily unavailable.");

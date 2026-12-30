@@ -124,6 +124,23 @@ Selected account legs and balance snapshots appear in the attachment.
 Customer account statements and credit-card billing use separate policy
 settings.
 
+**Temporary statement integrity:** V98 permits a SHA-256 checksum of the
+exact PDF or CSV bytes. A same-length replacement can retain valid format
+markers and R2 binding metadata. The checksum detects that change by
+comparing fetched bytes against the original committed upload intent.
+PostgreSQL holds the checksum as internal artifact metadata through
+cleanup and removes it at the existing purge boundary. This decision
+applies only to generated statement content. Request idempotency
+fingerprints serve a separate purpose.
+
+**Resend admission:** A new send requires strictly more than 105 seconds
+remaining. The 60-second nominal maintenance interval and the 45-second
+processing budget provide a scheduling opportunity. Already queued
+work uses the actual processing budget and a lease capped by expiry.
+Retained receipt replay and pending coalescing preserve the original
+delivery and file deadlines. An HTTP 422 closure response preserves
+download eligibility.
+
 **API alignment:** the existing API contract defines a unified customer transaction-history endpoint and common filters. Use the exact transaction type and persisted method enums in API §§55–57. A specific card uses its dedicated purchase-history route. Use `INCOMING` and `OUTGOING` as history filters. `CREDIT` and `DEBIT` belong to account effects. The two balance snapshots appear in account statements and are omitted from normal customer history JSON. A user should not have to load every transaction at once; the frontend architecture separately specifies infinite scrolling backed by paginated API requests.
 
 ### 8.9 — Cards

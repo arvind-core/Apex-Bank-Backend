@@ -1,7 +1,13 @@
 package com.apexbank.modules.statement.application;
 
+import static com.apexbank.modules.statement.domain.StatementTiming.DELIVERY_BUDGET_MILLIS;
+import static com.apexbank.modules.statement.domain.StatementTiming.MAIL_BUDGET_MILLIS;
+import static com.apexbank.modules.statement.domain.StatementTiming.STORAGE_BUDGET_MILLIS;
+
 import com.apexbank.modules.statement.application.GenerateStatement.GenerationFailure;
+import com.apexbank.modules.statement.application.StatementStorage.IntegrityFailure;
 import com.apexbank.modules.statement.application.StatementStorage.Unavailable;
+import com.apexbank.modules.statement.domain.StatementChecksum;
 import com.apexbank.modules.statement.domain.StatementObject;
 import com.apexbank.modules.statement.domain.StatementRequest.Failure;
 import com.apexbank.modules.statement.infrastructure.StatementCache;
@@ -31,9 +37,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class StatementWorker {
     private static final int MAX_BATCH = 4;
     private static final int SQL_BUDGET = 6_000;
-    private static final int STORAGE_BUDGET = 10_000;
     private static final int RENDER_BUDGET = 23_000;
-    private static final int MAIL_BUDGET = 35_000;
 
     private final Environment environment;
     private final StatementWorkStore work;
@@ -68,14 +72,14 @@ public class StatementWorker {
                     work.expireResends();
                 }
                 if (delivery && email.available() && storage.destination().isPresent()) {
-                    batch(remaining, MAIL_BUDGET + STORAGE_BUDGET, work::claimInitialDelivery,
+                    batch(remaining, DELIVERY_BUDGET_MILLIS, work::claimInitialDelivery,
                             lease -> initialDelivery(lease, remaining));
-                    batch(remaining, MAIL_BUDGET + STORAGE_BUDGET, work::claimResend,
+                    batch(remaining, DELIVERY_BUDGET_MILLIS, work::claimResend,
                             resend -> resend(resend, remaining));
                 }
                 if (enabled("cleanup")) {
                     if (storage.destination().isPresent()) {
-                        batch(remaining, STORAGE_BUDGET, work::claimObjectCleanup, this::cleanupObject);
+                        batch(remaining, STORAGE_BUDGET_MILLIS, work::claimObjectCleanup, this::cleanupObject);
                     }
                     if (remaining.getAsInt() >= SQL_BUDGET) {
                         work.purgeMetadata();
@@ -90,7 +94,7 @@ public class StatementWorker {
             var pending = work.pendingUpload(lease);
             if (pending.isPresent()) {
                 var object = pending.orElseThrow();
-                if (!canStart(lease, remaining, STORAGE_BUDGET)) {
+                if (!canStart(lease, remaining, STORAGE_BUDGET_MILLIS)) {
                     return;
                 }
                 if (storage.get(object).isPresent()) {
@@ -105,23 +109,26 @@ public class StatementWorker {
                 return;
             }
             var file = generator.generate(lease);
-            if (file.isEmpty() || !canStart(lease, remaining, STORAGE_BUDGET)) {
+            if (file.isEmpty() || !canStart(lease, remaining, STORAGE_BUDGET_MILLIS)) {
                 return;
             }
             byte[] bytes = file.orElseThrow().bytes();
-            var intent = work.startUpload(lease, storage.destination().orElseThrow(Unavailable::new), bytes.length);
-            if (intent.isEmpty() || !canStart(lease, remaining, STORAGE_BUDGET)) {
+            var intent = work.startUpload(lease, storage.destination().orElseThrow(Unavailable::new),
+                    bytes.length, StatementChecksum.compute(bytes));
+            if (intent.isEmpty() || !canStart(lease, remaining, STORAGE_BUDGET_MILLIS)) {
                 return;
             }
             var object = intent.orElseThrow();
             storage.put(object, bytes);
-            if (!canStart(lease, remaining, STORAGE_BUDGET)) {
+            if (!canStart(lease, remaining, STORAGE_BUDGET_MILLIS)) {
                 return;
             }
             if (storage.get(object).isEmpty()) {
                 throw new Unavailable();
             }
             work.confirmUpload(lease, object.id());
+        } catch (IntegrityFailure invalidContent) {
+            work.finishGenerationFailure(lease, Failure.STATEMENT_GENERATION_FAILED, false);
         } catch (Unavailable transientStorage) {
             work.finishGenerationFailure(lease, Failure.STATEMENT_GENERATION_FAILED, true);
         } catch (GenerationFailure failure) {
@@ -130,7 +137,7 @@ public class StatementWorker {
     }
 
     private void initialDelivery(Lease lease, IntSupplier remaining) {
-        if (!canStart(lease, remaining, MAIL_BUDGET + STORAGE_BUDGET)) {
+        if (!canStart(lease, remaining, DELIVERY_BUDGET_MILLIS)) {
             return;
         }
         var stored = work.storedForDelivery(lease);
@@ -141,6 +148,9 @@ public class StatementWorker {
         Optional<byte[]> bytes;
         try {
             bytes = storage.get(object);
+        } catch (IntegrityFailure invalidContent) {
+            work.finishDeliveryPreflightFailure(lease, false);
+            return;
         } catch (Unavailable temporaryFailure) {
             work.finishDeliveryPreflightFailure(lease, true);
             return;
@@ -149,7 +159,7 @@ public class StatementWorker {
             work.finishDeliveryPreflightFailure(lease, false);
             return;
         }
-        if (!canStart(lease, remaining, MAIL_BUDGET)) {
+        if (!canStart(lease, remaining, MAIL_BUDGET_MILLIS)) {
             return;
         }
         work.startInitialSend(lease).ifPresent(destination -> {
@@ -162,12 +172,16 @@ public class StatementWorker {
 
     private void resend(Resend resend, IntSupplier remaining) {
         var lease = resend.lease();
-        if (!canStart(lease, remaining, MAIL_BUDGET + STORAGE_BUDGET)) {
+        if (!canStart(lease, remaining, DELIVERY_BUDGET_MILLIS)) {
+            work.finishResendPreflightFailure(lease, true);
             return;
         }
         Optional<byte[]> bytes;
         try {
             bytes = storage.get(resend.artifact());
+        } catch (IntegrityFailure invalidContent) {
+            work.finishResendPreflightFailure(lease, false);
+            return;
         } catch (Unavailable temporaryFailure) {
             work.finishResendPreflightFailure(lease, true);
             return;
@@ -176,7 +190,8 @@ public class StatementWorker {
             work.finishResendPreflightFailure(lease, false);
             return;
         }
-        if (!canStart(lease, remaining, MAIL_BUDGET)) {
+        if (!canStart(lease, remaining, MAIL_BUDGET_MILLIS)) {
+            work.finishResendPreflightFailure(lease, true);
             return;
         }
         work.startResendSend(lease).ifPresent(destination ->
@@ -185,7 +200,7 @@ public class StatementWorker {
 
     private SendOutcome dispatch(Lease lease, IntSupplier remaining, StatementObject object,
                                  StatementWorkStore.Destination destination, byte[] bytes) {
-        if (!canStart(lease, remaining, MAIL_BUDGET)) {
+        if (!canStart(lease, remaining, MAIL_BUDGET_MILLIS)) {
             // This worker can confirm it never entered the mail client.
             return SendOutcome.RETRYABLE_REJECTION;
         }

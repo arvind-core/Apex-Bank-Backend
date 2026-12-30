@@ -22659,7 +22659,7 @@
                 "resend"
               ]
             },
-            "description": "Queues the same attachment. Enable the optional idempotency header and reuse its value to replay an accepted receipt."
+            "description": "Queues the original verified attachment. Start a new resend with more than 105 seconds remaining. HTTP 422 STATEMENT_RESEND_WINDOW_CLOSED leaves download available until expiry. Enable the optional idempotency header and reuse its value to replay an accepted receipt."
           },
           "response": []
         }

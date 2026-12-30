@@ -1654,8 +1654,9 @@ an old business outcome does not recreate a deleted notice.
 V89 adds `statement_generation_hour_ist` and `statement_request_retention_days`
 to the existing `bank_configuration` singleton. V90 adds temporary statement
 work tables. V91 binds storage destination and expected size to upload
-intents, with separate initial email attempts and resend submission state. A request stores its owner, format, India-local half-open date
-range, direction, UTC request time and cutoff, next slot, fixed execution
+intents, with separate initial email attempts and resend submission state.
+V98 adds the temporary artifact checksum. A request stores its owner, format,
+India-local half-open date range, direction, UTC request time and cutoff, next slot, fixed execution
 deadline, configuration version, hour and retention days. Criteria and
 terminal state are immutable. A partial unique index permits one
 `REQUESTED` or `PROCESSING` request per customer. Customer locking serializes
@@ -1666,8 +1667,7 @@ snapshotted V84 destination revision are stored separately from request
 status. `READY` establishes `ready_at` and `expires_at` exactly 24 hours apart.
 Both terminal outcomes set a separate metadata purge boundary. A failed
 request does not affect cooldown. The general authenticated idempotency
-store retains the create result. Statement tables hold no request or file
-fingerprint.
+store retains create and keyed resend receipts and their request fingerprints.
 
 ## 13.2 `statement_request_account`
 
@@ -1678,22 +1678,35 @@ with the request and can be removed through request cleanup.
 
 ## 13.3 `statement_object` and `statement_resend`
 
-An object intent is committed before an upload. The key is generated from an
-opaque UUID and the format inside the `statements/` prefix. A later lease can
-validate and recover an interrupted upload or retire an abandoned intent.
-A legacy reference without a storage destination cannot be fetched or
-used as a deletion target. Object references
-remain available for deletion until a matching cleanup lease confirms it.
+An object intent is committed before upload with the destination, expected
+size and V98 `content_sha256 BYTEA`. The generated key uses an opaque UUID
+and format inside the `statements/` prefix. A check constraint requires
+exactly 32 digest bytes and a complete storage binding when a checksum is
+present. The trigger requires the checksum on every insert and enforces
+immutability across confirmation, retry, recovery and cleanup. A later
+lease verifies bytes against the original persisted checksum when
+recovering an interrupted upload.
+
+V98 leaves the checksum null on pre-existing artifacts. The database
+preserves existing request and resend state. Legacy bytes are unavailable
+for reads and delivery. An exact legacy binding still allows cleanup, and
+a reference without a complete destination remains ineligible for
+automatic deletion. A matching cleanup lease records confirmed deletion.
 Customers' email addresses and attachment bytes are outside these tables.
 
 Each resend is a separate command with an opaque ID, destination revision,
 lease, attempt state, and an exact reference to the READY artifact and expiry.
-Only one resend per request can be active. A lease lost during a mail attempt
-is terminal and ambiguous. The same rule applies to the initial attachment.
+Only one resend per request can be active. After customer and request
+locking, a new resend requires `expires_at > now + 105 seconds`. The
+resend lease remains capped at the original expiry. Claims and retries
+require strictly more than the 45-second execution budget after their
+eligible start. A lease lost after submission begins is terminal and
+ambiguous. The same submission rule applies to the initial attachment.
 Metadata purge requires terminal delivery handling, completed object deletion,
-and the stored retention boundary. Confirmed missing keys count as completed
-deletions. An unavailable or changed storage destination leaves the durable
-cleanup record eligible for later retry.
+and the stored retention boundary. Request deletion cascades to artifact
+metadata, which removes the checksum. Confirmed missing keys count as
+completed deletions. An unavailable or changed storage destination leaves
+the durable cleanup record eligible for later retry.
 
 ---
 
