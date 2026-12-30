@@ -33,4 +33,20 @@ class StatementWorkerProfileTest {
         worker.process(new StatementJobRequested(Kind.MAINTENANCE, () -> 90_000));
         verifyNoInteractions(store, storage, mail);
     }
+
+    @org.junit.jupiter.api.Test
+    void productionGenerationChecksBudgetBeforeClaimingWork() {
+        var environment = new MockEnvironment().withProperty("apexbank.production.enabled", "true")
+                .withProperty("apexbank.statement.generation-enabled", "true");
+        environment.setActiveProfiles("prod");
+        var store = mock(StatementWorkStore.class);
+        var storage = mock(StatementStorage.class);
+        var worker = new StatementWorker(environment, store, mock(GenerateStatement.class), storage,
+                mock(AttachmentEmailSender.class), mock(StatementCache.class), Clock.systemUTC());
+        worker.process(new StatementJobRequested(Kind.GENERATION, () -> 5_999));
+        verifyNoInteractions(store);
+        worker.process(new StatementJobRequested(Kind.GENERATION, () -> 60_000));
+        org.mockito.Mockito.verify(store).expireGeneration();
+        org.mockito.Mockito.verify(store, org.mockito.Mockito.never()).claimGeneration();
+    }
 }

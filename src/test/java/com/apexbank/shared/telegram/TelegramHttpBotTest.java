@@ -86,4 +86,19 @@ class TelegramHttpBotTest {
         doReturn(CompletableFuture.completedFuture(response))
                 .when(http).sendAsync(any(), org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<byte[]>>any());
     }
+
+    @Test
+    void productionBotRequiresExplicitActivationAndValidCredentials() {
+        var runner = new ApplicationContextRunner().withUserConfiguration(TelegramBotConfiguration.class)
+                .withPropertyValues("spring.profiles.active=prod", "apexbank.telegram.live-enabled=true",
+                        "apexbank.telegram.bot-username=apex_test_bot");
+        runner.run(context -> assertThat(context).doesNotHaveBean(TelegramBot.class));
+        var enabled = runner.withPropertyValues("apexbank.production.enabled=true");
+        enabled.withPropertyValues("apexbank.telegram.bot-token=invalid")
+                .run(context -> assertThat(context).hasFailed());
+        enabled.withPropertyValues("apexbank.telegram.bot-token=" + TOKEN)
+                .run(context -> assertThat(context).hasSingleBean(TelegramBot.class));
+        enabled.withPropertyValues("spring.profiles.active=test,prod", "apexbank.telegram.bot-token=" + TOKEN)
+                .run(context -> assertThat(context).doesNotHaveBean(TelegramBot.class));
+    }
 }

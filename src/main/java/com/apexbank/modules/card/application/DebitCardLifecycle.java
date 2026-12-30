@@ -1,5 +1,7 @@
 package com.apexbank.modules.card.application;
 
+import java.util.function.BooleanSupplier;
+import com.apexbank.shared.scheduling.MaintenanceRequested;
 import com.apexbank.modules.account.application.lifecycle.AccountClosed;
 import com.apexbank.modules.account.application.query.AccountAccess;
 import com.apexbank.modules.audit.application.AuditRecorder;
@@ -42,8 +44,15 @@ public class DebitCardLifecycle {
     }
 
     public void expireBatch() {
+        expireBatch(() -> true);
+    }
+
+    private void expireBatch(BooleanSupplier canStart) {
         var tx = new TransactionTemplate(transactions);
         for (var due : cards.findElapsed(access.now(), PageRequest.of(0, 100))) {
+            if (!canStart.getAsBoolean()) {
+                break;
+            }
             tx.executeWithoutResult(transaction -> {
                 var account = accounts.lockForDebitCard(due.getCustomerId(), due.getAccountId());
                 cards.lockById(due.getCardId()).ifPresent(card -> {
@@ -85,5 +94,13 @@ public class DebitCardLifecycle {
         } else {
             audit.recordActorEvent(actor.userId(), actor.role(), branchId, action, type, id.toString(), before, after, reason);
         }
+    }
+
+    @EventListener
+    public void onMaintenance(MaintenanceRequested event) {
+        if (event.kind() != MaintenanceRequested.Kind.DEBIT_CARD_EXPIRY || !event.canStart()) {
+            return;
+        }
+        expireBatch(event::canStart);
     }
 }

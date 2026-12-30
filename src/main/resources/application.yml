@@ -74,6 +74,9 @@ logging:
     com.nimbusds: "OFF"
 
 apexbank:
+  production:
+    enabled: ${APEXBANK_PRODUCTION_ENABLED:false}
+    jobs: ${APEXBANK_PRODUCTION_JOBS:}
   business-time-zone: Asia/Kolkata
   default-currency: INR
   logging:

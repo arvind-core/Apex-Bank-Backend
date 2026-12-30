@@ -1,5 +1,7 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.shared.scheduling.ProviderCondition;
+import org.springframework.context.annotation.Conditional;
 import com.apexbank.modules.auth.application.identity.CurrentIdentityService;
 import com.apexbank.modules.auth.domain.otp.OtpChallenge;
 import com.apexbank.modules.auth.domain.otp.OtpChallengeStatus;
@@ -15,7 +17,6 @@ import java.util.Objects;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
-import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -24,7 +25,7 @@ import static com.apexbank.modules.auth.application.otp.EmailChangeAccountAccess
 
 @Service
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-@Profile("(local | test) & !prod")
+@Conditional(ProviderCondition.class)
 @ConditionalOnProperty(name = {"apexbank.auth.otp.enabled", "apexbank.auth.telegram.http-enabled"}, havingValue = "true")
 class TelegramOtp {
     private static final List<OtpChallengeStatus> ACTIVE = List.of(OtpChallengeStatus.PENDING, OtpChallengeStatus.VERIFIED);

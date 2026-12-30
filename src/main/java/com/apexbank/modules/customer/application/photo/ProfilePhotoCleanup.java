@@ -1,5 +1,6 @@
 package com.apexbank.modules.customer.application.photo;
 
+import java.util.function.BooleanSupplier;
 import com.apexbank.modules.customer.infrastructure.photo.ProfilePhotoStore;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -15,12 +16,17 @@ public class ProfilePhotoCleanup {
 
     @Transactional(propagation = Propagation.NEVER)
     public int removeInactiveBatch() {
+        return removeInactiveBatch(() -> true);
+    }
+
+    @Transactional(propagation = Propagation.NEVER)
+    public int removeInactiveBatch(BooleanSupplier canStart) {
         var destination = storage.destinationFingerprint();
         if (destination.isEmpty()) {
             return 0;
         }
         int removed = 0;
-        for (int attempt = 0; attempt < 8; attempt++) {
+        for (int attempt = 0; attempt < 8 && canStart.getAsBoolean(); attempt++) {
             var next = photos.claim(destination.get(), UUID.randomUUID());
             if (next.isEmpty()) {
                 break;

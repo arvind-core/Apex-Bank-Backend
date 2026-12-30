@@ -1,5 +1,8 @@
 package com.apexbank.modules.account.application.lifecycle;
 
+import java.util.function.BooleanSupplier;
+import com.apexbank.shared.scheduling.MaintenanceRequested;
+import org.springframework.context.event.EventListener;
 import com.apexbank.modules.audit.domain.AuditCommunication;
 import com.apexbank.modules.account.domain.Account;
 import com.apexbank.modules.account.application.scheduled.ScheduledPaymentLifecycle;
@@ -74,8 +77,23 @@ public class AccountExpiry {
     }
 
     public void expireBatch() {
+        expireBatch(() -> true);
+    }
+
+    private void expireBatch(BooleanSupplier canStart) {
         for (var due : accounts.findDueLifecycles(now(), PageRequest.of(0, 100))) {
+            if (!canStart.getAsBoolean()) {
+                break;
+            }
             expire(due.getAccountId(), due.getStatus(), due.getDeadline(), due.getGeneration());
         }
+    }
+
+    @EventListener
+    public void onMaintenance(MaintenanceRequested event) {
+        if (event.kind() != MaintenanceRequested.Kind.ACCOUNT_EXPIRY || !event.canStart()) {
+            return;
+        }
+        expireBatch(event::canStart);
     }
 }

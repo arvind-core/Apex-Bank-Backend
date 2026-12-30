@@ -3363,7 +3363,7 @@ Business result:
 - Exact suspension end time is stored.
 - Account remains readable.
 - Financial activity and account-specific UPI sending/receiving are blocked while suspended.
-- The local expiry worker reactivates the account from its stored deadline. Production EventBridge scheduling is deferred.
+- Local expiry and the production `ACCOUNT_EXPIRY` event use the stored deadline. Schedule installation remains external.
 
 Success:
 
@@ -9926,7 +9926,7 @@ HTTP activation. The first scan starts after 60 seconds and repeats with
 a 60-second fixed delay. There are no automatic ticks in test or prod,
 including mixed profiles, or in non-web processes. See the architecture
 Manager deactivation section for the bounded scan and independent commits.
-This is an internal worker. Production scheduling remains Phase 16.
+The internal `MANAGER_DEACTIVATION` event supports production invocation. Schedule installation remains external.
 
 ---
 
@@ -12017,3 +12017,15 @@ and persists it with the instruction. The quote deadline applies to
 creation. The later worker uses the saved authorization, can charge a lower
 applicable fee, and rejects a fee above the ceiling with
 `AUTHORIZED_FEE_EXCEEDED`.
+
+### Phase 3A internal invocation contract
+
+No public HTTP contract changes. The non-web
+`com.apexbank.modules.account.infrastructure.scheduling.ScheduledJobsHandler` accepts
+a single JSON object of at most 1024 bytes, for example `{"type":"PROFILE_PHOTO_CLEANUP"}`.
+Use only `type` for [listed jobs](architecture.md#production-worker-inventory) except
+`SCHEDULED_PAYMENT`, which also requires a canonical UUID string in `scheduledPaymentId`,
+and the two branch events, which require an ISO instant string in `plannedSlot`.
+Duplicate keys, extra fields and trailing JSON are invalid. Success returns JSON `null`.
+A tick can complete without eligible work or sufficient remaining time. SQS handlers
+use the AWS Records envelope and return `batchItemFailures` separately.

@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.cleanup;
 
+import com.apexbank.shared.scheduling.Production;
 import com.apexbank.modules.auth.application.cleanup.AuthenticationDataCleanup.Result;
 import com.apexbank.modules.auth.infrastructure.persistence.cleanup.AuthenticationCleanupScheduleStore;
 import com.apexbank.modules.configuration.application.BankConfigurationService;
@@ -73,7 +74,8 @@ public class ScheduledAuthenticationCleanup {
     }
 
     static boolean enabled(Environment environment) {
-        return environment.getActiveProfiles().length != 0 && environment.matchesProfiles("(local | test) & !prod")
+        return environment.getActiveProfiles().length != 0 && (environment.matchesProfiles("(local | test) & !prod")
+                || Production.enabled(environment))
                 && environment.getProperty(ENABLED_PROPERTY, Boolean.class, false);
     }
 

@@ -1,5 +1,6 @@
 package com.apexbank.modules.statement.infrastructure;
 
+import com.apexbank.shared.scheduling.Production;
 import com.apexbank.modules.statement.domain.StatementObject;
 import com.apexbank.modules.statement.infrastructure.StatementWorkStore.ReadyCache;
 import com.apexbank.shared.redis.RedisStringStore;
@@ -42,7 +43,7 @@ public class StatementCache {
     }
 
     private boolean enabled(ReadyCache record) {
-        if (!environment.matchesProfiles("local & !prod", "test & !prod")
+        if ((!Production.enabled(environment) && !environment.matchesProfiles("local & !prod", "test & !prod"))
                 || !clock.instant().isBefore(record.expiresAt())) {
             return false;
         }

@@ -1,5 +1,7 @@
 package com.apexbank.modules.account.application.scheduled;
 
+import com.apexbank.shared.scheduling.Production;
+import org.springframework.context.annotation.Conditional;
 import com.apexbank.modules.account.infrastructure.persistence.ScheduledPaymentReadStore;
 import com.apexbank.modules.account.infrastructure.persistence.ScheduledPaymentSyncStore;
 import com.apexbank.modules.account.infrastructure.persistence.ScheduledPaymentSyncStore.DesiredState;
@@ -15,6 +17,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @Slf4j
 @Service
 @RequiredArgsConstructor
+@Conditional(Production.SchedulerCondition.class)
 @ConditionalOnProperty(prefix = "apexbank.scheduling.aws", name = "enabled", havingValue = "true")
 public class ScheduledPaymentRecovery {
 

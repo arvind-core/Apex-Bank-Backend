@@ -2550,3 +2550,11 @@ The database follows these practical rules:
 13. Redis and R2 are supporting services and never replace PostgreSQL as the source of financial truth.
 14. Historical records are retained when operational objects become inactive or closed.
 15. The schema should remain understandable and maintainable rather than introducing complexity only for architectural appearance.
+
+### Phase 3A worker persistence
+
+No schema migration is required. External invocations reuse existing PostgreSQL claims,
+deadlines, retention cutoffs, notification receipts and polling checkpoints. Redis remains
+a mirror for Telegram polling and statement lookup. Keep private `profile-photos/` and
+`statements/` destinations stable. Statement reads still require SHA-256 verification.
+Drain outstanding uploads and exact-key deletions before retiring bucket access.

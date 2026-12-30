@@ -1,15 +1,16 @@
 package com.apexbank.modules.notification.infrastructure.telegram;
 
+import com.apexbank.shared.scheduling.ProviderCondition;
+import org.springframework.context.annotation.Conditional;
 import com.apexbank.modules.notification.application.NotificationTelegramSender;
 import com.apexbank.modules.notification.application.TelegramDeliveryFailure;
 import com.apexbank.shared.telegram.TelegramBot;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 @Component
-@Profile("(local | test) & !prod")
+@Conditional(ProviderCondition.class)
 @ConditionalOnProperty(name = "apexbank.telegram.live-enabled", havingValue = "true")
 @RequiredArgsConstructor
 class TelegramNotificationAdapter implements NotificationTelegramSender {

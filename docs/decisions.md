@@ -1574,3 +1574,13 @@ batch. This allows for Telegram's 24-hour update retention and leaves an
 hour of margin before the seven-day ID threshold. The next nonempty batch
 establishes the new offset. The first-valid-match rule makes replay of
 unconfirmed starts safe. Keep provider requests short and customer-triggered.
+
+### Phase 3A production providers and external workers
+
+The production opt-in and exact job allowlist supersede earlier local-only worker
+restrictions. They keep provider credentials independent of permission to execute a job.
+Reuse private R2 adapters, authenticated SMTP and the existing Telegram client. Preserve
+the statement submission boundary and Telegram's request-driven polling across Lambda
+freezes. Dispatch maintenance synchronously through the existing handler so worker
+transactions and leases remain authoritative. External infrastructure and live provider
+verification are pending. Phase 3B owns trusted ingress, client-IP extraction and HTTP gates.
