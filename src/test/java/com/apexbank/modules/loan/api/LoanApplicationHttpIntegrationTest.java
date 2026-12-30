@@ -33,9 +33,14 @@ import com.apexbank.modules.auth.infrastructure.security.otp.SecureRandomOtpGene
 import com.apexbank.modules.card.support.DebitCardFixtures;
 import com.apexbank.modules.trustscore.application.initialization.TrustScoreInitializationService;
 import com.apexbank.shared.exception.ApexBankException;
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
 import java.math.BigDecimal;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -1501,6 +1506,8 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
 
     @TestConfiguration(proxyBeanMethods = false)
     static class LoanTestConfiguration {
+        private static final String SMTP_TIMEOUT_MILLIS = "15000";
+
         @Bean @ServiceConnection(name = "redis")
         GenericContainer<?> loanRedis() {
             return new GenericContainer<>("redis:7.4-alpine").withExposedPorts(6379);
@@ -1514,12 +1521,35 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
 
         @Bean
         JavaMailSenderImpl loanMailSender(@Qualifier("loanMail") GenericContainer<?> container) {
+            String host = container.getHost();
+            int port = container.getMappedPort(1025);
+            awaitSmtpGreeting(host, port);
+
             var sender = new JavaMailSenderImpl();
-            sender.setHost(container.getHost());
-            sender.setPort(container.getMappedPort(1025));
-            sender.getJavaMailProperties().setProperty("mail.smtp.timeout", "5000");
-            sender.getJavaMailProperties().setProperty("mail.smtp.connectiontimeout", "5000");
+            sender.setHost(host);
+            sender.setPort(port);
+            var properties = sender.getJavaMailProperties();
+            properties.setProperty("mail.smtp.connectiontimeout", SMTP_TIMEOUT_MILLIS);
+            properties.setProperty("mail.smtp.timeout", SMTP_TIMEOUT_MILLIS);
+            properties.setProperty("mail.smtp.writetimeout", SMTP_TIMEOUT_MILLIS);
             return sender;
+        }
+
+        private static void awaitSmtpGreeting(String host, int port) {
+            // HTTP readiness can precede an SMTP greeting on the mapped port.
+            await("Loan Mailpit SMTP greeting")
+                    .atMost(Duration.ofSeconds(30))
+                    .ignoreException(IOException.class)
+                    .until(() -> {
+                        try (var socket = new Socket()) {
+                            socket.connect(new InetSocketAddress(host, port), 1000);
+                            socket.setSoTimeout(1000);
+                            var response = new BufferedReader(new InputStreamReader(
+                                    socket.getInputStream(), StandardCharsets.US_ASCII));
+                            String greeting = response.readLine();
+                            return greeting != null && greeting.startsWith("220 ");
+                        }
+                    });
         }
 
         @Bean @Primary
