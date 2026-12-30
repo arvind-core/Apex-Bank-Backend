@@ -17,9 +17,12 @@ import com.apexbank.modules.organization.application.branch.CreateBranch;
 import com.apexbank.modules.upi.application.initialization.DefaultUpiReservationService;
 import com.apexbank.modules.statement.application.GenerateStatement;
 import com.apexbank.modules.statement.application.StatementWorker;
+import com.apexbank.modules.statement.domain.StatementChecksum;
+import com.apexbank.modules.statement.domain.StatementObject;
 import com.apexbank.modules.statement.domain.StatementRequest;
 import com.apexbank.modules.statement.domain.StatementRequest.Failure;
 import com.apexbank.modules.statement.infrastructure.StatementWorkStore;
+import com.apexbank.modules.statement.infrastructure.StatementWorkStore.ReadyCache;
 import com.apexbank.modules.statement.infrastructure.storage.StatementS3Fixture;
 import com.apexbank.modules.statement.infrastructure.StatementWorkStore.SendOutcome;
 import com.apexbank.shared.security.AuthenticatedIdentity;
@@ -41,6 +44,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -49,7 +53,9 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
@@ -57,6 +63,8 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.BeforeAll;
@@ -65,7 +73,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -78,6 +88,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -100,6 +111,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -148,7 +160,7 @@ class StatementIntegrationTest {
     @Autowired private StatementWorker worker;
     @Autowired private ApplicationEventPublisher events;
     @Autowired private StatementS3Fixture storage;
-    @Autowired private RedisStringStore redis;
+    @MockitoSpyBean private RedisStringStore redis;
     @Autowired private MailProbe mail;
     @Autowired private GenerateStatement generate;
     @Autowired private ExecuteAccountTransfer transfers;
@@ -204,6 +216,9 @@ class StatementIntegrationTest {
     void now() {
         at(NOW);
         storage.losePutAcknowledgment = storage.failGet = storage.failDelete = storage.partial = storage.wrongBinding = false;
+        storage.corruptPut = storage.wrongArtifact = false;
+        storage.beforePut = (_, _) -> {};
+        storage.afterGet = () -> {};
         mail.override = null;
         mail.count = 0;
         jdbc.sql("DELETE FROM statement_request").update();
@@ -296,7 +311,7 @@ class StatementIntegrationTest {
         var lease = claims.stream().flatMap(java.util.Optional::stream).findFirst().orElseThrow();
         assertThat(lease.id()).isEqualTo(request);
         assertThat(work.startInitialSend(lease)).isEmpty();
-        var artifact = work.startUpload(lease, StatementS3Fixture.DESTINATION, 300).orElseThrow();
+        var artifact = startTestUpload(lease, 300);
         assertThat(work.confirmUpload(lease, artifact.id())).isTrue();
         var delivery = work.claimInitialDelivery().orElseThrow();
         assertThat(work.startInitialSend(delivery)).isPresent();
@@ -350,14 +365,14 @@ class StatementIntegrationTest {
         UUID request = submit(owner, key(), account);
         at(SLOT);
         var first = work.claimGeneration().orElseThrow();
-        var abandoned = work.startUpload(first, StatementS3Fixture.DESTINATION, 50).orElseThrow();
+        var abandoned = startTestUpload(first, 50);
         at(first.until());
         var replacement = work.claimGeneration().orElseThrow();
         assertThat(replacement.id()).isEqualTo(first.id());
         assertThat(work.confirmUpload(first, abandoned.id())).isFalse();
         assertThat(work.claimObjectCleanup()).isEmpty();
         assertThat(work.retireUpload(replacement, abandoned.id())).isTrue();
-        var current = work.startUpload(replacement, StatementS3Fixture.DESTINATION, 100).orElseThrow();
+        var current = startTestUpload(replacement, 100);
         assertThat(work.confirmUpload(replacement, current.id())).isTrue();
         var delivery = work.claimInitialDelivery().orElseThrow();
         assertThat(work.startInitialSend(delivery)).isPresent();
@@ -393,7 +408,7 @@ class StatementIntegrationTest {
                 .param("id", request).query(Integer.class).single()).isEqualTo(7);
         at(SLOT);
         var lease = work.claimGeneration().orElseThrow();
-        var artifact = work.startUpload(lease, StatementS3Fixture.DESTINATION, 300).orElseThrow();
+        var artifact = startTestUpload(lease, 300);
         assertThat(work.confirmUpload(lease, artifact.id())).isTrue();
         jdbc.sql("UPDATE customer SET email = 'changed@statements.test' WHERE id = :id").param("id", customerId(owner)).update();
         var delivery = work.claimInitialDelivery().orElseThrow();
@@ -534,6 +549,18 @@ class StatementIntegrationTest {
         at(slot);
         worker.process(new StatementJobRequested(Kind.GENERATION, () -> 22_999));
         authorized(owner, get(ROOT + "/" + request)).andExpect(jsonPath("$.status").value("REQUESTED"));
+        var original = new AtomicReference<byte[]>();
+        storage.beforePut = (object, bytes) -> {
+            var committed = jdbc.sql("""
+                    SELECT content_sha256, expected_size, storage_account, storage_bucket FROM statement_object
+                    WHERE id = :id AND state = 'INTENT'
+                    """).param("id", object.id()).query().singleRow();
+            assertThat(committed.get("content_sha256")).isEqualTo(StatementChecksum.compute(bytes).bytes());
+            assertThat(committed.get("expected_size")).isEqualTo(bytes.length);
+            assertThat(committed.get("storage_account")).isEqualTo(object.destination().account());
+            assertThat(committed.get("storage_bucket")).isEqualTo(object.destination().bucket());
+            original.set(bytes.clone());
+        };
         tick(Kind.GENERATION);
         tick(Kind.GENERATION);
         assertThat(mail.count).isZero();
@@ -543,6 +570,10 @@ class StatementIntegrationTest {
         assertThat(mail.count).isOne();
         var ready = work.readyCache(request).orElseThrow();
         assertThat(ready.expiresAt()).isEqualTo(slot.plusSeconds(86_400));
+        byte[] expectedDigest = MessageDigest.getInstance("SHA-256").digest(original.get());
+        assertThat(ready.object().checksum().bytes()).isEqualTo(expectedDigest);
+        assertThat(ready.object()).isEqualTo(work.readyCache(request).orElseThrow().object());
+        assertThat(ready.object().hashCode()).isEqualTo(work.readyCache(request).orElseThrow().object().hashCode());
 
         String cacheKey = "statement:file:" + request;
         String cooldownKey = "statement:cooldown:" + ready.customerId();
@@ -556,6 +587,7 @@ class StatementIntegrationTest {
                 .andReturn().getResponse().getContentAsByteArray();
         assertThat(redis.get(cacheKey)).hasValue(ready.expiresAt().toEpochMilli() + "|" + ready.object().key());
         assertThat(redis.get(cooldownKey)).hasValue(ready.expiresAt().toEpochMilli() + "|" + request);
+        assertThat(download).isEqualTo(original.get());
         assertThat(latestAttachment(ready.object().filename(), ready.object().mediaType())).isEqualTo(download);
         if (format == StatementRequest.Format.PDF) {
             try (var document = Loader.loadPDF(download)) {
@@ -611,7 +643,8 @@ class StatementIntegrationTest {
         assertThat(redis.get(cacheKey)).isPresent();
         var emailAddress = jdbc.sql("SELECT email FROM customer WHERE id = :id")
                 .param("id", ready.customerId()).query(String.class).single();
-        assertThat(output.getAll()).doesNotContain(ready.object().key(), emailAddress, "PreconditionFailed", "SlowDown");
+        assertThat(output.getAll()).doesNotContain(ready.object().key(), emailAddress, "PreconditionFailed", "SlowDown",
+                HexFormat.of().formatHex(expectedDigest), Base64.getEncoder().encodeToString(expectedDigest));
         storage.remove(ready.object().key());
         authorized(owner, get(file)).andExpect(status().isGone());
         authorized(owner, post(resend)).andExpect(status().isGone());
@@ -627,6 +660,172 @@ class StatementIntegrationTest {
     }
 
     @Test
+    void rejectsResendBeforeTheStatementIsReady() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID request = submit(owner, key(), open(owner, AccountType.SAVINGS));
+        authorized(owner, post(ROOT + "/" + request + "/resend")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("STATEMENT_NOT_READY"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"106000000,202", "105000001,202", "105000000,422", "104999999,422",
+            "45000000,422", "44999999,422", "1,422", "0,410", "-1,410"})
+    void enforcesTheStrictResendAdmissionBoundary(long remainingMicros, int expectedStatus) throws Exception {
+        var statement = readyStatement(StatementRequest.Format.CSV, 0);
+        at(statement.ready().expiresAt().minus(remainingMicros, ChronoUnit.MICROS));
+        var response = authorized(statement.owner(), post(statement.resend())).andExpect(status().is(expectedStatus));
+        if (expectedStatus == 422) {
+            expectWindowClosed(response);
+            authorized(statement.owner(), get(statement.file())).andExpect(status().isOk());
+        } else if (expectedStatus == 410) {
+            response.andExpect(jsonPath("$.code").value("STATEMENT_FILE_EXPIRED"));
+        }
+        assertThat(resendCount(statement.request())).isEqualTo(expectedStatus == 202 ? 1 : 0);
+        assertThat(mail.count).isOne();
+    }
+
+    @Test
+    void rechecksTheWindowAfterStorageAndRollsBackARejectedKey() throws Exception {
+        var statement = readyStatement(StatementRequest.Format.CSV, 0);
+        Instant boundary = statement.ready().expiresAt().minusSeconds(105);
+        var owner = statement.owner();
+        String command = key();
+        at(boundary.minusNanos(1_000));
+        storage.afterGet = () -> at(boundary);
+        long auditCount = statementAuditCount(statement.request());
+        expectWindowClosed(authorized(owner, post(statement.resend()).header("Idempotency-Key", command)));
+        storage.afterGet = () -> {};
+        assertThat(resendCount(statement.request())).isZero();
+        assertThat(statementAuditCount(statement.request())).isEqualTo(auditCount);
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM idempotency_record WHERE user_account_id = :user AND operation_type = 'STATEMENT_RESEND'
+                """).param("user", owner.userId()).query(Long.class).single()).isZero();
+        tick(Kind.MAINTENANCE);
+        assertThat(mail.count).isOne();
+        assertThat(work.readyCache(statement.request())).hasValue(statement.ready());
+        authorized(owner, get(statement.file())).andExpect(status().isOk());
+
+        // Reopen the window on the injected clock to exercise reuse of the very same key and fingerprint.
+        at(boundary.minusNanos(1_000));
+        authorized(owner, post(statement.resend()).header("Idempotency-Key", command)).andExpect(status().isAccepted());
+        assertThat(resendCount(statement.request())).isOne();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rechecksTheWindowAfterWaitingForDatabaseLocks(boolean lockStatement) throws Exception {
+        var statement = readyStatement(StatementRequest.Format.PDF, 0);
+        Instant boundary = statement.ready().expiresAt().minusSeconds(105);
+        at(boundary.minusNanos(1_000));
+        var request = post(statement.resend());
+        if (lockStatement) {
+            request.header("Idempotency-Key", key());
+        }
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var blocked = new TransactionTemplate(transactions).execute(tx -> {
+                if (lockStatement) {
+                    work.lockResendRequest(statement.ready().customerId(), statement.request());
+                } else {
+                    jdbc.sql("SELECT id FROM customer WHERE id = :id FOR UPDATE")
+                            .param("id", statement.ready().customerId()).query(UUID.class).single();
+                }
+                int blocker = jdbc.sql("SELECT pg_backend_pid()").query(Integer.class).single();
+                var response = threads.submit(() -> authorized(statement.owner(), request));
+                awaitResendLock(blocker);
+                at(boundary);
+                return response;
+            });
+            expectWindowClosed(blocked.get(8, TimeUnit.SECONDS));
+        }
+        assertThat(resendCount(statement.request())).isZero();
+        assertThat(mail.count).isOne();
+    }
+
+    @Test
+    void pendingResendsCoalesceAndKeyedReceiptsReplayAfterTheWindowAndExpiry() throws Exception {
+        var statement = readyStatement(StatementRequest.Format.PDF, 0);
+        Instant expiry = statement.ready().expiresAt();
+        String key = key();
+        at(expiry.minusSeconds(106));
+        var accepted = authorized(statement.owner(), post(statement.resend()).header("Idempotency-Key", key))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        at(expiry.minusSeconds(60));
+        var coalesced = authorized(statement.owner(), post(statement.resend())).andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(coalesced).isEqualTo(accepted);
+        int calls = storage.calls().size();
+        assertThat(authorized(statement.owner(), post(statement.resend()).header("Idempotency-Key", key))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString()).isEqualTo(accepted);
+        assertThat(storage.calls()).hasSize(calls);
+        assertThat(work.claimResend()).isPresent().get().satisfies(send ->
+                assertThat(send.lease().until()).isEqualTo(expiry));
+        at(expiry);
+        assertThat(authorized(statement.owner(), post(statement.resend()).header("Idempotency-Key", key))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString()).isEqualTo(accepted);
+        assertThat(storage.calls()).hasSize(calls);
+        authorized(statement.owner(), post(statement.resend())).andExpect(status().isGone());
+        assertThat(resendCount(statement.request())).isOne();
+    }
+
+    @Test
+    void workerSkipsAnImpossibleClaimAndPreservesTheNextActiveLease() throws Exception {
+        var first = readyStatement(StatementRequest.Format.CSV, 0);
+        var second = readyStatement(StatementRequest.Format.PDF, 30);
+        assertThat(second.ready().expiresAt()).isAfter(first.ready().expiresAt());
+        at(first.ready().expiresAt().minusSeconds(107));
+        authorized(first.owner(), post(first.resend())).andExpect(status().isAccepted());
+        at(first.ready().expiresAt().minusSeconds(106));
+        authorized(second.owner(), post(second.resend())).andExpect(status().isAccepted());
+        at(first.ready().expiresAt().minusSeconds(45));
+
+        // Selection must skip the first row even when the expiry sweep has not run.
+        var claim = work.claimResend().orElseThrow();
+        assertThat(claim.artifact().requestId()).isEqualTo(second.request());
+        assertThat(work.claimResend()).isEmpty();
+        assertResendState(first.request(), "QUEUED", 0);
+        // The second claim is still live. Expiry may fail the first row but must leave the live lease alone.
+        assertThat(work.expireResends()).isOne();
+        assertResendState(first.request(), "FAILED", 0);
+        assertResendState(second.request(), "SENDING", 1);
+        assertThat(work.startResendSend(claim.lease())).isPresent();
+        at(second.ready().expiresAt());
+        assertThat(work.expireResends()).isOne();
+        assertResendState(second.request(), "AMBIGUOUS", 1);
+        assertThat(mail.count).isEqualTo(2);
+    }
+
+    @Test
+    void workerDeliversAtOneMicrosecondAboveItsBudgetWithoutUsingTheAdmissionCutoff() throws Exception {
+        var statement = readyStatement(StatementRequest.Format.PDF, 0);
+        Instant expires = statement.ready().expiresAt();
+        at(expires.minusSeconds(106));
+        authorized(statement.owner(), post(statement.resend())).andExpect(status().isAccepted());
+        at(expires.minusSeconds(45).minusNanos(1_000));
+        tick(Kind.MAINTENANCE);
+        tick(Kind.MAINTENANCE);
+        assertResendState(statement.request(), "ACCEPTED", 1);
+        assertThat(mail.count).isEqualTo(2);
+        assertThat(work.readyCache(statement.request())).hasValue(statement.ready());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void retryRequiresBothTheDelayAndStrictProcessingBudget(boolean storageFailure) throws Exception {
+        var statement = readyStatement(StatementRequest.Format.CSV, 0);
+        at(statement.ready().expiresAt().minusSeconds(106));
+        authorized(statement.owner(), post(statement.resend())).andExpect(status().isAccepted());
+        at(statement.ready().expiresAt().minusSeconds(105));
+        storage.failGet = storageFailure;
+        mail.override = AttachmentEmailSender.Outcome.RETRYABLE_REJECTION;
+        tick(Kind.MAINTENANCE);
+        assertResendState(statement.request(), "FAILED", 1);
+        at(statement.ready().expiresAt().minusSeconds(45));
+        tick(Kind.MAINTENANCE);
+        assertResendState(statement.request(), "FAILED", 1);
+        assertThat(mail.count).isEqualTo(storageFailure ? 1 : 2);
+    }
+
+    @Test
     void recoversUploadedIntentAndUsesTheOneAndFiveMinuteMailRetries() throws Exception {
         var owner = actor(UserRole.CUSTOMER);
         UUID account = open(owner, AccountType.SAVINGS);
@@ -636,8 +835,15 @@ class StatementIntegrationTest {
         Instant slot = StatementRequest.nextSlot(requested, 0);
         at(slot);
         storage.losePutAcknowledgment = true;
+        var original = new AtomicReference<byte[]>();
+        var intent = new AtomicReference<StatementObject>();
+        storage.beforePut = (object, contents) -> {
+            intent.set(object);
+            original.set(contents.clone());
+        };
         int initialCalls = storage.calls().size();
         tick(Kind.GENERATION);
+        assertThat(persistedDigest(intent.get())).isEqualTo(MessageDigest.getInstance("SHA-256").digest(original.get()));
         storage.losePutAcknowledgment = false;
         at(slot.plusSeconds(60));
         tick(Kind.GENERATION);
@@ -659,6 +865,8 @@ class StatementIntegrationTest {
         tick(Kind.MAINTENANCE);
         assertThat(mail.count).isEqualTo(3);
         var ready = work.readyCache(request).orElseThrow();
+        assertThat(ready.object()).isEqualTo(intent.get());
+        assertThat(latestAttachment(ready.object().filename(), ready.object().mediaType())).isEqualTo(original.get());
         at(ready.expiresAt());
         storage.failDelete = true;
         tick(Kind.MAINTENANCE);
@@ -671,6 +879,130 @@ class StatementIntegrationTest {
         tick(Kind.MAINTENANCE);
         assertThat(storage.calls()).hasSize(afterFailure + 1);
         assertThat(storage.get(ready.object())).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void confirmationAndLostAcknowledgmentRecoveryRejectCorruptedUploads(boolean loseAcknowledgment) throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID request = scheduleStatement(owner, StatementRequest.Format.CSV);
+        storage.corruptPut = true;
+        storage.losePutAcknowledgment = loseAcknowledgment;
+        var uploaded = new AtomicReference<StatementObject>();
+        storage.beforePut = (object, bytes) -> uploaded.set(object);
+        int before = storage.calls().size();
+        tick(Kind.GENERATION);
+        var artifact = uploaded.get();
+        byte[] digest = artifact.checksum().bytes();
+        if (loseAcknowledgment) {
+            authorized(owner, get(ROOT + "/" + request)).andExpect(jsonPath("$.status").value("PROCESSING"));
+            at(clock.instant().plusSeconds(60));
+            storage.losePutAcknowledgment = false;
+            tick(Kind.GENERATION);
+        }
+        assertThat(storage.calls().subList(before, storage.calls().size()).stream()
+                .filter(call -> call.startsWith("PUT "))).hasSize(1);
+        authorized(owner, get(ROOT + "/" + request)).andExpect(jsonPath("$.status").value("FAILED"));
+        assertThat(persistedDigest(artifact)).isEqualTo(digest);
+        assertThat(work.readyCache(request)).isEmpty();
+        tick(Kind.MAINTENANCE);
+        assertThat(mail.count).isZero();
+        assertThat(storage.contains(artifact.key())).isTrue();
+        at(clock.instant().plusSeconds(240));
+        tick(Kind.MAINTENANCE);
+        assertThat(storage.contains(artifact.key())).isFalse();
+    }
+
+    @Test
+    void integrityFailureBeforeInitialSmtpIsTerminalAndTheStoredObjectIsCleanedUp() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID request = scheduleStatement(owner, StatementRequest.Format.PDF);
+        var uploaded = new AtomicReference<StatementObject>();
+        storage.beforePut = (object, bytes) -> uploaded.set(object);
+        tick(Kind.GENERATION);
+        var artifact = uploaded.get();
+        storage.alterByte(artifact.key(), artifact.size() / 2);
+        tick(Kind.MAINTENANCE);
+        authorized(owner, get(ROOT + "/" + request)).andExpect(jsonPath("$.status").value("FAILED"))
+                .andExpect(jsonPath("$.failureCode").value("STATEMENT_GENERATION_FAILED"));
+        assertThat(mail.count).isZero();
+        assertThat(storage.contains(artifact.key())).isFalse();
+        assertThat(persistedDigest(artifact)).isEqualTo(artifact.checksum().bytes());
+    }
+
+    @ParameterizedTest
+    @EnumSource(StatementRequest.Format.class)
+    void corruptReadyObjectsFailDownloadPreflightAndQueuedDeliveryButStillExpireAndPurge(
+            StatementRequest.Format format, CapturedOutput output) throws Exception {
+        var statement = readyStatement(format, 0);
+        var artifact = statement.ready().object();
+        byte[] original = storage.get(artifact).orElseThrow();
+        String digest = HexFormat.of().formatHex(artifact.checksum().bytes());
+        String cacheKey = "statement:file:" + statement.request();
+        assertThat(redis.get(cacheKey)).hasValue(statement.ready().expiresAt().toEpochMilli() + "|" + artifact.key());
+        storage.alterByte(artifact.key(), artifact.size() / 2);
+        expectIntegrityError(authorized(statement.owner(), get(statement.file()).accept(MediaType.parseMediaType(artifact.mediaType()))),
+                artifact, digest);
+        // An arbitrary Redis value must never act as the digest used to validate bytes.
+        byte[] altered = original.clone();
+        altered[artifact.size() / 2] ^= 1;
+        redis.set(cacheKey, statement.ready().expiresAt().toEpochMilli() + "|" + artifact.key() + "|"
+                + HexFormat.of().formatHex(StatementChecksum.compute(altered).bytes()), Duration.ofMinutes(5));
+        expectIntegrityError(authorized(statement.owner(), post(statement.resend()).header("Idempotency-Key", key())), artifact, digest);
+        assertThat(resendCount(statement.request())).isZero();
+
+        storage.replaceBytes(artifact.key(), original);
+        authorized(statement.owner(), post(statement.resend())).andExpect(status().isAccepted());
+        storage.alterByte(artifact.key(), artifact.size() / 2);
+        tick(Kind.MAINTENANCE);
+        tick(Kind.MAINTENANCE);
+        assertResendState(statement.request(), "FAILED", 1);
+        assertThat(mail.count).isOne();
+        assertThat(work.readyCache(statement.request())).hasValue(statement.ready());
+        assertThat(persistedDigest(artifact)).isEqualTo(artifact.checksum().bytes());
+
+        String photo = "profile-photos/" + UUID.randomUUID() + ".png";
+        storage.seedProfilePhoto(photo, new byte[] {1, 2, 3});
+        at(statement.ready().expiresAt());
+        authorized(statement.owner(), get(statement.file())).andExpect(status().isGone());
+        tick(Kind.MAINTENANCE);
+        assertThat(storage.contains(artifact.key())).isFalse();
+        assertThat(storage.contains(photo)).isTrue();
+        assertThat(persistedDigest(artifact)).isEqualTo(artifact.checksum().bytes());
+        at(statement.ready().expiresAt().plus(Duration.ofDays(6)));
+        tick(Kind.MAINTENANCE);
+        assertThat(jdbc.sql("SELECT count(*) FROM statement_object WHERE id = :id").param("id", artifact.id())
+                .query(Long.class).single()).isZero();
+        assertThat(resendCount(statement.request())).isZero();
+        assertThat(storage.contains(photo)).isTrue();
+        assertThat(output.getAll()).doesNotContain(digest, artifact.key());
+        storage.remove(photo);
+    }
+
+    @Test
+    void redisOutageKeepsThePostgresBackedDownloadAndResendPath() throws Exception {
+        var statement = readyStatement(StatementRequest.Format.CSV, 0);
+        var artifact = statement.ready().object();
+        String cacheKey = "statement:file:" + statement.request();
+        String cooldownKey = "statement:cooldown:" + statement.ready().customerId();
+        doAnswer(_ -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            throw new RedisConnectionFailureException("Fixture statement cache unavailable");
+        }).when(redis).get(cacheKey);
+        for (String key : List.of(cacheKey, cooldownKey)) {
+            doAnswer(_ -> {
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                throw new RedisConnectionFailureException("Fixture statement cache unavailable");
+            }).when(redis).setUntilIfCurrent(org.mockito.ArgumentMatchers.eq(key),
+                    org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(Instant.class));
+        }
+        byte[] result = authorized(statement.owner(), get(statement.file())).andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store, private"))
+                .andReturn().getResponse().getContentAsByteArray();
+        assertThat(artifact.checksum().matches(result)).isTrue();
+        authorized(statement.owner(), post(statement.resend())).andExpect(status().isAccepted());
+        tick(Kind.MAINTENANCE);
+        assertThat(latestAttachment(artifact.filename(), artifact.mediaType())).isEqualTo(result);
     }
 
     @Test
@@ -715,6 +1047,79 @@ class StatementIntegrationTest {
                 SELECT f.transaction_at FROM financial_transaction f JOIN transaction_account_effect e ON e.financial_transaction_id = f.id
                 WHERE e.account_id = :account ORDER BY f.transaction_at DESC LIMIT 1
                 """).param("account", account).query(OffsetDateTime.class).single().toInstant();
+    }
+
+    private ReadyStatement readyStatement(StatementRequest.Format format, long offsetSeconds) throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID request = scheduleStatement(owner, format);
+        at(clock.instant().plusSeconds(offsetSeconds));
+        tick(Kind.GENERATION);
+        tick(Kind.MAINTENANCE);
+        return new ReadyStatement(owner, request, work.readyCache(request).orElseThrow());
+    }
+
+    private UUID scheduleStatement(Actor owner, StatementRequest.Format format) throws Exception {
+        UUID account = open(owner, AccountType.SAVINGS);
+        Instant requested = postedCutoff(account);
+        at(requested);
+        UUID request = submitFormat(owner, account, format, requested);
+        at(StatementRequest.nextSlot(requested, 0));
+        return request;
+    }
+
+    private long resendCount(UUID request) {
+        return jdbc.sql("SELECT count(*) FROM statement_resend WHERE request_id = :id")
+                .param("id", request).query(Long.class).single();
+    }
+
+    private long statementAuditCount(UUID request) {
+        return jdbc.sql("SELECT count(*) FROM audit_log WHERE entity_id = :id")
+                .param("id", request.toString()).query(Long.class).single();
+    }
+
+    private void assertResendState(UUID request, String state, int attempts) {
+        var row = jdbc.sql("SELECT status, attempts FROM statement_resend WHERE request_id = :id")
+                .param("id", request).query().singleRow();
+        assertThat(row).containsEntry("status", state).containsEntry("attempts", attempts);
+    }
+
+    private byte[] persistedDigest(StatementObject object) {
+        return jdbc.sql("SELECT content_sha256 FROM statement_object WHERE id = :id").param("id", object.id())
+                .query(byte[].class).single();
+    }
+
+    private static void expectWindowClosed(ResultActions response) throws Exception {
+        response.andExpect(status().is(422)).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(header().doesNotExist(HttpHeaders.RETRY_AFTER))
+                .andExpect(jsonPath("$.code").value("STATEMENT_RESEND_WINDOW_CLOSED"))
+                .andExpect(jsonPath("$.message").value(
+                        "The statement is too close to expiry to resend by email. You can still download it until it expires."))
+                .andExpect(jsonPath("$.traceId").isNotEmpty());
+    }
+
+    private static void expectIntegrityError(ResultActions response, StatementObject object, String digest) throws Exception {
+        var rejected = response.andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("STATEMENT_SERVICE_UNAVAILABLE"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(rejected).doesNotContain(digest, object.key(), object.destination().account(), object.destination().bucket());
+    }
+
+    private void awaitResendLock(int blocker) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (System.nanoTime() < deadline) {
+            if (jdbc.sql("""
+                    SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND :blocker = ANY(pg_blocking_pids(pid)))
+                    """).param("blocker", blocker).query(Boolean.class).single()) {
+                return;
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(15));
+        }
+        throw new AssertionError("PostgreSQL did not report a resend waiting for the held lock");
+    }
+
+    private record ReadyStatement(Actor owner, UUID request, ReadyCache ready) {
+        String file() { return ROOT + "/" + request + "/file"; }
+        String resend() { return ROOT + "/" + request + "/resend"; }
     }
 
     private UUID submitFormat(Actor owner, UUID account, StatementRequest.Format format, Instant requested) throws Exception {
@@ -806,8 +1211,15 @@ class StatementIntegrationTest {
     }
 
     private UUID tryResend(UUID customer, UUID request, UUID id) {
-        UUID artifact = work.readyCache(request).orElseThrow().object().id();
-        return new TransactionTemplate(transactions).execute(tx -> work.enqueueResend(customer, request, artifact, id, clock.instant()));
+        var ready = work.readyCache(request).orElseThrow();
+        return new TransactionTemplate(transactions).execute(tx -> {
+            work.lockResendRequest(customer, request);
+            return work.enqueueResend(ready, id, clock.instant());
+        });
+    }
+
+    private StatementObject startTestUpload(StatementWorkStore.Lease lease, int size) {
+        return work.startUpload(lease, StatementS3Fixture.DESTINATION, size, StatementChecksum.compute(new byte[size])).orElseThrow();
     }
 
     private UUID submit(Actor owner, String key, UUID account) throws Exception {

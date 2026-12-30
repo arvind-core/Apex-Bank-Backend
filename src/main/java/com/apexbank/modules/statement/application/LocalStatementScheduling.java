@@ -1,5 +1,7 @@
 package com.apexbank.modules.statement.application;
 
+import static com.apexbank.modules.statement.domain.StatementTiming.MAINTENANCE_INTERVAL_MILLIS;
+
 import com.apexbank.shared.scheduling.StatementJobRequested;
 import com.apexbank.shared.scheduling.StatementJobRequested.Kind;
 import java.util.concurrent.TimeUnit;
@@ -16,7 +18,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 class LocalStatementScheduling {
     private final StatementWorker worker;
 
-    @Scheduled(fixedDelay = 60_000)
+    @Scheduled(fixedDelay = MAINTENANCE_INTERVAL_MILLIS)
     void maintenance() {
         tick(Kind.MAINTENANCE);
     }

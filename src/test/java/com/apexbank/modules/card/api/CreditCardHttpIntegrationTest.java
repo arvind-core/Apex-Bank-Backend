@@ -38,6 +38,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicReference;
@@ -995,8 +996,7 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
                 assertThatThrownBy(() -> jdbc.sql("UPDATE " + schema + "." + table + " SET cvv_key_version = 2").update())
                         .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
             }
-            assertThat(jdbc.sql("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1")
-                    .query(String.class).single()).isEqualTo("97");
+            assertThat(upgraded.info().current().getVersion().getVersion()).isEqualTo("97");
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
         }
@@ -1329,18 +1329,20 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void redemptionAndSettlementSerializeAgainstTheExactCreditBalance(boolean settlementWins) throws Exception {
-        setPolicy(false, true, new CreditCardPolicy.Rewards(1, BigDecimal.ONE, Map.of("GENERAL", BigDecimal.valueOf(2))));
-        var fixture = newCutoffCard();
-        String rewardsPath = CARDS + "/" + fixture.card() + "/rewards/redemptions";
-        mvc.perform(authorized(fixture.customer(), withBody(post(rewardsPath), Map.of("points", 12))
-                .header("Idempotency-Key", key()))).andExpect(status().isOk()).andExpect(jsonPath("$.creditBalance").value(2));
-        String key = key();
-        var issued = mvc.perform(authorized(fixture.customer(), settleCredit(fixture.card(), fixture.account(), 2, key, null)))
-                .andExpect(status().isAccepted()).andReturn();
-        String proof = verify(fixture.customer(), fixture.card(), "CREDIT_SETTLEMENT", issued);
-        var settle = authorized(fixture.customer(), settleCredit(fixture.card(), fixture.account(), 2, key, proof));
-        var redeem = authorized(fixture.customer(), withBody(post(rewardsPath), Map.of("points", 8)).header("Idempotency-Key", key()));
+        var initialFreeze = clock.frozen.get();
+        clock.freeze(postingFixtureTime());
         try (var executor = Executors.newSingleThreadExecutor()) {
+            setPolicy(false, true, new CreditCardPolicy.Rewards(1, BigDecimal.ONE, Map.of("GENERAL", BigDecimal.valueOf(2))));
+            var fixture = newCutoffCard();
+            String rewardsPath = CARDS + "/" + fixture.card() + "/rewards/redemptions";
+            mvc.perform(authorized(fixture.customer(), withBody(post(rewardsPath), Map.of("points", 12))
+                    .header("Idempotency-Key", key()))).andExpect(status().isOk()).andExpect(jsonPath("$.creditBalance").value(2));
+            String key = key();
+            var issued = mvc.perform(authorized(fixture.customer(), settleCredit(fixture.card(), fixture.account(), 2, key, null)))
+                    .andExpect(status().isAccepted()).andReturn();
+            String proof = verify(fixture.customer(), fixture.card(), "CREDIT_SETTLEMENT", issued);
+            var settle = authorized(fixture.customer(), settleCredit(fixture.card(), fixture.account(), 2, key, proof));
+            var redeem = authorized(fixture.customer(), withBody(post(rewardsPath), Map.of("points", 8)).header("Idempotency-Key", key()));
             var other = new TransactionTemplate(transactions).execute(tx -> {
                 try {
                     mvc.perform(settlementWins ? settle : redeem).andExpect(status().isOk());
@@ -1356,12 +1358,14 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
             if (!settlementWins) {
                 assertThat(body(result).get("code").asString()).isEqualTo("CREDIT_CARD_SETTLEMENT_BALANCE_CHANGED");
             }
+            assertThat(jdbc.sql("SELECT credit_balance FROM credit_card WHERE id = :card").param("card", fixture.card())
+                    .query(BigDecimal.class).single()).isEqualByComparingTo(settlementWins ? "8" : "10");
+            assertThat(jdbc.sql("""
+                    SELECT count(*) FROM financial_transaction WHERE credit_card_id = :card AND transaction_type = 'CREDIT_CARD_CREDIT_SETTLEMENT'
+                    """).param("card", fixture.card()).query(Long.class).single()).isEqualTo(settlementWins ? 1 : 0);
+        } finally {
+            clock.frozen.set(initialFreeze);
         }
-        assertThat(jdbc.sql("SELECT credit_balance FROM credit_card WHERE id = :card").param("card", fixture.card())
-                .query(BigDecimal.class).single()).isEqualByComparingTo(settlementWins ? "8" : "10");
-        assertThat(jdbc.sql("""
-                SELECT count(*) FROM financial_transaction WHERE credit_card_id = :card AND transaction_type = 'CREDIT_CARD_CREDIT_SETTLEMENT'
-                """).param("card", fixture.card()).query(Long.class).single()).isEqualTo(settlementWins ? 1 : 0);
     }
 
     @Test
@@ -1523,6 +1527,7 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
     @Test
     @Order(Integer.MAX_VALUE - 3)
     void dashboardShowsOnlyUnpaidBilledBalancesAndOrdersSameDayDues() throws Exception {
+        clock.freeze(postingFixtureTime());
         var owner = customerInBranch(75);
         var first = newCutoffCard(owner);
         var second = newCutoffCard(owner);
@@ -2144,6 +2149,14 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
 
     private CutoffCard newCutoffCard() throws Exception {
         return newCutoffCard(customerInBranch(75));
+    }
+
+    private Instant postingFixtureTime() {
+        // Earlier tests can advance the shared ledger beyond the current test clock.
+        Instant latestPosting = jdbc.sql("SELECT max(updated_at) FROM ledger_account")
+                .query(OffsetDateTime.class).single().toInstant();
+        Instant now = clock.instant();
+        return latestPosting.isAfter(now) ? latestPosting : now;
     }
 
     private CutoffCard newCutoffCard(Actor customer) throws Exception {

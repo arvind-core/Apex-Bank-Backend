@@ -7,12 +7,23 @@ import java.util.Optional;
 public interface StatementStorage {
     Optional<Destination> destination();
     void put(StatementObject object, byte[] contents);
+    /** Returns the verified bytes, or empty when the provider confirms the exact object is missing. */
     Optional<byte[]> get(StatementObject object);
     void delete(StatementObject object);
 
-    final class Unavailable extends RuntimeException {
+    sealed class Unavailable extends RuntimeException permits IntegrityFailure {
         public Unavailable() {
-            super("Statement storage is temporarily unavailable.");
+            this("Statement storage is temporarily unavailable.");
+        }
+
+        private Unavailable(String message) {
+            super(message);
+        }
+    }
+
+    final class IntegrityFailure extends Unavailable {
+        public IntegrityFailure() {
+            super("Statement content could not be verified.");
         }
     }
 }

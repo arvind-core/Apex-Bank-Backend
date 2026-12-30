@@ -51,23 +51,24 @@ public class StatementFileTransactions {
     @Transactional(timeout = 5)
     public UUID acceptResend(AuthenticatedIdentity actor, UUID request, String key, StatementObject checked) {
         UUID customer = access.lockCustomer(actor);
-        Instant now = now();
-        var metadata = metadata(customer, request, now);
+        metadata(customer, request, now());
         if (key == null) {
-            return enqueue(customer, metadata, checked, now);
+            return enqueue(customer, request, checked);
         }
         return idempotency.executeWithSnapshot(scope(actor), key, fingerprint(request), Duration.ofHours(24), () -> {
-            UUID delivery = enqueue(customer, metadata, checked, now);
+            UUID delivery = enqueue(customer, request, checked);
             return new Snapshot(delivery, delivery.toString());
         }).reference();
     }
 
-    private UUID enqueue(UUID customer, Metadata metadata, StatementObject checked, Instant now) {
-        var current = artifact(customer, metadata, now).object();
-        if (!current.equals(checked)) {
+    private UUID enqueue(UUID customer, UUID request, StatementObject checked) {
+        work.lockResendRequest(customer, request);
+        Instant now = now();
+        var current = artifact(customer, metadata(customer, request, now), now);
+        if (!current.object().equals(checked)) {
             throw Statements.fileExpired();
         }
-        return work.enqueueResend(customer, metadata.statementRequestId(), current.id(), UUID.randomUUID(), now);
+        return work.enqueueResend(current, UUID.randomUUID(), now);
     }
 
     private Metadata metadata(UUID customer, UUID id, Instant now) {

@@ -75,19 +75,20 @@ final class R2StatementStorage implements StatementStorage, AutoCloseable {
 
     @Override
     public Optional<byte[]> get(StatementObject object) {
-        validate(object);
-        if (object.size() < 1 || object.size() > StatementReport.MAX_BYTES) {
-            throw new Unavailable();
+        if (object.checksum() == null || object.size() < 1 || object.size() > StatementReport.MAX_BYTES) {
+            throw new IntegrityFailure();
         }
+        validate(object);
         long started = System.nanoTime();
+        Optional<byte[]> downloaded;
         try {
-            return client.getObject(request -> request.bucket(destination.bucket()).key(object.key()),
+            downloaded = client.getObject(request -> request.bucket(destination.bucket()).key(object.key()),
                     (response, stream) -> {
                         if (!object.mediaType().equals(response.contentType())
                                 || !Long.valueOf(object.size()).equals(response.contentLength())
                                 || !response.metadata().entrySet().containsAll(metadata(object).entrySet())) {
                             stream.abort();
-                            throw new Unavailable();
+                            return Optional.<byte[]>empty();
                         }
                         byte[] data = new byte[object.size()];
                         try {
@@ -99,10 +100,13 @@ final class R2StatementStorage implements StatementStorage, AutoCloseable {
                                 }
                                 offset += count;
                             }
-                            if (stream.read() >= 0 || System.nanoTime() - started >= TIMEOUT.toNanos()) {
+                            if (stream.read() >= 0) {
+                                stream.abort();
+                                return Optional.<byte[]>empty();
+                            }
+                            if (System.nanoTime() - started >= TIMEOUT.toNanos()) {
                                 throw new Unavailable();
                             }
-                            checkContents(object, data);
                             return Optional.of(data);
                         } catch (IOException | RuntimeException failure) {
                             stream.abort();
@@ -117,6 +121,9 @@ final class R2StatementStorage implements StatementStorage, AutoCloseable {
         } catch (SdkException failure) {
             throw new Unavailable();
         }
+        byte[] contents = downloaded.orElseThrow(IntegrityFailure::new);
+        checkContents(object, contents);
+        return downloaded;
     }
 
     @Override
@@ -151,7 +158,7 @@ final class R2StatementStorage implements StatementStorage, AutoCloseable {
 
     private static void checkContents(StatementObject object, byte[] contents) {
         if (contents.length != object.size() || contents.length > StatementReport.MAX_BYTES) {
-            throw new Unavailable();
+            throw new IntegrityFailure();
         }
         boolean pdf = object.format() == Format.PDF;
         byte[] prefix = pdf ? PDF_MAGIC : CSV_MAGIC;
@@ -164,8 +171,9 @@ final class R2StatementStorage implements StatementStorage, AutoCloseable {
         }
         if (end < prefix.length + suffix.length
                 || !Arrays.equals(contents, 0, prefix.length, prefix, 0, prefix.length)
-                || !Arrays.equals(contents, end - suffix.length, end, suffix, 0, suffix.length)) {
-            throw new Unavailable();
+                || !Arrays.equals(contents, end - suffix.length, end, suffix, 0, suffix.length)
+                || object.checksum() == null || !object.checksum().matches(contents)) {
+            throw new IntegrityFailure();
         }
     }
 

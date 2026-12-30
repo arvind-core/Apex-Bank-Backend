@@ -1251,16 +1251,35 @@ dates in Asia/Kolkata with inclusive `from` and exclusive `until`. The persisted
 cutoff filters posted event timestamps. Each effect uses its posted
 amount and balances. The 24-hour execution window starts at the saved
 slot, and the separate download and cooldown window starts at READY.
-Resends preserve the bytes and expiry. See the
-[statement API](docs/api.md#153-statement-api-overview) for safe errors and
-replay rules.
+PostgreSQL stores a temporary SHA-256 checksum with the upload intent.
+Upload confirmation, recovery, downloads and email use the original
+verified bytes. Resends preserve the original expiry and cooldown. A new
+resend requires more than 105 seconds remaining. HTTP 422
+`STATEMENT_RESEND_WINDOW_CLOSED` leaves download eligibility in place
+until expiry. See the [statement API](docs/api.md#153-statement-api-overview)
+for safe errors and replay rules.
+
+#### Planned upgrade to V98
+
+1. Pause admission of new statement generation requests and let the existing
+   workers finish. Where practical, wait for existing downloadable artifacts
+   to expire naturally.
+2. Stop old statement writers before applying V98. Start the updated writers
+   together after migration.
+3. Keep the original storage destination configured so cleanup can delete
+   legacy objects with a complete stored binding.
+
+V98 preserves existing metadata, expiry, cooldown and retained receipts.
+An unexpired legacy file has no trusted checksum and returns HTTP 503
+for download or fresh resend preflight until expiry. The upgrade does
+not read existing R2 bytes to establish checksums.
 
 #### Isolated statement smoke
 
 Run this from the repository root with Java 25 and local Docker.
 
 ```sh
-./mvnw -B '-Dtest=StatementIntegrationTest#deliversDownloadsAndResendsTheSamePrivateBytes' test
+./mvnw -B '-Dtest=StatementIntegrationTest,StatementMigrationIntegrationTest,StatementWorkerProfileTest,StatementHttpActivationTest,StatementFilesTest,R2StatementStorageTest,SmtpAttachmentEmailSenderTest' test
 ```
 
 [StatementIntegrationTest](src/test/java/com/apexbank/modules/statement/StatementIntegrationTest.java)
@@ -1272,8 +1291,9 @@ generation, delivery and cleanup in the `test` profile. PostgreSQL
 host ports. The S3-compatible stub binds `127.0.0.1` on an ephemeral port
 and MockMvc opens no listening socket. A test-scoped clock advances to the
 stored slot. The fixture and Testcontainers close the stub and containers.
-Run the entire `StatementIntegrationTest` suite for retry, ambiguity and
-cleanup recovery.
+The suite covers corruption, resend admission and worker timing, retries,
+SMTP ambiguity, and cleanup recovery. It verifies S3-compatible
+operations against the loopback fixture.
 
 #### Optional private development check
 
@@ -1498,6 +1518,11 @@ credentials to that bucket with object read, write and delete access. Use a
 dedicated standard-jurisdiction bucket and no public endpoint. The app derives
 the endpoint from the account ID and performs no startup R2 probe. Keep all
 values outside the repository and out of shared logs and Postman exports.
+
+Statement storage also requires `STATEMENT_STORAGE_ENABLED=true` and a
+direct, unmixed `local` profile. Keep the configured destination stable
+through upload recovery and exact-key cleanup. The trusted statement
+checksum lives in PostgreSQL.
 
 To run local object recovery, set `PROFILE_PHOTO_CLEANUP_ENABLED=true`. It
 uses persisted object records and retries after provider failures. Keep the

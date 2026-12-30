@@ -11365,7 +11365,11 @@ PROCESSING
 READY / FAILED
 ```
 
-The generated statement file (PDF or CSV) is stored temporarily in Cloudflare R2 under the dedicated `statements/` folder (separate from `profile-photos/`) and expires 24 hours after READY and is deleted by cleanup. When generation completes (`READY`), the R2 file address and the customer's 24-hour request cooldown are stored in Redis with a 24-hour TTL (`readyAt + 24 hours`).
+The generated PDF or CSV is stored privately in Cloudflare R2 under
+`statements/`. File access ends 24 hours after READY and the cleanup
+worker deletes the object. Redis can cache the R2 address and the customer
+cooldown until `readyAt + 24 hours`. PostgreSQL is authoritative for
+authorization, expiry and artifact integrity.
 
 
 ## 153.1 List Statement Requests
@@ -11558,9 +11562,9 @@ The endpoint is available only when the request is in `READY` state and `now < e
 ### Behaviour
 
 ```text
-Authorize owner and read READY metadata and expiry from PostgreSQL
+Authorize owner and read READY metadata, expiry and integrity information from PostgreSQL
         ↓
-Fetch and validate the privately bound object
+Fetch the privately bound object and verify the exact returned bytes
         ↓
 Recheck owner, object and expiry, then return the attachment
 ```
@@ -11578,7 +11582,7 @@ Possible responses:
 | Request still processing | `409 Conflict` |
 | Generation failed | `409 Conflict` |
 | File expired or R2 confirms the object is missing | `410 Gone` |
-| A required capability is temporarily unavailable | `503 Service Unavailable` |
+| Storage is unavailable or the returned bytes cannot be verified | `503 Service Unavailable` |
 | Request not accessible | `404 Not Found` |
 
 A missing R2 file does not mean the underlying financial history is missing.
@@ -11591,15 +11595,21 @@ A missing R2 file does not mean the underlying financial history is missing.
 POST /api/v1/statements/{statementRequestId}/resend
 ```
 
-This operation allows the customer to send an already-generated statement again while the R2 file is still available and `now < expires_at`.
+This operation queues another email with the original statement attachment.
+A new resend requires a verified READY file and strictly more than
+105 seconds remaining until `expires_at`.
 
 Send an empty body. An optional `Idempotency-Key` retains the original
 `202` receipt for 24 hours for the eligible owner. The receipt contains
-`statementRequestId` and `resendRequestId`. A new resend validates the
-artifact, then rechecks validity and enqueues under the customer lock.
-Concurrent pending resends coalesce. New sends can be queued once per
-minute per statement. A resend reuses the same bytes and preserves the
-original file and cooldown deadlines.
+`statementRequestId` and `resendRequestId`. Subject to authorization,
+metadata availability and the same request fingerprint, replay returns
+that receipt without fetching the object, including after the resend
+window or file expiry. Concurrent requests for an eligible unexpired
+artifact coalesce with an existing pending resend. Only new enqueue
+operations apply the cutoff and the one-minute resend interval. The
+server verifies the artifact and checks the remaining time after the
+customer and statement locks are acquired. A resend preserves the original
+file and cooldown deadlines.
 
 A resend is not treated as a new statement-generation job.
 
@@ -11609,21 +11619,30 @@ A resend is not treated as a new statement-generation job.
 202 Accepted
 ```
 
-The response means the resend request was accepted for asynchronous email delivery. It does not mean the email provider has already completed delivery.
+The response acknowledges an asynchronous request. The admission cutoff
+allows a nominal scheduling opportunity, and delivery depends on worker
+and provider availability.
 
-If the R2 file is no longer available:
-
-```text
-410 Gone
-```
-
-The API does not silently regenerate the file as part of resend.
+- `422 STATEMENT_RESEND_WINDOW_CLOSED` applies to a new resend with 105
+  seconds or less remaining on a still-available file. The message is
+  “The statement is too close to expiry to resend by email. You can still
+  download it until it expires.” The response is no-store and includes a
+  trace ID in the standard error envelope. Download eligibility continues
+  until file expiry.
+- `429 STATEMENT_RESEND_LIMIT_REACHED` applies to new sends inside the
+  one-minute resend interval while the resend window is open.
+- `410 STATEMENT_FILE_EXPIRED` applies at actual expiry or when R2 confirms
+  the object is missing.
+- `503 STATEMENT_SERVICE_UNAVAILABLE` applies when an otherwise available
+  object cannot be read or verified, including legacy files without a
+  trusted checksum.
 
 ---
 
 # 159. Statement Completion Rule
 
-The statement workflow considers the operational request successful only after the generated statement has been accepted by the configured email delivery provider for sending to the customer, according to the project requirement.
+The workflow marks a statement READY after verified storage and SMTP
+acceptance of the initial message with the original verified attachment.
 
 The API therefore distinguishes between:
 
@@ -11649,7 +11668,8 @@ Statement data is generated from the authenticated customer's permitted financia
 
 The API must not expose another customer's account number, balance, transaction or statement data through authorization mistakes.
 
-Statement files are short-lived and are not treated as permanent records.
+Statement files and their internal integrity checksums are temporary.
+Checksums are absent from response DTOs.
 
 ---
 
@@ -11664,11 +11684,12 @@ Common errors include:
 | `STATEMENT_NOT_FOUND` | `404` | Statement request does not exist or is outside the caller's scope |
 | `STATEMENT_ALREADY_PENDING` | `409` | A request is scheduled or processing |
 | `STATEMENT_NOT_READY` | `409` | File cannot be downloaded because generation is not complete |
-| `STATEMENT_FILE_EXPIRED` | `410` | Generated file is no longer available in the short-lived cache |
+| `STATEMENT_FILE_EXPIRED` | `410` | File expiry has arrived or the provider confirms it is missing |
+| `STATEMENT_RESEND_WINDOW_CLOSED` | `422` | A new resend is too close to expiry. Download eligibility continues until expiry |
 | `STATEMENT_REQUEST_LIMIT_REACHED` | `429` | Customer is inside the 24-hour request window |
 | `STATEMENT_RESEND_LIMIT_REACHED` | `429` | A new resend is inside the one-minute resend interval |
 | `STATEMENT_GENERATION_FAILED` | `500` | Statement generation failed |
-| `STATEMENT_SERVICE_UNAVAILABLE` | `503` | Required statement-generation capability is temporarily unavailable |
+| `STATEMENT_SERVICE_UNAVAILABLE` | `503` | A required statement capability is unavailable or the file fails integrity verification |
 
 A failed request can also carry `STATEMENT_LIMIT_EXCEEDED` in its metadata.
 Both formats allow up to 5,000 effects and 4 MiB per complete file. The

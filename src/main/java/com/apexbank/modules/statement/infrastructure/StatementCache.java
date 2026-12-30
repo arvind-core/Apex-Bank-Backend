@@ -27,7 +27,7 @@ public class StatementCache {
             return redis.get("statement:file:" + object.requestId())
                     .filter(value -> value.equals(prefix + object.key()))
                     .map(value -> new StatementObject(object.id(), object.requestId(), object.format(),
-                            value.substring(prefix.length()), object.size(), object.destination()))
+                            value.substring(prefix.length()), object.size(), object.destination(), object.checksum()))
                     .orElse(object);
         } catch (DataAccessException unavailable) {
             return object;

@@ -2494,9 +2494,14 @@ Cloudflare R2 stores binary objects in separate folders/prefixes by purpose:
 - `profile-photos/` for customer profile pictures
 - `statements/` for generated account statement files (PDF/CSV)
 
-Keeping statements in a dedicated `statements/` folder allows an R2 lifecycle rule or background cleanup worker to delete generated statement files after the 24-hour READY window without affecting customer profile pictures.
+The cleanup worker deletes expired statements by their exact stored key and
+destination. Profile photos use their own storage references.
 
-The system does not keep a statement fingerprint in V1.
+PostgreSQL records a temporary SHA-256 checksum over the exact final PDF or
+CSV bytes in the upload intent. Upload confirmation, recovery, download,
+and every email attachment read verify the returned bytes against that
+checksum. Only verified bytes may be sent to a customer. The checksum is
+internal to the artifact and is removed by the existing metadata purge.
 
 ### 24-hour cooldown and night-generation timing rules
 
@@ -2504,19 +2509,22 @@ To avoid any mismatch between when a customer requests a statement (for example,
 
 1. **While `REQUESTED` or `PROCESSING` (4:00 PM to 12:00 AM):** The customer cannot submit another statement request because an active request is already pending generation. If the customer attempts a new request, the API informs them that their statement request is currently scheduled/processing.
 2. **When generation completes (`READY` at 12:00 AM):**
-   - The generated PDF/CSV file is uploaded to Cloudflare R2 under `statements/` (configured for automatic deletion after 24 hours).
-   - The R2 file location/key and the customer's 24-hour cooldown timer are stored in Redis with a **24-hour TTL starting from generation completion (`readyAt`)** (and `ready_at` / `expires_at` are recorded on `statement_request` in PostgreSQL as the fallback source of truth if Redis is unavailable).
+   - The verified PDF/CSV is stored privately under `statements/`, and the initial email has been accepted by SMTP.
+   - PostgreSQL records `ready_at` and `expires_at`. Redis can cache the file address and the cooldown until that same deadline.
 3. **During the 24-hour `READY` window:**
    - The customer cannot request a new statement and is shown the exact remaining cooldown time before a new statement can be requested.
-   - The customer has two actions available for the existing statement: **Download** the statement or **Resend** it to their email. Both operations read the R2 file address from Redis (falling back to PostgreSQL if Redis is unavailable) and stream/fetch the file from Cloudflare R2.
-4. **After the 24-hour `READY` window expires:** The Redis keys expire, the R2 file is automatically deleted, and the customer can request a new statement.
+   - The customer can download a verified file. A new email resend requires strictly more than 105 seconds remaining and is subject to the one-minute interval. Download eligibility continues until the original expiry.
+4. **After the 24-hour `READY` window expires:** File access and the Redis entries expire, the customer can request a new statement, and the worker deletes the object asynchronously.
 
 A statement request is marked successful after the generated statement has been stored in R2 and accepted by the email delivery provider for sending.
 Cooldown and access end at the stored expiry even during a cache outage or
-delayed deletion. A resend reuses the same bytes, preserves the deadlines
-and has a separate one-minute interval for new sends. Changes to the
-destination email revision suppress queued delivery. An uncertain SMTP
-acceptance is terminal for its attempt to avoid duplicate sends.
+delayed deletion. Resends reuse the original verified bytes and preserve
+the deadlines. The admission cutoff provides a nominal scheduling
+opportunity. Already queued work uses the actual execution budget.
+Eligible pending resends coalesce, and an authorized retained receipt can
+be replayed within its retention period. Changes to the destination email
+revision suppress queued delivery. An uncertain SMTP acceptance is
+terminal for its attempt to avoid duplicate sends.
 
 Statements require authenticated access and use the fixed bank identity/branding.
 
@@ -2956,8 +2964,8 @@ It can be added later as a separate account lifecycle if the project needs it.
 51. Redis failure must not create incorrect financial state and is treated as a cache miss where possible.
 52. R2 failure for optional objects such as profile pictures must not bring down unrelated APIs or application functions.
 53. A customer cannot request a new statement while a statement request is pending or within 24 hours after a statement becomes ready.
-54. The 24-hour statement cooldown and R2 file address are stored in Redis using a 24-hour TTL.
-55. Generated statement files are stored in Cloudflare R2 under a dedicated statements folder for 24 hours and are not permanent financial records.
+54. PostgreSQL is authoritative for the statement cooldown and R2 file address. Redis may cache both up to the original expiry.
+55. Generated statement files use the dedicated Cloudflare R2 statements prefix, stay accessible for 24 hours after READY, and are deleted asynchronously.
 56. Previous and resulting account balances remain available for statement generation and internal reads. Normal customer transaction list and detail responses expose only account ID, direction and amount on each owned account effect.
 57. Transactions do not record whether they were created from a money request, scheduled payment or statement request.
 58. Scheduled account suspension and closure operations are idempotent and safe to retry.
@@ -2968,7 +2976,7 @@ It can be added later as a separate account lifecycle if the project needs it.
 63. Failed financial transactions are retained and do not create accounting movement for money that was not moved. 
 64. Customer account balance effects are stored separately for each affected account using previous and updated balances. 
 65. Branch financial effects are stored separately from customer transaction history. 
-66. Statement fingerprinting is not used in V1. 
+66. A temporary SHA-256 checksum in PostgreSQL verifies the exact original statement PDF or CSV bytes. Only verified bytes may be downloaded or emailed. The checksum is purged with the artifact metadata and has no customer tracking, deduplication, or financial history purpose.
 67. Notification delivery failure must not roll back a successful financial transaction. 
 68. Notification stores logical notification state; channel-specific delivery state is stored in separate NotificationDelivery records. 
 69. Notification processing is asynchronous through SNS and independent SQS delivery paths for each external channel. 
