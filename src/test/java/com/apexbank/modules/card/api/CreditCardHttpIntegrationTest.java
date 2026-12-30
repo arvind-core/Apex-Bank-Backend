@@ -1,5 +1,6 @@
 package com.apexbank.modules.card.api;
 
+import com.apexbank.shared.security.ProductionHttpFixture;
 import com.apexbank.modules.notification.NotificationAssertions;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
@@ -224,7 +225,7 @@ class CreditCardHttpIntegrationTest extends DebitCardFixtures {
 
         jdbc.sql("UPDATE credit_card SET number_ciphertext = :number WHERE id = :id")
                 .param("number", original).param("id", card).update();
-        var number = body(mvc.perform(withBody(post(path), proof).header(HttpHeaders.AUTHORIZATION, access))
+        var number = body(ProductionHttpFixture.proxy(mvc).perform(withBody(post(path), proof).header(HttpHeaders.AUTHORIZATION, access))
                 .andExpect(status().isOk()).andReturn());
         assertThat(number.propertyNames()).containsExactlyInAnyOrder("cardNumber", "displayDurationSeconds");
         assertThat(number.get("cardNumber").asString().matches("0[0-9]{15}")).isTrue();

@@ -1,6 +1,8 @@
 package com.apexbank.modules.auth.api.session;
 
 import com.apexbank.shared.security.AuthBrowserOrigin;
+import com.apexbank.shared.security.AuthHttpActivation;
+import org.springframework.core.env.Environment;
 import com.apexbank.modules.auth.api.security.RefreshTokenCookie;
 import com.apexbank.modules.auth.api.security.AuthRequestBody;
 import com.apexbank.modules.auth.application.session.SessionService;
@@ -10,7 +12,7 @@ import java.time.Instant;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
-import org.springframework.context.annotation.Profile;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -22,14 +24,17 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/v1/auth")
-@Profile({"local & !prod", "test & !prod"})
+@Conditional(com.apexbank.shared.security.AuthHttpActivation.SupportedProfile.class)
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 @ConditionalOnProperty(name = {"apexbank.auth.jwt.enabled", "apexbank.auth.session.enabled",
         "apexbank.auth.session.http-enabled"}, havingValue = "true")
 class SessionController {
     private final SessionService sessions;
 
-    SessionController(SessionService sessions) {
+    private final Environment environment;
+
+    SessionController(SessionService sessions, Environment environment) {
+        this.environment = environment;
         this.sessions = sessions;
     }
 
@@ -37,7 +42,7 @@ class SessionController {
     ResponseEntity<AccessResponse> refresh(@AuthenticationPrincipal AuthenticatedIdentity actor,
                                            HttpServletRequest request) {
         String credential = readCredential(request);
-        var rotated = sessions.rotateCustomer(credential, expectedUserId(actor), request.getRemoteAddr());
+        var rotated = sessions.rotateCustomer(credential, expectedUserId(actor), AuthHttpActivation.requireTrustedClientIp(environment, request));
         return rotationResponse(rotated);
     }
 
@@ -45,7 +50,7 @@ class SessionController {
     ResponseEntity<Void> logout(@AuthenticationPrincipal AuthenticatedIdentity actor,
                                 HttpServletRequest request) {
         String credential = readCredential(request);
-        sessions.revoke(credential, expectedUserId(actor), request.getRemoteAddr());
+        sessions.revoke(credential, expectedUserId(actor), AuthHttpActivation.requireTrustedClientIp(environment, request));
         return logoutResponse();
     }
 

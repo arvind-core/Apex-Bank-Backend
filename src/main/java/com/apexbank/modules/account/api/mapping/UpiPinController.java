@@ -1,6 +1,8 @@
 package com.apexbank.modules.account.api.mapping;
 
 import com.apexbank.modules.account.api.AccountHttpEnabled;
+import com.apexbank.modules.account.application.query.UpiPinStatus;
+import org.springframework.web.bind.annotation.GetMapping;
 import com.apexbank.modules.auth.application.otp.CustomerAccountOtp.Challenge;
 import com.apexbank.modules.auth.application.otp.UpiPinOperations;
 import com.apexbank.modules.auth.application.otp.UpiPinOperations.Operation;
@@ -38,8 +40,17 @@ class UpiPinController {
     private static final String JSON = MediaType.APPLICATION_JSON_VALUE;
 
     private final UpiPinOperations pins;
+    private final UpiPinStatus status;
     private final JsonMapper json;
     private final Environment environment;
+
+    record Status(boolean configured) {}
+
+    @GetMapping(path = PATH + "/status", produces = JSON)
+    ResponseEntity<Status> status(@AuthenticationPrincipal AuthenticatedIdentity actor) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore().cachePrivate())
+                .body(new Status(status.configured(actor)));
+    }
 
     @PostMapping(path = PATH + "/setup", consumes = JSON, produces = JSON)
     ResponseEntity<Challenge> setup(@AuthenticationPrincipal AuthenticatedIdentity actor, HttpServletRequest request,
@@ -64,7 +75,7 @@ class UpiPinController {
                                      HttpServletRequest request, InputStream body) {
         var input = payload(json, request, body, Set.of("code"));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(pins.verifyChallenge(actor, uuid(challengeId),
-                text(input, "code"), AuthHttpActivation.requireDirectClientIp(environment, request)));
+                text(input, "code"), AuthHttpActivation.requireTrustedClientIp(environment, request)));
     }
 
     private ResponseEntity<Challenge> submit(AuthenticatedIdentity actor, Operation operation, HttpServletRequest request,
@@ -75,7 +86,7 @@ class UpiPinController {
         var input = payload(json, request, body, fields);
         String challenge = optionalText(input, "verificationChallengeId");
         return pins.submit(actor, operation, change ? text(input, "currentPin") : null, text(input, "newPin"),
-                        challenge == null ? null : uuid(challenge), AuthHttpActivation.requireDirectClientIp(environment, request))
+                        challenge == null ? null : uuid(challenge), AuthHttpActivation.requireTrustedClientIp(environment, request))
                 .map(issued -> ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(issued))
                 .orElseGet(() -> ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build());
     }

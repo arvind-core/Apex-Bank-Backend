@@ -133,7 +133,7 @@ class MoneyRequestsController {
         var body = paymentPayload(json, request, input, Set.of("sourceAccountId"), false, true);
         String proof = optionalText(body, "verificationChallengeId");
         var result = transfers.submitMoneyRequest(actor, uuid(id), uuid(text(body, "sourceAccountId")), text(body, "upiPin"),
-                key(request), proof == null ? null : uuid(proof), AuthHttpActivation.requireDirectClientIp(environment, request),
+                key(request), proof == null ? null : uuid(proof), AuthHttpActivation.requireTrustedClientIp(environment, request),
                 quoteId(body));
         return switch (result) {
             case NeedsVerification pending -> response(HttpStatus.ACCEPTED, pending.challenge());
@@ -152,7 +152,7 @@ class MoneyRequestsController {
                              HttpServletRequest request, InputStream input) {
         var body = payload(json, request, input, Set.of("code"));
         return response(HttpStatus.OK, transfers.verifyMoneyRequest(actor, uuid(challengeId), text(body, "code"),
-                AuthHttpActivation.requireDirectClientIp(environment, request)));
+                AuthHttpActivation.requireTrustedClientIp(environment, request)));
     }
 
     @PostMapping(PATH + "/{id}/decline")

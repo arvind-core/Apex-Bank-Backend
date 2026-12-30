@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.api.login;
 
+import com.apexbank.shared.security.ProductionHttpFixture;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.branchtransfer.RelocateAccount;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
@@ -141,6 +142,28 @@ class LoginHttpLifecycleIntegrationTest {
     private static final String STEP_UP = "/api/v1/admin/employee-provisioning/step-up";
     private static final String LEDGER = "/api/v1/admin/ledger/central";
     private static final String ACCOUNTS = "/api/v1/accounts";
+    private static Map<String, Object> pinReadState(JdbcClient jdbc, UUID owner) {
+        return jdbc.sql("""
+                SELECT u.auth_revision,
+                    (SELECT count(*) FROM account WHERE customer_id = c.id) AS accounts,
+                    (SELECT count(*) FROM customer_upi_pin WHERE customer_id = c.id) AS credentials,
+                    (SELECT count(*) FROM audit_log) AS audits,
+                    (SELECT count(*) FROM notification) AS notices,
+                    (SELECT count(*) FROM financial_transaction) AS transactions,
+                    (SELECT count(*) FROM idempotency_record) AS receipts,
+                    (SELECT count(*) FROM otp_challenge) AS challenges,
+                    (SELECT sum(attempt_count) FROM otp_challenge) AS attempts
+                FROM user_account u JOIN customer c ON c.user_account_id = u.id WHERE u.id = :owner
+                """).param("owner", owner).query().singleRow();
+    }
+
+    private void assertPinStatus(String bearer, boolean configured) throws Exception {
+        mvc.perform(get(PINS + "/status").header(HttpHeaders.AUTHORIZATION, bearer))
+                .andExpect(status().isOk()).andExpect(content().contentType("application/json"))
+                .andExpect(header().string("Cache-Control", "no-store, private"))
+                .andExpect(content().string("{\"configured\":" + configured + "}"));
+    }
+
     private static final String PINS = "/api/v1/upis/pin";
     private static final String MONEY_REQUESTS = "/api/v1/money-requests";
     static final String PIN_TEST_PEPPER = "UFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFA=";
@@ -251,7 +274,7 @@ class LoginHttpLifecycleIntegrationTest {
             java.util.concurrent.Callable<MvcResult> complete = () -> {
                 assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
                 return mvc.perform(jsonPost(COMPLETE, challengeBody(id, currentCode))
-                        .header(HttpHeaders.ORIGIN, "http://localhost:8080")
+                        .header(HttpHeaders.ORIGIN, browserOrigin())
                         .header("Sec-Fetch-Site", "same-origin")).andReturn();
             };
             var first = executor.submit(complete);
@@ -286,11 +309,7 @@ class LoginHttpLifecycleIntegrationTest {
         mvc.perform(jsonPost("/api/v1/admin/admins", json.writeValueAsString(ADDITIONAL_ADMIN.fields()))
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + access).header("Idempotency-Key", UUID.randomUUID().toString()))
                 .andExpect(status().isForbidden());
-        mvc.perform(post(AUTH + "/refresh")
-                .header("X-ApexBank-Session", "1")
-                .header(HttpHeaders.COOKIE, cookie.substring(0, cookie.indexOf(';')))
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + access))
-                .andExpect(status().isForbidden()).andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+        checkCustomerSession(cookie, access);
 
         var staleRole = tokens.issueAccessToken(UUID.fromString(userId), UserRole.ADMIN);
         mvc.perform(get(ME).header(HttpHeaders.AUTHORIZATION, "Bearer " + staleRole.tokenValue()))
@@ -299,8 +318,22 @@ class LoginHttpLifecycleIntegrationTest {
                 .param("id", UUID.fromString(userId)).update();
         mvc.perform(get(ME).header(HttpHeaders.AUTHORIZATION, "Bearer " + access))
                 .andExpect(status().isUnauthorized());
+        mvc.perform(get(PINS + "/status").header(HttpHeaders.AUTHORIZATION, "Bearer " + access))
+                .andExpect(status().isUnauthorized());
         mvc.perform(jsonPost(COMPLETE, challengeBody(id, currentCode)))
                 .andExpect(status().isBadRequest()).andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+    }
+
+    String browserOrigin() {
+        return "http://localhost:8080";
+    }
+
+    void checkCustomerSession(String cookie, String access) throws Exception {
+        mvc.perform(post(AUTH + "/refresh")
+                .header("X-ApexBank-Session", "1")
+                .header(HttpHeaders.COOKIE, cookie.substring(0, cookie.indexOf(';')))
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + access))
+                .andExpect(status().isForbidden()).andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
     }
 
     @Test
@@ -331,6 +364,24 @@ class LoginHttpLifecycleIntegrationTest {
         var owner = registerAndSignIn("upi-pin-owner", "9500000136");
         var other = registerAndSignIn("upi-pin-other", "9500000137");
         var actor = (AuthenticatedIdentity) jwtAuthentication(owner.bearer()).getPrincipal();
+        mvc.perform(get(PINS + "/status")).andExpect(status().isUnauthorized());
+        mvc.perform(get(PINS + "/status").header(HttpHeaders.AUTHORIZATION, "Bearer invalid"))
+                .andExpect(status().isUnauthorized());
+        var beforeRead = pinReadState(jdbc, owner.userId());
+        assertThat(beforeRead).containsEntry("accounts", 0L).containsEntry("credentials", 0L);
+        assertPinStatus(owner.bearer(), false);
+        assertThat(pinReadState(jdbc, owner.userId())).isEqualTo(beforeRead);
+        var gateway = ProductionHttpFixture.gateway(mvc);
+        gateway.perform(get(PINS + "/status").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isForbidden());
+        gateway.perform(get("/actuator/health/liveness")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.details").doesNotExist()).andExpect(jsonPath("$.components").doesNotExist());
+        var proxy = ProductionHttpFixture.proxy(mvc);
+        for (String path : List.of("/actuator/health", "/actuator/metrics", "/internal")) {
+            proxy.perform(get(path).header(HttpHeaders.AUTHORIZATION, owner.bearer())).andExpect(status().isForbidden());
+        }
+        proxy.perform(get(PINS + "/status").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.configured").value(false));
         String initialPin = "047163";
         String changedPin = "905137";
         String resetPin = "761038";
@@ -350,6 +401,9 @@ class LoginHttpLifecycleIntegrationTest {
                 .isInstanceOfSatisfying(ApexBankException.class, error -> assertThat(error.getErrorCode()).isEqualTo("UPI_PIN_NOT_SET"));
 
         String beforeMail = latestMail();
+        gateway.perform(pinRequest(owner, "setup", null, initialPin, null))
+                .andExpect(status().isForbidden());
+        assertThat(latestMail()).isEqualTo(beforeMail);
         String setup = openPinChallenge(owner, "setup", null, initialPin);
         String setupCode = latestCode(6, owner.email(), beforeMail);
         mvc.perform(verifyPinRequest(other, setup, setupCode)).andExpect(status().isForbidden());
@@ -357,14 +411,20 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_CHALLENGE"));
         String wrongCode = (setupCode.startsWith("0") ? "1" : "0") + setupCode.substring(1);
         mvc.perform(verifyPinRequest(owner, setup, wrongCode)).andExpect(status().isBadRequest());
+        assertPinStatus(owner.bearer(), false);
         mvc.perform(verifyPinRequest(owner, setup, setupCode)).andExpect(status().isOk());
         mvc.perform(pinRequest(other, "setup", null, initialPin, setup)).andExpect(status().isForbidden());
         mvc.perform(pinRequest(owner, "setup", null, changedPin, setup)).andExpect(status().isForbidden());
-        mvc.perform(pinRequest(owner, "setup", null, initialPin, setup))
+        proxy.perform(pinRequest(owner, "setup", null, initialPin, setup))
                 .andExpect(status().isNoContent()).andExpect(content().string(""));
         mvc.perform(pinRequest(owner, "setup", null, initialPin, setup))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("UPI_PIN_ALREADY_SET"));
         var credential = pinCredential(jdbc, owner);
+        var configuredState = pinReadState(jdbc, owner.userId());
+        assertPinStatus(owner.bearer(), true);
+        assertPinStatus(other.bearer(), false);
+        assertThat(pinReadState(jdbc, owner.userId())).isEqualTo(configuredState);
+        assertThat(pinCredential(jdbc, owner)).isEqualTo(credential);
         assertPinChangeNotices(jdbc, reconciliation, owner, "UPI_PIN_SETUP");
         assertThat(credential.hash()).startsWith("$argon2id$").doesNotContain(initialPin, PIN_TEST_PEPPER);
         var challenge = jdbc.sql("""
@@ -418,6 +478,7 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("STRONG_AUTHENTICATION_REQUIRED"));
         assertThat(paymentProofState(jdbc, expired)).isEqualTo("VERIFIED");
 
+        assertPinStatus(owner.bearer(), true);
         var changed = pinCredential(jdbc, owner);
         try (var executor = Executors.newFixedThreadPool(5)) {
             var start = new CountDownLatch(1);
@@ -454,12 +515,14 @@ class LoginHttpLifecycleIntegrationTest {
         assertThat(pinCredential(jdbc, owner)).isEqualTo(changed);
         assertPinChangeNotices(jdbc, reconciliation, owner, "UPI_PIN_SETUP", "UPI_PIN_CHANGE");
 
+        assertPinStatus(owner.bearer(), true);
         String reset = verifiedPinChallenge(owner, "reset", null, resetPin);
         mvc.perform(pinRequest(owner, "reset", null, resetPin, reset)).andExpect(status().isNoContent());
         mvc.perform(pinRequest(owner, "reset", null, resetPin, reset)).andExpect(status().isForbidden());
         assertThatThrownBy(() -> pins.authenticateForPayment(actor, resetPin))
                 .isInstanceOfSatisfying(ApexBankException.class,
                         error -> assertThat(error.getErrorCode()).isEqualTo("UPI_PIN_TEMPORARILY_BLOCKED"));
+        assertPinStatus(owner.bearer(), true);
         var counters = redis.keys("apexbank:auth:otp:rl:v1:{otp-rl}:upi:pin:failures:*");
         assertThat(counters).hasSize(1);
         redis.expire(counters.iterator().next(), Duration.ZERO);
@@ -480,6 +543,18 @@ class LoginHttpLifecycleIntegrationTest {
         assertThat(pinAudit(jdbc, owner, "UPI_PIN_ATTEMPT_FAILED")).isEqualTo(5);
         assertThat(pinAudit(jdbc, owner, "UPI_PIN_TEMPORARILY_BLOCKED")).isOne();
         assertPinChangeNotices(jdbc, reconciliation, owner, "UPI_PIN_SETUP", "UPI_PIN_CHANGE", "UPI_PIN_RESET");
+        var store = mvc.getDispatcherServlet().getWebApplicationContext()
+                .getBean(com.apexbank.modules.auth.application.session.SessionSecurityStore.class);
+        assertThat(store.revoke(actor.customerSessionId(), clock.instant().plusSeconds(7200))).isTrue();
+        proxy.perform(get(PINS + "/status").header(HttpHeaders.AUTHORIZATION, owner.bearer()))
+                .andExpect(status().isUnauthorized());
+        clock.advance(Duration.ofHours(3));
+        try {
+            proxy.perform(get(PINS + "/status").header(HttpHeaders.AUTHORIZATION, other.bearer()))
+                    .andExpect(status().isUnauthorized());
+        } finally {
+            clock.advance(Duration.ofHours(-3));
+        }
         assertThat(output.getAll()).doesNotContain(credential.hash(), pinCredential(jdbc, owner).hash(), PIN_TEST_PEPPER,
                 "newPin=" + initialPin, "currentPin=" + changedPin, pinBody(null, resetPin, null));
     }
@@ -585,7 +660,8 @@ class LoginHttpLifecycleIntegrationTest {
         mvc.perform(get(ME).header(HttpHeaders.AUTHORIZATION, adminBearer))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.role").value("ADMIN"));
         BigDecimal opening = position(adminBearer);
-        mvc.perform(jsonPost(LEDGER + "/injections", """
+        var proxy = ProductionHttpFixture.proxy(mvc);
+        proxy.perform(jsonPost(LEDGER + "/injections", """
                 {"amount":75,"reason":"Employee onboarding fixture"}
                 """).header(HttpHeaders.AUTHORIZATION, adminBearer).header("Idempotency-Key", UUID.randomUUID().toString()))
                 .andExpect(status().isCreated());
@@ -598,8 +674,12 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_CHALLENGE"));
         Provisioned manager = provision(FIRST_ADMIN, adminBearer, FIRST_MANAGER, UserRole.MANAGER, false);
         String managerBearer = bearer(loginEmployee(FIRST_MANAGER, UserRole.MANAGER));
+        for (String employee : List.of(managerBearer, adminBearer)) {
+            proxy.perform(get(PINS + "/status").header(HttpHeaders.AUTHORIZATION, employee))
+                    .andExpect(status().isForbidden());
+        }
         var assigned = createBranch(adminBearer, manager, "MAILPIT-TEST");
-        mvc.perform(get("/api/v1/manager/branches").header(HttpHeaders.AUTHORIZATION, managerBearer))
+        proxy.perform(get("/api/v1/manager/branches").header(HttpHeaders.AUTHORIZATION, managerBearer))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.branches.length()").value(1))
                 .andExpect(jsonPath("$.branches[0].branchId").value(assigned.toString()));
         mvc.perform(jsonPost("/api/v1/admin/admins", json.writeValueAsString(ADDITIONAL_ADMIN.fields()))
@@ -1223,7 +1303,7 @@ class LoginHttpLifecycleIntegrationTest {
                 .andExpect(status().isForbidden());
         mvc.perform(createCustomUpi(owner, savings, UUID.randomUUID(), "duplicate")
                         .header("Idempotency-Key", UUID.randomUUID()))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
 
         UUID firstKey = UUID.randomUUID();
         var first = response(mvc.perform(createCustomUpi(owner, savings, firstKey, "Apex.Pay"))

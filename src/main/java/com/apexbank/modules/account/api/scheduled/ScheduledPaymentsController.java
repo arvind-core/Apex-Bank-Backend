@@ -108,7 +108,7 @@ class ScheduledPaymentsController {
         var result = payments.create(actor, uuid(text(body, "sourceAccountId")), text(body, "sourceUpiId"), address,
                 amount.decimalValue(), at, optionalText(body, "remark"), text(body, "upiPin"),
                 keys.size() == 1 ? keys.getFirst() : null, proof == null ? null : uuid(proof),
-                AuthHttpActivation.requireDirectClientIp(environment, request), quoteId(body));
+                AuthHttpActivation.requireTrustedClientIp(environment, request), quoteId(body));
         return switch (result) {
             case Created created -> {
                 if (!created.replayed()) {
@@ -125,7 +125,7 @@ class ScheduledPaymentsController {
                              HttpServletRequest request, InputStream input) {
         var body = payload(json, request, input, Set.of("code"));
         return response(HttpStatus.OK, payments.verify(actor, uuid(challengeId), text(body, "code"),
-                AuthHttpActivation.requireDirectClientIp(environment, request)));
+                AuthHttpActivation.requireTrustedClientIp(environment, request)));
     }
 
     @GetMapping(path = PATH, produces = JSON)

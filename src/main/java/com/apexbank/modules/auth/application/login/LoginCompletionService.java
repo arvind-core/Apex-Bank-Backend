@@ -34,7 +34,7 @@ final class LoginCompletionService {
     private final AuditRecorder auditRecorder;
     private final Clock clock;
     private final ManagerReactivationStore reactivation;
-    private final boolean cardRevealEnabled;
+    private final boolean bindCustomerSession;
 
     LoginCompletionService(LoginOtpOperations otp, UserAccountRepository accounts,
                            TokenOperations tokens, AuditRecorder auditRecorder, Clock clock,
@@ -45,7 +45,7 @@ final class LoginCompletionService {
         this.auditRecorder = auditRecorder;
         this.clock = clock;
         this.reactivation = reactivation;
-        this.cardRevealEnabled = AuthHttpActivation.cardNumberReveal(environment) || AuthHttpActivation.cardCvvReveal(environment);
+        this.bindCustomerSession = AuthHttpActivation.bindCustomerSession(environment);
     }
 
     Result completeCustomer(UUID challengeId, String code, String trustedClientIp) {
@@ -84,7 +84,7 @@ final class LoginCompletionService {
             auditRecorder.recordActorEvent(identity.userId(), identity.role().name(), null,
                     "LOGIN_SUCCEEDED", "USER_ACCOUNT", identity.userId().toString());
             UUID generation = reactivation.accessGeneration(account);
-            boolean bindSession = cardRevealEnabled && identity.role() == UserRole.CUSTOMER;
+            boolean bindSession = bindCustomerSession && identity.role() == UserRole.CUSTOMER;
             var access = bindSession ? null : Objects.requireNonNull(generation == null
                     ? tokens.issueAccessToken(identity.userId(), identity.role())
                     : tokens.issueManagerAccessToken(identity.userId(), generation));

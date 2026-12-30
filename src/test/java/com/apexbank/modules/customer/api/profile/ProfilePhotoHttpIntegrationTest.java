@@ -1,5 +1,6 @@
 package com.apexbank.modules.customer.api.profile;
 
+import com.apexbank.shared.security.ProductionHttpFixture;
 import com.apexbank.modules.notification.NotificationAssertions;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
@@ -157,7 +158,9 @@ class ProfilePhotoHttpIntegrationTest extends DebitCardFixtures {
 
         String createKey = key();
         byte[] blue = png(Color.BLUE);
-        var creation = body(upload(HttpMethod.POST, bearer, createKey, "image/png", blue)
+        var creation = body(ProductionHttpFixture.proxy(mvc).perform(request(HttpMethod.POST, UPLOAD)
+                .content(multipartBytes("photo", "image/png", blue, true)).contentType(MULTIPART)
+                .header(HttpHeaders.AUTHORIZATION, bearer).header("Idempotency-Key", createKey))
                 .andExpect(status().isCreated()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store")));
         String firstView = url(creation);
         NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);

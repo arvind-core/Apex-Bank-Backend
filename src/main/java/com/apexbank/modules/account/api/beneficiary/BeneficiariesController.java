@@ -54,7 +54,7 @@ class BeneficiariesController {
                                         HttpServletRequest request, InputStream body) {
         var input = payload(json, request, body, Set.of("accountNumber", "ifsc"));
         return response(HttpStatus.OK, beneficiaries.verifyRecipient(actor, number(input, "accountNumber"),
-                ifsc(input, "ifsc"), AuthHttpActivation.requireDirectClientIp(environment, request)));
+                ifsc(input, "ifsc"), AuthHttpActivation.requireTrustedClientIp(environment, request)));
     }
 
     @PostMapping(path = PATH + "/challenges/{challengeId}/verify", consumes = JSON, produces = JSON)
@@ -62,7 +62,7 @@ class BeneficiariesController {
                                 HttpServletRequest request, InputStream body) {
         var input = payload(json, request, body, Set.of("code"));
         return response(HttpStatus.OK, beneficiaries.verifyOtp(actor, uuid(challengeId), text(input, "code"),
-                AuthHttpActivation.requireDirectClientIp(environment, request)));
+                AuthHttpActivation.requireTrustedClientIp(environment, request)));
     }
 
     @PostMapping(path = PATH, consumes = JSON, produces = JSON)

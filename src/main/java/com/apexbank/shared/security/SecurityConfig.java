@@ -52,6 +52,12 @@ public class SecurityConfig {
             ObjectProvider<JwtAuthenticationConverter> jwtConverters
     ) throws Exception {
 
+        boolean production = environment.matchesProfiles("prod");
+        boolean ingressEnabled = ProductionIngress.enabled(environment);
+        if (ingressEnabled) {
+            http.addFilterAfter(new ProductionIngress(environment, accessDeniedHandler),
+                    org.springframework.security.web.header.HeaderWriterFilter.class);
+        }
         boolean registrationHttpEnabled =
                 AuthHttpActivation.registration(environment);
         boolean passwordChangeHttpEnabled = AuthHttpActivation.passwordChange(environment);
@@ -82,14 +88,18 @@ public class SecurityConfig {
                 )
                 .authorizeHttpRequests(auth -> {
 
-                    auth.requestMatchers(
-                            "/actuator/health",
-                            "/actuator/health/**"
-                    ).permitAll();
-
-                    auth.requestMatchers(
-                            "/actuator/**"
-                    ).hasRole("ADMIN");
+                    if (production) {
+                        auth.requestMatchers(HttpMethod.GET, "/actuator/health/liveness").permitAll();
+                        if (!ingressEnabled) {
+                            // Preserve standard 401/403 handling even when individual switches are on.
+                            auth.anyRequest().denyAll();
+                            return;
+                        }
+                        auth.requestMatchers("/actuator/**").denyAll();
+                    } else {
+                        auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
+                        auth.requestMatchers("/actuator/**").hasRole("ADMIN");
+                    }
 
                     if (customerAccountsHttpEnabled) {
                         auth.requestMatchers(HttpMethod.GET, "/api/v1/account-types", "/api/v1/branches",
@@ -373,7 +383,11 @@ public class SecurityConfig {
                     auth.requestMatchers(managerFunding, managerFunding + "/**", adminFunding, adminFunding + "/**",
                             branchMovements, branchMovements + "/**").denyAll();
 
-                    if (!centralLedgerHttpEnabled) {
+                    if (centralLedgerHttpEnabled) {
+                        String ledger = "/api/v1/admin/ledger/central";
+                        auth.requestMatchers(HttpMethod.GET, ledger + "/position", ledger + "/movements").hasRole("ADMIN");
+                        auth.requestMatchers(HttpMethod.POST, ledger + "/injections").hasRole("ADMIN");
+                    } else {
                         auth.requestMatchers("/api/v1/admin/ledger/central/**").denyAll();
                     }
                     String adminAudit = "/api/v1/admin/audit-logs";
@@ -395,7 +409,19 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(adminConfiguration, adminConfiguration + "/**").denyAll();
 
-                    if (!organizationHttpEnabled) {
+                    if (organizationHttpEnabled) {
+                        String branches = "/api/v1/admin/branches";
+                        String branch = branches + "/{branchId}";
+                        String managers = "/api/v1/admin/managers";
+                        String manager = managers + "/{managerId}";
+                        auth.requestMatchers(HttpMethod.GET, branches, branch, branch + "/manager",
+                                branch + "/manager-assignments", branch + "/decommission/{operationId}",
+                                managers, manager, manager + "/branches").hasRole("ADMIN");
+                        auth.requestMatchers(HttpMethod.POST, branches, branch + "/manager",
+                                branch + "/decommission", manager + "/deactivation").hasRole("ADMIN");
+                        auth.requestMatchers(HttpMethod.PATCH, branch).hasRole("ADMIN");
+                        auth.requestMatchers(HttpMethod.GET, "/api/v1/manager/branches").hasRole("MANAGER");
+                    } else {
                         auth.requestMatchers("/api/v1/admin/branches/{branchId}/decommission",
                                 "/api/v1/admin/branches/{branchId}/decommission/**").denyAll();
                         auth.requestMatchers(HttpMethod.POST, "/api/v1/admin/branches",
@@ -435,11 +461,10 @@ public class SecurityConfig {
                                 adminDashboard + "/branches/{branchId}/financial").hasRole("ADMIN");
                     }
                     auth.requestMatchers(adminDashboard, adminDashboard + "/**").denyAll();
-                    auth.requestMatchers("/api/v1/admin/**").hasRole("ADMIN");
-
-                    auth.requestMatchers(
-                            "/api/v1/manager/**"
-                    ).hasRole("MANAGER");
+                    if (!production) {
+                        auth.requestMatchers("/api/v1/admin/**").hasRole("ADMIN");
+                        auth.requestMatchers("/api/v1/manager/**").hasRole("MANAGER");
+                    }
 
                     String statements = "/api/v1/statements";
                     if (AuthHttpActivation.statements(environment)) {
@@ -474,7 +499,12 @@ public class SecurityConfig {
                     }
                     auth.requestMatchers(profileChanges, profileChanges + "/**").denyAll();
 
-                    if (!customerProfileHttpEnabled) {
+                    if (customerProfileHttpEnabled) {
+                        auth.requestMatchers(HttpMethod.GET, "/api/v1/customers/me", "/api/v1/customers/me/preferences")
+                                .hasRole("CUSTOMER");
+                        auth.requestMatchers(HttpMethod.PATCH, "/api/v1/customers/me", "/api/v1/customers/me/preferences")
+                                .hasRole("CUSTOMER");
+                    } else {
                         auth.requestMatchers("/api/v1/customers/me", "/api/v1/customers/me/preferences").denyAll();
                     }
 
@@ -523,14 +553,15 @@ public class SecurityConfig {
                     }
                     if (AuthHttpActivation.customerAccountVerification(environment)) {
                         String pin = upis + "/pin";
+                        auth.requestMatchers(HttpMethod.GET, pin + "/status").hasRole("CUSTOMER");
                         auth.requestMatchers(HttpMethod.POST, pin + "/setup", pin + "/change", pin + "/reset",
                                 pin + "/challenges/{challengeId}/verify").hasRole("CUSTOMER");
                     }
                     auth.requestMatchers(upis, upis + "/**", accountUpis).denyAll();
 
-                    auth.requestMatchers(
-                            "/api/v1/customers/**"
-                    ).hasRole("CUSTOMER");
+                    if (!production) {
+                        auth.requestMatchers("/api/v1/customers/**").hasRole("CUSTOMER");
+                    }
 
                     if (registrationHttpEnabled) {
 
@@ -606,7 +637,11 @@ public class SecurityConfig {
                     auth.requestMatchers("/api/v1/auth/forgot-user-id", "/api/v1/auth/forgot-password",
                             "/api/v1/auth/reset-password", "/api/v1/auth/change-password").denyAll();
 
-                    auth.anyRequest().authenticated();
+                    if (production) {
+                        auth.anyRequest().denyAll();
+                    } else {
+                        auth.anyRequest().authenticated();
+                    }
                 });
 
         boolean jwtEnabled = isJwtEnabled(environment);

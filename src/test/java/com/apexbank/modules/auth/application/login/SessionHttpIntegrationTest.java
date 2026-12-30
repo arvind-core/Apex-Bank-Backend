@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.login;
 
+import com.apexbank.shared.security.ProductionHttpFixture;
 import com.apexbank.modules.auth.application.token.TokenOperations;
 import com.apexbank.modules.auth.domain.identity.UserRole;
 import java.time.Duration;
@@ -76,6 +77,19 @@ class SessionHttpIntegrationTest extends LoginCompletionFixture {
         assertScopedCookie(logout, true);
         mvc.perform(session(REFRESH, replacement)).andExpect(status().isUnauthorized());
         mvc.perform(session(LOGOUT, replacement)).andExpect(status().isNoContent());
+    }
+
+    @Test
+    void productionProxyRotatesAndRevokesScopedCookie() throws Exception {
+        var proxy = ProductionHttpFixture.proxy(mvc);
+        String original = cookiePair(login());
+        var rotated = proxy.perform(session(REFRESH, original).header(HttpHeaders.ORIGIN, ProductionHttpFixture.ORIGIN)
+                .header("Sec-Fetch-Site", "same-origin")).andExpect(status().isOk()).andReturn();
+        assertScopedCookie(rotated, false);
+        String next = cookiePair(rotated);
+        proxy.perform(session(REFRESH, original)).andExpect(status().isUnauthorized());
+        assertScopedCookie(proxy.perform(session(LOGOUT, next)).andExpect(status().isNoContent()).andReturn(), true);
+        proxy.perform(session(REFRESH, next)).andExpect(status().isUnauthorized());
     }
 
     @Test

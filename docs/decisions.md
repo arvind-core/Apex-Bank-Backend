@@ -446,7 +446,7 @@ Use reusable accessible confirmation dialogs for consequential operations. Submi
 
 ### 9.32 — Frontend environment configuration
 
-Use separate local and production configuration through environment variables. In production, the browser uses the same-origin `/api/v1` path via the planned Vercel rewrite. Never put secrets into frontend source or publicly exposed frontend environment variables. Frontend configuration is not a security boundary.
+Use separate local and production configuration through environment variables. In production, the browser uses the same-origin `/api/v1` path via the authenticated Vercel server-side proxy. Never put secrets into frontend source or publicly exposed frontend environment variables. Frontend configuration is not a security boundary.
 
 ---
 
@@ -1584,3 +1584,15 @@ the statement submission boundary and Telegram's request-driven polling across L
 freezes. Dispatch maintenance synchronously through the existing handler so worker
 transactions and leases remain authoritative. External infrastructure and live provider
 verification are pending. Phase 3B owns trusted ingress, client-IP extraction and HTTP gates.
+
+### Phase 3B authenticated HTTP ingress
+
+Supersede the external rewrite and framework forwarding proposal. A private proxy token
+authenticates one client-IP assertion before bearer processing. Disable forwarded-header
+interpretation and compare browser metadata with a fixed public origin. Require the Phase 3A master opt-in
+before enabling production HTTP. The separate HTTP switch grants no worker authorization.
+Job allowlists, provider gates and feature checks still apply. See the [deployment contract](architecture.md#production-http-ingress).
+Use credential existence for PIN status independently of accounts and temporary blocks.
+With session enforcement, customer login and refresh bind access tokens to the refresh
+identifier and authentication revision for status reads even when card disclosure is off.
+Older unbound tokens require renewal. Rotation and logout invalidate the old status read.

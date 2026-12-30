@@ -194,7 +194,7 @@ class TransfersController {
                                 HttpServletRequest request, InputStream input) {
         var body = payload(json, request, input, Set.of("code"));
         return response(HttpStatus.OK, transfers.verifyTransfer(actor, uuid(challengeId), text(body, "code"),
-                AuthHttpActivation.requireDirectClientIp(environment, request)));
+                AuthHttpActivation.requireTrustedClientIp(environment, request)));
     }
 
     @GetMapping(path = HISTORY, produces = JSON)
@@ -235,7 +235,7 @@ class TransfersController {
         var keys = Collections.list(request.getHeaders("Idempotency-Key"));
         return new PaymentInput(uuid(text(body, "sourceAccountId")), amount, optionalText(body, "remark"),
                 keys.size() == 1 ? keys.getFirst() : null, proof == null ? null : uuid(proof),
-                AuthHttpActivation.requireDirectClientIp(environment, request));
+                AuthHttpActivation.requireTrustedClientIp(environment, request));
     }
 
     private static BigDecimal amount(JsonNode body) {

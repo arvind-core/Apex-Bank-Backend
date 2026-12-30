@@ -1,5 +1,6 @@
 package com.apexbank.modules.statement;
 
+import com.apexbank.shared.security.ProductionHttpFixture;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.lifecycle.AccountExpiry;
 import com.apexbank.modules.account.application.opening.OpenCustomerAccount;
@@ -580,7 +581,9 @@ class StatementIntegrationTest {
         assertThat(redis.get(cooldownKey)).hasValue(ready.expiresAt().toEpochMilli() + "|" + request);
         redis.set(cooldownKey, "corrupt", Duration.ofMinutes(5));
         redis.set(cacheKey, "corrupt|statements/someone-else.pdf", Duration.ofMinutes(5));
-        byte[] download = authorized(owner, get(file)).andExpect(status().isOk())
+        byte[] download = ProductionHttpFixture.proxy(http).perform(get(file).header(HttpHeaders.AUTHORIZATION,
+                "Bearer " + tokens.issueAccessToken(owner.userId(), UserRole.valueOf(owner.role())).tokenValue()))
+                .andExpect(status().isOk())
                 .andExpect(header().string("X-Content-Type-Options", "nosniff"))
                 .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + ready.object().filename() + "\""))
                 .andExpect(header().string(HttpHeaders.CONTENT_TYPE, ready.object().mediaType()))

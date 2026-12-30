@@ -72,7 +72,7 @@ class CustomerTelegramController {
         if (request.getQueryString() != null) {
             throw invalid();
         }
-        return AuthHttpActivation.requireDirectClientIp(environment, request);
+        return AuthHttpActivation.requireTrustedClientIp(environment, request);
     }
 
     private static UUID proof(HttpServletRequest request, boolean permitsProof) {

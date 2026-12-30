@@ -150,7 +150,7 @@ class CreditCardsController {
     }
 
     private String ip(HttpServletRequest request) {
-        return AuthHttpActivation.requireDirectClientIp(environment, request);
+        return AuthHttpActivation.requireTrustedClientIp(environment, request);
     }
 
     private static ResponseEntity<?> response(CreditCards.Result result) {

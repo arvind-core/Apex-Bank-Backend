@@ -26,6 +26,6 @@ public final class OtpClientIpResolver {
     }
 
     public String resolve(HttpServletRequest request) {
-        return AuthHttpActivation.requireDirectClientIp(environment, request);
+        return AuthHttpActivation.requireTrustedClientIp(environment, request);
     }
 }

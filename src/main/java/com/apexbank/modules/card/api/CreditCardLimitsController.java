@@ -56,7 +56,7 @@ class CreditCardLimitsController {
         var body = read(json, request, input, Set.of("requestedLimit", "reason", "verificationChallengeId"), false);
         return switch (limits.submit(actor, uuid(cardId), limit(body, "requestedLimit"), reason(body),
                 optionalUuid(body, "verificationChallengeId"), key(request),
-                AuthHttpActivation.requireDirectClientIp(environment, request))) {
+                AuthHttpActivation.requireTrustedClientIp(environment, request))) {
             case CreditCardLimits.Outcome changed -> response(
                     changed.request() == null ? HttpStatus.OK : HttpStatus.CREATED, changed);
             case CreditCardLimits.Pending pending -> response(HttpStatus.ACCEPTED, pending.verification());

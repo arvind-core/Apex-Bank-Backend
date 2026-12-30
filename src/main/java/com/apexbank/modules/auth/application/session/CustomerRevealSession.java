@@ -41,6 +41,17 @@ public class CustomerRevealSession {
         }
     }
 
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public void requireCurrentForPinStatus(AuthenticatedIdentity identity) {
+        // Direct deployments without session management issue ordinary access tokens.
+        if (sessions.getIfAvailable() == null && identity.customerSessionId() == null) {
+            return;
+        }
+        if (!isCurrent(identity)) {
+            throw new ApexBankException("AUTHENTICATION_FAILED", HttpStatus.UNAUTHORIZED, "Authentication failed.");
+        }
+    }
+
     private boolean isCurrent(AuthenticatedIdentity identity) {
         if (!unexpired(identity, time.now()) || identity.customerSessionId() == null
                 || users.findById(identity.userId())

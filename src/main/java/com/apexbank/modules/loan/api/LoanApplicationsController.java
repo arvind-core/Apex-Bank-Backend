@@ -134,7 +134,7 @@ class LoanApplicationsController {
                                                            HttpServletRequest request, InputStream input) {
             var body = read(json, request, input, START);
             var proof = applications.startSubmissionProof(actor, submission(body), key(request),
-                    AuthHttpActivation.requireDirectClientIp(environment, request));
+                    AuthHttpActivation.requireTrustedClientIp(environment, request));
             return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(proof);
         }
 
@@ -144,7 +144,7 @@ class LoanApplicationsController {
                                                             InputStream input) {
             var body = read(json, request, input, VERIFY);
             return response(applications.verifySubmissionProof(actor, submission(body), key(request), uuid(challengeId),
-                    text(body, "code"), AuthHttpActivation.requireDirectClientIp(environment, request)));
+                    text(body, "code"), AuthHttpActivation.requireTrustedClientIp(environment, request)));
         }
 
         @PutMapping(path = DESTINATION, consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -162,7 +162,7 @@ class LoanApplicationsController {
                                                                        HttpServletRequest request, InputStream input) {
             var body = read(json, request, input, Set.of("accountId", "automaticEmiConsent"));
             var proof = applications.startDestinationProof(actor, destination(applicationId, body), key(request),
-                    AuthHttpActivation.requireDirectClientIp(environment, request));
+                    AuthHttpActivation.requireTrustedClientIp(environment, request));
             return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(proof);
         }
 
@@ -173,7 +173,7 @@ class LoanApplicationsController {
                                                                         HttpServletRequest request, InputStream input) {
             var body = read(json, request, input, Set.of("accountId", "automaticEmiConsent", "code"));
             return response(applications.verifyDestinationProof(actor, destination(applicationId, body), key(request),
-                    uuid(challengeId), text(body, "code"), AuthHttpActivation.requireDirectClientIp(environment, request)));
+                    uuid(challengeId), text(body, "code"), AuthHttpActivation.requireTrustedClientIp(environment, request)));
         }
     }
 

@@ -119,7 +119,7 @@ class DebitCardsController {
                                 HttpServletRequest request, InputStream input) throws IOException {
         var body = read(json, request, input, Set.of("verificationChallengeId"), true);
         var activation = cards.activate(actor, uuid(cardId), optionalUuid(body, "verificationChallengeId"),
-                AuthHttpActivation.requireDirectClientIp(environment, request));
+                AuthHttpActivation.requireTrustedClientIp(environment, request));
         return switch (activation) {
             case DebitCards.Activated completed -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(completed.card());
             case DebitCards.PendingActivation pending -> ResponseEntity.accepted().cacheControl(CacheControl.noStore())
@@ -133,7 +133,7 @@ class DebitCardsController {
                                        InputStream input) throws IOException {
         var body = read(json, request, input, Set.of("code"), false);
         var verified = cards.verifyActivation(actor, uuid(cardId), uuid(challengeId), text(body, "code"),
-                AuthHttpActivation.requireDirectClientIp(environment, request));
+                AuthHttpActivation.requireTrustedClientIp(environment, request));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(verified);
     }
 
@@ -142,7 +142,7 @@ class DebitCardsController {
                           HttpServletRequest request, InputStream input) throws IOException {
         var body = read(json, request, input, Set.of("currentPin", "newPin", "verificationChallengeId"), false);
         var pending = pins.submit(actor, uuid(cardId), optionalText(body, "currentPin"), text(body, "newPin"),
-                optionalUuid(body, "verificationChallengeId"), AuthHttpActivation.requireDirectClientIp(environment, request));
+                optionalUuid(body, "verificationChallengeId"), AuthHttpActivation.requireTrustedClientIp(environment, request));
         if (pending.isPresent()) {
             return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(pending.get());
         }
@@ -155,7 +155,7 @@ class DebitCardsController {
                                 InputStream input) throws IOException {
         var body = read(json, request, input, Set.of("code"), false);
         var verified = pins.verify(actor, uuid(cardId), uuid(challengeId), text(body, "code"),
-                AuthHttpActivation.requireDirectClientIp(environment, request));
+                AuthHttpActivation.requireTrustedClientIp(environment, request));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(verified);
     }
 
@@ -165,7 +165,7 @@ class DebitCardsController {
         var body = read(json, request, input, Set.of("reason", "verificationChallengeId"), false);
         BlockReason reason = DebitCardRequest.enumValue(BlockReason.class, text(body, "reason"));
         return servicingResponse(servicing.block(actor, uuid(cardId), reason, optionalUuid(body, "verificationChallengeId"),
-                AuthHttpActivation.requireDirectClientIp(environment, request)));
+                AuthHttpActivation.requireTrustedClientIp(environment, request)));
     }
 
     @PostMapping("/{cardId}/unblock")
@@ -173,7 +173,7 @@ class DebitCardsController {
                               HttpServletRequest request, InputStream input) throws IOException {
         var body = read(json, request, input, Set.of("verificationChallengeId"), true);
         return servicingResponse(servicing.unblock(actor, uuid(cardId), optionalUuid(body, "verificationChallengeId"),
-                AuthHttpActivation.requireDirectClientIp(environment, request)));
+                AuthHttpActivation.requireTrustedClientIp(environment, request)));
     }
 
     @PatchMapping(path = "/{cardId}/controls", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -182,7 +182,7 @@ class DebitCardsController {
         var body = read(json, request, input, Set.of("onlineEnabled", "internationalEnabled", "verificationChallengeId"), false);
         return servicingResponse(servicing.updateControls(actor, uuid(cardId), optionalBoolean(body, "onlineEnabled"),
                 optionalBoolean(body, "internationalEnabled"), optionalUuid(body, "verificationChallengeId"),
-                AuthHttpActivation.requireDirectClientIp(environment, request)));
+                AuthHttpActivation.requireTrustedClientIp(environment, request)));
     }
 
     @PostMapping(path = "/{cardId}/servicing-challenges/{operation}/{challengeId}/verify",
@@ -191,7 +191,7 @@ class DebitCardsController {
                                       @PathVariable String operation, @PathVariable String challengeId,
                                       HttpServletRequest request, InputStream input) throws IOException {
         var body = read(json, request, input, Set.of("code"), false);
-        String ip = AuthHttpActivation.requireDirectClientIp(environment, request);
+        String ip = AuthHttpActivation.requireTrustedClientIp(environment, request);
         if ("limit-change".equals(operation)) {
             var verified = limits.verify(actor, uuid(cardId), uuid(challengeId), text(body, "code"), ip);
             return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(verified);
@@ -228,7 +228,7 @@ class DebitCardsController {
                 text(body, "merchantName"), text(body, "merchantCategory"), international, online);
         return switch (purchases.purchase(actor, uuid(cardId), purchase, text(body, "pin"),
                 optionalUuid(body, "verificationChallengeId"), DebitCardRequest.key(request),
-                AuthHttpActivation.requireDirectClientIp(environment, request))) {
+                AuthHttpActivation.requireTrustedClientIp(environment, request))) {
             case DebitCardPurchases.VerificationRequired pending ->
                     ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(pending.challenge());
             case DebitCardPurchases.Completed completed ->
@@ -241,7 +241,7 @@ class DebitCardsController {
                               HttpServletRequest request, InputStream input) throws IOException {
         var body = read(json, request, input, Set.of("verificationChallengeId"), true);
         return switch (replacements.submit(actor, uuid(cardId), optionalUuid(body, "verificationChallengeId"),
-                DebitCardRequest.key(request), AuthHttpActivation.requireDirectClientIp(environment, request))) {
+                DebitCardRequest.key(request), AuthHttpActivation.requireTrustedClientIp(environment, request))) {
             case DebitCardReplacement.VerificationRequired pending ->
                     ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(pending.challenge());
             case DebitCardReplacement.Replaced completed -> ResponseEntity
@@ -256,7 +256,7 @@ class DebitCardsController {
         var body = read(json, request, input, Set.of("limitType", "requestedLimit", "verificationChallengeId"), false);
         return switch (limits.submit(actor, uuid(cardId), DebitCardRequest.enumValue(Limits.Type.class, text(body, "limitType")),
                 DebitCardRequest.amount(body, "requestedLimit"), optionalUuid(body, "verificationChallengeId"),
-                DebitCardRequest.key(request), AuthHttpActivation.requireDirectClientIp(environment, request))) {
+                DebitCardRequest.key(request), AuthHttpActivation.requireTrustedClientIp(environment, request))) {
             case DebitCardLimits.VerificationRequired pending ->
                     ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(pending.challenge());
             case DebitCardLimits.Submitted result -> ResponseEntity.status(result.request() == null
