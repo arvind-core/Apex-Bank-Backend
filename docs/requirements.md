@@ -6,7 +6,8 @@
 **Development model:** Solo developer — separate frontend and backend repositories  
 **Frontend:** React, React Router, Redux, Axios, Tailwind CSS
 **Backend:** Java 25 + Spring Boot 4.1.1  
-**Target deployment:** Vercel frontend, API Gateway HTTP API, AWS Lambda backend, Neon PostgreSQL, Upstash Redis, Cloudflare R2, Amazon EventBridge Scheduler, Amazon SNS, Amazon SQS, AWS CloudWatch  
+**Cloud design under review:** Vercel frontend, API Gateway HTTP API, AWS Lambda backend, Neon PostgreSQL, Upstash Redis, Cloudflare R2 and one-time EventBridge Scheduler
+
 
 ---
 
@@ -2277,8 +2278,10 @@ Business-critical scheduled work must not depend on an application instance stay
 
 AWS Lambda is the deployment target. In-process local timers are invocation aids. Stored PostgreSQL deadlines, generations and completion state govern durable work. See architecture §12 for the implemented local and packaged entry points.
 
-The [worker matrix](architecture.md#production-worker-inventory) governs future activation.
-Use one-time EventBridge Scheduler deadlines and durable immediate queue work.
+The [worker matrix](architecture.md#demand-dispatch-matrix) governs future review.
+Use one-time EventBridge Scheduler deadlines and asynchronous Lambda push to
+dedicated non-web aliases for work due now. The current release blocks live
+dispatch. The three polling mappings and periodic worker plans are superseded.
 Production must stay idle without pending work. No recurring recovery check is approved.
 A delayed worker cannot extend authorization, retention, the payment grace period or a debit window.
 Retries preserve the original business time. An expired record cannot become usable through a delayed physical purge.
@@ -2605,23 +2608,13 @@ A failed optional delivery channel does not invalidate the in-app notification r
 
 Critical notifications have a mandatory communication path and cannot be disabled.
 
-Notification delivery uses asynchronous AWS messaging:
-
-```text
-Notification
-     ↓
-    SNS
-   /   \
-  ↓     ↓
-SQS     SQS
-Email   Telegram
-  ↓       ↓
-Lambda  Lambda
-  ↓       ↓
-Provider Provider
-```
-
-Each external delivery channel has its own queue/consumer path and dead-letter queue so that failure or slowdown in one channel does not block another channel.
+The push design reconciles the committed outcome into PostgreSQL and dispatches
+opaque receipts to separate non-web email and Telegram aliases. One-time wake
+schedules cover future publication and retry deadlines. A channel's ambiguous
+external acceptance is terminal and eligible for operator diagnosis only.
+Delivery failures and unconfirmed optional notification registration leave the
+mandatory business outcome durable. Operator repair can resume eligible
+pending work through current claims.
 
 `NotificationDelivery` stores the state for the corresponding channel. The database model does not need channel-specific columns when another delivery channel is introduced.
 
@@ -2985,7 +2978,7 @@ It can be added later as a separate account lifecycle if the project needs it.
 66. A temporary SHA-256 checksum in PostgreSQL verifies the exact original statement PDF or CSV bytes. Only verified bytes may be downloaded or emailed. The checksum is purged with the artifact metadata and has no customer tracking, deduplication, or financial history purpose.
 67. Notification delivery failure must not roll back a successful financial transaction. 
 68. Notification stores logical notification state; channel-specific delivery state is stored in separate NotificationDelivery records. 
-69. Notification processing is asynchronous through SNS and independent SQS delivery paths for each external channel. 
+69. Notification processing is asynchronous through separate, dormant push routes for each external channel.
 70. OTP attempt limits come from the applicable customer or employee policy and are not stored in each challenge.
 71. Only the current pending OTP for a user and purpose is stored in the Redis active-OTP key. 
 72. A supported resend checks cooldown from the last code issuance. During cooldown it reuses metadata without sending a code. After cooldown it replaces the code on the same pending challenge, preserving its ID, expiry, binding and failed attempts. A verified OTP challenge remains valid only for its short consumption window.

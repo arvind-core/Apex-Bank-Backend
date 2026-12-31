@@ -198,7 +198,7 @@ class EmployeeRecoveryHttpIntegrationTest extends LoginCompletionFixture {
         verifyNoMoreInteractions(email);
         doAnswer(invocation -> {
             assertOutsideTransaction();
-            throw new EmailDeliveryException();
+            throw new EmailDeliveryException(EmailDeliveryException.Acceptance.RETRYABLE_REFUSAL);
         }).when(email).send(manager.email(), RECOVERY_SUBJECT, manager.loginId());
         for (int attempt = 0; attempt < 3; attempt++) {
             assertThat(recoveredIds.processBatch()).isOne();

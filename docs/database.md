@@ -2595,10 +2595,35 @@ advisory lock protects a receipt that arrives before its insert is visible.
 Claims move revisions out of the pending index. Business workers run outside
 the claim transaction. Completion requires the exact live lease token, then
 retires the revision and confirms any successor in the same transaction.
-A failed rearm rolls back the wake changes while earlier business commits
-remain durable. Duplicate and orphan receipts are fenced before work.
+An unconfirmed mandatory registration aborts its transaction. Unconfirmed
+notification reconciliation, publication or cleanup instead keeps the
+durable business or channel intent and an exhausted wake for that deadline.
+It can require manual repair even when no new request arrives. No transport
+payload carries identifiers other than opaque wake or channel receipts.
+Duplicate and orphan receipts are fenced before work.
 
 An exhausted row is durable evidence for manual repair. See the
 [operator procedure](architecture.md#manual-wake-recovery) for lease expiry,
-DLQ inspection, provider failures and V98/V99 cutover. Keep V98 statement
+failure capture, provider outages and V98–V101 cutover. Keep V98 statement
 artifact integrity checks in force.
+
+
+### External submission fences in V101
+
+V101 preserves existing business deadlines, wake UUIDs and channel receipts.
+It adds `submission_started` to `notification_delivery` and
+`recovered_login_id_delivery`, and terminal `acceptance_uncertain` to
+recovery email. The sender commits the marker while checking the current
+lease, destination and eligibility. SMTP and Telegram calls execute after
+locks are released. The owning lease fences completion. Confirmed acceptance
+ends delivery. Explicit retryable refusals may use the remaining application
+budget. Ambiguous results and expired leases with the marker are retired
+without another provider send. A crash before the marker can still leave a
+safe retry. Recovery reaps up to ten elapsed marked leases per pass.
+
+Legacy in-flight send claims are conservatively marked as potentially
+submitted. Previously uncertain active notifications become terminal FAILED.
+Keep notification and recovery writers quiesced during migration. Run the
+forward migration with the managed wake guard disabled on the migration
+connection. The new writer and consumer must be deployed together for any
+future cutover. A pre-V101 consumer would bypass the new submission fence.

@@ -66,14 +66,14 @@ The system consists of a browser-based frontend, a serverless Spring Boot backen
                         Supporting services
 
    ┌─────────────────────┐       ┌─────────────────────┐
-   │ EventBridge         │       │ SNS                 │
+   │ EventBridge         │       │ Lambda async push   │
    │ Scheduler           │       │ Notification fanout │
    └──────────┬──────────┘       └──────────┬──────────┘
               │                             │
               ▼                             ▼
         Lambda / API               ┌────────┴────────┐
         scheduled jobs             ▼                 ▼
-                              SQS Email Queue   SQS Telegram Queue
+                              Email Lambda      Telegram Lambda
                                     │                 │
                                     ▼                 ▼
                               External provider  Telegram provider
@@ -355,51 +355,18 @@ There is no dependence on a permanently running application process.
 
 ---
 
-## 5.2 Amazon SNS
+## 5.2 Channel push
 
-SNS is used to fan out application notifications to the appropriate asynchronous delivery path.
+Committed outcomes feed inbox and delivery records in PostgreSQL. The
+proposed production publication workers invoke dedicated email and Telegram
+Lambda aliases asynchronously. AWS SNS and SQS channel adapters are local/test
+compatibility paths. See the [dispatch matrix](#demand-dispatch-matrix).
 
-The backend creates the logical notification in PostgreSQL and then initiates external delivery.
+## 5.3 Failure retention
 
-Notifications are not allowed to determine whether a financial transaction succeeds.
-
-For example:
-
-```text
-Financial operation
-       │
-       ├── PostgreSQL financial commit
-       │
-       └── Notification initiation
-                    │
-                    ▼
-                   SNS
-```
-
-A notification failure must not roll back a successfully completed financial operation.
-
----
-
-## 5.3 Amazon SQS
-
-SQS provides durable asynchronous queues for external notification delivery.
-
-The V1 design uses separate delivery paths for different external channels:
-
-```text
-SNS
- ├── Email queue ───► Email worker/provider
- │       └── DLQ
- │
- └── Telegram queue ─► Telegram worker/provider
-         └── DLQ
-```
-
-Separate queues prevent a problem with one external provider from unnecessarily blocking another notification channel.
-
-Each queue has a dead-letter queue for messages that repeatedly fail processing.
-
----
+The proposed cloud design uses distinct, manually inspected failure-only
+destinations for Scheduler delivery and Lambda execution. It has no SQS
+event source mappings. See [manual wake recovery](#manual-wake-recovery).
 
 ## 5.4 AWS CloudWatch
 
@@ -460,17 +427,10 @@ The response should communicate the actual backend result rather than assuming s
 
 ## 6.2 Asynchronous communication
 
-Used when work can safely happen after the main operation or needs independent retry handling.
+Used when work can happen after the main operation or needs independent recovery.
 
 ```text
-Backend
-   │
-   ▼
-SNS
-   │
-   ├──► Email SQS ───► Worker ───► Provider
-   │
-   └──► Telegram SQS ─► Worker ───► Provider
+PostgreSQL outcome → inbox and delivery row → channel publication → exact Lambda alias
 ```
 
 Typical asynchronous work includes external notification delivery.
@@ -1270,7 +1230,7 @@ work for a non-web handler and is not a public HTTP route.
 | Cards | Account servlet debit expiry every 30 seconds and credit maintenance every 60 seconds by default | `CREDIT_CARD_MAINTENANCE` covers credit expiry, billing rollover, due-date auto-pay, overdue assessments and reward expiry. Due-day and committed outcome checks prevent duplicate posting. |
 | Loans | Account servlet application expiry, origination recovery and collection every 30 seconds | `LOAN_ORIGINATION_RECOVERY` and `LOAN_COLLECTION` retry from persisted work. Collection uses India-local slots, bounded reads and per-candidate transactions. Application expiry is separate from repayment. |
 | Recovery mail | Recovery-enabled servlet, every second, with separate customer and employee worker switches which default to true behind default-off HTTP activation. The direct `test` profile can use disposable mail. | Claimed delivery intent is rechecked against current eligibility and its deadline. |
-| Notifications and Telegram | Opt-in notification reconciliation and delivery poll every five seconds, and cleanup every minute. Notification scheduling can use `local` or `test` without `prod`. The separate opt-in SNS publisher also polls every five seconds. | Email and Telegram SQS handlers use distinct queues, persisted attempts and leases, and partial-batch failures (up to ten records). The consumer requires local/test opt-in or the Phase 3A production gates. Customer Telegram link polling is request-driven with a durable checkpoint, separate from notification dispatch. |
+| Notifications and Telegram | Opt-in notification reconciliation and delivery poll every five seconds, and cleanup every minute. Notification scheduling can use `local` or `test` without `prod`. The separate opt-in SNS publisher also polls every five seconds. | Email and Telegram use dedicated non-web push handlers in the review design. Legacy SQS batch handling is local/test only. Customer Telegram link polling is request-driven with a durable checkpoint, separate from notification dispatch. |
 | Photos and profile review | Profile servlet cleanup every 30 seconds with the photo cleanup opt-in. Legacy profile request expiry uses the same cadence when request cleanup is off. | Provisional and retired photo objects have fenced cleanup. Profile requests stop being actionable at their deadline. |
 | Statements | Separate minute ticks for generation and maintenance, with per-feature switches defaulting off | `STATEMENT_GENERATION` and `STATEMENT_MAINTENANCE` dispatch with invocation budgets. Recovery and delivery follow the stored windows below. |
 | Audit exports | Organization servlet opt-in, every five seconds | Persisted export and delivery state is separate from retained audit rows. |
@@ -1591,10 +1551,10 @@ requires a separate switch and an installed sender. There is no default
 Telegram sender. See the [local flags](../README.md#local-notifications).
 
 `NotificationDelivery` exposes the same claim and submission path for the
-local worker and external adapters. The queue payload from
-`reservePublication(Channel)` contains only the delivery ID and lease
-owner. Carry the channel separately and pass the result of SNS submission
-to `completePublication`. The channel-specific SQS consumer calls
+local worker and external adapters. The reserved delivery ID and lease owner are opaque UUIDs. A versioned
+channel receipt is sent to the exact Lambda alias. A 202 response confirms
+acceptance for asynchronous delivery. The publisher passes that result to
+`completePublication` and the channel consumer calls
 `acknowledgeQueued(Channel, Receipt)`. An early receipt can acquire ownership before
 publication completion. Stale receipts and prior owners cannot submit or
 complete a newer attempt. The PostgreSQL delivery row remains the retry
@@ -1606,9 +1566,10 @@ minute, and an accepted publication allows three minutes for receipt.
 Publication has a five-attempt budget, provider submission a three-attempt
 budget, and backoff starts at 30 seconds. The caller bounds the provider wait
 at 12 seconds. `SENT` means acceptance by the final provider, which is
-independent of delivery to the device or inbox. Losing a provider response
-or a completion acknowledgement can result in another external submission.
-The delivery records this uncertainty and retries within the same budget.
+independent of delivery to the device or inbox. The provider call follows a committed submission fence and runs outside
+database locks. Unknown acceptance or loss after the fence retires the
+attempt without another send. A known retryable refusal or a crashed claim
+before submission can use the remaining budget.
 
 Telegram verify updates `customer.telegram_chat_id`, reads the new
 `notification_telegram_revision` and records `TELEGRAM_LINKED` in the same
@@ -1619,46 +1580,16 @@ linkage for a currently opted-in customer and the original destination.
 
 ### Dormant AWS notification adapters
 
-The SNS publisher uses `NOTIFICATION_AWS_PUBLISHER_ENABLED` and
-`NOTIFICATION_AWS_TOPIC_ARN`. The standard topic carries the raw JSON
-envelope `version`, `channel`, `deliveryId` and `leaseOwner`. The last two
-are opaque UUIDs used to fence the reservation. Configure message-attribute
-filtering on `channel`, raw delivery, one standard SQS queue per channel
-and a dedicated DLQ for each queue.
-
-Use the root classes in the existing Lambda archive.
-
-| Channel | Handler | Queue setting |
-|---|---|---|
-| EMAIL | `com.apexbank.modules.notification.infrastructure.queue.EmailNotificationHandler::handleRequest` | `NOTIFICATION_AWS_EMAIL_QUEUE_ARN` |
-| TELEGRAM | `com.apexbank.modules.notification.infrastructure.queue.TelegramNotificationHandler::handleRequest` | `NOTIFICATION_AWS_TELEGRAM_QUEUE_ARN` |
-
-Keep event source mappings disabled until a separate deployment. The
-handlers require `NOTIFICATION_AWS_CONSUMER_ENABLED=true` and an approved
-direct local/test configuration without `prod`. Use only disposable
-settings for verification. The Telegram handler also requires
-`NOTIFICATION_TELEGRAM_DELIVERY_ENABLED=true` and an active bot. Keep general
-local delivery off when exercising the queue workers. Use a batch size up to 10,
-`ReportBatchItemFailures`, a Lambda timeout of at least 60 seconds and
-queue visibility of at least six times the Lambda timeout plus the batch
-window. The handler starts a receipt only with at least 30 seconds
-remaining and requires 45 seconds for a cold application start. Use
-queue redrive with a bounded receive count such as five. Configure a
-queue policy allowing delivery only from the designated SNS topic.
-Scope the publisher's role to `sns:Publish` on that topic and each
-consumer's role to receive, delete and obtain attributes only from its
-designated queue. Do not add a second Telegram polling consumer.
-
-Malformed or wrong-queue records remain eligible for SQS redrive. Valid
-records held by a stale lease or already settled acknowledge without
-submission. Work that was never admitted or whose database operation
-failed is returned as a partial batch failure. A successfully handled
-provider retry is recorded in PostgreSQL and acknowledges the receipt.
-A later publisher sweep can replace a stranded publication lease. Its
-new owner fences any delayed copies, including a later DLQ redrive.
-Provider rejection ends the delivery. After a 429, the stored due time
-honors the supplied delay within the configured bound and normal retry
-budget.
+`EmailPushHandler` and `TelegramPushHandler` are separate non-web ZIP handlers.
+They require the matching alias and runtime channel and admit only one
+versioned receipt. The consumer requires 45 seconds before initialization
+and 30 seconds before receipt processing. It resolves the current destination
+under the exact channel, delivery and lease, validates eligibility and
+persists the submission boundary before the provider call. Telegram responds
+to an explicit retryable throttle using the bounded delay and the normal
+attempt budget. Live AWS clients remain blocked. The SNS publisher and
+`EmailNotificationHandler` / `TelegramNotificationHandler` are confined to
+local/test compatibility. See [activation contract](#future-configuration-prerequisites).
 
 ---
 
@@ -2573,9 +2504,9 @@ Examples:
 |---|---|
 | Redis | Cache miss/fallback where possible; financial truth remains in PostgreSQL |
 | R2 | Profile-picture/object operation may fail; unrelated APIs continue |
-| Email provider | Email delivery retries through SQS; financial operation remains successful |
-| Telegram provider | Telegram delivery retries through SQS; other channels continue |
-| Notification queue | Financial operation remains independent; failed messages move through retry/DLQ handling |
+| Email provider | Bounded retry on a confirmed retryable refusal; financial operation remains successful |
+| Telegram provider | Bounded retry on a confirmed retryable refusal; other channels continue |
+| Notification push | Durable notification state survives transport outage and supports manual repair |
 | EventBridge invocation | Scheduled operation can retry safely because database state is authoritative |
 | Frontend | Backend remains authoritative and independently deployable |
 
@@ -2630,8 +2561,8 @@ AWS deployment
  ├── API Gateway HTTP API
  ├── Lambda
  ├── EventBridge Scheduler
- ├── SNS
- ├── SQS + DLQs
+ ├── Lambda async push
+ ├── Manual failure destinations
  └── CloudWatch
 
 External managed services
@@ -2673,39 +2604,17 @@ usage dashboards and budgets cannot enforce it. The only approved demonstration
 uses existing local resources, disposable PostgreSQL 17, Redis, Mailpit and
 fake AWS, storage, Telegram and clocks. Never upgrade or route to a paid fallback.
 
-### Thirty-day model
+### Idle and workload model
 
-These are illustrative workloads, not measurements. Thirty days contain
-2,592,000 seconds. Count all accounts, retries, other projects and retained
-data when assessing quotas. A disabled local demo consumes zero cloud resources.
-The following hypothetical live examples assume no ambient probes.
-
-| Resource | Empty system for 30 days | Small synthetic example over 30 days |
-|---|---|---|
-| Work | Zero rules firing, schedules created, worker starts or HTTP traffic | One statement with resend, one scheduled payment and one two-channel notice. Assume 20 HTTP starts and 20 worker starts including 8 Scheduler deliveries (one direct payment, seven via queue), 17 wake receipts total and two notification consumers. Include deletion, sync recheck, retention and stale receipts in those starts. More deadlines increase counts. |
-| Lambda | 0 GB-s | At 2 GiB, 60 s initialization plus 5 s work on every start, 40 × 2 × 65 = 5,200 GB-s. With 45 s initialization, 4,000 GB-s. A failed 180 s invocation adds 360 GB-s. Ten hypothetical cold preparations add 10 starts, 10 schedules and 1,200 GB-s at 60 s each. Actual preparation count is zero. |
-| PostgreSQL | No active compute after any prior five-minute tail. Stored rows remain. | Union the actual SQL activity intervals extended by five minutes each. At most 40 disjoint 65+300 s windows in this example, 4.06 active hours or 1.014 CU-h at 0.25 CU (8.11 at 2 CU). Ten isolated preparations can add 1 hour at 60+300 s each. Budget 100 MB existing data plus 10 MB growth and 50 MB database egress. |
-| Redis, logs and traffic | No commands or new logs. Existing storage, log retention and artifacts remain. | Assume 25 commands/start = 1,000 commands and 5 MB keys. At 20 KiB/start, 800 KiB logs before indexing, alarms and queries. Assume 20 MiB external traffic plus DB traffic. Count TLS, retries, downloads, inter-region traffic, gateway and artifact transfer separately. |
-| Queues and SNS | Zero messages and publishes. Three active mappings can still poll as below. | 19 messages × send, receive and delete = 57 small requests plus polling, retries, visibility changes and DLQs. Two channel publications and two matching deliveries. Count payload chunks and unfiltered subscriptions separately. |
-| Objects and mail | Existing object and deployment storage persist. | One 1 MiB object for one day ≈ 0.000033 GiB-month, one PUT, assume six GETs and one DELETE. Three SMTP messages (initial, resend, one notice) plus one Telegram send. Add OTP mail, MIME expansion, retry traffic and orphan retention if applicable. |
-
-Three standard queue mappings at two concurrent long polls each with full
-20 s waits model 3 × 2 × 129,600 = **777,600** empty receives. At five each,
-1,944,000 receives exceed the million allowance by 944,000, before traffic.
-These are scenarios, not bounds. Shorter waits or configured concurrency can
-increase usage. See [Lambda scaling](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html)
-and [SQS polling](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/best-practices-setting-up-long-polling.html).
-A retry adds a receipt, compute, logging and possible provider operations.
-A dead-lettered message may retain data and incur redrive costs. Payment schedules
-auto-delete and may require explicit cancellation and a final absence check.
-Budget schedule create/get/delete calls and failed registrations separately from invocations.
-
-### Provider limits to recheck before any decision
-
-* [Neon Free](https://neon.com/docs/introduction/plans) is preferred. The published plan lists 100 CU-h, 1 GB Postgres storage and 5 GB public transfer per project per month, five-minute scale to zero and up to 2 CU. Exhaustion can suspend compute and miss deadlines. Verify the actual account's allocation and never upgrade. [Supabase Free](https://supabase.com/kb/faqs/platform/free-postgres-for-side-projects) has 500 MB per project and can pause inactive projects. Migration would require PostgreSQL version, connection pool, transaction, backup and wake tests. It is unapproved.
-* [Upstash Free](https://upstash.com/docs/redis/overall/billing) lists 500,000 monthly commands and 10 GB bandwidth. Check data size, inactivity and rate limits. Exhaustion can block security operations. Keep fail-closed behavior. Paid plans meter use.
-* [Lambda](https://aws.amazon.com/lambda/pricing/) lists 1M requests and 400,000 GB-s monthly. Include [billed initialization](https://aws.amazon.com/blogs/compute/aws-lambda-standardizes-billing-for-init-phase/). [Scheduler](https://aws.amazon.com/eventbridge/pricing/) lists 14M monthly invocations. [SQS](https://aws.amazon.com/sqs/pricing/) and [SNS](https://aws.amazon.com/sns/pricing/) each list 1M standard requests. [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/) lists 5 GB logs. Delivery, metrics, encryption, storage, network, S3 deployment objects and other account usage can be billable. [API Gateway](https://aws.amazon.com/api-gateway/pricing/) introductory allowances and the six-month AWS Free Plan are time limited. Pay-as-you-go overages disqualify this stack.
-* [R2 Standard](https://developers.cloudflare.com/r2/pricing/) includes 10 GB-month, 1M Class A and 10M Class B operations monthly, with billable excess. No approved permanently capped SMTP, hosted frontend or outbound messaging arrangement is established. Keep local fake storage, local UI, Mailpit and fake messaging. Replacing managed queues with an always-on self-hosted broker adds hosting, durability and operational obligations. No provider switch is authorized.
+Rates, allowances and assumptions for 30 and 31 days are in the
+[Pre-Phase 4 decision](decisions.md#pre-phase-4-demand-dispatch).
+The proposed idle topology has zero empty queue receives, function starts,
+scheduled deliveries and application SQL after initialization and connection
+retirement. Stored data, retained logs, deployment artifacts and metered
+account features can have independent costs. No load may be added purely
+to keep Java or PostgreSQL warm. Startup may validate the schema and open
+a connection once. Frontend request patterns remain a separate acceptance
+item.
 
 ## 23.1 Runtime and Performance Considerations
 
@@ -2799,7 +2708,7 @@ The following choices are intentional.
 | API Gateway HTTP API | Simple public HTTP boundary |
 | Redis as accelerator | Useful for caching, rate limiting and OTP without becoming financial truth |
 | EventBridge Scheduler | External reliable scheduling trigger without a permanent process |
-| SNS + SQS | Decoupled notification delivery and retry handling |
+| Lambda async push | Isolated channel delivery with PostgreSQL-owned retry state |
 | Separate notification queues | Failure isolation between delivery channels |
 | R2 for limited objects | Simple low-cost object storage |
 | CloudWatch for logs | Native AWS operational visibility |
@@ -2902,12 +2811,12 @@ The V1 system can be summarized as:
             │                                      │
             ▼                                      ▼
     ┌─────────────────┐                    ┌──────────────┐
-    │ EventBridge     │                    │     SNS      │
+    │ EventBridge     │                    │ Lambda push  │
     │ Scheduler       │                    └──────┬───────┘
     └────────┬────────┘                           │
              │                            ┌──────┴──────┐
              ▼                            ▼             ▼
-         Backend                    Email SQS     Telegram SQS
+         Worker alias               Email Lambda  Telegram Lambda
                                           │             │
                                           ▼             ▼
                                        Provider      Provider
@@ -2934,7 +2843,7 @@ are case-sensitive. Each row requires the master switch and the selected job nam
 | `STATEMENT_GENERATION` | `STATEMENT_GENERATION_ENABLED` and statement storage. Use the stored India-local generation slot. |
 | `STATEMENT_MAINTENANCE` | On confirmed upload, resend, retry, lease expiry or removal due. `STATEMENT_DELIVERY_ENABLED` covers initial delivery and resend. `STATEMENT_CLEANUP_ENABLED` controls retention. Configure storage for object work. |
 | `PROFILE_PHOTO_CLEANUP` | `PROFILE_PHOTO_CLEANUP_ENABLED` and R2. At most eight fenced exact-key attempts. |
-| `AUTHENTICATION_CLEANUP`, `REQUEST_CLEANUP` | Respectively `AUTHENTICATION_CLEANUP_ENABLED` and `REQUEST_CLEANUP_ENABLED`. Continue active passes using one queue receipt per batch. Request cleanup includes closures, transfers, money requests, profile changes and quotes. |
+| `AUTHENTICATION_CLEANUP`, `REQUEST_CLEANUP` | Respectively `AUTHENTICATION_CLEANUP_ENABLED` and `REQUEST_CLEANUP_ENABLED`. Continue active passes using bounded wake receipts. Request cleanup includes closures, transfers, money requests, profile changes and quotes. |
 | `PROFILE_CHANGE_EXPIRY` | Separate fallback only when request cleanup is off. |
 | `ACCOUNT_EXPIRY`, `DEBIT_CARD_EXPIRY`, `CREDIT_CARD_MAINTENANCE` | Independent lifecycle, debit expiry and credit processing using current eligibility and stored deadlines. |
 | `SCHEDULED_PAYMENT`, `SCHEDULED_PAYMENT_RECOVERY` | Single payment execution and bounded reconciliation respectively. Recovery requires the AWS Scheduler adapter. |
@@ -2942,7 +2851,7 @@ are case-sensitive. Each row requires the master switch and the selected job nam
 | `BRANCH_TRANSFER_EXECUTION`, `BRANCH_DECOMMISSION_EXECUTION` | Supply the original planned slot even on retries. |
 | `MANAGER_DEACTIVATION`, `AUDIT_EXPORT`, `RECOVERY_EMAIL` | Due manager scan, sealed export validation (requires `AUDIT_EXPORT_WORKER_ENABLED`) and delivery of previously authorized customer and employee recovery intents, respectively. |
 | `NOTIFICATION_RECONCILIATION`, `NOTIFICATION_CLEANUP` | Enable `NOTIFICATION_RECONCILIATION_ENABLED` or `NOTIFICATION_CLEANUP_ENABLED` respectively. |
-| `NOTIFICATION_PUBLICATION`, `TELEGRAM_PUBLICATION` | SNS publisher opt-in. One email or Telegram receipt per invocation respectively. Telegram requires the channel opt-in. |
+| `NOTIFICATION_PUBLICATION`, `TELEGRAM_PUBLICATION` | Push publication opt-in. One receipt per call on the dedicated channel alias. Telegram requires the channel opt-in. |
 
 New maintenance events require at least 45 seconds remaining before and after initialization.
 Listeners check live time before work and between independent claims. Existing specialized
@@ -2951,11 +2860,10 @@ statement delivery with retrieval. These checks reserve time and cannot cancel a
 provider submission. Size external timeouts for cold starts and the intended batch.
 Use Asia/Kolkata for business schedules. Do not substitute invocation time for a stored deadline.
 
-`EmailNotificationHandler` and `TelegramNotificationHandler` consume SQS events separately
-from the scheduled allowlist. Each checks queue identity and consumer activation, requires
-45 seconds for cold initialization and 30 seconds per record, and reports unprocessed IDs.
-The local SNS timer is excluded in production. Telegram linking retains its request-driven
-five-second fenced polling budget, durable offset and Redis mirror.
+The production stream entry point on `ScheduledJobsHandler` admits only the
+configured direct payment alias. Family work enters through the wake handler.
+Telegram linking keeps its request-driven five-second budget and durable
+checkpoint. Channel delivery starts through the two push-only entry points.
 
 ### Demand dispatch matrix
 
@@ -2965,16 +2873,16 @@ permission. No deployment evidence establishes that minute rules exist.
 No production cron, local timer profile, readiness polling, recurring recovery,
 warmup, provisioned polling or provisioned concurrency is authorized.
 
-For every row except direct payment and existing channel consumers, an eligible
-Spring write marks its source table. The earliest outstanding deadline in
-that family arms one standard SQS receipt directly for due work or via
-one-time Scheduler for future work. Within 120 seconds use only the actual
-remaining delay rounded upward to seconds to avoid registering a past minute.
-Longer delays round upward to a UTC minute with flexible windows off and
-automatic deletion. The original timestamp stays authoritative. Claims
-and changes re-evaluate work, including lease expiry. No receipt grants
-authorization. A cancelled, superseded or terminal item is rechecked by the
-worker. Shared schedules can outlive cancellation and cause one stale start.
+For every row except direct payment and the two delivery consumers, an
+eligible Spring write marks its source table. When work is already due the
+runtime registers a Lambda `Event` invoke to the wake alias and checks for 202.
+Future work, including deadlines within 120 seconds, uses a one-time UTC
+schedule rounded upward to a minute. Use a minimum registration lead time
+of five seconds before rounding. Flexible windows are off and Scheduler
+deletes single-use schedules after completion. The stored timestamp stays
+authoritative. Claims and changes re-evaluate eligibility, including lease
+expiry. Cancellation can leave one stale scheduled start. The DB fence
+renders its receipt harmless. No idle polling or early preparation runs.
 
 | Job | Trigger and latest valid action | Recovery and retention |
 |---|---|---|
@@ -2994,11 +2902,11 @@ worker. Shared schedules can outlive cancellation and cause one stale start.
 | LOAN_APPLICATION_EXPIRY | Review or offer validity end. | Delete eligible pending records only. Preserve accepted obligations. |
 | LOAN_ORIGINATION_RECOVERY | Accepted awaiting funds at next_origination_attempt_at. | Recheck offer, funds and stored attempt policy. Keep origination identity. |
 | LOAN_COLLECTION | Each persisted opens_at (default 09:00 IST on due and two retry dates), assess after due day. | Respect exclusive closes_at at midnight, record missed or satisfied slots, 64 per selection. Keep EMI and financial outcomes. |
-| RECOVERY_EMAIL | Immediately at authorized intent or next_attempt_at, strictly before expires_at, for enabled customer or employee workers. | Revalidate challenge and identity revision, three attempts, cleanup by auth pass. A cold start can consume the usable window. |
+| RECOVERY_EMAIL | Immediately at authorized intent or next_attempt_at, strictly before expires_at, for enabled customer or employee workers. | Revalidate challenge and identity revision, three attempts on retryable refusals, terminal uncertainty after submission, cleanup by auth pass. A cold start can consume the usable window. |
 | AUDIT_EXPORT | Pending sealed selection immediately, lease +30 s or expires_at. | Four per batch, three attempts, reap expired metadata and selection only. Retain original audit. |
 | NOTIFICATION_RECONCILIATION | New eligible committed audit or financial outcome immediately. | Durable cursor and snapshot floor, 32 per source. Continue while outstanding. Preserve source events. |
-| NOTIFICATION_PUBLICATION / TELEGRAM_PUBLICATION | Channel receipt due, including failed, abandoned and unacknowledged publications. | SNS per channel. One per call, one-minute claims, 30 s × publication count backoff, three-minute receipt recovery. Five publication attempts and three delivery attempts. |
-| EmailNotificationHandler / TelegramNotificationHandler | Existing distinct channel SQS mappings, never Scheduler. Send promptly while destination, preferences and notice remain eligible. | Queue ARN and opt-in checks, partial failures, channel DLQs. At-least-once external delivery can duplicate after uncertain acceptance. Telegram linking remains user-triggered only. |
+| NOTIFICATION_PUBLICATION / TELEGRAM_PUBLICATION | Channel receipt due, including retryable, abandoned and unacknowledged publications. | Lambda async push per channel. One per call, one-minute claims, 30 s × publication count backoff, three-minute receipt recovery through a wake. Five publication attempts and up to three delivery attempts. |
+| EmailPushHandler / TelegramPushHandler | Dedicated due-now push after a committed publication reservation. Send while destination, preferences and notice remain eligible. | Exact alias, channel, lease and submission fence. Definite retryable refusal may rearm publication. Ambiguous acceptance is terminal. Telegram linking remains user-triggered only. |
 | NOTIFICATION_CLEANUP | Eligible valid_until or link expiry, subject to configured cleanup interval since last pass. | Up to 250 per store, continue full batches, preserve pinned pending Admin funding notices until resolved. |
 
 No additional lateness allowance is implied. Logical expiry is independent.
@@ -3009,9 +2917,10 @@ existing worker rules. Active passes preserve their frozen cutoffs. Idle empty
 slots do not advance completion dates in demand mode, so the interval phase
 after idle periods and policy changes needs owner review against the old timer.
 
-Progressing backlogs can continue past 64 receipts. No progress uses at most five
-attempts with 15, 30, 60 and 120 second delays, shortened when another candidate
-has an intervening deadline. Exhaustion persists a repair marker. Notification
+Progressing backlogs can continue past 64 receipts. No progress uses at most
+five attempts with nominal 15, 30, 60 and 120 second app delays. Another
+independent deadline can take precedence. Scheduler rounding and delivery
+add latency to every future registration. Exhaustion persists a repair marker. Notification
 reconciliation can be blocked by an older PostgreSQL snapshot and require
 manual repair after the blocking transaction ends. Repairing a branch transfer
 whose planned window has closed dispatches the existing missed-window deferral
@@ -3019,31 +2928,67 @@ for that exact stored slot. Movement waits for the next authorized window.
 
 ### Future configuration prerequisites
 
-Only for local rehearsal and design review. Use the sole `prod` profile, the
-Phase 3A master and `APEXBANK_WAKE_ENABLED=true`. Each runtime shares the exact
-comma-separated `APEXBANK_WAKE_JOBS` manifest of expected consuming families.
-`APEXBANK_WAKE_PRODUCERS` selects the families produced by that runtime.
-The non-web wake consumer also requires `APEXBANK_WAKE_CONSUMER_ENABLED`
-and those families in `APEXBANK_PRODUCTION_JOBS`. Consumer execution rights
-come from the manifest and runtime allowlist. The consumer declares producers
-for downstream writes such as statement upload to maintenance and reconciliation
-to enabled publication and cleanup. Request cleanup and standalone profile
-change expiry are mutually exclusive. Existing family capability flags still
-apply, including dedicated channel consumers.
+For local fake-transport rehearsal and infrastructure design review only.
+This build intentionally fails creation of real prod wake, notification
+push and payment Scheduler client beans. The default configuration leaves
+dispatch inactive. A separately approved release is required for any
+live client wiring. There is no configuration override for the financial gate.
 
-The configuration binds the standard `APEXBANK_WAKE_QUEUE_ARN`, dedicated
-`APEXBANK_WAKE_GROUP`, same-account `APEXBANK_WAKE_ROLE_ARN` and distinct
-standard `APEXBANK_WAKE_SCHEDULER_DLQ_ARN` and `APEXBANK_WAKE_REDRIVE_DLQ_ARN`.
-The queues must share a region and account. The region is derived from the
-wake queue. Keep the channel queues separate. The redrive setting validates
-the intended identity. Actual queue redrive, mapping and permissions require
-independent infrastructure review. The ZIP entry point is
-`com.apexbank.modules.account.infrastructure.scheduling.DemandWakeHandler`.
-Use batch one and zero batching delay in the model. A claim fences the family
-until the observed invocation budget (at most 180 seconds) plus five seconds
-has elapsed. Require at least 90 seconds before and after initialization and
-at dispatch. This assumes the runtime terminates invocation work within its
-reported remaining time. Domain leases and SMTP submission markers still apply.
+Use sole `prod` with `APEXBANK_PRODUCTION_ENABLED=true` and
+`APEXBANK_WAKE_ENABLED=true` in the fake prod-profile tests. Use an exact
+`APEXBANK_WAKE_JOBS` manifest and runtime-specific `APEXBANK_WAKE_PRODUCERS`.
+A wake consumer requires `APEXBANK_WAKE_CONSUMER_ENABLED` and matching
+`APEXBANK_PRODUCTION_JOBS`. Keep HTTP off and specify downstream producers
+on each writing process, including maintenance after generation and channel
+publication after reconciliation. Channel receipt runtimes require the
+respective publication family in their producer manifest. Check every
+writer's capability and coverage before enabling the database guard.
+Request cleanup and standalone profile expiry are mutually exclusive.
+
+| Runtime | Review-only binding |
+|---|---|
+| Family wake | `APEXBANK_WAKE_FUNCTION_ARN` is the exact version alias. Bind a separate `APEXBANK_WAKE_GROUP`, `APEXBANK_WAKE_ROLE_ARN` and same-account, same-region standard `APEXBANK_WAKE_SCHEDULER_DLQ_ARN`. The role and group differ from payment's. The handler is `DemandWakeHandler`. |
+| Notification publisher | `APEXBANK_NOTIFICATION_PUSH_ENABLED` and `APEXBANK_NOTIFICATION_PUSH_EMAIL_FUNCTION_ARN`. Set `APEXBANK_NOTIFICATION_PUSH_TELEGRAM_FUNCTION_ARN` for enabled Telegram. Use separate functions in the same account and region. Do not grant channel provider secrets to the publisher. |
+| Notification receipt | `APEXBANK_NOTIFICATION_PUSH_CONSUMER_CHANNEL` has the exact value EMAIL or TELEGRAM. The handler is `EmailPushHandler` or `TelegramPushHandler`. Require `NOTIFICATION_DELIVERY_ENABLED`, the proper channel alias and gate, and matching producer coverage. A Telegram sender also needs its own provider configuration. |
+| Payment | `AWS_SCHEDULER_ENABLED`, `APEXBANK_SCHEDULER_REGION`, `AWS_SCHEDULER_GROUP_NAME`, `AWS_SCHEDULED_JOBS_LAMBDA_ARN` (exact alias), `AWS_SCHEDULER_EXECUTION_ROLE_ARN`. The handler is `ScheduledJobsHandler`. Review deadline feasibility before approval. |
+| Repair | `WakeRepairHandler` has an independent operator function identity, allowlist and preview/apply permission. |
+
+For IAM review, scope each Scheduler execution role's trust to the service,
+source account and exact schedule group. Restrict `iam:PassRole` to that
+role for Scheduler. Give a producer permission only to create and inspect
+the intended group and name prefixes and to invoke its specific alias.
+The wake and payment roles can invoke their own exact alias only.
+Each channel's producer may invoke only the approved channel destination.
+No public worker route, Function URL, event source mapping, wildcard invoker
+or cross-account grant. Separate artifact, migration, preview, apply and
+failure inspection privileges. Keep channel provider credentials in the
+corresponding worker only. IAM authorizes the source; event shape and the
+invocation's alias cannot authenticate the caller.
+[AWS Scheduler trust](https://docs.aws.amazon.com/scheduler/latest/UserGuide/cross-service-confused-deputy-prevention.html)
+
+| Handoff | Finite policy for review |
+|---|---|
+| Scheduler → wake | One delivery retry, 120 s maximum event age and dedicated Scheduler DLQ. Auto-delete on completion. |
+| Scheduler → payment | Existing three delivery retries and 600 s maximum event age are rehearsal behavior. No payment Scheduler DLQ is wired in this build. A future release requires a dedicated failure target and a validated timing policy. |
+| Lambda async → wake | 120 s maximum queued age, one function-error retry. Use 180 s timeout, 90 s admission. A lease can last up to 185 s. A retry before it expires can still fail and require repair. |
+| Lambda async → email / Telegram | 120 s maximum queued age and zero function-error retries. An unclaimed channel receipt can be replaced by a later publication lease. Use separate failure destinations and enough time for 45 s cold admission and 30 s receipt admission. |
+| Lambda async → payment | 60 s maximum queued age, zero function-error retries for review. Independent due recovery remains a separate trigger. Require more than 45 s remaining on direct and more than 75 s on recovery. |
+| AWS SDK | Review requires one SDK attempt per request, bounded connect/socket timeouts and no proxy fallback. Push requests specify 2 s total and 1 s per attempt. A create conflict permits one bounded confirmation read. |
+
+Scheduler retries rejected target delivery. Lambda async configuration applies
+after delivery acceptance. Function errors, throttling/system requeues and
+event age are distinct. Capacity and duplicates are outside application
+control. Provider acceptance, worker completion and final SMTP acceptance
+are separate states. Use a separate finite-retention manual SQS failure
+destination per alias and delivery layer. Keep the records limited to
+opaque IDs and sanitized error metadata. Grant only the exact
+`sqs:SendMessage` destination to each delivery role. Operator access is
+read/ack on those destinations only. Never route a failure destination into
+a worker or raw replay. If capture also fails, there may be only logs or a
+durable stale revision. No automated failure detection or recovery is
+guaranteed. [Lambda async error handling](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html),
+[alias policy](https://docs.aws.amazon.com/lambda/latest/api/API_PutFunctionEventInvokeConfig.html),
+[failure destinations](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html)
 
 ### Manual wake recovery
 
@@ -3064,34 +3009,35 @@ same family lock as writers and claimers. A live claim is left alone. Each
 call retires up to 128 obsolete revisions and confirms a replacement if
 eligible work remains. The response gives work and claim indicators, the
 retired count and whether registration occurred. Preview runs with migrations
-and SQL initialization disabled. Apply keeps the previous rows on provider
-failure; an accept with a lost confirmation can leave an orphan receipt.
+and SQL initialization disabled. An unconfirmed mandatory apply restores
+the prior rows through rollback. Optional work can retain an exhausted
+replacement with the pending intent. A lost confirmation can leave an
+orphan event or a callback to a repair marker.
 Old UUIDs are harmless after their rows are retired. Repeating apply is
 operationally safe but can create another provider registration, so preview
 and inspect results first. Treat any older remaining revisions as stale hints
 that still require eligibility and authorization checks.
 
-Before rollout, quiesce legacy writers and consumers, including standalone
-jobs. Apply the forward schema using a migration connection while the writer
-guard is off. Preview every approved family for existing V98/V99 data and
-rehearse apply against synthetic copies. Before allowing writers to resume,
-ensure the new transaction hook and configuration on each writing process.
-Enable the database-level `apex.require_wake_hook=on` for writer
-connections, reconnect and verify coverage using disposable data first.
-Use a separate controlled migration/repair role for exceptional SQL.
-Check and quarantine both the Scheduler delivery DLQ and the wake queue
-redrive DLQ. Inspect the email and Telegram DLQs separately for channel
-failures. Use approve-and-repair by family after validation. Raw DLQ replay
-does not establish current business eligibility.
+Before any approved rollout, quiesce all writers and legacy consumers.
+Disable and verify the absence of all three historical SQS mappings and
+legacy schedules before wiring push. Migrate through V101 using a separate
+migration connection and guard disabled for that connection. Preview and
+apply only on disposable V98/V99/V100 snapshots during rehearsal. Keep
+business rows, verify all new writers run the transaction hook and review
+cross-family coverage. The approved writer connections would enable the
+database-level `apex.require_wake_hook=on` only after that check. Reconnect
+the writers and verify the guard before resuming. Quarantine legacy messages
+and outstanding schedules. A new revision comes from the operator's
+bounded repair transaction under the same family lock.
 
-If rollout fails, pause the mappings and quiesce writers again. Keep the
-business rows and V100 schema. Rehearse any switch back to V99 writers with
-the owner and a controlled guard change before resuming writes. A V99
-binary does not satisfy the V100 managed-write checks. Turning producers
-off leaves backlog requiring manual handling. Missing provider receipts
-and exhausted wakes require operator detection, investigation and repair.
-Latency is operator response plus repair, Scheduler/queue delivery and
-initialization, without a guaranteed upper bound.
+On rollback, stop push and pause writers. Keep V101 and the durable records.
+Do not restore legacy send workers, which could resend a marked attempt.
+If an inactive binary is necessary, rehearse its DB guard and forward
+compatibility before any writes. Inspect failure destinations only on an
+operator signal, with a bounded manual read and retention window. Preview
+checks actual work and active leases. Apply retires up to 128 old revisions
+and confirms any replacement, or retains optional failure evidence for
+follow-up. Operator and provider latency have no assured upper bound.
 
 ### Inactivity and initialization
 

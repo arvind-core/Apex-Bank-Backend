@@ -39,7 +39,8 @@ enum WakeJob {
             SELECT d.next_attempt_at FROM recovered_login_id_delivery d JOIN otp_challenge c ON c.id=d.challenge_id
             WHERE ((:customer AND c.purpose='FORGOT_USER_ID')
                 OR (:employee AND c.purpose='EMPLOYEE_FORGOT_USER_ID'))
-                AND d.completed_at IS NULL AND d.attempt_count < 3 AND d.expires_at > :at AND d.next_attempt_at < d.expires_at
+                AND d.completed_at IS NULL AND (d.submission_started
+                    OR (d.attempt_count < 3 AND d.expires_at > :at AND d.next_attempt_at < d.expires_at))
             """),
     AUTHENTICATION_CLEANUP("authentication_cleanup_schedule bank_configuration idempotency_record recovered_login_id_delivery otp_challenge employee_invitation",
             calendar("authentication", """
@@ -151,6 +152,13 @@ enum WakeJob {
         return sources.stream().anyMatch(tables::contains);
     }
 
+    boolean optionalRegistration() {
+        return switch (this) {
+            case NOTIFICATION_RECONCILIATION, NOTIFICATION_PUBLICATION, TELEGRAM_PUBLICATION, NOTIFICATION_CLEANUP -> true;
+            default -> false;
+        };
+    }
+
     List<String> sourceTables() {
         return sources;
     }
@@ -180,9 +188,9 @@ enum WakeJob {
             case NOTIFICATION_RECONCILIATION -> List.of("notification.reconciliation-enabled");
             case NOTIFICATION_CLEANUP -> List.of("notification.cleanup-enabled");
             case NOTIFICATION_PUBLICATION -> List.of("notification.delivery-enabled",
-                    "notification.aws.publisher-enabled", "notification.aws.consumer-enabled");
+                    "notification.push.enabled");
             case TELEGRAM_PUBLICATION -> List.of("notification.delivery-enabled", "notification.telegram-delivery-enabled",
-                    "notification.aws.publisher-enabled", "notification.aws.consumer-enabled", "telegram.live-enabled");
+                    "notification.push.enabled");
             default -> List.<String>of();
         };
         return flags.stream().allMatch(flag -> env.getProperty("apexbank." + flag, Boolean.class, false));

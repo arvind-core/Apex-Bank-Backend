@@ -45,7 +45,7 @@ class EventBridgeSchedulerConfigTest {
         var prod = enabled.withPropertyValues("spring.profiles.active=prod");
         prod.run(context -> assertThat(context).doesNotHaveBean(SchedulerClient.class));
         prod.withPropertyValues("apexbank.production.enabled=true")
-                .run(context -> assertThat(context).hasSingleBean(SchedulerClient.class));
+                .run(context -> assertThat(context).hasFailed());
         enabled.withPropertyValues("spring.profiles.active=prod,local", "apexbank.production.enabled=true")
                 .run(context -> assertThat(context).doesNotHaveBean(SchedulerClient.class));
     }

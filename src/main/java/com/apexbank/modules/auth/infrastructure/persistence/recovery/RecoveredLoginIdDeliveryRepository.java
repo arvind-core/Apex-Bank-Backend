@@ -29,7 +29,7 @@ public class RecoveredLoginIdDeliveryRepository {
                 WITH ready AS (
                     SELECT d.challenge_id, c.purpose FROM recovered_login_id_delivery d
                     JOIN otp_challenge c ON c.id = d.challenge_id
-                    WHERE d.completed_at IS NULL AND d.attempt_count < 3
+                    WHERE d.completed_at IS NULL AND NOT d.submission_started AND d.attempt_count < 3
                       AND d.next_attempt_at <= :now AND d.expires_at > :now
                       AND ((:customer AND c.purpose = 'FORGOT_USER_ID')
                         OR (:employee AND c.purpose = 'EMPLOYEE_FORGOT_USER_ID'))
@@ -62,28 +62,48 @@ public class RecoveredLoginIdDeliveryRepository {
                 .param("role", role).param("revision", Long.toString(claim.revision())).query(Boolean.class).single();
     }
 
-    public boolean isCurrent(Claim claim, Instant now) {
+    public boolean beginSubmission(Claim claim, Instant now) {
         return jdbc.sql("""
-                SELECT EXISTS (SELECT 1 FROM recovered_login_id_delivery
-                    WHERE challenge_id = :challenge AND lease_token = :lease
-                      AND expires_at > :now AND next_attempt_at > :now)
+                UPDATE recovered_login_id_delivery d SET submission_started = true
+                FROM otp_challenge c
+                WHERE d.challenge_id = :challenge AND d.lease_token = :lease AND NOT d.submission_started
+                    AND d.expires_at > :now AND d.next_attempt_at > :now AND c.id = d.challenge_id
+                    AND c.status = 'CONSUMED' AND c.user_account_id = d.user_account_id AND c.expires_at > :now
                 """).param("challenge", claim.challengeId()).param("lease", claim.lease())
-                .param("now", utc(now)).query(Boolean.class).single();
+                .param("now", utc(now)).update() == 1;
     }
 
-    public boolean finish(Claim claim, Instant now, Instant retryAt) {
-        if (retryAt != null && claim.attempt() < 3) {
+    public void retireUnconfirmed(Instant now, boolean customer, boolean employee, int limit) {
+        jdbc.sql("""
+                WITH elapsed AS (
+                    SELECT d.challenge_id FROM recovered_login_id_delivery d
+                    JOIN otp_challenge c ON c.id=d.challenge_id
+                    WHERE d.submission_started AND d.completed_at IS NULL AND d.next_attempt_at <= :now
+                      AND ((:customer AND c.purpose='FORGOT_USER_ID')
+                        OR (:employee AND c.purpose='EMPLOYEE_FORGOT_USER_ID'))
+                    ORDER BY d.next_attempt_at, d.challenge_id LIMIT :limit FOR UPDATE OF d SKIP LOCKED
+                )
+                UPDATE recovered_login_id_delivery d SET completed_at=:now, lease_token=NULL,
+                    submission_started=false, acceptance_uncertain=true
+                FROM elapsed WHERE d.challenge_id=elapsed.challenge_id
+                """).param("now", utc(now)).param("customer", customer).param("employee", employee)
+                .param("limit", limit).update();
+    }
+
+    public boolean finish(Claim claim, Instant now, Instant retryAt, boolean uncertain) {
+        if (retryAt != null && retryAt.isBefore(claim.expiresAt()) && claim.attempt() < 3) {
             return jdbc.sql("""
-                    UPDATE recovered_login_id_delivery SET lease_token = NULL, next_attempt_at = :retry
-                    WHERE challenge_id = :challenge AND lease_token = :lease
+                    UPDATE recovered_login_id_delivery SET lease_token=NULL, next_attempt_at=:retry, submission_started=false
+                    WHERE challenge_id=:challenge AND lease_token=:lease
                     """).param("retry", utc(retryAt)).param("challenge", claim.challengeId())
                     .param("lease", claim.lease()).update() == 1;
         }
         return jdbc.sql("""
-                UPDATE recovered_login_id_delivery SET lease_token = NULL, completed_at = :now
-                WHERE challenge_id = :challenge AND lease_token = :lease
-                """).param("now", utc(now)).param("challenge", claim.challengeId())
-                .param("lease", claim.lease()).update() == 1;
+                UPDATE recovered_login_id_delivery SET lease_token=NULL, completed_at=:now,
+                    submission_started=false, acceptance_uncertain=:uncertain
+                WHERE challenge_id=:challenge AND lease_token=:lease
+                """).param("challenge", claim.challengeId()).param("lease", claim.lease())
+                .param("now", utc(now)).param("uncertain", uncertain).update() == 1;
     }
 
     public int deleteExpiredBatch(Instant cutoff, int batchSize) {

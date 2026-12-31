@@ -30,6 +30,57 @@ class DemandWakeIntegrationTest {
     @Autowired private PlatformTransactionManager manager;
 
     @Test
+    void forwardMigrationPreservesLegacyRevisionsAndFencesPossiblySubmittedNotifications() {
+        var source = java.util.Objects.requireNonNull(((org.springframework.orm.jpa.JpaTransactionManager) manager)
+                .getDataSource());
+        String schema = "wake_push_upgrade";
+        var flyway = org.flywaydb.core.Flyway.configure().dataSource(source).schemas(schema);
+        flyway.target("98").load().migrate();
+        var migration = new TransactionTemplate(new org.springframework.jdbc.support.JdbcTransactionManager(source));
+        UUID notification = migration.execute(_ -> {
+            jdbc.sql("SET LOCAL search_path = wake_push_upgrade").update();
+            return jdbc.sql("""
+                    WITH owner AS (
+                        INSERT INTO user_account (id,login_id,password_hash,role,status,created_at,updated_at)
+                        VALUES (gen_random_uuid(),'push-upgrade','synthetic','CUSTOMER','ACTIVE',now(),now())
+                        RETURNING id
+                    )
+                    INSERT INTO notification (id,event_id,recipient_id,category,type,priority,title,message,created_at,valid_until)
+                    SELECT gen_random_uuid(),gen_random_uuid(),id,'GENERAL','TEST_NOTICE','NORMAL',
+                        'Synthetic notice','Synthetic notice',now(),now() + interval '1 day'
+                    FROM owner RETURNING id
+                    """).query(UUID.class).single();
+        });
+        flyway.target("99").load().migrate();
+        UUID wake = jdbc.sql("""
+                INSERT INTO wake_push_upgrade.worker_wake (id,job,due_at,continuation)
+                VALUES (gen_random_uuid(),'NOTIFICATION_PUBLICATION',:due,0) RETURNING id
+                """).param("due", NOW.atOffset(ZoneOffset.UTC)).query(UUID.class).single();
+        flyway.target("100").load().migrate();
+        jdbc.sql("""
+                INSERT INTO wake_push_upgrade.notification_delivery
+                    (id,notification_id,channel,destination_revision,status,attempt_count,lease_owner,due_at,last_attempt_at,acceptance_uncertain)
+                VALUES
+                    (gen_random_uuid(),:notice,'EMAIL',gen_random_uuid(),'SENDING',1,gen_random_uuid(),now(),now(),false),
+                    (gen_random_uuid(),:notice,'TELEGRAM',gen_random_uuid(),'READY',1,NULL,now(),now(),true)
+                """).param("notice", notification).update();
+
+        var upgraded = flyway.target("101").load();
+        assertThat(upgraded.migrate().migrationsExecuted).isOne();
+        upgraded.validate();
+        assertThat(jdbc.sql("SELECT due_at FROM wake_push_upgrade.worker_wake WHERE id=:id")
+                .param("id", wake).query(java.time.OffsetDateTime.class).single().toInstant()).isEqualTo(NOW);
+        record DeliveryState(String channel, String status, boolean submissionStarted, boolean acceptanceUncertain) {}
+        assertThat(jdbc.sql("""
+                SELECT channel, status, submission_started, acceptance_uncertain
+                FROM wake_push_upgrade.notification_delivery ORDER BY channel
+                """).query((row, index) -> new DeliveryState(row.getString("channel"), row.getString("status"),
+                        row.getBoolean("submission_started"), row.getBoolean("acceptance_uncertain"))).list())
+                .containsExactly(new DeliveryState("EMAIL", "SENDING", true, false),
+                        new DeliveryState("TELEGRAM", "FAILED", false, true));
+    }
+
+    @Test
     void emptyRolloutFindsNoBusinessDeadlineOrPreparationAcrossEveryFamily() {
         for (var job : WakeJob.values()) {
             assertThat(job.next(jdbc, NOW, environment)).as(job.name()).isEmpty();

@@ -4,7 +4,7 @@ Backend application for **Apex Bank**, a simulated banking platform modeling cus
 
 > **Simulation Notice:** This system is a learning and engineering portfolio project. It does not connect to real banking infrastructure, card networks, or real money.
 
-> **Phase 4 paused.** ₹0 is a hard limit, including after credits expire. All cloud setup below is design context only. Do not provision, enable rules or queue mappings, publish, deploy or use live providers. Use synthetic local fixtures. See the [worker matrix](docs/architecture.md#production-worker-inventory) and [cost model](docs/architecture.md#23-cost-and-resource-strategy).
+> **Phase 4 paused.** ₹0 is a hard limit, including after credits expire. All cloud setup below is design context only. Do not provision, enable rules or queue mappings, publish, deploy or use live providers. Use synthetic local fixtures. See the [worker matrix](docs/architecture.md#demand-dispatch-matrix) and [cost model](docs/architecture.md#23-cost-and-resource-strategy).
 
 ## Technology Stack
 
@@ -17,7 +17,7 @@ Backend application for **Apex Bank**, a simulated banking platform modeling cus
 - **Mapping & Boilerplate:** MapStruct + Lombok
 - **Supporting Services:** Upstash Redis (cache, rate limiting, active OTP/token accelerator), Cloudflare R2 (profile photos and temporary statement files)
 - **Email Infrastructure:** Spring Boot Mail, Jakarta Mail, Mailpit (local development and integration testing), authenticated SMTP with mandatory STARTTLS (production)
-- **Target Cloud Runtime:** AWS Lambda (via AWS Lambda Web Adapter), Amazon API Gateway HTTP API, Amazon EventBridge Scheduler, Amazon SNS, Amazon SQS, AWS CloudWatch
+- **Target Cloud Runtime:** AWS Lambda (via AWS Lambda Web Adapter), Amazon API Gateway HTTP API, Amazon EventBridge Scheduler, Lambda async push and manual failure capture (design only)
 
 ## Local Development Prerequisites
 
@@ -2183,21 +2183,11 @@ The following provider settings are independent of HTTP activation.
 - Set `TELEGRAM_BOT_LIVE_ENABLED=true`, `TELEGRAM_BOT_USERNAME` (without @, ending in bot)
   and `TELEGRAM_BOT_TOKEN`. Disable HTTP client diagnostics and competing pollers or webhooks.
   Linking polls only on demand. HTTP linking and OTP require their own switches and Phase 3B in production.
-- For payment schedule synchronization set `AWS_SCHEDULER_ENABLED=true`,
-  `APEXBANK_SCHEDULER_REGION`, `AWS_SCHEDULER_GROUP_NAME`, `AWS_SCHEDULED_JOBS_LAMBDA_ARN`
-  and `AWS_SCHEDULER_EXECUTION_ROLE_ARN`. Use scoped runtime roles and restrict invocation
-  to approved sources. Enabling synchronization can create per-payment schedules at runtime.
-- For SNS publication set `NOTIFICATION_AWS_PUBLISHER_ENABLED=true` and
-  `NOTIFICATION_AWS_TOPIC_ARN`. For SQS consumers use `NOTIFICATION_AWS_CONSUMER_ENABLED=true`,
-  `NOTIFICATION_AWS_EMAIL_QUEUE_ARN` and `NOTIFICATION_AWS_TELEGRAM_QUEUE_ARN` with distinct
-  queues, channel filters, raw delivery and partial batch failure reporting. Telegram requires
-  `NOTIFICATION_TELEGRAM_DELIVERY_ENABLED=true` and a configured bot on the consumer.
-  `NOTIFICATION_DELIVERY_ENABLED` controls local polling only.
+- Payment Scheduler, family wake and notification push are blocked in production in
+  this build. Keep the default-off switches off. The exact aliases, runtime roles and
+  failure policy for review are in the [push contract](docs/architecture.md#future-configuration-prerequisites).
+  Legacy SNS and queue consumers are confined to local/test compatibility.
 
-This is implementation support. No infrastructure, credentials, schedules or provider accounts
-are supplied. Validate IAM, destination privacy, connectivity, certificate trust, bot identity,
-delivery outcomes, cold-start budgets, retries, alarms and dead-letter handling in an authorized
-environment before enabling traffic.
 
 ## Phase 3B production HTTP
 
@@ -2238,23 +2228,26 @@ real card, statement and photo services.
 
 ### Demand-driven worker review
 
-This change supplies no cloud resources. Leave `APEXBANK_WAKE_ENABLED`,
-`APEXBANK_WAKE_CONSUMER_ENABLED`, the Phase 3A master and provider flags,
-and Phase 3B production HTTP off. No cron, recurring recovery scan, scheduled
-health check, artificial traffic, provisioned concurrency or warmup is approved.
-Keep the direct local timers for disposable systems only.
+Cloud activation is **NO-GO**. Phase 4 is paused. The three former production polling
+mappings and earlier periodic worker suggestions are superseded. The proposed
+topology uses an exact non-web wake alias for due-now async Lambda events and
+one-time UTC Scheduler targets. Email and Telegram use separate push aliases.
+Live dispatch clients fail startup in prod. The production-profile integration
+fixture replaces the transport with a synthetic double.
 
-For local review on Java 25 with Docker available, use the existing Maven
-wrapper. The integration fixtures supply isolated databases, queues or
-provider doubles, Redis, storage and mail as needed. No AWS credentials
-are needed. For interactive synthetic use, run the existing loopback-only
-`local` profile with Compose PostgreSQL, Redis and Mailpit and leave the cloud
-and live Telegram flags unset. Use generated accounts and disposable storage.
-For the production-profile rehearsal, use the Testcontainers tests below
-with the fake transport installed at bean construction.
+For an interactive synthetic demo, run the existing Compose PostgreSQL, Redis
+and Mailpit on loopback and start the `local` profile from the clean local
+configuration below. Use generated identities and the feature flags in each
+local walkthrough. The core demo uses Mailpit, with fake AWS, Telegram and
+object storage in the integration fixtures. Use a disposable local database.
+This path consumes no cloud resources.
 
 ```sh
-./mvnw -B +  -Dtest=DemandWakeTest,DemandWakeIntegrationTest,DemandWakeProductionIntegrationTest,StatementMigrationIntegrationTest,StatementIntegrationTest,NotificationDeliveryIntegrationTest,ScheduledPaymentSyncStoreIntegrationTest,ScheduledPaymentRecoveryTest,EventBridgePaymentSchedulerTest,ScheduledJobsHandlerTest,AccountTransferIntegrationTest,BranchTransferHttpIntegrationTest,BranchSettlementIntegrationTest,ScheduledRequestCleanupIntegrationTest,AuthenticationDataCleanupIntegrationTest,CustomerRecoveryInitiationIntegrationTest,AuditExportHttpIntegrationTest,ProfilePhotoLifecycleIntegrationTest,ProfilePhotoHttpIntegrationTest,ProfileChangeRequestHttpIntegrationTest,ManagerManagementIntegrationTest,LoanApplicationHttpIntegrationTest,LoanServicingHttpIntegrationTest,DebitCardHttpIntegrationTest,CreditCardMaintenanceIntegrationTest,DeploymentArtifactsTest +  package
+docker compose up -d postgres redis mailpit
+SERVER_ADDRESS=127.0.0.1 SPRING_PROFILES_ACTIVE=local ./mvnw spring-boot:run
+```
+
+```sh
 ./mvnw -B clean verify
 git diff --check
 ```
@@ -2262,4 +2255,3 @@ git diff --check
 See [the wake schema](docs/database.md#demand-dispatch-v99),
 [manual repair](docs/architecture.md#manual-wake-recovery) and
 [deployment blockers](docs/decisions.md#pre-phase-4-demand-dispatch).
-Phase 4 remains paused.

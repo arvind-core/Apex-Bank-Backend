@@ -31,6 +31,10 @@ class DeploymentArtifactsTest {
             "com/apexbank/modules/notification/infrastructure/queue/EmailNotificationHandler.class";
     private static final String TELEGRAM_HANDLER =
             "com/apexbank/modules/notification/infrastructure/queue/TelegramNotificationHandler.class";
+    private static final String EMAIL_PUSH_HANDLER =
+            "com/apexbank/modules/notification/infrastructure/queue/EmailPushHandler.class";
+    private static final String TELEGRAM_PUSH_HANDLER =
+            "com/apexbank/modules/notification/infrastructure/queue/TelegramPushHandler.class";
     private static final String LOAN_COLLECTION = "com/apexbank/modules/loan/application/LoanCollection.class";
     private static final String STATEMENT_WORKER = "com/apexbank/modules/statement/application/StatementWorker.class";
     private static final String CLEANUP_WORKER =
@@ -56,7 +60,7 @@ class DeploymentArtifactsTest {
             assertThat(zip.stream().map(entry -> entry.getName()).toList())
                     .contains(HANDLER, STATEMENT_WORKER, CLEANUP_WORKER, CLEANUP_EVENT, REQUEST_CLEANUP_WORKER,
                             REQUEST_CLEANUP_EVENT, WAKE_HANDLER, REPAIR_HANDLER, EMAIL_HANDLER,
-                            TELEGRAM_HANDLER, LOAN_COLLECTION, BRANCH_TRANSFER_EXECUTION, BRANCH_DECOMMISSION_EXECUTION,
+                            TELEGRAM_HANDLER, EMAIL_PUSH_HANDLER, TELEGRAM_PUSH_HANDLER, LOAN_COLLECTION, BRANCH_TRANSFER_EXECUTION, BRANCH_DECOMMISSION_EXECUTION,
                             "application.yml", "application-prod.yml",
                             "db/migration/" + MIGRATION, "lib/scheduler-fixture.jar", "lib/sqs-fixture.jar")
                     .noneMatch(name -> name.startsWith("BOOT-INF/"));
@@ -88,7 +92,7 @@ class DeploymentArtifactsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {CLEANUP_WORKER, REQUEST_CLEANUP_WORKER, REQUEST_CLEANUP_EVENT, WAKE_HANDLER, REPAIR_HANDLER, "sqs-fixture.jar"})
+    @ValueSource(strings = {CLEANUP_WORKER, REQUEST_CLEANUP_WORKER, REQUEST_CLEANUP_EVENT, WAKE_HANDLER, REPAIR_HANDLER, EMAIL_PUSH_HANDLER, TELEGRAM_PUSH_HANDLER, "lambda-fixture.jar", "sqs-fixture.jar"})
     void rejectsAnArtifactWithoutRequiredWorkerComponents(String omitted) throws Exception {
         var jar = writeHttpFixture(null, omitted);
         assertThat(run(jar, directory.resolve("scheduled-jobs.zip"))).isNotZero();
@@ -114,7 +118,7 @@ class DeploymentArtifactsTest {
         try (var output = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
             for (String file : List.of(HANDLER, WAKE_HANDLER, REPAIR_HANDLER, STATEMENT_WORKER, CLEANUP_WORKER, CLEANUP_EVENT,
                     REQUEST_CLEANUP_WORKER, REQUEST_CLEANUP_EVENT, EMAIL_HANDLER, TELEGRAM_HANDLER,
-                    LOAN_COLLECTION, BRANCH_TRANSFER_EXECUTION, BRANCH_DECOMMISSION_EXECUTION,
+                    EMAIL_PUSH_HANDLER, TELEGRAM_PUSH_HANDLER, LOAN_COLLECTION, BRANCH_TRANSFER_EXECUTION, BRANCH_DECOMMISSION_EXECUTION,
                     "com/apexbank/ApexBankBackendApplication.class",
                     "application.yml", "application-prod.yml", "logback-spring.xml", "db/migration/" + MIGRATION,
                     "redis/login-rate-limit.lua", "redis/otp-rate-limit.lua", "redis/refresh-token-state.lua",
@@ -123,7 +127,7 @@ class DeploymentArtifactsTest {
                     write(output, "BOOT-INF/classes/" + file);
                 }
             }
-            for (String library : List.of("spring-boot", "scheduler", "sqs", "sns", "aws-lambda-java-core", "postgresql",
+            for (String library : List.of("spring-boot", "scheduler", "lambda", "sqs", "sns", "aws-lambda-java-core", "postgresql",
                     "flyway-core", "flyway-database-postgresql")) {
                 String file = library + "-fixture.jar";
                 if (!file.equals(omitted)) {

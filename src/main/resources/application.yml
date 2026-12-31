@@ -86,11 +86,10 @@ apexbank:
     repair-jobs: ${APEXBANK_WAKE_REPAIR_JOBS:}
     jobs: ${APEXBANK_WAKE_JOBS:}
     producers: ${APEXBANK_WAKE_PRODUCERS:}
-    queue-arn: ${APEXBANK_WAKE_QUEUE_ARN:}
+    function-arn: ${APEXBANK_WAKE_FUNCTION_ARN:}
     role-arn: ${APEXBANK_WAKE_ROLE_ARN:}
     group: ${APEXBANK_WAKE_GROUP:}
     scheduler-dlq-arn: ${APEXBANK_WAKE_SCHEDULER_DLQ_ARN:}
-    redrive-dlq-arn: ${APEXBANK_WAKE_REDRIVE_DLQ_ARN:}
   business-time-zone: Asia/Kolkata
   default-currency: INR
   logging:
@@ -146,6 +145,11 @@ apexbank:
     delivery-enabled: ${NOTIFICATION_DELIVERY_ENABLED:false}
     telegram-delivery-enabled: ${NOTIFICATION_TELEGRAM_DELIVERY_ENABLED:false}
     cleanup-enabled: ${NOTIFICATION_CLEANUP_ENABLED:false}
+    push:
+      enabled: ${APEXBANK_NOTIFICATION_PUSH_ENABLED:false}
+      consumer-channel: ${APEXBANK_NOTIFICATION_PUSH_CONSUMER_CHANNEL:}
+      email-function-arn: ${APEXBANK_NOTIFICATION_PUSH_EMAIL_FUNCTION_ARN:}
+      telegram-function-arn: ${APEXBANK_NOTIFICATION_PUSH_TELEGRAM_FUNCTION_ARN:}
     aws:
       publisher-enabled: ${NOTIFICATION_AWS_PUBLISHER_ENABLED:false}
       consumer-enabled: ${NOTIFICATION_AWS_CONSUMER_ENABLED:false}

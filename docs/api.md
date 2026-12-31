@@ -553,15 +553,7 @@ External notification delivery is asynchronous.
 The delivery architecture is:
 
 ```text
-Backend
-  ↓
-Notification
-  ↓
-SNS
-  ↓
-Channel-specific SQS queue
-  ↓
-External provider
+Committed outcome → Notification and delivery row → Channel worker → Provider
 ```
 
 Notification delivery failure does not reverse a completed financial operation.
@@ -5207,15 +5199,7 @@ BranchFinancialMovement where applicable
 After the financial commit, asynchronous notification work may create/deliver:
 
 ```text
-Notification
-    ↓
-NotificationDelivery
-    ↓
-SNS
-    ↓
-SQS
-    ↓
-External provider
+Notification → NotificationDelivery → Channel worker → Provider
 ```
 
 Notification failure must not reverse the financial transaction.
@@ -6211,15 +6195,7 @@ Notification delivery failure does not roll back a successful financial transact
 The normal notification architecture remains:
 
 ```text
-Application
-    ↓
-SNS
-    ↓
-Channel-specific SQS queue
-    ↓
-Consumer
-    ↓
-Email / Telegram
+Committed outcome → NotificationDelivery → Email or Telegram worker
 ```
 
 ---
@@ -11307,8 +11283,11 @@ Notification creation and delivery are handled separately from the customer-faci
 Local reconciliation reads committed business outcomes and creates the
 inbox row and eligible delivery rows together. The local worker can submit
 email to Mailpit. Provider acceptance marks an external attempt as `SENT`.
-The separately gated SNS publisher and the EMAIL and TELEGRAM SQS consumers
-use the same delivery rows and provider-submission rules.
+The review-only EMAIL and TELEGRAM Lambda push handlers share these delivery
+rules. An ambiguous provider result or lost fenced completion ends automatic
+submission for this delivery. The inbox remains available under its existing
+retention policy. The same rule covers login ID recovery email submission.
+Public recovery responses continue to hide identity and delivery status.
 
 The notification API does not wait for optional email/Telegram delivery to complete before returning a successful notification creation result from the originating business operation.
 
@@ -12032,34 +12011,33 @@ creation. The later worker uses the saved authorization, can charge a lower
 applicable fee, and rejects a fee above the ceiling with
 `AUTHORIZED_FEE_EXCEEDED`.
 
-### Phase 3A internal invocation contract
+### Private worker invocation contracts
 
-No public HTTP contract changes. The non-web
-`com.apexbank.modules.account.infrastructure.scheduling.ScheduledJobsHandler` accepts
-a single JSON object of at most 1024 bytes, for example `{"type":"PROFILE_PHOTO_CLEANUP"}`.
-Use only `type` for [listed jobs](architecture.md#production-worker-inventory) except
-`SCHEDULED_PAYMENT`, which also requires a canonical UUID string in `scheduledPaymentId`,
-and the two branch events, which require an ISO instant string in `plannedSlot`.
-Duplicate keys, extra fields and trailing JSON are invalid. Success returns JSON `null`.
-A tick can complete without eligible work or sufficient remaining time. SQS handlers
-use the AWS Records envelope and return `batchItemFailures` separately.
+Public HTTP contracts are unchanged. Live dispatch is blocked. The non-web
+`ScheduledJobsHandler` accepts a strict JSON object of up to 1,024 bytes
+for an internal job. In prod, only `SCHEDULED_PAYMENT` may use its external
+entry point and must use the configured exact alias. The additional field
+`scheduledPaymentId` is a canonical UUID string. Wake-dispatched branches
+use the planned slot loaded from PostgreSQL.
 
-### Private demand queue
+`DemandWakeHandler` accepts up to 128 bytes, for example
+`{"version":1,"revision":"f455599d-5a98-441e-aa7d-9c70f38f6192"}`.
+The version is the JSON integer 1. The revision is a canonical lowercase
+UUID. It resolves family, deadline and slot from PostgreSQL. Email and
+Telegram push handlers accept up to 256 bytes with integer `version` 1,
+their exact `channel`, and canonical `deliveryId` and `leaseOwner` UUIDs.
+Extra keys, duplicate keys, wrong types and trailing JSON are invalid.
+An exact function alias and an authorized runtime are required. The
+invoker's identity is enforced by IAM. A stale or completed revision
+can settle without running business work. An in-progress registration
+fails for bounded redelivery.
 
-The existing scheduled event shapes and channel SQS contracts remain unchanged.
-The default-off `DemandWakeHandler` accepts one standard SQS record from the
-configured distinct wake ARN, with a canonical lowercase wake UUID as the
-entire body. It resolves the job and any original planned slot from PostgreSQL.
-There is no caller-selected job, target, preparation event, public route or
-financial payload. Failure rejects the whole one-record batch. A completed or
-rolled-back revision is harmless. See the [matrix](architecture.md#demand-dispatch-matrix).
+Unconfirmed mandatory wake registration maps to HTTP 503
+`WORK_SCHEDULING_UNAVAILABLE`. Clients retain their existing idempotency and
+outcome lookup rules. An earlier isolated operation can already be committed.
+Unconfirmed optional notification registration preserves the business commit
+and records work for manual recovery.
 
-A confirmed wake is required before opted-in database writes can commit.
-Unconfirmed registration maps to HTTP 503 with
-`WORK_SCHEDULING_UNAVAILABLE`. Clients retain the existing operation-specific
-idempotency and outcome lookup rules. A 503 alone does not establish whether
-an earlier isolated operation committed.
-
-The separately authorized non-web repair handler accepts a single JSON object
-with an exact `family` and optional Boolean `apply`. Preview is the default.
+The separately authorized non-web repair handler accepts an exact `family`
+and optional Boolean `apply` in one JSON object. Preview is the default.
 See [manual wake recovery](architecture.md#manual-wake-recovery).

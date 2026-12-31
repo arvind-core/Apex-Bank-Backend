@@ -446,7 +446,7 @@ class ScheduledJobsHandlerTest {
                     .withProperty("apexbank.account.request-cleanup-enabled", "false")
                     .withProperty("apexbank.notification.reconciliation-enabled", "true")
                     .withProperty("apexbank.notification.cleanup-enabled", "true")
-                    .withProperty("apexbank.notification.aws.publisher-enabled", "true")
+                    .withProperty("apexbank.notification.push.enabled", "true")
                     .withProperty("apexbank.notification.telegram-delivery-enabled", "true")
                     .withProperty("apexbank.production.enabled", "false");
             app.getEnvironment().getPropertySources().addFirst(flags);

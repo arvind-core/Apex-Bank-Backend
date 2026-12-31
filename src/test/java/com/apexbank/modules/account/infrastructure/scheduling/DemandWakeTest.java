@@ -13,77 +13,112 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;
 import software.amazon.awssdk.services.scheduler.SchedulerClient;
 import software.amazon.awssdk.services.scheduler.model.*;
-import software.amazon.awssdk.services.sqs.SqsClient;
-import software.amazon.awssdk.services.sqs.model.SendMessageRequest;
-import software.amazon.awssdk.services.sqs.model.SendMessageResponse;
+import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.lambda.model.InvocationType;
+import software.amazon.awssdk.services.lambda.model.InvokeRequest;
+import software.amazon.awssdk.services.lambda.model.InvokeResponse;
 
 class DemandWakeTest {
-    private static final String ARN = "arn:aws:sqs:ap-south-1:123456789012:worker";
+    private static final String ARN = "arn:aws:lambda:ap-south-1:123456789012:function:wake:worker";
+    private static final String DLQ = "arn:aws:sqs:ap-south-1:123456789012:wake-failure";
     private static final Instant SLOT = Instant.parse("2026-12-30T19:30:00Z");
     private final UUID id = UUID.randomUUID();
     private final SchedulerClient scheduler = mock(SchedulerClient.class);
-    private final SqsClient queue = mock(SqsClient.class);
-    private final WakeTransport transport = new WakeTransport(scheduler, queue, ARN,
-            "arn:aws:iam::123456789012:role/wakes", "work", ARN + "-dead");
+    private final LambdaClient lambda = mock(LambdaClient.class);
+    private final WakeTransport.Destination destination = new WakeTransport.Destination(ARN,
+            "arn:aws:iam::123456789012:role/wakes", "work", DLQ);
+    private final WakeTransport transport = new WakeTransport(scheduler, lambda, destination);
 
     @Test
-    void onlyAuthoritativeOneAmIstDeadlineAndSelfDeletion() {
-        when(scheduler.createSchedule(any(CreateScheduleRequest.class)))
-                .thenReturn(CreateScheduleResponse.builder().scheduleArn("synthetic").build());
+    void onlyAuthoritativeOneAmIstDeadlineAndSelfDeletion() throws Exception {
+        confirmCreate();
         transport.register(id, SLOT, SLOT.minusSeconds(3600));
         var capture = org.mockito.ArgumentCaptor.forClass(CreateScheduleRequest.class);
         verify(scheduler).createSchedule(capture.capture());
         var request = capture.getValue();
         assertThat(request.scheduleExpression()).isEqualTo("at(2026-12-30T19:30:00)");
+        assertThat(request.scheduleExpressionTimezone()).isEqualTo("UTC");
+        assertThat(request.name()).isEqualTo("wake-" + id);
+        assertThat(request.groupName()).isEqualTo(destination.group());
+        assertThat(request.state()).isEqualTo(ScheduleState.ENABLED);
         assertThat(request.flexibleTimeWindow().mode()).isEqualTo(FlexibleTimeWindowMode.OFF);
         assertThat(request.actionAfterCompletion()).isEqualTo(ActionAfterCompletion.DELETE);
         assertThat(request.target().arn()).isEqualTo(ARN);
-        assertThat(request.target().input()).isEqualTo(id.toString());
+        assertThat(request.target().roleArn()).isEqualTo(destination.role());
+        assertThat(request.target().deadLetterConfig().arn()).isEqualTo(DLQ);
+        assertThat(request.target().retryPolicy().maximumEventAgeInSeconds()).isEqualTo(120);
+        assertThat(request.target().retryPolicy().maximumRetryAttempts()).isEqualTo(1);
+        assertThat(decode(request.target().input())).isEqualTo(id);
         assertThat(request.clientToken()).isEqualTo(id.toString());
-        verifyNoMoreInteractions(scheduler, queue);
+        verifyNoMoreInteractions(scheduler, lambda);
     }
 
     @Test
-    void nearDeadlineRoundsUpAndImmediateWorkUsesNoDelay() {
-        when(queue.sendMessage(any(SendMessageRequest.class))).thenReturn(SendMessageResponse.builder().messageId("ok").build());
+    void nearDeadlineUsesFutureMinuteAndDueUsesAcceptedAsyncPush() throws Exception {
+        confirmCreate();
+        var invocation = InvokeRequest.builder();
+        when(lambda.invoke(org.mockito.ArgumentMatchers.<java.util.function.Consumer<InvokeRequest.Builder>>any()))
+                .thenAnswer(call -> {
+                    call.<java.util.function.Consumer<InvokeRequest.Builder>>getArgument(0).accept(invocation);
+                    return InvokeResponse.builder().statusCode(202).build();
+                });
         transport.register(id, SLOT, SLOT.minusNanos(1));
-        transport.register(id, SLOT, SLOT.plusSeconds(90));
-        var capture = org.mockito.ArgumentCaptor.forClass(SendMessageRequest.class);
-        verify(queue, times(2)).sendMessage(capture.capture());
-        assertThat(capture.getAllValues()).extracting(SendMessageRequest::delaySeconds).containsExactly(1, 0);
-        verifyNoInteractions(scheduler);
+        transport.register(id, SLOT, SLOT);
+        var capture = org.mockito.ArgumentCaptor.forClass(CreateScheduleRequest.class);
+        verify(scheduler).createSchedule(capture.capture());
+        assertThat(capture.getValue().scheduleExpression()).isEqualTo("at(2026-12-30T19:31:00)");
+        var pushed = invocation.build();
+        assertThat(pushed.functionName()).isEqualTo(ARN);
+        assertThat(pushed.invocationType()).isEqualTo(InvocationType.EVENT);
+        assertThat(decode(pushed.payload().asUtf8String())).isEqualTo(id);
     }
 
     @Test
     void rejectUnconfirmedAndConflictingRegistrations() {
-        when(queue.sendMessage(any(SendMessageRequest.class))).thenReturn(SendMessageResponse.builder().build());
-        assertThatThrownBy(() -> transport.register(id, SLOT, SLOT)).isInstanceOf(IllegalStateException.class);
+        when(lambda.invoke(org.mockito.ArgumentMatchers.<java.util.function.Consumer<InvokeRequest.Builder>>any()))
+                .thenReturn(InvokeResponse.builder().statusCode(200).build());
+        assertThatThrownBy(() -> transport.register(id, SLOT, SLOT)).hasMessage("Unconfirmed asynchronous invocation");
+        confirmCreate();
+        transport.register(id, SLOT, SLOT.minusSeconds(300));
+        var capture = org.mockito.ArgumentCaptor.forClass(CreateScheduleRequest.class);
+        verify(scheduler).createSchedule(capture.capture());
+        var request = capture.getValue();
+        var matching = GetScheduleResponse.builder().arn(destination.scheduleArn(request.name())).name(request.name())
+                .groupName(request.groupName()).target(request.target()).scheduleExpression(request.scheduleExpression())
+                .scheduleExpressionTimezone("UTC").flexibleTimeWindow(request.flexibleTimeWindow())
+                .state(request.state()).actionAfterCompletion(request.actionAfterCompletion()).build();
         when(scheduler.createSchedule(any(CreateScheduleRequest.class))).thenThrow(ConflictException.builder().build());
         when(scheduler.getSchedule(org.mockito.ArgumentMatchers.<java.util.function.Consumer<GetScheduleRequest.Builder>>any()))
-                .thenReturn(GetScheduleResponse.builder().name("other").build());
-        assertThatThrownBy(() -> transport.register(id, SLOT, SLOT.minusSeconds(300))).isInstanceOf(IllegalStateException.class);
+                .thenReturn(matching, matching.toBuilder().target(request.target().toBuilder().arn(ARN + "-other").build()).build());
+        transport.register(id, SLOT, SLOT.minusSeconds(300));
+        assertThatThrownBy(() -> transport.register(id, SLOT, SLOT.minusSeconds(300))).hasMessage("Conflicting wake schedule");
     }
 
     @Test
-    void noCallerSelectedJobTargetPreparationOrNotificationQueue() throws Exception {
-        var env = new MockEnvironment().withProperty("apexbank.wake.queue-arn", ARN);
+    void strictEventsAndRuntimeAliasAreCheckedWithoutInitializingSpring() throws Exception {
+        var env = new MockEnvironment().withProperty("apexbank.wake.function-arn", ARN);
         env.setActiveProfiles("prod");
-        assertThatThrownBy(() -> DemandWakeHandler.authorizedQueue(env)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> DemandWakeHandler.authorize(env, ARN)).isInstanceOf(IllegalStateException.class);
         env.setProperty("apexbank.production.enabled", "true");
         env.setProperty("apexbank.wake.enabled", "true");
         env.setProperty("apexbank.wake.consumer-enabled", "true");
-        assertThat(DemandWakeHandler.authorizedQueue(env)).isEqualTo(ARN);
-        assertThat(decode(ARN, id.toString())).isEqualTo(id);
-        assertThatThrownBy(() -> decode(ARN + "other", id.toString())).isInstanceOf(IllegalArgumentException.class);
-        for (var body : new String[]{"PREPARE", "STATEMENT_GENERATION", "target", "PREPARE"}) {
-            assertThatThrownBy(() -> decode(ARN, body)).isInstanceOf(IllegalArgumentException.class);
+        DemandWakeHandler.authorize(env, ARN);
+        assertThatThrownBy(() -> DemandWakeHandler.authorize(env, ARN + "-other")).isInstanceOf(IllegalStateException.class);
+        String event = "{\"version\":1,\"revision\":\"" + id + "\"}";
+        assertThat(decode(event)).isEqualTo(id);
+        for (var body : java.util.List.of(event + "{}", " ".repeat(129), event.replace("1,", "1.0,"),
+                event.replace("1,", "2,"), event.replace("1,", "1,\"version\":1,"),
+                event.replace("1,", "1,\"channel\":\"OTHER\","), "{\"Records\":[]}")) {
+            assertThatThrownBy(() -> decode(body)).isInstanceOf(IllegalArgumentException.class);
         }
         env.setProperty("apexbank.production.http-enabled", "true");
-        assertThatThrownBy(() -> DemandWakeHandler.authorizedQueue(env)).isInstanceOf(IllegalStateException.class);
-        env.setProperty("apexbank.production.http-enabled", "false");
-        env.setProperty("apexbank.notification.aws.telegram-queue-arn", ARN);
-        assertThatThrownBy(() -> DemandWakeHandler.authorizedQueue(env)).isInstanceOf(IllegalStateException.class);
-        verifyNoInteractions(scheduler, queue);
+        assertThatThrownBy(() -> DemandWakeHandler.authorize(env, ARN)).isInstanceOf(IllegalStateException.class);
+        verifyNoInteractions(scheduler, lambda);
+    }
+
+    private void confirmCreate() {
+        when(scheduler.createSchedule(any(CreateScheduleRequest.class)))
+                .thenReturn(CreateScheduleResponse.builder().scheduleArn(destination.scheduleArn("wake-" + id)).build());
     }
 
     @Test
@@ -94,16 +129,15 @@ class DemandWakeTest {
         variables.put("APEXBANK_WAKE_ENABLED", "true");
         variables.put("APEXBANK_WAKE_CONSUMER_ENABLED", "true");
         variables.put("APEXBANK_WAKE_JOBS", "ACCOUNT_EXPIRY");
-        variables.put("APEXBANK_WAKE_QUEUE_ARN", ARN);
-        variables.put("APEXBANK_WAKE_REDRIVE_DLQ_ARN", ARN + "-redrive");
-        variables.put("APEXBANK_WAKE_SCHEDULER_DLQ_ARN", ARN + "-scheduler");
+        variables.put("APEXBANK_WAKE_FUNCTION_ARN", ARN);
+        variables.put("APEXBANK_WAKE_SCHEDULER_DLQ_ARN", DLQ);
         variables.put("APEXBANK_WAKE_ROLE_ARN", "arn:aws:iam::" + ARN.split(":")[4] + ":role/wake");
         variables.put("APEXBANK_WAKE_GROUP", "wake");
         var env = new org.springframework.core.env.StandardEnvironment();
         env.getPropertySources().replace("systemEnvironment",
                 new org.springframework.core.env.SystemEnvironmentPropertySource("systemEnvironment", variables));
         env.setActiveProfiles("prod");
-        assertThat(DemandWakeHandler.authorizedQueue(env)).isEqualTo(ARN);
+        DemandWakeHandler.authorize(env, ARN);
         assertThat(DemandWakeConfiguration.WakeSettings.load(env).producers()).isEmpty();
         assertThat(DemandWakeConfiguration.WakeSettings.load(env).jobs()).containsExactly(WakeJob.ACCOUNT_EXPIRY);
 
@@ -151,10 +185,7 @@ class DemandWakeTest {
         return WakeRepairHandler.decode(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
     }
 
-    private UUID decode(String arn, String body) throws Exception {
-        String json = """
-                {"Records":[{"eventSource":"aws:sqs","eventSourceARN":"%s","body":"%s"}]}
-                """.formatted(arn, body);
-        return DemandWakeHandler.decode(new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)), ARN);
+    private UUID decode(String body) throws Exception {
+        return DemandWakeHandler.decode(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
     }
 }

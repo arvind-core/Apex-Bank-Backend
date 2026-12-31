@@ -20,6 +20,9 @@ import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.StandardEnvironment;
+import com.apexbank.shared.scheduling.LambdaPush;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationFeature;
@@ -139,8 +142,23 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
         } catch (tools.jackson.core.JacksonException invalid) {
             throw new IllegalArgumentException("Invalid scheduled job JSON");
         }
+        var entrypoint = new StandardEnvironment();
+        if (entrypoint.matchesProfiles("prod")) {
+            authorizePaymentAlias(entrypoint, event, context);
+        }
         handleRequest(event, context);
         output.write(new byte[] {'n', 'u', 'l', 'l'});
+    }
+
+    static void authorizePaymentAlias(Environment env, Map<String, Object> event, Context context) {
+        if (event == null || !"SCHEDULED_PAYMENT".equals(event.get("type")) || context == null
+                || !Production.job(env, "SCHEDULED_PAYMENT")
+                || env.getProperty("apexbank.production.http-enabled", Boolean.class, false)
+                || env.getProperty("PRODUCTION_HTTP_ENABLED", Boolean.class, false)
+                || !LambdaPush.requireAlias(env.getProperty("apexbank.scheduling.aws.lambda-arn",
+                        env.getProperty("AWS_SCHEDULED_JOBS_LAMBDA_ARN", ""))).equals(context.getInvokedFunctionArn())) {
+            throw new IllegalStateException("Production direct invocation requires the scheduled payment alias");
+        }
     }
 
     void handleRequest(

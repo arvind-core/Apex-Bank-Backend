@@ -206,7 +206,13 @@ final class DemandWakes {
             transport.register(id, due, now);
         } catch (RuntimeException failure) {
             LOG.warn("event=WAKE_REGISTRATION_UNCONFIRMED family={} failureType={}", job, failure.getClass().getSimpleName());
-            throw new WakeRegistrationUnavailable();
+            if (!job.optionalRegistration()) {
+                throw new WakeRegistrationUnavailable();
+            }
+            // Keep durable work and suppress repeat registration for this
+            // deadline until an operator inspects and repairs the family.
+            jdbc.sql("UPDATE worker_wake SET exhausted=true WHERE id=:id").param("id", id).update();
+            return false;
         }
         return true;
     }

@@ -57,8 +57,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
         "APEXBANK_WAKE_CONSUMER_ENABLED=true",
         "APEXBANK_WAKE_JOBS=AUDIT_EXPORT,NOTIFICATION_CLEANUP",
         "APEXBANK_WAKE_PRODUCERS=AUDIT_EXPORT,NOTIFICATION_CLEANUP",
-        "APEXBANK_WAKE_QUEUE_ARN=arn:aws:sqs:ap-south-1:123456789012:wake-test",
-        "APEXBANK_WAKE_REDRIVE_DLQ_ARN=arn:aws:sqs:ap-south-1:123456789012:wake-redrive-test",
+        "APEXBANK_WAKE_FUNCTION_ARN=arn:aws:lambda:ap-south-1:123456789012:function:wake-test:worker",
         "APEXBANK_WAKE_SCHEDULER_DLQ_ARN=arn:aws:sqs:ap-south-1:123456789012:wake-scheduler-test",
         "APEXBANK_WAKE_ROLE_ARN=arn:aws:iam::123456789012:role/wake-test",
         "APEXBANK_WAKE_GROUP=wake-test",
@@ -86,8 +85,12 @@ class DemandWakeProductionIntegrationTest {
     private final List<Message> queue = new CopyOnWriteArrayList<>();
 
     @BeforeEach
-    void captureQueue() {
+    void resetFixture() {
         time.set(START);
+        captureQueue();
+    }
+
+    private void captureQueue() {
         queue.clear();
         doAnswer(call -> {
             queue.add(new Message(call.getArgument(0), call.getArgument(1)));
@@ -254,7 +257,7 @@ class DemandWakeProductionIntegrationTest {
     }
 
     @Test
-    void partialProviderAcceptanceCannotCommitEitherFamilyAndBothCanBeRegisteredAgain() {
+    void unconfirmedOptionalFamilyCommitsDurableWorkAndRequiresRepair() {
         time.set(jdbc.sql("SELECT clock_timestamp()").query(java.time.OffsetDateTime.class).single().toInstant());
         doAnswer(call -> {
             queue.add(new Message(call.getArgument(0), call.getArgument(1)));
@@ -264,30 +267,28 @@ class DemandWakeProductionIntegrationTest {
             return null;
         }).when(transport).register(any(), any(), any());
 
-        assertThatThrownBy(() -> tx().executeWithoutResult(_ -> {
-            insertExport();
-            insertNotice(time.get().minusSeconds(1));
-        })).isInstanceOf(WakeRegistrationUnavailable.class);
-        assertThat(queue).hasSize(2);
-        assertThat(jdbc.sql("SELECT count(*) FROM worker_wake").query(Long.class).single()).isZero();
-        assertThat(jdbc.sql("SELECT count(*) FROM audit_export").query(Long.class).single()).isZero();
-        assertThat(jdbc.sql("SELECT count(*) FROM notification").query(Long.class).single()).isZero();
-        var orphans = List.copyOf(queue);
-        for (var orphan : orphans) {
-            wakes.receive(orphan.id(), () -> 150_000, _ -> {
-                throw new AssertionError("Rolled-back wake dispatched");
-            });
-        }
-
-        captureQueue();
-        time.set(jdbc.sql("SELECT clock_timestamp()").query(java.time.OffsetDateTime.class).single().toInstant());
         tx().executeWithoutResult(_ -> {
             insertExport();
             insertNotice(time.get().minusSeconds(1));
             insertNotice(time.get().plusSeconds(172_800));
         });
         assertThat(queue).hasSize(2);
-        receive(queue.getFirst());
+        assertThat(jdbc.sql("SELECT count(*) FROM audit_export").query(Long.class).single()).isOne();
+        assertThat(jdbc.sql("SELECT count(*) FROM notification").query(Long.class).single()).isEqualTo(2);
+        assertThat(jdbc.sql("SELECT job FROM worker_wake WHERE exhausted").query(String.class).single())
+                .isEqualTo("NOTIFICATION_CLEANUP");
+        var mandatory = queue.getFirst();
+        var unconfirmed = queue.getLast();
+
+        captureQueue();
+        receive(mandatory);
+        assertThat(queue).hasSize(1);
+        assertThat(wakes.reconcile(WakeJob.NOTIFICATION_CLEANUP, false).workFound()).isTrue();
+        assertThat(wakes.reconcile(WakeJob.NOTIFICATION_CLEANUP, true).registered()).isTrue();
+        wakes.receive(unconfirmed.id(), () -> 150_000, _ -> {
+            throw new AssertionError("Retired wake dispatched");
+        });
+        assertThat(queue).hasSize(2);
         wakes.receive(queue.get(1).id(), () -> 150_000, event -> {
             assertThat(event.get("type")).isEqualTo("NOTIFICATION_CLEANUP");
             assertThat(notificationCleanup.runDueBatch()).isOne();

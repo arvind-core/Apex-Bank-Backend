@@ -49,12 +49,13 @@ public class NotificationDeliveryStore {
                 WITH exhausted AS (
                     SELECT d.id FROM notification_delivery d WHERE
                 """ + DUE + """
-                        AND (d.attempt_count = 3 OR (:publishing AND d.publication_count = 5))
+                        AND (d.submission_started OR d.attempt_count = 3 OR (:publishing AND d.publication_count = 5))
                     ORDER BY d.due_at, d.id LIMIT 32 FOR UPDATE SKIP LOCKED
                 )
                 UPDATE notification_delivery d
-                SET status = 'FAILED', acceptance_uncertain = d.acceptance_uncertain OR d.status = 'SENDING',
-                    lease_owner = NULL, failure_code = 'RETRIES_EXHAUSTED'
+                SET status = 'FAILED', acceptance_uncertain = d.acceptance_uncertain OR d.submission_started,
+                    submission_started = false, lease_owner = NULL,
+                    failure_code = CASE WHEN d.submission_started THEN 'ACCEPTANCE_UNKNOWN' ELSE 'RETRIES_EXHAUSTED' END
                 FROM exhausted WHERE d.id = exhausted.id
                 """).param("channel", channel.name()).param("publishing", publishing).update();
     }
@@ -64,7 +65,7 @@ public class NotificationDeliveryStore {
                 WITH candidate AS (
                     SELECT d.id FROM notification_delivery d WHERE
                 """ + DUE + """
-                        AND d.attempt_count < 3 AND (NOT :publishing OR d.publication_count < 5)
+                        AND NOT d.submission_started AND d.attempt_count < 3 AND (NOT :publishing OR d.publication_count < 5)
                     ORDER BY d.due_at, d.id LIMIT 1 FOR UPDATE SKIP LOCKED
                 )
                 UPDATE notification_delivery d
@@ -72,7 +73,6 @@ public class NotificationDeliveryStore {
                     publication_count = d.publication_count + CASE WHEN :publishing THEN 1 ELSE 0 END,
                     attempt_count = d.attempt_count + CASE WHEN :publishing THEN 0 ELSE 1 END,
                     last_attempt_at = CASE WHEN :publishing THEN d.last_attempt_at ELSE statement_timestamp() END,
-                    acceptance_uncertain = d.acceptance_uncertain OR d.status = 'SENDING',
                     lease_owner = gen_random_uuid(), due_at = statement_timestamp() + interval '1 minute',
                     failure_code = CASE WHEN d.status = 'SENDING' THEN 'LEASE_EXPIRED' ELSE d.failure_code END
                 FROM candidate WHERE d.id = candidate.id
@@ -101,15 +101,15 @@ public class NotificationDeliveryStore {
                 """ + OWNED + " RETURNING d.id, d.lease_owner", channel, receipt).query(RECEIPT).optional();
     }
 
-    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW, timeout = 5)
-    public Optional<Destination> currentDestination(Channel channel, Receipt receipt) {
+    public Optional<Destination> beginSubmission(Channel channel, Receipt receipt) {
         return owned("""
-                SELECT CASE WHEN d.channel = 'EMAIL' THEN coalesce(c.email, e.email) END AS email,
+                WITH eligible AS (
+                SELECT d.id, CASE WHEN d.channel = 'EMAIL' THEN coalesce(c.email, e.email) END AS email,
                     CASE WHEN d.channel = 'TELEGRAM' THEN c.telegram_chat_id END AS telegram_chat_id,
-                    n.title, n.message
+                    n.title, n.message, n.valid_until
                 FROM notification_delivery d JOIN notification n ON n.id = d.notification_id
                 """ + RECIPIENT_JOINS + """
-                WHERE d.status = 'SENDING' AND n.valid_until > statement_timestamp()
+                WHERE d.status = 'SENDING' AND NOT d.submission_started AND n.valid_until > statement_timestamp()
                     AND (n.type <> 'UPI_PIN_CHANGED' OR NOT EXISTS (
                         SELECT 1 FROM audit_log a WHERE a.id = n.event_id
                             AND a.communication_type = 'UPI_PIN_CHANGED'
@@ -125,9 +125,15 @@ public class NotificationDeliveryStore {
                             AND c.telegram_chat_id IS NOT NULL AND p.non_critical_telegram_enabled AND n.type = 'TELEGRAM_LINKED'
                     ) AND
                 """.formatted(NotificationInboxStore.PINNED, NotificationInboxStore.BRANCH_SCOPE, ELIGIBLE_RECIPIENT)
-                + OWNED, channel, receipt).query((row, index) -> new Destination(
+                + OWNED + """
+                )
+                UPDATE notification_delivery d SET submission_started = true
+                FROM eligible e WHERE d.id = e.id AND d.status = 'SENDING' AND NOT d.submission_started AND
+                """ + OWNED + " RETURNING e.email, e.telegram_chat_id, e.title, e.message, e.valid_until",
+                channel, receipt).query((row, index) -> new Destination(
                         row.getString("email"), row.getObject("telegram_chat_id", Long.class),
-                        row.getString("title"), row.getString("message"))).optional();
+                        row.getString("title"), row.getString("message"),
+                        row.getObject("valid_until", java.time.OffsetDateTime.class).toInstant())).optional();
     }
 
     public void completeSend(Channel channel, Receipt receipt, Outcome outcome) {
@@ -138,13 +144,13 @@ public class NotificationDeliveryStore {
         owned("""
                 UPDATE notification_delivery d
                 SET status = CASE :outcome WHEN 'SENT' THEN 'SENT' WHEN 'SUPPRESSED' THEN 'SUPPRESSED'
-                        WHEN 'REJECTED' THEN 'FAILED' ELSE CASE WHEN d.attempt_count = 3 THEN 'FAILED' ELSE 'READY' END END,
+                        WHEN 'REJECTED' THEN 'FAILED' WHEN 'UNKNOWN' THEN 'FAILED' ELSE CASE WHEN d.attempt_count = 3 THEN 'FAILED' ELSE 'READY' END END,
                     sent_at = CASE WHEN :outcome = 'SENT' THEN statement_timestamp() END,
                     acceptance_uncertain = d.acceptance_uncertain OR :outcome = 'UNKNOWN',
-                    lease_owner = NULL, due_at = statement_timestamp() + make_interval(secs =>
+                    submission_started = false, lease_owner = NULL, due_at = statement_timestamp() + make_interval(secs =>
                         GREATEST(30 * d.attempt_count, :retryAfterSeconds)),
                     failure_code = CASE :outcome WHEN 'UNKNOWN' THEN 'ACCEPTANCE_UNKNOWN'
-                        WHEN 'BUSY' THEN 'PROVIDER_BUSY' WHEN 'SUPPRESSED' THEN 'NO_LONGER_ELIGIBLE'
+                        WHEN 'BUSY' THEN 'PROVIDER_BUSY' WHEN 'RETRYABLE_REFUSAL' THEN 'PROVIDER_REJECTED' WHEN 'SUPPRESSED' THEN 'NO_LONGER_ELIGIBLE'
                         WHEN 'REJECTED' THEN 'PROVIDER_REJECTED' WHEN 'THROTTLED' THEN 'PROVIDER_THROTTLED' END
                 WHERE d.status = 'SENDING' AND
                 """ + OWNED, channel, receipt).param("outcome", outcome.name()).param("retryAfterSeconds", retryAfterSeconds).update();
@@ -155,7 +161,7 @@ public class NotificationDeliveryStore {
                 .param("owner", receipt.leaseOwner());
     }
 
-    public record Destination(String email, Long chatId, String title, String message) {
+    public record Destination(String email, Long chatId, String title, String message, java.time.Instant validUntil) {
         @Override
         public String toString() {
             return "NotificationDestination[REDACTED]";

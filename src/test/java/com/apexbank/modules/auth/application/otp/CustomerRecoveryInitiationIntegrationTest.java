@@ -439,26 +439,20 @@ class CustomerRecoveryInitiationIntegrationTest {
     }
 
     @Test
-    void lostSmtpAcknowledgementsHaveBoundedRetriesAndChangedIdentitySuppressesDelivery() throws Exception {
+    void lostSmtpAcknowledgementIsTerminalAndChangedIdentitySuppressesDelivery() throws Exception {
         var customer = customer();
         UUID reference = startHttp("forgot-user-id", "email", customer.email());
         verifyHttp(reference, otpSentTo(customer.email())).andExpect(status().isOk());
         clearInvocations(emailSender);
         doThrow(new EmailDeliveryException()).when(emailSender)
                 .send(eq(customer.email()), eq("Recover your Apex Bank User ID"), anyString());
-        for (int attempt = 0; attempt < 3; attempt++) {
-            WakeFixture.dispatchDue(transactions, jdbc, clock, "RECOVERY_EMAIL",
-                    () -> assertThat(recoveredEmails.processBatch()).isOne());
-            assertThat(recoveredEmails.processBatch()).isZero();
-            if (attempt < 2) {
-                var next = jdbc.sql("SELECT next_attempt_at FROM recovered_login_id_delivery WHERE challenge_id=:id")
-                        .param("id", challenge(reference).getId()).query(java.time.OffsetDateTime.class).single().toInstant();
-                assertThat(next).isEqualTo(clock.otpTime().plusSeconds(10));
-            }
-            clock.advance(10);
-        }
+        WakeFixture.dispatchDue(transactions, jdbc, clock, "RECOVERY_EMAIL",
+                () -> assertThat(recoveredEmails.processBatch()).isOne());
+        clock.advance(46);
         assertThat(recoveredEmails.processBatch()).isZero();
-        verify(emailSender, times(3)).send(eq(customer.email()), anyString(), contains(customer.loginId()));
+        assertThat(jdbc.sql("SELECT acceptance_uncertain FROM recovered_login_id_delivery WHERE challenge_id=:id")
+                .param("id", challenge(reference).getId()).query(Boolean.class).single()).isTrue();
+        verify(emailSender).send(eq(customer.email()), anyString(), contains(customer.loginId()));
 
         var changed = customer();
         UUID changedReference = startHttp("forgot-user-id", "email", changed.email());
@@ -468,6 +462,26 @@ class CustomerRecoveryInitiationIntegrationTest {
         clearInvocations(emailSender);
         assertThat(recoveredEmails.processBatch()).isOne();
         verifyNoInteractions(emailSender);
+    }
+
+    @Test
+    void interruptedWorkerAfterSubmissionRetiresItsLeaseWithoutReplay() throws Exception {
+        var customer = customer();
+        UUID reference = startHttp("forgot-user-id", "email", customer.email());
+        verifyHttp(reference, otpSentTo(customer.email())).andExpect(status().isOk());
+        clearInvocations(emailSender);
+        doThrow(new IllegalStateException("Synthetic process interruption")).when(emailSender)
+                .send(eq(customer.email()), eq("Recover your Apex Bank User ID"), anyString());
+        assertThatThrownBy(() -> recoveredEmails.processBatch()).hasMessage("Synthetic process interruption");
+        UUID id = challenge(reference).getId();
+        assertThat(jdbc.sql("SELECT submission_started FROM recovered_login_id_delivery WHERE challenge_id=:id")
+                .param("id", id).query(Boolean.class).single()).isTrue();
+
+        clock.advance(46);
+        assertThat(recoveredEmails.processBatch()).isZero();
+        assertThat(jdbc.sql("SELECT acceptance_uncertain FROM recovered_login_id_delivery WHERE challenge_id=:id")
+                .param("id", id).query(Boolean.class).single()).isTrue();
+        verify(emailSender).send(eq(customer.email()), anyString(), contains(customer.loginId()));
     }
 
     @Test

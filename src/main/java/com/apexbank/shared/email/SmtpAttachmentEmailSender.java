@@ -74,13 +74,8 @@ final class SmtpAttachmentEmailSender implements AttachmentEmailSender {
         try {
             sender.send(message);
             return Outcome.ACCEPTED;
-        } catch (MailAuthenticationException rejected) {
-            return Outcome.REJECTED;
-        } catch (MailSendException failure) {
-            var failures = failure.getMessageExceptions();
-            return failures.length == 1 ? classify(failures[0]) : classify(failure.getCause());
         } catch (MailException failure) {
-            return Outcome.AMBIGUOUS;
+            return classifySubmissionFailure(failure);
         }
     }
 
@@ -98,6 +93,17 @@ final class SmtpAttachmentEmailSender implements AttachmentEmailSender {
         helper.setText("Your requested Apex Bank account statement is attached.");
         helper.addAttachment(filename, new ByteArrayResource(attachment), mediaType);
         return message;
+    }
+
+    static Outcome classifySubmissionFailure(MailException failure) {
+        if (failure instanceof MailAuthenticationException) {
+            return Outcome.REJECTED;
+        }
+        if (failure instanceof MailSendException send) {
+            var failures = send.getMessageExceptions();
+            return failures.length == 1 ? classify(failures[0]) : classify(send.getCause());
+        }
+        return Outcome.AMBIGUOUS;
     }
 
     private static Outcome classify(Throwable failure) {
