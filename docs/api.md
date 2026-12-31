@@ -12043,3 +12043,13 @@ and the two branch events, which require an ISO instant string in `plannedSlot`.
 Duplicate keys, extra fields and trailing JSON are invalid. Success returns JSON `null`.
 A tick can complete without eligible work or sufficient remaining time. SQS handlers
 use the AWS Records envelope and return `batchItemFailures` separately.
+
+### Private demand queue
+
+The existing scheduled event shapes and channel SQS contracts remain unchanged.
+The default-off `DemandWakeHandler` accepts one standard SQS record from the
+configured distinct wake ARN, with a canonical lowercase wake UUID as the
+entire body. It resolves the job and any original planned slot from PostgreSQL.
+There is no caller-selected job, target, preparation event, public route or
+financial payload. Failure rejects the whole one-record batch. A completed or
+rolled-back revision is harmless. See the [matrix](architecture.md#demand-dispatch-matrix).

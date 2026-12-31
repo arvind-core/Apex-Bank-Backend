@@ -723,11 +723,10 @@ zero. Artifact delivery and recovery scheduling require review against the
 ₹0 out-of-pocket target.
 
 Milestone 25 adds the `CREDIT_CARD_MAINTENANCE` event to the same non-web
-handler and archive. Use one daily India-local schedule for statement
+handler and archive. Use stored India-local deadlines for statement
 rollover, due-date repayment, assessment and expiry. Automatic repayment
 is eligible during the stored due date. Delayed invocations reconcile
-remaining work from PostgreSQL. The README records the manual AWS setup
-and staging checks.
+remaining work from PostgreSQL. The demand dispatch matrix supersedes earlier setup instructions.
 
 ## 16A. Authentication abuse protection (Decision 10.36)
 
@@ -1596,3 +1595,49 @@ Use credential existence for PIN status independently of accounts and temporary 
 With session enforcement, customer login and refresh bind access tokens to the refresh
 identifier and authentication revision for status reads even when card disclosure is off.
 Older unbound tokens require renewal. Rotation and logout invalidate the old status read.
+
+### Pre-Phase 4 demand dispatch
+
+This supersedes recurring cloud scheduling suggestions including earlier
+daily or three-hour card scans and minute-based maintenance. ₹0 is absolute.
+The new local design exchanges write availability for a confirmed wake
+before commit. A provider timeout or uncertain create aborts the transaction.
+A confirmed create followed by rollback can leave one harmless invocation.
+Receipt IDs are unique per revision and deterministic schedule names and
+client tokens derive from that revision. Verify conflicting targets. Never
+depend on an in-memory callback or a database outbox waking itself.
+
+The [matrix](architecture.md#demand-dispatch-matrix) covers the planned
+handoffs. There is no distributed atomic commit, exactly-once external mail,
+or guaranteed recovery from a lost provider event. Scheduler delivery retries
+are limited to three within 600 seconds. Queue redrive is separately bounded.
+Immediate continuation is capped at 64 successor revisions before escalation.
+Future work uses persisted deadlines. Some cleanup and payment reconciliation
+policies can continue retrying while unresolved. Investigate repeated failure
+and quarantine exhausted deliveries for explicit repair. A paused consumer,
+lost notification, unavailable provider or quota suspension can miss deadlines.
+
+No unconditional reconciliation is approved. For a shared scan interval T,
+the optimistic detection delay approaches T plus Scheduler jitter (up to
+59 s within the target minute), initialization, queueing and processing.
+Outages have no finite bound. Even allocating just 60 s initialization,
+59 s jitter and 45 s payment admission headroom from 600 s leaves 436 s
+before other delays. A seven-minute scan would mean about 6,172 starts in
+30 days, 802,360 GB-s at 2 GiB × 65 s and approximately 156 CU-h at
+0.25 CU with disjoint 365 s windows. A minute scan means 43,200 starts,
+5,616,000 GB-s and 180 CU-h if continuously active at 0.25 CU. Neither
+solves a sub-minute mail expectation. These are sensitivity estimates, not
+a proposed cadence. A guaranteed maximum delay needs an owner decision on
+availability, delivery objectives and independent recovery infrastructure.
+
+Retain direct deadlines. [Scheduler precision](https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html)
+is one minute. A hypothetical 00:58 preparation can begin at 00:58:59 and
+spend another 45–60 s initializing. Lambda can discard that environment or
+route 01:00 elsewhere. Booting Spring also risks a database wake. No
+preparation switch, message or schedule exists, so successful, duplicate,
+failed, late and cancelled preparation lifecycles are inapplicable. The
+authoritative path needs no preparation. Measure initialization, queue delay,
+database resume and work duration separately before reconsidering. Preserve
+the strict resend admission threshold of 105 seconds. A 60 s cold start
+plus 45 s retrieval/mail budget can consume it before queue overhead. Exact
+wall-clock starts and guaranteed delivery near expiry remain unresolved.

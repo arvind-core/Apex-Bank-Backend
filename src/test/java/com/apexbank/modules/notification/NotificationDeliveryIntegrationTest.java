@@ -1,5 +1,6 @@
 package com.apexbank.modules.notification;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.domain.AuditCommunication;
@@ -87,6 +88,28 @@ class NotificationDeliveryIntegrationTest {
     @BeforeEach
     void clearQueue() {
         jdbc.sql("DELETE FROM notification").update();
+    }
+
+    @Test
+    void demandPublicationSchedulesReceiptRecoveryAndIgnoresDuplicate() {
+        var customer = customer();
+        var observed = jdbc.sql("SELECT clock_timestamp()").query(java.time.OffsetDateTime.class).single();
+        var clock = java.time.Clock.fixed(observed.toInstant().plusSeconds(30), java.time.ZoneOffset.UTC);
+        try (var queue = new WakeFixture(transactions, jdbc, clock, () -> {}, job -> {
+            assertThat(job).isEqualTo("NOTIFICATION_PUBLICATION");
+            var receipt = delivery.reservePublication(Channel.EMAIL).orElseThrow();
+            delivery.completePublication(Channel.EMAIL, receipt, true);
+        }, "NOTIFICATION_PUBLICATION")) {
+            var id = new TransactionTemplate(transactions).execute(tx -> createDelivery(customer, Channel.EMAIL, false));
+            assertThat(queue.messages).hasSize(1);
+            var message = queue.messages.getFirst();
+            queue.deliver(message, 150_000);
+            assertThat(state(id)).isEqualTo("QUEUED:0:1:false");
+            assertThat(queue.messages).hasSize(1);
+            assertThat(queue.messages.getFirst().due()).isAfter(clock.instant());
+            queue.deliver(message, 150_000);
+            assertThat(state(id)).isEqualTo("QUEUED:0:1:false");
+        }
     }
 
     @Test

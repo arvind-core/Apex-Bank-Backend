@@ -2,6 +2,8 @@ spring:
   main:
     banner-mode: "off"
   datasource:
+    hikari:
+      keepalive-time: 0
     url: ${DB_URL}
     username: ${DB_USERNAME}
     password: ${DB_PASSWORD}

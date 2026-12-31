@@ -2566,3 +2566,38 @@ Use the eligible customer ID from AccountAccess in a read-only repeatable-read t
 existing customer key. No account join, hash, revision, attempt counter, business audit
 write, notification, schema change or migration is required. Session validation remains
 separate from credential existence.
+
+### Demand dispatch V99
+
+V99 adds `worker_wake` and transaction-local change hints on producer tables.
+The default-off listener sets a local PostgreSQL flag only in participating
+Spring writes, flushes pending JPA work and reads changed table names before
+commit. Savepoint rollback also rolls back local hints. No secrets, addresses,
+amounts or bank identifiers go into the wake. The partial unique key on job
+and due time coalesces unclaimed revisions. Claiming removes the key from
+that index so an overlapping writer can reserve another revision. A transaction
+advisory lock on the revision fences delivery before commit. Use READ COMMITTED
+for receipt claims. UUID collision on the lock key causes a retry.
+
+The queue receipt covers an in-flight revision. Completion deletes it and
+registers the next eligible deadline atomically in PostgreSQL with external
+confirmation required before commit. External side effects cannot be rolled
+back. An orphan sees no committed revision. Existing business locks, leases,
+deadlines, cancellation and deduplication remain authoritative. A failed
+completion retains the claim until lease expiry and redelivery. Inspect old
+or exhausted rows with the corresponding DLQs. Do not purge unresolved wakes
+or replay bank commands manually. A missed provider registration cannot be
+repaired by a dormant database.
+
+V99 neither backfills nor invokes providers. For a future controlled cutover,
+quiesce writers, inventory pending work, verify every producer and consumer,
+then explicitly reconcile each applicable family against the same database
+before resuming writes. The internal `DemandWakes.reconcile` operation replaces
+unleased and expired revisions and registers the current earliest eligible
+deadline. It leaves live claims alone. Old messages are stale and old one-time
+schedules self-delete after invocation. Repeat after lease expiry if necessary.
+This is a package-internal operation with no remote endpoint or automatic
+startup scan. An approved operator entry point and rehearsal are still needed.
+Direct SQL, autocommit writes, other transaction managers and deferred work
+after the listener require explicit review and reconciliation. Do not mix
+older writers with activated demand dispatch. Keep V98 artifact checks intact.

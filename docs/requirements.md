@@ -20,7 +20,7 @@ The system does not connect to real banking rails, real customers, real card net
 
 The main goal is to build the project as one connected system. Frontend behaviour, backend rules, financial records and administrative policies should match each other.
 
-The project is intentionally designed to stay low-cost. Technology should only be added when it solves a real problem or gives useful learning value.
+Total expenditure must remain ₹0 beyond all trials and credits. Keep Phase 4 and deployment blocked whenever a hard spending limit or a business deadline cannot be assured. Use a local synthetic demo.
 
 ---
 
@@ -2277,7 +2277,13 @@ Business-critical scheduled work must not depend on an application instance stay
 
 AWS Lambda is the deployment target. In-process local timers are invocation aids. Stored PostgreSQL deadlines, generations and completion state govern durable work. See architecture §12 for the implemented local and packaged entry points.
 
-Amazon EventBridge Scheduler is used to trigger scheduled work.
+The [worker matrix](architecture.md#production-worker-inventory) governs future activation.
+Use one-time EventBridge Scheduler deadlines and durable immediate queue work.
+Production must stay idle without pending work. No recurring recovery check is approved.
+A delayed worker cannot extend authorization, retention, the payment grace period or a debit window.
+Retries preserve the original business time. An expired record cannot become usable through a delayed physical purge.
+Escalate missed money movements and unresolved delivery bounds for owner review.
+Local timer intervals confer no cloud scheduling permission.
 
 Applicable jobs include:
 

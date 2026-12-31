@@ -1291,11 +1291,9 @@ The non-web handler accepts exactly `{"type":"STATEMENT_GENERATION"}` or
 `{"type":"STATEMENT_MAINTENANCE"}`. Each invocation scans a bounded batch
 using stored due times and checks the remaining invocation and lease budget
 before external work. The direct local profile has separate minute ticks.
-A future generation schedule can scan periodically across all six eligible
-India-local hours. Maintenance cadence determines how promptly retry
-deadlines are observed. Each tick costs an invocation and a database scan
-even when no work is due. Subsequent ticks can recover missed slots within
-the stored 24-hour window.
+For demand dispatch, use the persisted eligible slot and immediate
+maintenance after verified upload or accepted resend. See the [matrix](#production-worker-inventory).
+The original 24-hour execution limit still applies.
 
 The generation worker commits an upload intent containing the storage
 destination, key, expected size and SHA-256 checksum of the final rendered
@@ -1431,7 +1429,7 @@ Lambda's function retry settings also need deployment review.
 AWS integration is disabled by default. The adapter, handler, recovery and
 both archive layouts are implemented and tested locally. Local notification
 reconciliation handles committed outcomes. AWS deployment and live
-delivery verification, including the recurring recovery cadence and external
+delivery verification, including bounded recovery and external
 notifications, remain Phase 16 work.
 
 
@@ -1492,7 +1490,7 @@ check atomically. Committed minimum-due misses are eligible for notification
 reconciliation. Billing and Trust Score history remain durable independently
 of delivery.
 
-One recurring `CREDIT_CARD_MAINTENANCE` event handles statement rollovers,
+The `CREDIT_CARD_MAINTENANCE` event handles statement rollovers,
 due-date attempts, assessments, closed statement score checks, and
 expiry. The Lambda and local worker call the same use cases. PostgreSQL
 deadlines and completion records are
@@ -1502,9 +1500,9 @@ financial candidate commits separately. Failures leave that candidate
 eligible for a later invocation while the scan continues through unrelated
 work. A pass stops admitting work before the invocation deadline and uses
 PostgreSQL transaction, statement, and lock timeouts. An incomplete pass
-signals a failure to the caller. The three-hour India-local schedule and
-delivery and function retries provide additional opportunities to recover
-within the debit window. Purchase processing can close elapsed cycles
+signals a failure to the caller. Recover pending work from its deadline and durable queue receipt.
+The old three-hour cron is withdrawn pending review of retry coverage.
+Purchase processing can close elapsed cycles
 before posting in the current one.
 
 
@@ -2670,24 +2668,44 @@ The exact V1 environment strategy can remain simple because this is a solo proje
 
 # 23. Cost and Resource Strategy
 
-The architecture intentionally favours managed/serverless services because the project should remain close to zero cost while learning useful production concepts.
+**Deployment blocked.** ₹0 applies after credits and trials. Forecasts, alarms,
+usage dashboards and budgets cannot enforce it. The only approved demonstration
+uses existing local resources, disposable PostgreSQL 17, Redis, Mailpit and
+fake AWS, storage, Telegram and clocks. Never upgrade or route to a paid fallback.
 
-The main cost-control principles are:
+### Thirty-day model
 
-- Use Lambda instead of a continuously running backend server.
-- Use API Gateway HTTP API rather than a more expensive or feature-heavy gateway configuration.
-- Keep PostgreSQL usage within the selected Neon plan limits.
-- Keep Redis usage within the selected Upstash limits.
-- Keep R2 usage limited to required binary objects.
-- Use SQS/SNS for small asynchronous workloads instead of maintaining worker servers.
-- Use EventBridge Scheduler instead of a continuously running scheduler.
-- Avoid adding infrastructure merely for theoretical scalability.
+These are illustrative workloads, not measurements. Thirty days contain
+2,592,000 seconds. Count all accounts, retries, other projects and retained
+data when assessing quotas. A disabled local demo consumes zero cloud resources.
+The following hypothetical live examples assume no ambient probes.
 
-Free-tier and pricing limits should be verified against current provider pricing before public deployment because provider plans can change.
+| Resource | Empty system for 30 days | Small synthetic example over 30 days |
+|---|---|---|
+| Work | Zero rules firing, schedules created, worker starts or HTTP traffic | One statement with resend, one scheduled payment and one two-channel notice. Assume 20 HTTP starts and 20 worker starts including 8 Scheduler deliveries (one direct payment, seven via queue), 17 wake receipts total and two notification consumers. Include deletion, sync recheck, retention and stale receipts in those starts. More deadlines increase counts. |
+| Lambda | 0 GB-s | At 2 GiB, 60 s initialization plus 5 s work on every start, 40 × 2 × 65 = 5,200 GB-s. With 45 s initialization, 4,000 GB-s. A failed 180 s invocation adds 360 GB-s. Ten hypothetical cold preparations add 10 starts, 10 schedules and 1,200 GB-s at 60 s each. Actual preparation count is zero. |
+| PostgreSQL | No active compute after any prior five-minute tail. Stored rows remain. | Union the actual SQL activity intervals extended by five minutes each. At most 40 disjoint 65+300 s windows in this example, 4.06 active hours or 1.014 CU-h at 0.25 CU (8.11 at 2 CU). Ten isolated preparations can add 1 hour at 60+300 s each. Budget 100 MB existing data plus 10 MB growth and 50 MB database egress. |
+| Redis, logs and traffic | No commands or new logs. Existing storage, log retention and artifacts remain. | Assume 25 commands/start = 1,000 commands and 5 MB keys. At 20 KiB/start, 800 KiB logs before indexing, alarms and queries. Assume 20 MiB external traffic plus DB traffic. Count TLS, retries, downloads, inter-region traffic, gateway and artifact transfer separately. |
+| Queues and SNS | Zero messages and publishes. Three active mappings can still poll as below. | 19 messages × send, receive and delete = 57 small requests plus polling, retries, visibility changes and DLQs. Two channel publications and two matching deliveries. Count payload chunks and unfiltered subscriptions separately. |
+| Objects and mail | Existing object and deployment storage persist. | One 1 MiB object for one day ≈ 0.000033 GiB-month, one PUT, assume six GETs and one DELETE. Three SMTP messages (initial, resend, one notice) plus one Telegram send. Add OTP mail, MIME expansion, retry traffic and orphan retention if applicable. |
 
-AWS billing alerts/budgets should be configured before production-style public usage.
+Three standard queue mappings at two concurrent long polls each with full
+20 s waits model 3 × 2 × 129,600 = **777,600** empty receives. At five each,
+1,944,000 receives exceed the million allowance by 944,000, before traffic.
+These are scenarios, not bounds. Shorter waits or configured concurrency can
+increase usage. See [Lambda scaling](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html)
+and [SQS polling](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/best-practices-setting-up-long-polling.html).
+A retry adds a receipt, compute, logging and possible provider operations.
+A dead-lettered message may retain data and incur redrive costs. Payment schedules
+auto-delete and may require explicit cancellation and a final absence check.
+Budget schedule create/get/delete calls and failed registrations separately from invocations.
 
----
+### Provider limits to recheck before any decision
+
+* [Neon Free](https://neon.com/docs/introduction/plans) is preferred. The published plan lists 100 CU-h, 1 GB Postgres storage and 5 GB public transfer per project per month, five-minute scale to zero and up to 2 CU. Exhaustion can suspend compute and miss deadlines. Verify the actual account's allocation and never upgrade. [Supabase Free](https://supabase.com/kb/faqs/platform/free-postgres-for-side-projects) has 500 MB per project and can pause inactive projects. Migration would require PostgreSQL version, connection pool, transaction, backup and wake tests. It is unapproved.
+* [Upstash Free](https://upstash.com/docs/redis/overall/billing) lists 500,000 monthly commands and 10 GB bandwidth. Check data size, inactivity and rate limits. Exhaustion can block security operations. Keep fail-closed behavior. Paid plans meter use.
+* [Lambda](https://aws.amazon.com/lambda/pricing/) lists 1M requests and 400,000 GB-s monthly. Include [billed initialization](https://aws.amazon.com/blogs/compute/aws-lambda-standardizes-billing-for-init-phase/). [Scheduler](https://aws.amazon.com/eventbridge/pricing/) lists 14M monthly invocations. [SQS](https://aws.amazon.com/sqs/pricing/) and [SNS](https://aws.amazon.com/sns/pricing/) each list 1M standard requests. [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/) lists 5 GB logs. Delivery, metrics, encryption, storage, network, S3 deployment objects and other account usage can be billable. [API Gateway](https://aws.amazon.com/api-gateway/pricing/) introductory allowances and the six-month AWS Free Plan are time limited. Pay-as-you-go overages disqualify this stack.
+* [R2 Standard](https://developers.cloudflare.com/r2/pricing/) includes 10 GB-month, 1M Class A and 10M Class B operations monthly, with billable excess. No approved permanently capped SMTP, hosted frontend or outbound messaging arrangement is established. Keep local fake storage, local UI, Mailpit and fake messaging. Replacing managed queues with an always-on self-hosted broker adds hosting, durability and operational obligations. No provider switch is authorized.
 
 ## 23.1 Runtime and Performance Considerations
 
@@ -2914,9 +2932,9 @@ are case-sensitive. Each row requires the master switch and the selected job nam
 | Event type | Additional requirements and scope |
 |---|---|
 | `STATEMENT_GENERATION` | `STATEMENT_GENERATION_ENABLED` and statement storage. Use the stored India-local generation slot. |
-| `STATEMENT_MAINTENANCE` | Minute tick. `STATEMENT_DELIVERY_ENABLED` covers initial delivery and resend. `STATEMENT_CLEANUP_ENABLED` controls retention. Configure storage for object work. |
+| `STATEMENT_MAINTENANCE` | On confirmed upload, resend, retry, lease expiry or removal due. `STATEMENT_DELIVERY_ENABLED` covers initial delivery and resend. `STATEMENT_CLEANUP_ENABLED` controls retention. Configure storage for object work. |
 | `PROFILE_PHOTO_CLEANUP` | `PROFILE_PHOTO_CLEANUP_ENABLED` and R2. At most eight fenced exact-key attempts. |
-| `AUTHENTICATION_CLEANUP`, `REQUEST_CLEANUP` | Respectively `AUTHENTICATION_CLEANUP_ENABLED` and `REQUEST_CLEANUP_ENABLED`. Minute ticks resume saved passes. Request cleanup includes closures, transfers, money requests, profile changes and quotes. |
+| `AUTHENTICATION_CLEANUP`, `REQUEST_CLEANUP` | Respectively `AUTHENTICATION_CLEANUP_ENABLED` and `REQUEST_CLEANUP_ENABLED`. Continue active passes using one queue receipt per batch. Request cleanup includes closures, transfers, money requests, profile changes and quotes. |
 | `PROFILE_CHANGE_EXPIRY` | Separate fallback only when request cleanup is off. |
 | `ACCOUNT_EXPIRY`, `DEBIT_CARD_EXPIRY`, `CREDIT_CARD_MAINTENANCE` | Independent lifecycle, debit expiry and credit processing using current eligibility and stored deadlines. |
 | `SCHEDULED_PAYMENT`, `SCHEDULED_PAYMENT_RECOVERY` | Single payment execution and bounded reconciliation respectively. Recovery requires the AWS Scheduler adapter. |
@@ -2938,6 +2956,99 @@ from the scheduled allowlist. Each checks queue identity and consumer activation
 45 seconds for cold initialization and 30 seconds per record, and reports unprocessed IDs.
 The local SNS timer is excluded in production. Telegram linking retains its request-driven
 five-second fenced polling budget, durable offset and Redis mirror.
+
+### Demand dispatch matrix
+
+**Local implementation under review. No live activation.** The inventory above
+defines the exact Phase 3A prerequisites. Phase 3B HTTP never grants a worker
+permission. No deployment evidence establishes that minute rules exist.
+No production cron, local timer profile, readiness polling, recurring recovery,
+warmup, provisioned polling or provisioned concurrency is authorized.
+
+For every row except direct payment and existing channel consumers, an eligible
+Spring write marks its source table. The earliest outstanding deadline in
+that family arms one standard SQS receipt directly for due work or via
+one-time Scheduler for future work. Within 120 seconds use only the actual
+remaining delay rounded upward to seconds to avoid registering a past minute.
+Longer delays round upward to a UTC minute with flexible windows off and
+automatic deletion. The original timestamp stays authoritative. Claims
+and changes re-evaluate work, including lease expiry. No receipt grants
+authorization. A cancelled, superseded or terminal item is rechecked by the
+worker. Shared schedules can outlive cancellation and cause one stale start.
+
+| Job | Trigger and latest valid action | Recovery and retention |
+|---|---|---|
+| STATEMENT_GENERATION | Saved next 00–05 IST hour, e.g. 01:00. No early render. Finish before slot + 24 h. | Four per batch. Fenced two-minute claim, verified upload recovery, one/five-minute retries, three attempts. Keep original slot. |
+| STATEMENT_MAINTENANCE | Verified upload or accepted resend immediately. Initial mail before execution deadline, resend with >45 s before READY + 24 h. | No automatic repeat after ambiguous submission. Expire abandoned claims, remove abandoned/stored objects at delete_after and metadata at terminal + saved 2–30 days, respecting pending sends. |
+| AUTHENTICATION_CLEANUP | Eligible authentication data at configured IST hour and interval (default 04:00 daily). | Freeze cutoff, continue full batches of 100. Preserve replay retention and delivery dependencies. OTP, invitation and session validity remain enforced independently. |
+| REQUEST_CLEANUP | Configured IST hour and interval (default 05:00 daily). | Resume frozen batches of 25 for money, closure, approval-stage transfer, profile and quote records. Expiry applies at access. No financial history deletion. |
+| PROFILE_CHANGE_EXPIRY | Pending valid_till only when request cleanup is off. | Remove expired pending requests. Keep decisions. Do not enable both paths. |
+| PROFILE_PHOTO_CLEANUP | Provisional or retired object due_at, never active photos. | R2 destination and key fences, two-minute claims, persisted backoff. Retain unresolved deletion records and escalate repeated failure. |
+| ACCOUNT_EXPIRY | Suspension end or closure cooling end. Apply logical deadlines even on late execution. | Recheck current generation, account and closure prerequisites. Preserve closed accounts, postings and audit. |
+| MANAGER_DEACTIVATION | Stored deactivation instant. No access beyond cutoff. | Recheck schedule UUID, eligibility and reassignment, up to 25. Preserve identity and audit. |
+| BRANCH_TRANSFER_EXECUTION / BRANCH_DECOMMISSION_EXECUTION | Stored 02:00 IST opening, stop before 04:00. Preserve plannedSlot on retries. | Missed-window deferral and persisted lease/state checks. Keep settlement and audit. A transfer receipt ≥24 h late is rejected by the existing slot guard and needs operator review. |
+| SCHEDULED_PAYMENT | Existing payment-ID Scheduler → non-web Lambda. Never earlier than scheduled_at or beyond the inclusive ten-minute grace. | Unchanged create/conflict verification, DELETE on completion, three delivery retries within 600 s. Separate async failure handling required. Cancel via revisioned ABSENT. Keep posting and audit. |
+| SCHEDULED_PAYMENT_RECOVERY | Sync due or lease, due/missed payment or execution_retry_at. Requires payment adapter. | Ten per category, >75 s budget, final absence check ≥deadline +15 min, prune confirmed absence after seven days. Existing posting locks apply to both paths. |
+| DEBIT_CARD_EXPIRY | Issued, active or blocked card expires_at. | Live status check independently blocks use. Bounded expiry updates, retain history. |
+| CREDIT_CARD_MAINTENANCE | Card, application, limit or reward expiry, cycle end, due-day midnight, next-midnight assessment IST. | Due-day only debit, no catch-up debit. Reconcile missing attempts, scores and rollover, retain financial outcomes. Review lost three-hour fallback opportunities. |
+| LOAN_APPLICATION_EXPIRY | Review or offer validity end. | Delete eligible pending records only. Preserve accepted obligations. |
+| LOAN_ORIGINATION_RECOVERY | Accepted awaiting funds at next_origination_attempt_at. | Recheck offer, funds and stored attempt policy. Keep origination identity. |
+| LOAN_COLLECTION | Each persisted opens_at (default 09:00 IST on due and two retry dates), assess after due day. | Respect exclusive closes_at at midnight, record missed or satisfied slots, 64 per selection. Keep EMI and financial outcomes. |
+| RECOVERY_EMAIL | Immediately at authorized intent or next_attempt_at, strictly before expires_at. | Revalidate challenge and identity revision, three attempts, cleanup by auth pass. A cold start can consume the usable window. |
+| AUDIT_EXPORT | Pending sealed selection immediately, lease +30 s or expires_at. | Four per batch, three attempts, reap expired metadata and selection only. Retain original audit. |
+| NOTIFICATION_RECONCILIATION | New eligible committed audit or financial outcome immediately. | Durable cursor and snapshot floor, 32 per source. Continue while outstanding. Preserve source events. |
+| NOTIFICATION_PUBLICATION / TELEGRAM_PUBLICATION | Channel receipt due, including failed, abandoned and unacknowledged publications. | SNS per channel. One per call, one-minute claims, 30 s × publication count backoff, three-minute receipt recovery. Five publication attempts and three delivery attempts. |
+| EmailNotificationHandler / TelegramNotificationHandler | Existing distinct channel SQS mappings, never Scheduler. Send promptly while destination, preferences and notice remain eligible. | Queue ARN and opt-in checks, partial failures, channel DLQs. At-least-once external delivery can duplicate after uncertain acceptance. Telegram linking remains user-triggered only. |
+| NOTIFICATION_CLEANUP | Eligible valid_until or link expiry, subject to configured cleanup interval since last pass. | Up to 250 per store, continue full batches, preserve pinned pending Admin funding notices until resolved. |
+
+No additional lateness allowance is implied. Where policy defines no physical
+completion SLA, target the first eligible instant and escalate lag. Keep logical
+expiry independent. Review whether anchoring the first cleanup pass to actual
+retained data and skipping empty calendar passes is acceptable, especially after
+policy changes. Future deadlines in one family depend on completing or recovering
+its earliest wake. Failed or exhausted deliveries can delay later work.
+
+### Future configuration prerequisites
+
+Only for design review. On all producer processes use the sole prod profile,
+Phase 3A master and `APEXBANK_WAKE_ENABLED` plus the comma-separated
+`APEXBANK_WAKE_PRODUCERS` (exact WakeJob constants, excluding direct payment).
+Include all downstream dependencies, both statement jobs and the appropriate
+cleanup path. The producer list grants no execution rights. The consumer needs
+the same producer set, `APEXBANK_WAKE_CONSUMER_ENABLED`, exact
+`APEXBANK_PRODUCTION_JOBS`, provider flags above, and HTTP off. Missing or
+inconsistent producer flags can strand work. Review configuration as a unit
+before any write. Keep the payment scheduler settings separate.
+
+The proposed standard queue uses `APEXBANK_WAKE_QUEUE_ARN`, a dedicated group
+`APEXBANK_WAKE_GROUP`, `APEXBANK_WAKE_ROLE_ARN` and a separate standard
+`APEXBANK_WAKE_SCHEDULER_DLQ_ARN` in the same account and region. Scope
+Scheduler create/get and pass-role to these resources, send only to the
+configured queue and delivery DLQ, and restrict invocation and queue access
+to the intended identities. Use a separate redrive DLQ for the queue.
+The ZIP entry point is
+`com.apexbank.modules.account.infrastructure.scheduling.DemandWakeHandler`.
+Batch one, no batching delay, normal polling only. Model 180 s function timeout,
+180 s wake lease and 90 s admission before and after startup. Size visibility
+and bounded redrive against real latency. For example, 1,080 s visibility
+and five receives can put even the first redelivery outside a payment window.
+This is a blocker, not an approved retry policy. Scheduler retries alone
+cannot recover failures after queue acceptance. Configure a failure destination
+for direct asynchronous Lambda execution separately. Never send channel messages
+to the wake queue or expose worker events through HTTP.
+
+### Inactivity and initialization
+
+Hikari maximum two, minimum idle zero, idle timeout 30 s and maximum lifetime
+300 s. Production keepalive is explicitly zero. Connection checkout validation,
+Flyway and Hibernate validation may touch PostgreSQL on startup. Keep validation
+and integrity checks. Lambda freeze can delay pool retirement. Use only the
+existing liveness path when required, never a scheduled aggregate DB health
+probe. Redis and mail health contributors remain disabled. SPA source review
+found visible online pending statement refreshes every 45 s and visible pending
+audit export refreshes as often as every four seconds, plus focus/restore reads.
+A visible pending statement page can generate 80 reads/hour and prevent sleep.
+Review client behavior independently before Phase 4. No frontend changes here.
 
 ## Production HTTP ingress
 

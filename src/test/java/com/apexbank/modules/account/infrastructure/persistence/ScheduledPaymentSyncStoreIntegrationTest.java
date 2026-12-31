@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.infrastructure.persistence;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.apexbank.TestcontainersConfiguration;
 import java.util.List;
 import java.util.UUID;
@@ -30,6 +31,26 @@ class ScheduledPaymentSyncStoreIntegrationTest {
     @AfterEach
     void clearFixtures() {
         jdbc.sql("DELETE FROM scheduled_payment_sync").update();
+    }
+
+    @Test
+    void demandRecoveryRetainsFinalAbsenceCheckAndDoesNotReclaimDuplicate() {
+        var observed = jdbc.sql("SELECT clock_timestamp()").query(java.time.OffsetDateTime.class).single();
+        var clock = java.time.Clock.fixed(observed.toInstant().plusSeconds(30), java.time.ZoneOffset.UTC);
+        try (var queue = new WakeFixture(transactions, jdbc, clock, () -> {}, job -> {
+            assertThat(job).isEqualTo("SCHEDULED_PAYMENT_RECOVERY");
+            assertThat(store.markSynchronized(store.claimNext(ABSENT).orElseThrow())).isTrue();
+        }, "SCHEDULED_PAYMENT_RECOVERY")) {
+            var id = new TransactionTemplate(transactions).execute(tx -> insert("ABSENT", 3600));
+            assertThat(queue.messages).hasSize(1);
+            var first = queue.messages.getFirst();
+            queue.deliver(first, 150_000);
+            queue.deliver(first, 150_000);
+            assertThat(queue.messages).hasSize(1);
+            var deadline = jdbc.sql("SELECT execution_deadline FROM scheduled_payment_sync WHERE scheduled_payment_id=:id")
+                    .param("id", id).query(java.time.OffsetDateTime.class).single().toInstant();
+            assertThat(queue.messages.getFirst().due()).isEqualTo(deadline.plusSeconds(900));
+        }
     }
 
     @Test

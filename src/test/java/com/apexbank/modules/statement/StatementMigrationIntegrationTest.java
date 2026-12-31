@@ -68,11 +68,11 @@ class StatementMigrationIntegrationTest {
     }
 
     @Test
-    void migratesAnEmptySchemaThroughV98() {
+    void migratesAnEmptySchemaThroughV99() {
         var fresh = Flyway.configure().dataSource(dataSource).schemas("statement_empty").load();
         fresh.migrate();
         fresh.validate();
-        assertThat(fresh.info().current().getVersion().getVersion()).isEqualTo("98");
+        assertThat(fresh.info().current().getVersion().getVersion()).isEqualTo("99");
     }
 
     @Test
@@ -104,9 +104,11 @@ class StatementMigrationIntegrationTest {
         String requests = snapshot(jdbc, "statement_request", "");
         String resends = snapshot(jdbc, "statement_resend", "");
         String objects = snapshot(jdbc, "statement_object", "");
-        var latest = Flyway.configure().dataSource(dataSource).schemas(schema).load();
-        assertThat(latest.migrate().migrationsExecuted).isOne();
-        latest.validate();
+        assertThat(config.target("98").load().migrate().migrationsExecuted).isOne();
+        var dispatch = config.target("99").load();
+        assertThat(dispatch.migrate().migrationsExecuted).isOne();
+        dispatch.validate();
+        assertThat(jdbc.sql("SELECT count(*) FROM worker_wake").query(Long.class).single()).isZero();
         assertThat(snapshot(jdbc, "statement_request", "")).isEqualTo(requests);
         assertThat(snapshot(jdbc, "statement_resend", "")).isEqualTo(resends);
         assertThat(snapshot(jdbc, "statement_object", " - 'content_sha256'")).isEqualTo(objects);

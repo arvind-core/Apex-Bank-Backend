@@ -285,7 +285,17 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
         application.getBean(ExecuteScheduledPayment.class).execute(paymentId);
     }
 
-    private synchronized ConfigurableApplicationContext applicationContext(String type) {
+    private ConfigurableApplicationContext applicationContext(String type) {
+        var application = nonWebContext();
+        var environment = application.getEnvironment();
+        if (environment.matchesProfiles("prod") && !Production.job(environment, type)) {
+            throw new IllegalStateException("LOAN_ORIGINATION_RECOVERY".equals(type)
+                    ? "Loan origination recovery is not active" : "Production job is not active");
+        }
+        return application;
+    }
+
+    synchronized ConfigurableApplicationContext nonWebContext() {
         if (applicationContext == null) {
             applicationContext = new SpringApplicationBuilder(
                     ApexBankBackendApplication.class
@@ -297,11 +307,6 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
                     .run();
         }
 
-        var environment = applicationContext.getEnvironment();
-        if (environment.matchesProfiles("prod") && !Production.job(environment, type)) {
-            throw new IllegalStateException("LOAN_ORIGINATION_RECOVERY".equals(type)
-                    ? "Loan origination recovery is not active" : "Production job is not active");
-        }
         return applicationContext;
     }
 

@@ -47,6 +47,8 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -227,6 +229,86 @@ class StatementIntegrationTest {
                 UPDATE bank_configuration SET statement_generation_hour_ist = 0, statement_request_retention_days = 7,
                     authentication_cleanup_hour_ist = 0
                 """).update();
+    }
+
+    private WakeFixture demandQueue() {
+        return new WakeFixture(transactions, jdbc, clock, entities::flush,
+                job -> tick(Kind.valueOf(job.substring("STATEMENT_".length()))),
+                "STATEMENT_GENERATION", "STATEMENT_MAINTENANCE");
+    }
+
+    @Test
+    void demandDispatchCoalescesOneAmAndDrainsLateBatchesResendAndRetention() throws Exception {
+        jdbc.sql("UPDATE bank_configuration SET statement_generation_hour_ist=1").update();
+        var owners = new java.util.ArrayList<Actor>();
+        var accounts = new java.util.ArrayList<UUID>();
+        for (int i = 0; i < 5; i++) {
+            var owner = actor(UserRole.CUSTOMER);
+            owners.add(owner);
+            accounts.add(open(owner, AccountType.SAVINGS));
+        }
+        var requested = postedCutoff(accounts.getLast());
+        at(requested);
+        var slot = StatementRequest.nextSlot(requested, 1);
+        mail.override = AttachmentEmailSender.Outcome.ACCEPTED;
+        try (var queue = demandQueue()) {
+            var first = race(() -> submitFormat(owners.get(0), accounts.get(0), StatementRequest.Format.PDF, requested),
+                    () -> submitFormat(owners.get(1), accounts.get(1), StatementRequest.Format.CSV, requested)).getFirst();
+            for (int i = 2; i < 5; i++) {
+                submitFormat(owners.get(i), accounts.get(i), StatementRequest.Format.CSV, requested);
+            }
+            assertThat(queue.messages).hasSize(1);
+            var wake = queue.messages.getFirst();
+            assertThat(wake.due()).isEqualTo(slot);
+            at(slot.minusSeconds(1));
+            assertThatThrownBy(() -> queue.deliver(wake, 150_000)).isInstanceOf(IllegalStateException.class);
+            at(slot.plusSeconds(119));
+            assertThatThrownBy(() -> queue.deliver(wake, 5_999)).isInstanceOf(IllegalStateException.class);
+            assertThat(mail.count).isZero();
+            queue.drain(clock.instant());
+            assertThat(mail.count).isEqualTo(5);
+            queue.deliver(wake, 150_000);
+            assertThat(mail.count).isEqualTo(5);
+            var expires = work.readyCache(first).orElseThrow().expiresAt();
+            authorized(owners.getFirst(), post(ROOT + "/" + first + "/resend")).andExpect(status().isAccepted());
+            queue.drain(clock.instant());
+            assertThat(mail.count).isEqualTo(6);
+            at(expires);
+            queue.drain(expires);
+            assertThat(work.readyCache(first)).isEmpty();
+            at(expires.plus(Duration.ofDays(6)));
+            queue.drain(clock.instant());
+            assertThat(jdbc.sql("SELECT count(*) FROM statement_request").query(Long.class).single()).isZero();
+            assertThat(queue.messages).isEmpty();
+        }
+    }
+
+    @Test
+    void lostReceiptRollsBackAndOrphanCannotRunAnotherRequest() throws Exception {
+        var owner = actor(UserRole.CUSTOMER);
+        UUID account = open(owner, AccountType.SAVINGS);
+        var requested = postedCutoff(account);
+        at(requested);
+        try (var queue = demandQueue()) {
+            queue.uncertain = true;
+            var day = requested.atZone(StatementRequest.BUSINESS_ZONE).toLocalDate();
+            try {
+                authorized(owner, postRequest(key(), reportPayload(day, "CSV", "ALL", account)))
+                        .andExpect(status().is5xxServerError());
+            } catch (jakarta.servlet.ServletException failure) {
+                assertThat(failure).hasRootCauseInstanceOf(IllegalStateException.class);
+            }
+            assertThat(jdbc.sql("SELECT count(*) FROM statement_request").query(Long.class).single()).isZero();
+            assertThat(queue.messages).hasSize(1);
+            var orphan = queue.messages.getFirst();
+            queue.uncertain = false;
+            submitFormat(owner, account, StatementRequest.Format.CSV, requested);
+            at(orphan.due());
+            queue.deliver(orphan, 150_000);
+            assertThat(jdbc.sql("SELECT attempts FROM statement_request").query(Integer.class).single()).isZero();
+            queue.drain(clock.instant());
+            assertThat(mail.count).isOne();
+        }
     }
 
     @Test
