@@ -1,5 +1,6 @@
 package com.apexbank.modules.card.api;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.scheduled.CreditCardMaintenanceRequested;
 import com.apexbank.modules.auth.domain.identity.UserRole;
@@ -130,7 +131,7 @@ class CreditCardMaintenanceIntegrationTest extends DebitCardFixtures {
                 """).param("cycles", backlog).query(Long.class).single()).isEqualTo(205);
 
         clock.moveTo(dueDate.plusDays(1).atStartOfDay(BUSINESS_ZONE).plusHours(1).toInstant());
-        maintenance.run(job);
+        WakeFixture.dispatchDue(transactions, jdbc, clock, "CREDIT_CARD_MAINTENANCE", () -> maintenance.run(job));
         maintenance.run(job);
         assertThat(jdbc.sql("""
                 SELECT count(*) FROM credit_card_billing_cycle

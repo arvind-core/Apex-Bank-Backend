@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.api.branchtransfer;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.apexbank.modules.notification.NotificationAssertions;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
@@ -346,6 +347,38 @@ class BranchTransferHttpIntegrationTest extends DebitCardFixtures {
                 .param("id", id).query(Integer.class).single()).isOne();
         NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);
         NotificationAssertions.expect(jdbc, NotificationType.BRANCH_TRANSFER_COMPLETED, UUID.fromString(id), customer.userId());
+    }
+
+    @Test
+    void repairedWakeDefersAnOldSlotAndMovesOnlyDuringTheNewSlot() throws Exception {
+        var customer = actor(UserRole.CUSTOMER);
+        UUID account = account(customer, AccountType.SAVINGS);
+        String id = create(customer, account, key()).path("requestId").asString();
+        result(decision(branchManager, branch, id, "APPROVE", null, key()), 200);
+        var approved = result(decision(destinationManager, destination, id, "APPROVE", null, key()), 200);
+        Instant original = Instant.parse(approved.path("scheduledAt").asString());
+        clock.instant.set(original.plus(Duration.ofHours(27)));
+        execution.process(original, () -> 50_000);
+        assertThat(currentBranch(account)).isEqualTo(branch);
+        assertThat(result(get(REQUESTS + "/" + id).with(as(customer)), 200).path("scheduledAt").asString())
+                .isEqualTo(original.toString());
+
+        try (var queue = WakeFixture.forExistingWork(transactions, jdbc, clock,
+                (job, slot) -> execution.processWake(slot, () -> 120_000), "BRANCH_TRANSFER_EXECUTION")) {
+            assertThat(queue.repair("BRANCH_TRANSFER_EXECUTION")).isTrue();
+            var old = queue.messages.getFirst();
+            queue.drain(clock.instant());
+            queue.deliver(old, 150_000);
+            var deferred = result(get(REQUESTS + "/" + id).with(as(customer)), 200);
+            Instant next = original.plus(Duration.ofDays(2));
+            assertThat(deferred.path("scheduledAt").asString()).isEqualTo(next.toString());
+            assertThat(currentBranch(account)).isEqualTo(branch);
+            clock.instant.set(next);
+            queue.drain(next);
+        }
+        assertThat(currentBranch(account)).isEqualTo(destination);
+        assertThat(jdbc.sql("SELECT count(*) FROM account_branch_relocation WHERE request_id=CAST(:id AS uuid)")
+                .param("id", id).query(Integer.class).single()).isOne();
     }
 
     @Test

@@ -10,6 +10,14 @@ public record MaintenanceRequested(Kind kind, IntSupplier remaining) {
         return !Thread.currentThread().isInterrupted() && remaining.getAsInt() >= MIN_MILLIS;
     }
 
+    public static boolean customerRecoveryEnabled(Environment env) {
+        return env.getProperty("apexbank.auth.recovery.worker-enabled", Boolean.class, true);
+    }
+
+    public static boolean employeeRecoveryEnabled(Environment env) {
+        return env.getProperty("apexbank.auth.employee-recovery.worker-enabled", Boolean.class, true);
+    }
+
     public enum Kind {
         PROFILE_PHOTO_CLEANUP("apexbank.customer.profile.photo-cleanup-enabled"),
         ACCOUNT_EXPIRY(""),

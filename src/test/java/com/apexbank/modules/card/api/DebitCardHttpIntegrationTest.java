@@ -1,5 +1,6 @@
 package com.apexbank.modules.card.api;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.apexbank.modules.notification.NotificationAssertions;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
@@ -1463,8 +1464,8 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
                 .param("id", expired).update();
         mvc.perform(authorized(owner, post(PATH + "/" + expired + "/activate")))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CARD_EXPIRED"));
-        cardLifecycle.expireBatch();
-        cardLifecycle.expireBatch();
+        WakeFixture.dispatchDue(transactions, jdbc, java.time.Clock.systemUTC(),
+                "DEBIT_CARD_EXPIRY", cardLifecycle::expireBatch);
         assertThat(audits(expired, "DEBIT_CARD_EXPIRY_RECORDED")).isEqualTo(1);
 
         UUID card = issue(owner, account);
@@ -1474,7 +1475,7 @@ class DebitCardHttpIntegrationTest extends DebitCardFixtures {
                 UPDATE account SET status = 'CLOSURE_COOLING', closure_cooling_ends_at = created_at + interval '1 microsecond'
                 WHERE id = :id
                 """).param("id", account).update();
-        accountExpiry.expireBatch();
+        WakeFixture.dispatchDue(transactions, jdbc, java.time.Clock.systemUTC(), "ACCOUNT_EXPIRY", accountExpiry::expireBatch);
         mvc.perform(authorized(owner, get(PATH + "/" + card)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CLOSED"));
         mvc.perform(authorized(branchManager, get(managerLimitsPath() + "/" + pending)))

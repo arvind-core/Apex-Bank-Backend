@@ -2566,3 +2566,39 @@ Use the eligible customer ID from AccountAccess in a read-only repeatable-read t
 existing customer key. No account join, hash, revision, attempt counter, business audit
 write, notification, schema change or migration is required. Session validation remains
 separate from credential existence.
+
+### Demand dispatch V99
+
+V99 adds `worker_wake` and transaction-local change hints on producer tables.
+V100 keeps all existing UUIDs and deadlines, adds coalescing and repair state,
+and installs deferred coverage checks. Neither migration registers external
+work or backfills wakes for existing domain records.
+
+The opted-in JPA transaction manager assigns a transaction-local flag on
+begin. ORM flushes, JDBC, native SQL, bulk writes and cascading row changes
+reach the PostgreSQL triggers. The listener flushes JPA and handles table
+changes after Spring's before-commit and before-completion synchronizations.
+A savepoint rollback discards local changes and hints. A `REQUIRES_NEW`
+transaction gets independent hints, visibility and registration. Audit export
+updates and profile photo repair/cleanup writes use managed transactions.
+The listener clears processed hints before commit. Deferred checks reject later
+writes that leave an uncovered hint. Startup migrations run separately with
+the guard off. Enable the database-level guard during a controlled cutover to
+fail closed for unsupported autocommit writes and alternate managers. A
+connection deliberately allowed to bypass the guard requires controlled repair
+and remains outside the managed scheduling contract.
+
+A partial unique index coalesces unclaimed immediate work by family and slot.
+Future work coalesces by family, due time and slot. Per-family transaction
+advisory locks serialize confirmation, receipt claim and repair. The revision
+advisory lock protects a receipt that arrives before its insert is visible.
+Claims move revisions out of the pending index. Business workers run outside
+the claim transaction. Completion requires the exact live lease token, then
+retires the revision and confirms any successor in the same transaction.
+A failed rearm rolls back the wake changes while earlier business commits
+remain durable. Duplicate and orphan receipts are fenced before work.
+
+An exhausted row is durable evidence for manual repair. See the
+[operator procedure](architecture.md#manual-wake-recovery) for lease expiry,
+DLQ inspection, provider failures and V98/V99 cutover. Keep V98 statement
+artifact integrity checks in force.

@@ -1,5 +1,6 @@
 package com.apexbank.modules.customer.api.profile;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.apexbank.modules.notification.NotificationAssertions;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
@@ -184,7 +185,7 @@ class ProfileChangeRequestHttpIntegrationTest extends DebitCardFixtures {
         mvc.perform(get(PATH + "/" + first.get("requestId").asString()).with(as(owner))).andExpect(status().isNotFound());
         var next = result(submit(owner, key(), body), 201);
         assertThat(next.get("requestId")).isNotEqualTo(first.get("requestId"));
-        expiry.removeExpiredBatch();
+        WakeFixture.dispatchDue(transactions, jdbc, clock, "PROFILE_CHANGE_EXPIRY", expiry::removeExpiredBatch);
         assertThat(exists(untouched.get("requestId").asString())).isFalse();
         assertThat(exists(next.get("requestId").asString())).isTrue();
     }

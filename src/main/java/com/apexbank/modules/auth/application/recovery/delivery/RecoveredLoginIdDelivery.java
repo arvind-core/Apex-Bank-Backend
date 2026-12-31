@@ -15,6 +15,7 @@ import com.apexbank.shared.security.AuthHttpActivation;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.env.Environment;
@@ -72,7 +73,7 @@ public class RecoveredLoginIdDelivery {
         }
         int processed = 0;
         while (processed < BATCH_SIZE && canStart.getAsBoolean()) {
-            Instant now = clock.instant();
+            Instant now = now();
             var claimed = transaction.execute(status -> intents.claim(now, now.plus(LEASE), customer, employee));
             if (claimed.isEmpty()) {
                 break;
@@ -90,20 +91,21 @@ public class RecoveredLoginIdDelivery {
         Instant retryAt = null;
         String outcome = "SUPPRESSED";
         Instant checkedAt = clock.instant();
-        if (message != null && (!claim.employee() || ((AuthHttpActivation.employeeRecovery(environment)
+        if (message != null && checkedAt.isBefore(claim.expiresAt())
+                && (!claim.employee() || ((AuthHttpActivation.employeeRecovery(environment)
                 || Production.job(environment, "RECOVERY_EMAIL"))
-                && checkedAt.isBefore(claim.expiresAt()) && (message.deactivationDeadline() == null
+                && (message.deactivationDeadline() == null
                 || checkedAt.isBefore(message.deactivationDeadline()))))) {
             try {
                 sender.send(message.recipient(), "Recover your Apex Bank User ID",
                         claim.employee() ? message.loginId() : "Your Apex Bank User ID is: " + message.loginId());
                 outcome = "SUBMITTED";
             } catch (EmailDeliveryException unavailable) {
-                retryAt = clock.instant().plus(RETRY_DELAY);
+                retryAt = now().plus(RETRY_DELAY);
                 outcome = "FAILED";
             }
         }
-        Instant now = clock.instant();
+        Instant now = now();
         Instant retry = retryAt;
         if (Boolean.TRUE.equals(transaction.execute(status -> intents.finish(claim, now, retry)))) {
             log.atInfo().addKeyValue("event", "RECOVERED_LOGIN_ID_EMAIL_PROCESSED")
@@ -119,7 +121,7 @@ public class RecoveredLoginIdDelivery {
         }
         if (claim.employee()) {
             var destination = emails.resolveEmployeeRecovery(owner).orElse(null);
-            Instant now = clock.instant();
+            Instant now = now();
             if (destination == null || !destination.isCurrentAt(now) || !intents.isCurrent(claim, now)
                     || !intents.matchesEmployeeChallenge(claim, destination.employeeId(), owner.getRole().name(),
                             destination.email(), now)) {
@@ -131,8 +133,12 @@ public class RecoveredLoginIdDelivery {
             return null;
         }
         String email = emails.resolve(owner).orElse(null);
-        return email != null && intents.isCurrent(claim, clock.instant())
+        return email != null && intents.isCurrent(claim, now())
                 ? new Message(email, owner.getLoginId(), null) : null;
+    }
+
+    private Instant now() {
+        return clock.instant().truncatedTo(ChronoUnit.MICROS);
     }
 
     private record Message(String recipient, String loginId, Instant deactivationDeadline) {
@@ -144,8 +150,8 @@ public class RecoveredLoginIdDelivery {
         if (event.kind() != MaintenanceRequested.Kind.RECOVERY_EMAIL || !event.canStart()) {
             return;
         }
-        boolean customer = environment.getProperty("apexbank.auth.recovery.worker-enabled", Boolean.class, true);
-        boolean employee = environment.getProperty("apexbank.auth.employee-recovery.worker-enabled", Boolean.class, true);
+        boolean customer = MaintenanceRequested.customerRecoveryEnabled(environment);
+        boolean employee = MaintenanceRequested.employeeRecoveryEnabled(environment);
         if (customer || employee) {
             processBatch(customer, employee, event::canStart);
         }

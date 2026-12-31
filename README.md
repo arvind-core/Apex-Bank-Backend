@@ -4,6 +4,8 @@ Backend application for **Apex Bank**, a simulated banking platform modeling cus
 
 > **Simulation Notice:** This system is a learning and engineering portfolio project. It does not connect to real banking infrastructure, card networks, or real money.
 
+> **Phase 4 paused.** ₹0 is a hard limit, including after credits expire. All cloud setup below is design context only. Do not provision, enable rules or queue mappings, publish, deploy or use live providers. Use synthetic local fixtures. See the [worker matrix](docs/architecture.md#production-worker-inventory) and [cost model](docs/architecture.md#23-cost-and-resource-strategy).
+
 ## Technology Stack
 
 - **Language & Runtime:** Java 25
@@ -1345,68 +1347,15 @@ outcomes for timely installments, missed deadlines, and clean payoffs.
 Score notification delivery remains a future integration.
 
 The local card worker runs every 60 seconds with Account HTTP enabled.
-For the production scheduled job, use the following manual setup.
-
-1. Apply Flyway through V58 through the project's approved migration
-   owner. Set the bank's credit-card policy, including statement dates,
-   the due offset, earning rates and expiry for categories that earn
-   rewards. Keep migration credentials separate from runtime credentials
-   when the environment provisions those roles separately. Before upgrading
-   a populated V53 or V54 database, confirm the original policy history is
-   present and run the upgrade against an isolated copy. V55 aborts on
-   missing or inconsistent historical terms. Escalate the discrepancy for
-   authorized reconciliation before attempting the deployment again.
-2. Run `./mvnw -B clean verify` on Java 25. Use
-   `target/apex-bank-backend-0.0.1-SNAPSHOT-scheduled-jobs.zip` for the
-   scheduled Lambda. The ZIP exceeds the direct upload limit, so upload it
-   through an approved existing artifact bucket in the Lambda's Region.
-3. Use a non-web Lambda with runtime `java25` and handler
-   `com.apexbank.modules.account.infrastructure.scheduling.ScheduledJobsHandler`.
-   Configure `SPRING_PROFILES_ACTIVE=prod`, `DB_URL`, `DB_USERNAME`,
-   `DB_PASSWORD`, `REDIS_HOST`, `REDIS_PORT` (default `6379`),
-   `REDIS_USERNAME` (default `default`), `REDIS_PASSWORD`, and the existing
-   `SMTP_FROM` prerequisite for shared Spring startup. Use credentials and
-   endpoints for the actual environment. If its shared SMTP configuration
-   is enabled, use the existing `SMTP_HOST`, `SMTP_PORT`,
-   `SMTP_USERNAME`, and `SMTP_PASSWORD` settings.
-4. Create one recurring EventBridge Scheduler rule, such as
-   `apexbank-credit-card-maintenance`, with `cron(0 0,3,6,9,12,15,18,21 * * ? *)` in
-   `Asia/Kolkata` and its flexible time window off. Target the scheduled
-   function or its environment alias with the payload
-   `{"type":"CREDIT_CARD_MAINTENANCE"}`. Use a Scheduler execution role
-   trusted by `scheduler.amazonaws.com` that grants `lambda:InvokeFunction`
-   on that target. The Lambda execution role needs CloudWatch Logs
-   permissions and the network access required by the configured data
-   services. The credit-card job does not create per-card AWS schedules.
-5. Start with a 120-second Lambda timeout. Set Scheduler delivery retries
-   and Lambda asynchronous function retries separately to two retries and
-   a one-hour maximum event age each. Configure a Scheduler delivery DLQ or
-   the approved equivalent and a separate Lambda failure destination. An
-   SQS destination requires `sqs:SendMessage` on its queue ARN for the
-   respective role. The Lambda requires PostgreSQL 17 or later for its
-   per-transaction timeout. An incomplete run returns an error so a retry
-   starts another bounded scan of pending work. The last planned invocation
-   is at 21:00 India time. Automatic debits stop at the next midnight in
-   India time, even when a delivery or retry runs late. A missed window is
-   recorded without a debit. Manual repayment remains available. The
-   cadence provides eight opportunities per day and cannot guarantee that
-   a sustained outage or oversized backlog clears before the cutoff. Each
-   scan can wake a scaled-to-zero Neon instance.
-6. In staging, invoke the exact payload twice. Verify function completion
-   in CloudWatch and confirm that one statement rollover, one due-date
-   attempt and one assessment were recorded for each eligible item.
-   Test a funded and an unfunded source, then verify the branch and card
-   reconciliation and the absence of Central Ledger or Branch Funds
-   changes. Add CloudWatch Logs metric filters for
-   `event=CREDIT_CARD_MAINTENANCE_INCOMPLETE` and
-   `event=CREDIT_CARD_AUTOMATIC_PAYMENT_MISSED_WINDOW`. Alarm on missed
-   windows and failures, and monitor Lambda errors, throttles and async
-   event age, and messages in the failure queues. An incomplete or absent
-   21:00 run requires an operator to inspect due statements with no attempt
-   recorded. After resolving the fault, invoke the same payload before
-   midnight where possible. A later invocation records missed windows and
-   catches up statements, assessments, and expiry. Verify these alerts and
-   recovery in staging before enabling the production schedule.
+For a synthetic verification, use the stored India-local cycle end, due day,
+assessment date and expiry with the existing non-web credit job. Exercise
+funded and unfunded accounts, duplicate delivery, transaction rollback and
+missing the due day. Verify a single committed attempt, branch reconciliation
+and no Central Ledger or Branch Funds changes. Automatic debits stop at the
+next India-local midnight. Check `CREDIT_CARD_MAINTENANCE_INCOMPLETE` and
+`CREDIT_CARD_AUTOMATIC_PAYMENT_MISSED_WINDOW` before retrying. The old
+three-hour cron proposal is withdrawn. The impact of losing independent
+retry opportunities requires review before activation.
 
    To inspect the outstanding due-day backlog, use a read-only connection
    and query the current business date and pending billed cycles.
@@ -1472,7 +1421,7 @@ For a manual payment, use the EMI challenge, verification and debit requests wit
 Local mode checks EMI collection every 30 seconds. The non-web scheduled jobs handler accepts
 `{"type":"LOAN_COLLECTION"}` and derives all eligibility from PostgreSQL and the current India-local
 time. The default windows open at 09:00 on the due date and on each of the next two calendar days.
-Configure the production trigger separately to invoke the handler regularly within those windows.
+Use the stored window openings, closing cutoffs and bounded retries in the worker matrix.
 Notification facts are durable. Delivery requires a separate integration.
 
 For early closure, request a quote at `GET /api/v1/loans/{loanId}/early-closure-quote`. Use its
@@ -2285,3 +2234,32 @@ real card, statement and photo services.
 ./mvnw -Dtest=ProductionIngressTest,ProductionHttpDisabledIntegrationTest,ProductionMasterOnlyIntegrationTest,ProductionHttpLifecycleIntegrationTest,ProductionTransportIntegrationTest,RegistrationHttpActivationTest,LoginHttpLifecycleIntegrationTest,SessionHttpIntegrationTest,SecurityFoundationTest,ProfilePhotoHttpIntegrationTest,StatementIntegrationTest,CreditCardHttpIntegrationTest,DebitCardHttpIntegrationTest,ArchitectureTest,LoginRateLimitIntegrationTest,OtpRateLimiterIntegrationTest,OtpSecurityPipelineIntegrationTest,ScheduledJobsHandlerTest,StatementWorkerProfileTest,AuthenticationDataCleanupIntegrationTest test
 ./mvnw clean verify
 ```
+
+
+### Demand-driven worker review
+
+This change supplies no cloud resources. Leave `APEXBANK_WAKE_ENABLED`,
+`APEXBANK_WAKE_CONSUMER_ENABLED`, the Phase 3A master and provider flags,
+and Phase 3B production HTTP off. No cron, recurring recovery scan, scheduled
+health check, artificial traffic, provisioned concurrency or warmup is approved.
+Keep the direct local timers for disposable systems only.
+
+For local review on Java 25 with Docker available, use the existing Maven
+wrapper. The integration fixtures supply isolated databases, queues or
+provider doubles, Redis, storage and mail as needed. No AWS credentials
+are needed. For interactive synthetic use, run the existing loopback-only
+`local` profile with Compose PostgreSQL, Redis and Mailpit and leave the cloud
+and live Telegram flags unset. Use generated accounts and disposable storage.
+For the production-profile rehearsal, use the Testcontainers tests below
+with the fake transport installed at bean construction.
+
+```sh
+./mvnw -B +  -Dtest=DemandWakeTest,DemandWakeIntegrationTest,DemandWakeProductionIntegrationTest,StatementMigrationIntegrationTest,StatementIntegrationTest,NotificationDeliveryIntegrationTest,ScheduledPaymentSyncStoreIntegrationTest,ScheduledPaymentRecoveryTest,EventBridgePaymentSchedulerTest,ScheduledJobsHandlerTest,AccountTransferIntegrationTest,BranchTransferHttpIntegrationTest,BranchSettlementIntegrationTest,ScheduledRequestCleanupIntegrationTest,AuthenticationDataCleanupIntegrationTest,CustomerRecoveryInitiationIntegrationTest,AuditExportHttpIntegrationTest,ProfilePhotoLifecycleIntegrationTest,ProfilePhotoHttpIntegrationTest,ProfileChangeRequestHttpIntegrationTest,ManagerManagementIntegrationTest,LoanApplicationHttpIntegrationTest,LoanServicingHttpIntegrationTest,DebitCardHttpIntegrationTest,CreditCardMaintenanceIntegrationTest,DeploymentArtifactsTest +  package
+./mvnw -B clean verify
+git diff --check
+```
+
+See [the wake schema](docs/database.md#demand-dispatch-v99),
+[manual repair](docs/architecture.md#manual-wake-recovery) and
+[deployment blockers](docs/decisions.md#pre-phase-4-demand-dispatch).
+Phase 4 remains paused.

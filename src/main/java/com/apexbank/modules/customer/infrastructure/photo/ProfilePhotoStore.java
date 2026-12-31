@@ -8,6 +8,7 @@ import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 @RequiredArgsConstructor
@@ -111,6 +112,7 @@ public class ProfilePhotoStore {
         }
     }
 
+    @Transactional(timeout = 5)
     public void retireCandidate(UUID revision) {
         // Keep the upload grace period even if PUT failed. The provider may still finish the request.
         jdbc.sql("""
@@ -119,6 +121,7 @@ public class ProfilePhotoStore {
                 """).param("revision", revision).update();
     }
 
+    @Transactional(timeout = 5)
     public Optional<Claim> claim(String destination, UUID lease) {
         return jdbc.sql("""
                 WITH next AS (
@@ -139,6 +142,7 @@ public class ProfilePhotoStore {
                 .optional();
     }
 
+    @Transactional(timeout = 5)
     public void finish(Claim claim, boolean deleted) {
         if (deleted) {
             jdbc.sql("DELETE FROM profile_photo_object WHERE revision = :revision AND lease_id = :lease")

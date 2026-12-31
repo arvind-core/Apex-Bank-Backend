@@ -285,24 +285,40 @@ public final class ScheduledJobsHandler implements RequestStreamHandler {
         application.getBean(ExecuteScheduledPayment.class).execute(paymentId);
     }
 
-    private synchronized ConfigurableApplicationContext applicationContext(String type) {
-        if (applicationContext == null) {
-            applicationContext = new SpringApplicationBuilder(
-                    ApexBankBackendApplication.class
-            )
-                    .web(WebApplicationType.NONE)
-                    .properties(Map.of(
-                            "spring.datasource.hikari.data-source-properties[connectTimeout]", "10",
-                            "spring.datasource.hikari.data-source-properties[socketTimeout]", "15"))
-                    .run();
-        }
-
-        var environment = applicationContext.getEnvironment();
+    private ConfigurableApplicationContext applicationContext(String type) {
+        var application = nonWebContext();
+        var environment = application.getEnvironment();
         if (environment.matchesProfiles("prod") && !Production.job(environment, type)) {
             throw new IllegalStateException("LOAN_ORIGINATION_RECOVERY".equals(type)
                     ? "Loan origination recovery is not active" : "Production job is not active");
         }
+        return application;
+    }
+
+    void handleWake(Map<String, Object> event, Context context) {
+        if ("BRANCH_TRANSFER_EXECUTION".equals(event.get("type"))) {
+            var slot = Instant.parse((String) event.get("plannedSlot"));
+            applicationContext("BRANCH_TRANSFER_EXECUTION").getBean(BranchTransferExecution.class)
+                    .processWake(slot, context::getRemainingTimeInMillis);
+            return;
+        }
+        handleRequest(event, context);
+    }
+
+    synchronized ConfigurableApplicationContext nonWebContext() {
+        if (applicationContext == null) {
+            applicationContext = nonWebApplication().run();
+        }
+
         return applicationContext;
+    }
+
+    static SpringApplicationBuilder nonWebApplication() {
+        return new SpringApplicationBuilder(ApexBankBackendApplication.class)
+                .web(WebApplicationType.NONE)
+                .properties(Map.of(
+                        "spring.datasource.hikari.data-source-properties[connectTimeout]", "10",
+                        "spring.datasource.hikari.data-source-properties[socketTimeout]", "15"));
     }
 
     private static UUID validateEvent(Map<String, Object> event) {

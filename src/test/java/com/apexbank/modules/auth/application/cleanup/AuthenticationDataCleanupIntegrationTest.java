@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.cleanup;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.amazonaws.services.lambda.runtime.Context;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.infrastructure.scheduling.ScheduledJobsHandler;
@@ -206,7 +207,9 @@ class AuthenticationDataCleanupIntegrationTest {
         var live = challenge(OtpPurpose.REGISTER_CUSTOMER, null, OtpChallengeStatus.PENDING, FIRST_SLOT.plusNanos(1_000));
         assertThat(runner(FIRST_SLOT.minusNanos(1)).runDueBatch()).isEmpty();
         assertThat(completedSlot()).isNull();
-        assertThat(runner(FIRST_SLOT).runDueBatch()).contains(new AuthenticationDataCleanup.Result(1, 0, 0, 0));
+        WakeFixture.dispatchDue(transactions, jdbc, Clock.fixed(FIRST_SLOT, ZoneOffset.UTC),
+                "AUTHENTICATION_CLEANUP",
+                () -> assertThat(runner(FIRST_SLOT).runDueBatch()).contains(new AuthenticationDataCleanup.Result(1, 0, 0, 0)));
         assertThat(completedSlot()).isEqualTo(FIRST_DATE);
         assertThat(challenges.existsById(expired.getId())).isFalse();
         assertThat(challenges.existsById(live.getId())).isTrue();

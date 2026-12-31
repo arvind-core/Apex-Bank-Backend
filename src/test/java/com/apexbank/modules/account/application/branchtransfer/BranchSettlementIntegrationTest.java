@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.branchtransfer;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.opening.OpenCustomerAccount;
 import com.apexbank.modules.account.domain.AccountType;
@@ -349,8 +350,15 @@ class BranchSettlementIntegrationTest extends DebitCardFixtures {
                 """).param("id", request.operationId()).update();
         execution.process(request.scheduledAt(), () -> 60_000);
         assertThat(decommission.status(admin, source, request.operationId()).status()).isEqualTo("PROCESSING");
-        clock.now = clock.now.plusSeconds(31);
-        execution.process(request.scheduledAt(), () -> 60_000);
+        try (var queue = WakeFixture.forExistingWork(transactions, jdbc, clock,
+                (job, slot) -> execution.process(slot, () -> 120_000), "BRANCH_DECOMMISSION_EXECUTION")) {
+            assertThat(queue.repair("BRANCH_DECOMMISSION_EXECUTION")).isTrue();
+            queue.drain(clock.now);
+            assertThat(decommission.status(admin, source, request.operationId()).status()).isEqualTo("PROCESSING");
+            assertThat(queue.messages).anyMatch(message -> message.due().equals(request.scheduledAt().plusSeconds(30)));
+            clock.now = clock.now.plusSeconds(31);
+            queue.drain(clock.now);
+        }
         assertThat(decommission.status(admin, source, request.operationId()).attempts()).isEqualTo(2);
         assertThat(decommission.status(admin, source, request.operationId()).status()).isEqualTo("COMPLETED");
         assertThat(employeeState(outgoing.employeeId())).isEqualTo("DEACTIVATION_SCHEDULED");

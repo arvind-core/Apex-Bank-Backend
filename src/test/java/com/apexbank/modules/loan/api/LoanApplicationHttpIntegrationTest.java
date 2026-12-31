@@ -1,5 +1,6 @@
 package com.apexbank.modules.loan.api;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.apexbank.modules.notification.NotificationAssertions;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
@@ -616,7 +617,8 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
             });
             cancellation.get(8, TimeUnit.SECONDS);
         }
-        assertThat(expiry.removeExpiredBatch()).isPositive();
+        WakeFixture.dispatchDue(transactions, jdbc, clock, "LOAN_APPLICATION_EXPIRY",
+                () -> assertThat(expiry.removeExpiredBatch()).isPositive());
         assertThat(applicationExists(id)).isFalse();
         assertThat(applicationExists(accepted)).isTrue();
         recovery.recover(() -> 45_000);
@@ -1002,6 +1004,8 @@ class LoanApplicationHttpIntegrationTest extends DebitCardFixtures {
         assertThat(proofStatus(firstProof)).isEqualTo("CONSUMED");
         assertThat(proofStatus(secondProof)).isEqualTo("CONSUMED");
 
+        WakeFixture.dispatchDue(transactions, jdbc, clock, "LOAN_ORIGINATION_RECOVERY",
+                () -> assertThat(recovery.recover(() -> 45_000)).isPositive());
         handler.handleRequest(new ByteArrayInputStream(event), output, lambda);
         assertThat(output.toString(StandardCharsets.UTF_8)).isEqualTo("null");
         assertThat(recovery.recover(() -> 45_000)).isZero();

@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.transfer;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.apexbank.modules.notification.NotificationAssertions;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
@@ -573,10 +574,16 @@ class AccountTransferIntegrationTest {
         org.mockito.Mockito.when(sync.synchronizeNext(org.mockito.ArgumentMatchers.any()))
                 .thenReturn(ScheduledPaymentSyncWorker.Outcome.IDLE);
         var recovery = new ScheduledPaymentRecovery(scheduledRead, scheduledExecution, sync, scheduleSync);
-        together(() -> executeSchedule(first), () -> {
-            recovery.recover(() -> 180_000);
-            return first;
-        });
+        try (var queue = WakeFixture.forExistingWork(transactions, jdbc, java.time.Clock.systemUTC(),
+                (job, slot) -> recovery.recover(() -> 120_000), "SCHEDULED_PAYMENT_RECOVERY")) {
+            assertThat(queue.repair("SCHEDULED_PAYMENT_RECOVERY")).isTrue();
+            var recoveryWake = queue.messages.getFirst();
+            together(() -> executeSchedule(first), () -> {
+                queue.deliver(recoveryWake, 150_000);
+                return first;
+            });
+            queue.deliver(recoveryWake, 150_000);
+        }
         scheduledExecution.execute(first);
 
         assertThat(balance(source)).isEqualByComparingTo("19.25");
@@ -813,7 +820,14 @@ class AccountTransferIntegrationTest {
         } finally {
             jdbc.sql("DROP FUNCTION fail_test_schedule_deletion() CASCADE").update();
         }
-        assertThat(scheduledAuditReason(executeSchedule(id))).isEqualTo("SCHEDULED_PAYMENT_SUCCEEDED");
+        var sync = org.mockito.Mockito.mock(ScheduledPaymentSyncWorker.class);
+        org.mockito.Mockito.when(sync.synchronizeNext(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(ScheduledPaymentSyncWorker.Outcome.IDLE);
+        var recovery = new ScheduledPaymentRecovery(scheduledRead, scheduledExecution, sync, scheduleSync);
+        WakeFixture.dispatchDue(transactions, jdbc, java.time.Clock.systemUTC(), "SCHEDULED_PAYMENT_RECOVERY",
+                () -> recovery.recover(() -> 120_000));
+        scheduledExecution.execute(id);
+        assertThat(scheduledAuditReason(id)).isEqualTo("SCHEDULED_PAYMENT_SUCCEEDED");
         assertThat(balance(source)).isEqualByComparingTo("20.00");
     }
 

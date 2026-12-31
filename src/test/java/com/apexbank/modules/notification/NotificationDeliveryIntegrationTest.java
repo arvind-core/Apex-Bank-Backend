@@ -1,5 +1,6 @@
 package com.apexbank.modules.notification;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.audit.domain.AuditCommunication;
@@ -29,6 +30,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
@@ -87,6 +90,63 @@ class NotificationDeliveryIntegrationTest {
     @BeforeEach
     void clearQueue() {
         jdbc.sql("DELETE FROM notification").update();
+    }
+
+    @ParameterizedTest
+    @EnumSource(Channel.class)
+    void demandPublicationSchedulesReceiptRecoveryAndIgnoresDuplicate(Channel channel) {
+        var customer = customer();
+        var observed = jdbc.sql("SELECT clock_timestamp()").query(java.time.OffsetDateTime.class).single();
+        var clock = java.time.Clock.fixed(observed.toInstant().plusSeconds(30), java.time.ZoneOffset.UTC);
+        String family = channel == Channel.EMAIL ? "NOTIFICATION_PUBLICATION" : "TELEGRAM_PUBLICATION";
+        try (var queue = new WakeFixture(transactions, jdbc, clock, () -> {}, job -> {
+            assertThat(job).isEqualTo(family);
+            var receipt = delivery.reservePublication(channel).orElseThrow();
+            delivery.completePublication(channel, receipt, true);
+        }, family)) {
+            var id = new TransactionTemplate(transactions).execute(tx -> createDelivery(customer, channel, false));
+            assertThat(queue.messages).hasSize(1);
+            var message = queue.messages.getFirst();
+            queue.deliver(message, 150_000);
+            assertThat(state(id)).isEqualTo("QUEUED:0:1:false");
+            assertThat(queue.messages).hasSize(1);
+            assertThat(queue.messages.getFirst().due()).isAfter(clock.instant());
+            queue.deliver(message, 150_000);
+            assertThat(state(id)).isEqualTo("QUEUED:0:1:false");
+        }
+    }
+
+    @Test
+    void committedAuditWakesReconciliationAndArmsPublicationExactlyOnce() {
+        NotificationAssertions.reconcile(reconciliation, NotificationReconciliation.Source.AUDIT);
+        NotificationAssertions.reconcile(reconciliation, NotificationReconciliation.Source.FINANCIAL);
+        jdbc.sql("DELETE FROM notification").update();
+        var customer = customer();
+        var observed = jdbc.sql("SELECT clock_timestamp()").query(java.time.OffsetDateTime.class).single();
+        var clock = java.time.Clock.fixed(observed.toInstant().plusSeconds(30), java.time.ZoneOffset.UTC);
+        try (var queue = WakeFixture.forExistingWork(transactions, jdbc, clock, (job, slot) -> {
+            if ("NOTIFICATION_RECONCILIATION".equals(job)) {
+                assertThat(reconciliation.runBatch(NotificationReconciliation.Source.AUDIT)).isOne();
+            } else {
+                assertThat(job).isEqualTo("NOTIFICATION_PUBLICATION");
+                var receipt = delivery.reservePublication(Channel.EMAIL).orElseThrow();
+                delivery.completePublication(Channel.EMAIL, receipt, true);
+            }
+        }, "NOTIFICATION_RECONCILIATION", "NOTIFICATION_PUBLICATION")) {
+            new TransactionTemplate(transactions).executeWithoutResult(_ -> passwordOutcome(customer));
+            assertThat(queue.messages).hasSize(1);
+            var reconciliationWake = queue.messages.getFirst();
+            assertThat(notices(customer)).isZero();
+            queue.drain(clock.instant());
+            queue.deliver(reconciliationWake, 150_000);
+            assertThat(notices(customer)).isOne();
+            assertThat(jdbc.sql("""
+                    SELECT d.status FROM notification_delivery d JOIN notification n ON n.id=d.notification_id
+                    WHERE n.recipient_id=:id AND d.channel='EMAIL'
+                    """).param("id", customer.userId()).query(String.class).single()).isEqualTo("QUEUED");
+            assertThat(queue.messages).singleElement()
+                    .satisfies(message -> assertThat(message.due()).isAfter(clock.instant()));
+        }
     }
 
     @Test

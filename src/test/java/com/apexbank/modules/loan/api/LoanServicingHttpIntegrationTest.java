@@ -1,5 +1,6 @@
 package com.apexbank.modules.loan.api;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.apexbank.modules.notification.NotificationAssertions;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation;
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationReconciliation.Source;
@@ -654,7 +655,7 @@ class LoanServicingHttpIntegrationTest extends DebitCardFixtures {
         moveTo(due.plusDays(1), 9, 0);
         runCollection();
         moveTo(due.plusDays(2), 9, 0);
-        runCollection();
+        WakeFixture.dispatchDue(transactions, jdbc, clock, "LOAN_COLLECTION", this::runCollection);
         runCollection();
         assertThat(slotOutcomes(fixture.loan())).containsExactly("INSUFFICIENT_FUNDS", "INSUFFICIENT_FUNDS", "INSUFFICIENT_FUNDS");
         NotificationAssertions.reconcile(notificationReconciliation, Source.AUDIT);

@@ -86,12 +86,19 @@ public class BranchTransferReadStore {
     }
 
     public List<Due> due(Instant now, Due after, int limit) {
+        return due(now, after, limit, null);
+    }
+
+    public List<Due> due(Instant now, Due after, int limit, Instant plannedSlot) {
         return jdbc.sql("""
                 SELECT id, scheduled_at FROM branch_transfer_request
                 WHERE status IN ('SCHEDULED', 'PROCESSING') AND scheduled_at <= :now
                   AND (scheduled_at, id) > (:afterTime, :afterId)
+                  AND (CAST(:slot AS timestamptz) IS NULL OR scheduled_at = :slot)
                 ORDER BY scheduled_at, id LIMIT :limit
                 """).param("now", now.atOffset(ZoneOffset.UTC)).param("afterTime", after.slot().atOffset(ZoneOffset.UTC))
+                .param("slot", plannedSlot == null ? null : plannedSlot.atOffset(ZoneOffset.UTC),
+                        java.sql.Types.TIMESTAMP_WITH_TIMEZONE)
                 .param("afterId", after.id()).param("limit", limit)
                 .query((row, index) -> new Due(uuid(row, "id"), instant(row, "scheduled_at"))).list();
     }
