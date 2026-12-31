@@ -27,17 +27,32 @@ final class DeliveryEnvelope {
             throw invalid();
         }
         try {
-            JsonNode value = JSON.readTree(body);
-            if (value == null || !value.isObject() || value.size() != 4
-                    || !value.path("version").isIntegralNumber() || !value.path("version").canConvertToInt()
-                    || value.path("version").intValue() != 1
-                    || !channel.name().equals(value.path("channel").asText())) {
-                throw invalid();
-            }
-            return new Receipt(uuid(value.path("deliveryId")), uuid(value.path("leaseOwner")));
+            return decode(JSON.readTree(body), channel);
         } catch (tools.jackson.core.JacksonException | IllegalArgumentException failure) {
             throw invalid();
         }
+    }
+
+    static Receipt decode(byte[] body, Channel channel) {
+        if (body.length > 256) {
+            throw invalid();
+        }
+        try {
+            return decode(JSON.readTree(body), channel);
+        } catch (tools.jackson.core.JacksonException | IllegalArgumentException failure) {
+            throw invalid();
+        }
+    }
+
+    private static Receipt decode(JsonNode value, Channel channel) {
+        if (value == null || !value.isObject() || value.size() != 4
+                || !value.path("version").isIntegralNumber() || !value.path("version").canConvertToInt()
+                || value.path("version").intValue() != 1
+                || !value.path("channel").isString()
+                || !channel.name().equals(value.path("channel").asText())) {
+            throw invalid();
+        }
+        return new Receipt(uuid(value.path("deliveryId")), uuid(value.path("leaseOwner")));
     }
 
     private static UUID uuid(JsonNode node) {

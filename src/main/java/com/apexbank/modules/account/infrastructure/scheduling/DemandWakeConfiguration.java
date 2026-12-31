@@ -3,58 +3,29 @@ package com.apexbank.modules.account.infrastructure.scheduling;
 import com.apexbank.shared.scheduling.Production;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
-import java.time.Duration;
 import java.util.EnumSet;
 import java.util.Set;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
-import org.springframework.context.annotation.Lazy;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.scheduler.SchedulerClient;
-import software.amazon.awssdk.services.sqs.SqsClient;
 
 @Configuration(proxyBeanMethods = false)
 @Profile("prod")
 class DemandWakeConfiguration {
-    private static final ClientOverrideConfiguration TIMEOUTS = ClientOverrideConfiguration.builder()
-            .apiCallTimeout(Duration.ofSeconds(2)).apiCallAttemptTimeout(Duration.ofSeconds(1)).build();
-
     @Bean
     WakeSettings wakeSettings(Environment env) {
         return WakeSettings.load(env);
     }
 
-    @Lazy
-    @ConditionalOnProperty(name = "apexbank.wake.enabled", havingValue = "true")
-    @Bean(defaultCandidate = false, destroyMethod = "close")
-    SchedulerClient wakeScheduler(Environment env) {
-        return SchedulerClient.builder().region(Region.of(WakeTransport.queueArn(env).split(":")[3]))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).overrideConfiguration(TIMEOUTS).build();
-    }
-
-    @Lazy
-    @ConditionalOnProperty(name = "apexbank.wake.enabled", havingValue = "true")
-    @Bean(destroyMethod = "close")
-    SqsClient wakeQueue(Environment env) {
-        return SqsClient.builder().region(Region.of(WakeTransport.queueArn(env).split(":")[3]))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).overrideConfiguration(TIMEOUTS).build();
-    }
-
     @Bean
     @ConditionalOnProperty(name = "apexbank.wake.enabled", havingValue = "true")
-    DemandWakes.Transport wakeTransport(Environment env, @Qualifier("wakeScheduler") SchedulerClient scheduler, SqsClient queue) {
-        return new WakeTransport(scheduler, queue, WakeTransport.queueArn(env),
-                env.getRequiredProperty("apexbank.wake.role-arn"), env.getRequiredProperty("apexbank.wake.group"),
-                env.getRequiredProperty("apexbank.wake.scheduler-dlq-arn"));
+    DemandWakes.Transport wakeTransport() {
+        throw new IllegalStateException("Live wake transport requires a separately approved release");
     }
 
     @Bean
@@ -76,20 +47,40 @@ class DemandWakeConfiguration {
             boolean consumer = flag(env, "consumer-enabled");
             boolean repair = flag(env, "repair-enabled");
             boolean apply = flag(env, "repair-apply-enabled");
+            if (!env.getProperty("APEXBANK_WAKE_QUEUE_ARN", "").isBlank()
+                    || !env.getProperty("APEXBANK_WAKE_REDRIVE_DLQ_ARN", "").isBlank()
+                    || !env.getProperty("apexbank.wake.queue-arn", "").isBlank()
+                    || !env.getProperty("apexbank.wake.redrive-dlq-arn", "").isBlank()
+                    || env.getProperty("apexbank.notification.aws.publisher-enabled", Boolean.class, false)
+                    || env.getProperty("apexbank.notification.aws.consumer-enabled", Boolean.class, false)) {
+                throw new IllegalStateException("Legacy polling transport is unavailable in prod");
+            }
+            String channel = env.getProperty("apexbank.notification.push.consumer-channel", "");
+            boolean push = env.getProperty("apexbank.notification.push.enabled", Boolean.class, false);
+            boolean http = env.getProperty("apexbank.production.http-enabled", Boolean.class,
+                    env.getProperty("PRODUCTION_HTTP_ENABLED", Boolean.class, false));
+            if ((push && !enabled) || (!channel.isEmpty() && (!push || consumer || repair || http))) {
+                throw new IllegalStateException("Inconsistent notification push activation");
+            }
             if (!enabled && !consumer && !repair && !apply) {
                 return new WakeSettings(Set.of(), Set.of(), Set.of());
             }
             if (!enabled || !Production.enabled(env) || apply && !repair
-                    || (consumer || repair) && (consumer && repair
-                        || env.getProperty("apexbank.production.http-enabled", Boolean.class, false)
-                        || env.getProperty("PRODUCTION_HTTP_ENABLED", Boolean.class, false))) {
+                    || (consumer || repair) && (consumer && repair || http)) {
                 throw new IllegalStateException("Inconsistent wake activation");
             }
-            WakeTransport.validate(env);
+            WakeTransport.Destination.load(env);
             var jobs = parse(env, "jobs");
             var producers = parse(env, "producers");
             var repairJobs = parse(env, "repair-jobs");
-            if (jobs.isEmpty() || (!consumer && !repair && producers.isEmpty()) || !jobs.containsAll(producers) || !jobs.containsAll(repairJobs)
+            var channelProducer = switch (channel) {
+                case "" -> null;
+                case "EMAIL" -> WakeJob.NOTIFICATION_PUBLICATION;
+                case "TELEGRAM" -> WakeJob.TELEGRAM_PUBLICATION;
+                default -> throw new IllegalStateException("Invalid notification push channel");
+            };
+            if (channelProducer != null && !producers.contains(channelProducer)
+                    || jobs.isEmpty() || (!consumer && !repair && producers.isEmpty()) || !jobs.containsAll(producers) || !jobs.containsAll(repairJobs)
                     || repair != !repairJobs.isEmpty()
                     || !jobs.containsAll(requiredCrossFamilyProducers(jobs, env))
                     || consumer && !producers.containsAll(requiredCrossFamilyProducers(jobs, env))

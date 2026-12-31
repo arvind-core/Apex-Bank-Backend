@@ -1598,138 +1598,187 @@ Older unbound tokens require renewal. Rotation and logout invalidate the old sta
 
 ### Pre-Phase 4 demand dispatch
 
-This supersedes recurring cloud scheduling suggestions including earlier
-daily or three-hour card scans and minute-based maintenance. ₹0 is absolute.
-The new local design exchanges write availability for a confirmed wake
-before commit. A provider timeout or uncertain create aborts the transaction.
-A confirmed create followed by rollback can leave one harmless invocation.
-Receipt IDs are unique per revision and deterministic schedule names and
-client tokens derive from that revision. Verify conflicting targets. Never
-depend on an in-memory callback or a database outbox waking itself.
+**NO-GO for cloud activation.** The current code admits a synthetic
+production-profile rehearsal through provider doubles. It blocks real prod
+wake, notification and payment client construction. This supersedes the
+three proposed queue mappings and the historical recurring job schedules.
+Use the local synthetic profile and disposable data. The [worker matrix](architecture.md#demand-dispatch-matrix)
+is the current routing and deadline contract.
 
-The [matrix](architecture.md#demand-dispatch-matrix) covers the planned
-handoffs. There is no distributed atomic commit, exactly-once external mail,
-or guaranteed recovery from a lost provider event. Scheduler delivery retries
-are limited to three within 600 seconds. Queue redrive is separately bounded.
-Productive continuations can exceed 64 receipts. No-progress attempts use
-bounded backoff and leave a durable repair marker. An unavailable provider
-can still prevent a business transaction from committing. Eligible failed
-financial and identity events can be affected when reconciliation shares the
-transaction. Security audit and revocation keep their existing transactional
-rules. The owner must decide whether the scoped availability trade-off is
-acceptable, or approve a different independently durable handoff for mandatory
-writes. A database-only outbox cannot wake an idle database.
+Due work uses Lambda asynchronous invocation with explicit 202 acceptance.
+Future work uses a deterministic, one-time UTC Scheduler registration and
+the same dedicated wake alias. Emails and Telegram are published only to
+their respective Lambda aliases, under distinct durable channel leases.
+The SNS managed endpoint retry policy can attempt delivery 100,015 times
+over 23 days and cannot take a custom HTTP/S retry policy. The accepted
+design excludes SNS. [SNS delivery policy](https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html)
+
+There is no distributed atomic commit between AWS and PostgreSQL. A
+mandatory wake registration failure aborts its producer transaction.
+A confirmed registration followed by DB rollback can leave one stale
+invocation. Revision and family locks protect delivery before visibility,
+concurrent claims and repair. For notification reconciliation, publication
+and cleanup, unconfirmed registration leaves an exhausted wake and
+commits the durable source or receipt state. It cannot guarantee later
+autonomous delivery. Database integrity errors still propagate. Revocation,
+authorization, audit and ledger writes retain their transaction boundaries.
+The provider call may still consume time before that transaction completes.
+See [bounded operator recovery](architecture.md#manual-wake-recovery).
+
+An external provider refusal, confirmed acceptance and uncertain acceptance
+lead to different outcomes. V101 marks the submission boundary before
+SMTP or Telegram runs. Unknown acceptance, a timeout or an elapsed lease
+after the marker can suppress a message that never left the application.
+This is the deliberate privacy and duplicate-avoidance trade-off for
+operator and owner review. Expired, revoked and stale-destination work
+must fail the last eligibility check. Provider submission runs outside SQL
+locks, so concurrent revocation after the committed check can overlap an
+already-starting send. Operator repair never authorizes a repeat of a terminal
+uncertain submission.
 
 #### Scheduled payment and statement budgets
 
-The per-payment Scheduler → Lambda path and revisioned `scheduled_payment_sync`
-remain independent of the family wake path. Synchronization leases and retry
-timestamps are durable. Direct execution and recovery both lock the current
-payment and enforce the same inclusive 600-second grace. A callback after
-grace can settle the missed outcome. It cannot post the debit. Replay of
-an old callback confers no authorization. Scheduler target delivery failure
-and Lambda asynchronous execution failure are distinct. A Scheduler acceptance
-is not evidence of a successful posting. Lambda documents default asynchronous
-function-error retries after one and two minutes, plus separate throttling and
-queue handling. Configure separate failure destinations if a future rollout
-is approved. [Lambda asynchronous failure handling](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html)
+Payment synchronization and direct Scheduler callback retain revisioned
+`scheduled_payment_sync` and the current payment ID. Replacement instructions
+use new IDs, and a cancelled or superseded callback must pass the current DB
+state and financial locks before it can do anything. The family recovery wake
+is the independent second opportunity. It follows the earliest actual due
+or persisted retry and may share one registration across payments. Do not
+add a third per-payment copy or rely on the old 1,080 s SQS visibility
+period. Direct execution and recovery use the same inclusive 600 s grace.
+Once the cutoff is crossed, only the missed-outcome path is allowed.
 
-The wake SQS model uses 180 seconds of function timeout and 1,080 seconds of
-visibility (six times the timeout), so a redelivery can arrive at least 480
-seconds after grace has ended. Near-term queue delivery has no verified
-latency budget. A pre-commit receipt that hits the revision fence can also
-fall into this delay. Family claims expire after at most 185 seconds of
-reported runtime and margin. Wake admission requires 90 seconds, payment
-recovery requires more than 75 seconds and direct payment requires more
-than 45 seconds. These are remaining-runtime checks, distinct from time
-remaining in the payment window. [SQS mapping configuration](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html)
+For a deadline at a fractional minute, round up by less than 60 s, then
+allow up to approximately 60 s of Scheduler precision. The wake path can
+also move a boundary up to five seconds later to leave registration time
+before rounding. An illustrative 50 s queue wait, 60 s cold start, 5 s DB
+resume and 3 s lock wait leaves around 362–422 s of the business grace
+after zero-to-60 s rounding and 60 s of target precision. If either
+provider stage retries or initialization is too slow, even both paths may
+run too late. The 60 s cold start is a model input. The function's remaining
+invocation time is a separate gate. Maintain >45 s direct, >75 s recovery
+and ≥90 s wake. A job may be unable to enter even within business grace.
+Live activation stays blocked without a defensible measured timing envelope
+and owner sign-off. [Scheduler precision](https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html),
+[Lambda async behavior](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html)
 
-An alternative for review is a second pre-registered one-time direct
-invocation tied to the payment revision, with cancellation and deduplication
-through the same durable authorization. At offset D, a budget must fit D,
-upward minute rounding up to 59.999 seconds, an additional Scheduler
-delivery interval of up to 59 seconds in the target minute, Lambda queue
-delay, initialization, database resume, lock wait and final admission before
-600 seconds. Duplicate direct and recovery attempts also have to tolerate a
-busy payment lock. A delayed retry is viable only if authorized by the current
-revision and sufficiently early after those delays. Scheduler delivery retries
-can exhaust their own 600-second event-age budget. The queue and resume
-durations lack defensible upper bounds, and no additional offset is approved.
-Retain the existing independent paths and hold activation.
-[Scheduler precision](https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html)
+A statement retains its 01:00 IST example slot and the persisted deadline,
+private artifact and original 24-hour retention. Use the existing >105 s
+resend admission and the 45 s retrieval/delivery budget
+and persisted send cutoff. An ambiguous statement submission is terminal.
+Branch transfer and decommission keep the exact stored 02:00–04:00 IST
+window and missed-window deferral. Loans keep the original EMI slots
+and credit card automatic debit stays on its due day. Review cleanup
+interval phase after idle days and the reduced repeated opportunities
+for credit card due-day maintenance before cloud approval.
 
-Statement generation uses the saved customer slot, for example 01:00 IST.
-Resend admission remains strictly above 105 seconds. Retrieval and mail
-need 45 seconds and the original 24-hour file expiry applies. As a sensitivity
-example, 60 seconds of initialization plus 45 seconds of work consumes the
-admission margin before queueing or database resume. That initialization
-duration is hypothetical. A queued item that arrives too late can reach
-terminal failure without SMTP. Ambiguous statement SMTP submission is terminal.
-The existing notification channel delivery has at-least-once semantics and
-retains its acceptance-uncertain state. Resolve its duplicate-delivery trade-off
-and recovery-email ambiguity before live use.
+#### Cost and capacity model — reviewed 31 December 2026
 
-#### Permanent ₹0 feasibility
+AWS Free account plan closes after six months or exhausted credits,
+whichever comes first. Eligibility, account age and services available
+vary, and AWS documents automatic upgrade triggers. Paid accounts can
+charge beyond credits and monthly allowances. Budgets, alarms, rate
+limits, shared free meters, concurrency settings and API rejection
+do not impose an account-wide provider charge limit. Consider Mumbai
+(`ap-south-1`) only after checking the exact payer's terms, all service
+regions and indirect taxes. AWS India lists applicable GST on cloud
+service sales. No paid or unknown-plan deployment is eligible.
+[AWS account plans](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html),
+[Free Tier FAQ](https://aws.amazon.com/free/free-tier-faqs/),
+[AWS India tax](https://aws.amazon.com/tax-help/india/)
 
-Three SQS mappings (wake, email and Telegram) can receive from empty queues
-without starting Lambda. Use an illustrative 20 seconds per empty long poll,
-a constant number of concurrent polls per mapping and 64 KiB or smaller
-requests. AWS can vary concurrency, request duration and billing details.
-The figures below are sensitivity cases. The standard SQS monthly allowance
-is one million requests shared across applicable usage.
-[SQS billing and allowance](https://aws.amazon.com/sqs/faqs/)
+The old three-mapping sensitivity uses full 20 s receives with 2 or 5
+concurrent receives per mapping. That models 777,600 or 1,944,000
+empty calls in 30 days and 803,520 or 2,008,800 in 31 days, before
+application traffic. Actual AWS scaling and waits vary. The push path
+has zero empty receives, Lambda starts, Scheduler deliveries and
+app-driven DB work with no traffic or pending work, after any prior
+DB connection and inactivity tail. It can still retain artifacts, logs,
+failure records, database rows and objects. [SQS pricing](https://aws.amazon.com/sqs/pricing/)
 
-| Days | Empty receives with 2 polls per mapping | Empty receives with 5 polls per mapping | Demo additional requests |
-| --- | ---: | ---: | ---: |
-| 30 | 777,600 | 1,944,000 | 1,740 |
-| 31 | 803,520 | 2,008,800 | 1,798 |
+The demo inputs per day are 20 HTTP invocations, 10 total family wakes,
+5 email and 2 Telegram receipt starts, and 2 direct payments. Eight
+Scheduler deliveries comprise six future family wakes and the two payments.
+Four due-now family wakes and seven channel receipts are direct async push.
+The publication family work is included among the ten wakes. Retry,
+repair, additional business deadlines and failed schedule operations
+are excluded from the first-pass scenario.
 
-The demo assumes 20 HTTP requests and 17 queue messages daily (10 wake, 5
-email and 2 Telegram), 17 sends, 17 successful receives and 17 deletes. It
-adds two failed receives, two visibility changes and one DLQ send, receive
-and delete per day. Empty receives and active traffic are added as an
-illustrative model. Batching, piggybacked work and poller behavior can change
-the counts. At a sample rate of USD 0.40 per million requests, the five-poll
-demo would cost around USD 0.38 or USD 0.40 for 30 or 31 days after the assumed
-one-million allowance, before tax and regional adjustments. Use the actual
-account and region pricing for any future review.
+| Meter | 30 days empty / demo | 31 days empty / demo |
+|---|---:|---:|
+| HTTP API calls and corresponding Lambda starts | 0 / 600 | 0 / 620 |
+| Family wake starts | 0 / 300 | 0 / 310 |
+| Email and Telegram receipt starts combined | 0 / 210 | 0 / 217 |
+| Direct payment starts | 0 / 60 | 0 / 62 |
+| All Lambda starts | 0 / 1,170 | 0 / 1,209 |
+| Scheduler deliveries included above | 0 / 240 | 0 / 248 |
+| Direct async Invoke accepted events included above | 0 / 330 | 0 / 341 |
+| Lambda GB-s, 2 GiB and 5 s work per start, all cold with 10 s init | 0 / 35,100 | 0 / 36,270 |
+| Same sizing with 60 s init | 0 / 152,100 | 0 / 157,170 |
+| Neon disjoint 365 s windows, at 0.25 CU / 2 CU | 0 / 29.66 / 237.25 CU-h | 0 / 30.64 / 245.16 CU-h |
+| Redis at 25 commands per start | 0 / 29,250 | 0 / 30,225 |
+| Application logs at 20 KiB per start | 0 / 23,400 KiB | 0 / 24,180 KiB |
 
-The same demo can model eight one-time Scheduler deliveries daily, including
-two direct payments. With the HTTP, first delivery, two failed queue attempts
-and two additional async invocations, that is about 43 Lambda starts per day
-or 1,290 and 1,333 starts for 30 and 31 days. At 2 GiB × 10 seconds average
-billed duration, model 25,800 and 26,660 GB-seconds. At 60 seconds the values
-rise to 154,800 and 159,960 GB-seconds. These are pricing inputs, not measured
-boots. Affected requests can also trigger DB resume. With forty disjoint
-five-minute database tails per day and an illustrative 0.25 CU database, a
-30/31-day month consumes 25/25.83 CU-hours before extra active queries,
-retention, storage and data transfer. A continuous active database would
-consume 180/186 CU-hours at that size. Repeated provider attempts can multiply
-per-request compute, network operations and log ingestion.
+Actual shared database compute is the union of SQL activity periods
+with the five-minute idle tail, multiplied by actual CU. Migrations and
+startup resume the database when enabled. Retained data, branch deltas,
+history and transfers persist independently. A small storage model can
+start with 100 MB of data, 10 MB growth and 50 MB database egress. Redis
+can start with 5 MB of keys. Use actual key expiry, command mix and bandwidth
+before a provider decision. The 2 CU example exceeds 100 CU-h even for this
+demo. Using 10 s instead of 60 s initialization under the same assumptions
+changes each isolated DB compute window from 365 to 315 s.
 
-| Meter | Zero traffic and usage beyond promotions |
-| --- | --- |
-| HTTP API, Scheduler and Lambda | Zero API calls, schedules firing and function starts in a fully idle scenario. Requests, duration, retries and transfer are metered under the applicable plan. Temporary allowances are insufficient for a hard cap. |
-| SNS and SQS | SNS publishes and delivery attempts are traffic-dependent. Empty SQS receives, receives after failure, send/delete/visibility operations and redrive must be included. |
-| CloudWatch and secrets | Existing log retention, custom metrics, retained secrets and rotation can incur charges independently of customer traffic. Ingestion grows with retries. |
-| Storage and SMTP | R2 and AWS storage operations, retained objects and applicable transfer are provider-metered. R2 allowances do not establish an AWS boundary. SMTP quotas, bounce behavior, retry policy and account terms require separate verification. |
-| Neon Free and Upstash Free | Keep Neon as the database preference. Verify storage, compute, suspend/resume, Redis command and bandwidth limits, and exhaustion behavior with no upgrades. Free-plan suspension can interrupt banking obligations. |
+| Meter | Published allowance or cost input and exposure |
+|---|---|
+| Lambda | 1M requests and 400,000 GB-s per month, shared under applicable account scope. Include billed initialization, request/response overhead and function retries. An async event through the first 256 KB uses one request unit, with additional 64 KB units above it. Standard example rates are $0.20 per million requests and $0.0000166667 per GB-s for the cited x86 US example; recheck architecture, region and eligibility. [Lambda pricing](https://aws.amazon.com/lambda/pricing/), [Init billing](https://aws.amazon.com/blogs/compute/aws-lambda-standardizes-billing-for-init-phase/) |
+| Scheduler and HTTP API | Scheduler advertises 14M invocations per month under its shared free terms. Meter initial deliveries and retry attempts. Track create, conflict read, delete, API throttles and reserved schedule count separately. HTTP API bills calls and outbound data after applicable offers. The published 1M monthly introductory HTTP allowance ends after the offer period. [Scheduler pricing](https://aws.amazon.com/eventbridge/pricing/), [HTTP API pricing](https://aws.amazon.com/api-gateway/pricing/) |
+| SQS/SNS and failure capture | SNS publishes are zero. SQS polling is zero. Retain only failure destinations in the proposed topology and count sends, retention, manual receives/deletes, payload units, encryption and transfer. SQS advertises 1M monthly requests under its shared allowance. Other account use can consume it. [SQS pricing](https://aws.amazon.com/sqs/pricing/), [SNS pricing](https://aws.amazon.com/sns/pricing/) |
+| Logs and deployment | Count log ingestion, retention, queries, metrics and all account usage. CloudWatch advertises 5 GB log allowance with usage terms. S3/ECR uploads, versions, retention, downloads and transfers have independent meters. Include API/egress/cross-region data, even between individually free services. Avoid NAT gateways, provisioned capacity and persistent paid resources. [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/), [S3 pricing](https://aws.amazon.com/s3/pricing/), [ECR pricing](https://aws.amazon.com/ecr/pricing/) |
+| Roles and secrets | IAM basics have no additional charge. Secrets Manager charges for stored secrets and requests, and KMS key and API usage have separate rules. Keep credentials private without selecting a paid option by default. Verify access analytics, encryption, TLS and actual account eligibility. [IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/introduction.html), [Secrets Manager pricing](https://aws.amazon.com/secrets-manager/pricing/), [KMS pricing](https://aws.amazon.com/kms/pricing/) |
+| Neon Free | Published 100 CU-h, 1 GB Postgres storage, 5 GB public transfer and ten branches per project, 20 GB across projects and five-minute scale to zero. Compute or transfer exhaustion suspends the affected project. Monitor storage/branch enforcement and current plan eligibility manually. Use the normal Flyway/Hibernate checks and no keepalive. Verify actual region, pooled connection/role behavior and exhaustion terms. [Neon plans](https://neon.com/docs/introduction/plans), [Neon pricing](https://neon.com/pricing), [Scale to zero](https://neon.com/docs/guides/scale-to-zero-guide) |
+| Upstash Free | Official billing lists one 250 MB database and 10 GB bandwidth; command limit is 500,000/month and exhaustion rejects requests. A payment method can automatically upgrade resources. Confirm bandwidth and other free limit rejection under actual terms, including any contractual surcharge rights. [Free billing](https://upstash.com/docs/redis/overall/billing), [Command failures](https://upstash.com/docs/redis/troubleshooting/max_requests_limit), [Terms](https://upstash.com/trust/terms.pdf) |
+| R2, SMTP and Telegram | R2 Standard 10 GB-month, 1M Class A and 10M Class B operations are monthly shared allowances with billable excess. Count writes, reads, verification, retention, versions and orphaned objects. Example one 1 MiB object per day retained one day leaves about 1 MiB average retained, plus 30/31 writes and any reads. SMTP and Telegram model 150/155 emails and 60/62 Telegram sends before extra OTP/recovery/statement sends and retries. Authenticated provider eligibility, egress, limits and paid failure modes remain unresolved. Use Mailpit and fake channels locally. [R2 pricing](https://developers.cloudflare.com/r2/pricing/) |
+| Frontend | Vercel Hobby is a separate service with its own scope and use limits. Verify both frontend calls and application-visible polling independently, including quota exhaustion. [Vercel Hobby](https://vercel.com/docs/plans/hobby) |
 
-Alternative for review without idle SQS polls. Route wakes directly through
-one-time Scheduler to a distinct asynchronous Lambda target using the same
-durable revision and guarded execution, including immediate work only if its
-timing can meet requirements. For email and Telegram, retain per-channel
-isolation through separate SNS-to-Lambda push targets, adapting the existing
-receipt semantics. Scheduler/SNS delivery failure and post-acceptance Lambda
-failure need separate bounded retention, failure destinations and authorized
-manual recovery. This would change the topology and delivery contract.
-The model removes the assumed empty SQS calls and still meters Scheduler,
-SNS, Lambda, DLQ storage/traffic, logs, storage and transfer. Direct push also
-needs timing and durable failure testing for immediate notices and payments.
+At 10,000 accepted HTTP starts/day for 30 days, 2 GiB × 1 s per
+start alone adds 600,000 GB-s and 300,000 gateway calls. Even early
+rejection inside the app incurs upstream usage. With 60 s cold starts
+the cost grows further. A single 180 s failed function uses 360 GB-s
+at 2 GiB. Add that separately for each execution, Scheduler delivery
+retry and provider/log/queue operation as applicable. Five no-progress
+wake attempts, a Scheduler retry, Lambda's own retries and up to five
+channel publications are separate units. There is no reliable absolute
+attempt count across service duplication, new requests and operator
+repair. Quota exhaustion can deny writes, suspend a database or drop
+timely work, and is preferable to a charge. No periodic meter, bot or
+cost-alert automation is required.
 
-Current exact post-promotion regional rates and individual free-plan terms
-could not all be verified. No permanent hard ₹0 boundary is established for
-any of the proposed cloud paths. Both mapping and cloud activation remain
-blocked. Java activation flags cannot stop pollers configured outside the
-application. Continue with disposable loopback services and fake transports.
-[CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/), [Secrets Manager pricing](https://aws.amazon.com/secrets-manager/pricing/), [AWS Lambda pricing](https://aws.amazon.com/lambda/pricing/), [AWS Scheduler pricing](https://aws.amazon.com/eventbridge/pricing/), [HTTP API pricing](https://aws.amazon.com/api-gateway/pricing/), [SNS pricing](https://aws.amazon.com/sns/pricing/), [R2 pricing](https://developers.cloudflare.com/r2/pricing/), [Neon plans](https://neon.com/pricing), [Upstash Redis pricing](https://upstash.com/pricing/redis)
+#### Alternatives and owner approval
+
+Supabase Free lists two projects, 500 MB per project and a one-week
+inactivity pause. It would need PostgreSQL transaction, pool, resume,
+extension and migration verification before replacement. Render can host
+Java 25 in Docker under Free web-service constraints, with 750 monthly
+instance hours and cold resume from a 15-minute idle state. Its background
+workers and cron require paid compute. Its free PostgreSQL expires after
+30 days. A free Upstash QStash path offers 1,000 daily messages but at most
+seven days' one-shot delay, and calls an HTTP endpoint. This does not fit the
+non-web worker and longer deadline contract. Cloudflare Queues Free has
+24-hour retention and Worker push or HTTP pull, without establishing
+long-lived Spring/Java non-web scheduling. None is approved as a full
+replacement. [Supabase pricing](https://supabase.com/pricing),
+[Render Free](https://render.com/docs/free), [Render Java](https://render.com/hosting/java),
+[QStash pricing](https://upstash.com/pricing/qstash),
+[Cloudflare Queues Free](https://developers.cloudflare.com/changelog/post/2026-02-04-queues-free-plan/)
+
+Before any future approval the owner must verify the actual plan, payer,
+region, exhaustion response, tax, expiration, retention and zero-charge
+boundary for every active dependency, including artifact, outbound mail,
+failure capture and frontend. Omit anything that can charge or auto-upgrade
+after the free allowance or promotional term. Confirm role isolation,
+off-state mappings, budgeted provider failure cases and timing acceptance.
+If any condition is unverifiable, keep Phase 4 closed and run the demo
+on existing local hardware with Docker, PostgreSQL, Redis, Mailpit and
+fake transports. This uses no additional cloud service and inherits
+local machine availability.

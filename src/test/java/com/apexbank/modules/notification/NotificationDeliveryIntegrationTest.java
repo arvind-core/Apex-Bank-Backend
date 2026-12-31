@@ -150,6 +150,32 @@ class NotificationDeliveryIntegrationTest {
     }
 
     @Test
+    void unavailableOptionalWakeDoesNotRollBackTheMandatoryAuditOutcome() {
+        NotificationAssertions.reconcile(reconciliation, NotificationReconciliation.Source.AUDIT);
+        NotificationAssertions.reconcile(reconciliation, NotificationReconciliation.Source.FINANCIAL);
+        var customer = customer();
+        var now = jdbc.sql("SELECT clock_timestamp()").query(java.time.OffsetDateTime.class).single().toInstant();
+        var clock = java.time.Clock.fixed(now.plusSeconds(30), java.time.ZoneOffset.UTC);
+        try (var fixture = WakeFixture.forExistingWork(transactions, jdbc, clock,
+                (job, slot) -> assertThat(reconciliation.runBatch(NotificationReconciliation.Source.AUDIT)).isPositive(),
+                "NOTIFICATION_RECONCILIATION")) {
+            fixture.uncertain = true;
+            var tx = new TransactionTemplate(transactions);
+            tx.executeWithoutResult(_ -> passwordOutcome(customer));
+            tx.executeWithoutResult(_ -> passwordOutcome(customer));
+            assertThat(fixture.messages).hasSize(1);
+            assertThat(jdbc.sql("SELECT count(*) FROM worker_wake WHERE exhausted AND job='NOTIFICATION_RECONCILIATION'")
+                    .query(Long.class).single()).isOne();
+            assertThat(notices(customer)).isZero();
+
+            fixture.uncertain = false;
+            assertThat(fixture.repair("NOTIFICATION_RECONCILIATION")).isTrue();
+            fixture.drain(clock.instant());
+            assertThat(notices(customer)).isEqualTo(2);
+        }
+    }
+
+    @Test
     void publishAndReceiptUseSeparateClaimsAndOnlyProviderAcceptanceMarksSent() throws Exception {
         var customer = customer();
         UUID row = createDelivery(customer, Channel.EMAIL, false);
@@ -247,7 +273,7 @@ class NotificationDeliveryIntegrationTest {
         makeDue(row);
         assertThat(delivery.sendLocal(Channel.TELEGRAM)).isTrue();
         store.completeSend(Channel.TELEGRAM, owner, NotificationDelivery.Outcome.SUPPRESSED);
-        assertThat(state(row)).isEqualTo("SENT:2:0:true");
+        assertThat(state(row)).isEqualTo("SENT:2:0:false");
         verify(telegram).send(70123L, TELEGRAM);
     }
 
@@ -291,16 +317,14 @@ class NotificationDeliveryIntegrationTest {
     }
 
     @Test
-    void boundsAmbiguousProviderFailuresAndDoesNotResendTerminalRows() {
+    void ambiguousProviderFailureIsTerminal() {
         UUID row = createDelivery(customer(), Channel.TELEGRAM, false);
         doThrow(new IllegalStateException("simulated provider disconnect")).when(telegram).send(anyLong(), anyString());
-        for (int attempt = 1; attempt <= 3; attempt++) {
-            assertThat(delivery.sendLocal(Channel.TELEGRAM)).isTrue();
-            assertThat(delivery.sendLocal(Channel.TELEGRAM)).isFalse();
-            assertThat(state(row)).isEqualTo((attempt == 3 ? "FAILED:" : "READY:") + attempt + ":0:true");
-            makeDue(row);
-        }
+        assertThat(delivery.sendLocal(Channel.TELEGRAM)).isTrue();
+        assertThat(state(row)).isEqualTo("FAILED:1:0:true");
+        makeDue(row);
         assertThat(delivery.sendLocal(Channel.TELEGRAM)).isFalse();
+        verify(telegram).send(70123L, TELEGRAM);
     }
 
     @Test
@@ -314,14 +338,14 @@ class NotificationDeliveryIntegrationTest {
         try {
             org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(16),
                     () -> assertThat(delivery.sendLocal(Channel.TELEGRAM)).isTrue());
-            assertThat(state(row)).isEqualTo("READY:1:0:true");
+            assertThat(state(row)).isEqualTo("FAILED:1:0:true");
         } finally {
             blocked.countDown();
         }
     }
 
     @Test
-    void lostCompletionAfterProviderAcceptanceCanDeliverTwiceWithinTheRetryBound() {
+    void lostCompletionAfterProviderAcceptanceRetiresTheClaimWithoutSendingAgain() {
         UUID row = createDelivery(customer(), Channel.TELEGRAM, false);
         jdbc.sql("""
                 ALTER TABLE notification_delivery ADD CONSTRAINT test_cannot_complete
@@ -334,9 +358,9 @@ class NotificationDeliveryIntegrationTest {
             jdbc.sql("ALTER TABLE notification_delivery DROP CONSTRAINT test_cannot_complete").update();
         }
         makeDue(row);
-        assertThat(delivery.sendLocal(Channel.TELEGRAM)).isTrue();
-        assertThat(state(row)).isEqualTo("SENT:2:0:true");
-        verify(telegram, org.mockito.Mockito.times(2)).send(70123L, TELEGRAM);
+        assertThat(delivery.sendLocal(Channel.TELEGRAM)).isFalse();
+        assertThat(state(row)).isEqualTo("FAILED:1:0:true");
+        verify(telegram).send(70123L, TELEGRAM);
     }
 
     @Test

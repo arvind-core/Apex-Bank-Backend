@@ -2,6 +2,8 @@ package com.apexbank.modules.notification.application;
 
 import com.apexbank.modules.notification.infrastructure.persistence.NotificationDeliveryStore;
 import com.apexbank.shared.email.EmailSender;
+import com.apexbank.shared.email.EmailDeliveryException;
+import java.time.Clock;
 import jakarta.annotation.PreDestroy;
 import java.util.Optional;
 import java.util.UUID;
@@ -22,14 +24,16 @@ public class NotificationDelivery {
     private final NotificationDeliveryStore store;
     private final EmailSender email;
     private final ObjectProvider<NotificationTelegramSender> telegram;
+    private final Clock clock;
     private final ThreadPoolExecutor emailCalls = providerPool();
     private final ThreadPoolExecutor telegramCalls = providerPool();
 
     public NotificationDelivery(NotificationDeliveryStore store, EmailSender email,
-                                ObjectProvider<NotificationTelegramSender> telegram) {
+                                ObjectProvider<NotificationTelegramSender> telegram, Clock clock) {
         this.store = store;
         this.email = email;
         this.telegram = telegram;
+        this.clock = clock;
     }
 
     public enum Channel { EMAIL, TELEGRAM }
@@ -92,7 +96,13 @@ public class NotificationDelivery {
                 outcome = Outcome.UNKNOWN;
             } catch (ExecutionException failure) {
                 outcome = Outcome.UNKNOWN;
-                if (failure.getCause() instanceof TelegramDeliveryFailure telegramFailure) {
+                if (failure.getCause() instanceof EmailDeliveryException smtp) {
+                    outcome = switch (smtp.acceptance()) {
+                        case UNKNOWN -> Outcome.UNKNOWN;
+                        case RETRYABLE_REFUSAL -> Outcome.RETRYABLE_REFUSAL;
+                        case REFUSED -> Outcome.REJECTED;
+                    };
+                } else if (failure.getCause() instanceof TelegramDeliveryFailure telegramFailure) {
                     retryAfterSeconds = telegramFailure.retryAfterSeconds();
                     if (telegramFailure.rejected()) {
                         outcome = Outcome.REJECTED;
@@ -109,11 +119,14 @@ public class NotificationDelivery {
     }
 
     private Outcome invoke(Channel channel, Receipt claim) {
-        var target = store.currentDestination(channel, claim);
+        var target = store.beginSubmission(channel, claim);
         if (target.isEmpty()) {
             return Outcome.SUPPRESSED;
         }
         var message = target.get();
+        if (Thread.currentThread().isInterrupted() || !clock.instant().isBefore(message.validUntil())) {
+            return Outcome.SUPPRESSED;
+        }
         if (channel == Channel.EMAIL) {
             email.send(message.email(), message.title(), message.message());
         } else {
@@ -122,7 +135,7 @@ public class NotificationDelivery {
         return Outcome.SENT;
     }
 
-    public enum Outcome { SENT, UNKNOWN, BUSY, SUPPRESSED, REJECTED, THROTTLED }
+    public enum Outcome { SENT, UNKNOWN, BUSY, SUPPRESSED, REJECTED, RETRYABLE_REFUSAL, THROTTLED }
 
     @PreDestroy
     void shutdown() {

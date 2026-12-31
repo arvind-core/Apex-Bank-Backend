@@ -50,7 +50,11 @@ class SmtpEmailSender implements EmailSender {
                     .addKeyValue("errorCode", "EMAIL_DELIVERY_FAILED")
                     .addKeyValue("durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
                     .log("SMTP submission failed");
-            throw new EmailDeliveryException();
+            throw new EmailDeliveryException(switch (SmtpAttachmentEmailSender.classifySubmissionFailure(exception)) {
+                case RETRYABLE_REJECTION -> EmailDeliveryException.Acceptance.RETRYABLE_REFUSAL;
+                case REJECTED -> EmailDeliveryException.Acceptance.REFUSED;
+                default -> EmailDeliveryException.Acceptance.UNKNOWN;
+            });
         }
     }
 

@@ -68,11 +68,11 @@ class StatementMigrationIntegrationTest {
     }
 
     @Test
-    void migratesAnEmptySchemaThroughV100() {
+    void migratesAnEmptySchemaThroughV101() {
         var fresh = Flyway.configure().dataSource(dataSource).schemas("statement_empty").load();
         fresh.migrate();
         fresh.validate();
-        assertThat(fresh.info().current().getVersion().getVersion()).isEqualTo("100");
+        assertThat(fresh.info().current().getVersion().getVersion()).isEqualTo("101");
     }
 
     @Test

@@ -1,8 +1,6 @@
 package com.apexbank.modules.notification.infrastructure.queue;
 
-import com.apexbank.shared.scheduling.ProviderCondition;
 import org.springframework.context.annotation.Profile;
-import org.springframework.context.annotation.Conditional;
 import com.apexbank.shared.scheduling.MaintenanceRequested;
 import org.springframework.context.event.EventListener;
 import com.apexbank.modules.notification.application.NotificationDelivery;
@@ -83,7 +81,7 @@ final class SnsNotificationPublisher {
     }
 
     @Configuration(proxyBeanMethods = false)
-    @Conditional(ProviderCondition.class)
+    @Profile("(local | test) & !prod")
     @ConditionalOnProperty(name = "apexbank.notification.aws.publisher-enabled", havingValue = "true")
     static class Activation {
         @Bean(defaultCandidate = false)

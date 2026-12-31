@@ -2,6 +2,7 @@ package com.apexbank.modules.account.infrastructure.scheduling;
 
 import com.amazonaws.services.lambda.runtime.Context;
 import com.amazonaws.services.lambda.runtime.RequestStreamHandler;
+import com.apexbank.shared.scheduling.LambdaPush;
 import com.apexbank.shared.scheduling.Production;
 import java.io.IOException;
 import java.io.InputStream;
@@ -13,7 +14,7 @@ import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Dedicated standard SQS mapping, batch size one. Throw to retain the receipt. */
+/** Dedicated non-web push handler. Function errors leave the event with Lambda's async policy. */
 public final class DemandWakeHandler implements RequestStreamHandler {
     private static final JsonMapper JSON = JsonMapper.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
@@ -21,49 +22,48 @@ public final class DemandWakeHandler implements RequestStreamHandler {
 
     @Override
     public void handleRequest(InputStream input, OutputStream output, Context context) throws IOException {
-        if (context == null || context.getRemainingTimeInMillis() < DemandWakes.MIN_REMAINING_MILLIS) {
-            throw new IllegalStateException("Insufficient time for wake");
+        if (context == null || context.getRemainingTimeInMillis() < DemandWakes.MIN_REMAINING_MILLIS
+                || context.getRemainingTimeInMillis() > 180_000 || Thread.currentThread().isInterrupted()) {
+            throw new IllegalStateException("Insufficient or invalid wake budget");
         }
-        var env = new StandardEnvironment();
-        String queue = authorizedQueue(env);
-        var id = decode(input, queue);
+        authorize(new StandardEnvironment(), context.getInvokedFunctionArn());
+        var id = decode(input);
         var app = jobs.nonWebContext();
-        if (!queue.equals(authorizedQueue(app.getEnvironment()))) {
-            throw new IllegalStateException("Wake queue mismatch");
-        }
+        authorize(app.getEnvironment(), context.getInvokedFunctionArn());
         app.getBean(DemandWakes.class).receive(id, context::getRemainingTimeInMillis,
                 event -> jobs.handleWake(event, context));
         output.write("{}".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
     }
 
-    static String authorizedQueue(Environment env) {
-        if (!Production.enabled(env) || !env.getProperty("apexbank.wake.enabled", Boolean.class, false)
-                || !env.getProperty("apexbank.wake.consumer-enabled", Boolean.class, false)
+    static void authorize(Environment env, String invokedArn) {
+        if (!Production.enabled(env) || !DemandWakeConfiguration.flag(env, "enabled")
+                || !DemandWakeConfiguration.flag(env, "consumer-enabled")
+                || DemandWakeConfiguration.flag(env, "repair-enabled")
                 || env.getProperty("apexbank.production.http-enabled", Boolean.class, false)
-                || env.getProperty("PRODUCTION_HTTP_ENABLED", Boolean.class, false)) {
-            throw new IllegalStateException("Wake consumer inactive");
+                || env.getProperty("PRODUCTION_HTTP_ENABLED", Boolean.class, false)
+                || !LambdaPush.requireAlias(env.getProperty("apexbank.wake.function-arn", "")).equals(invokedArn)) {
+            throw new IllegalStateException("Wake consumer inactive or invoked outside its configured alias");
         }
-        return WakeTransport.queueArn(env);
     }
 
-    static UUID decode(InputStream input, String queue) throws IOException {
-        byte[] bytes = input.readNBytes(16385);
-        if (bytes.length <= 16384) {
+    static UUID decode(InputStream input) throws IOException {
+        byte[] bytes = input.readNBytes(129);
+        if (bytes.length <= 128) {
             try {
-                var records = JSON.readTree(bytes).path("Records");
-                var record = records.path(0);
-                if (records.isArray() && records.size() == 1 && "aws:sqs".equals(record.path("eventSource").asText())
-                        && queue.equals(record.path("eventSourceARN").asText()) && record.path("body").isString()) {
-                    String body = record.path("body").asText();
-                    UUID id = UUID.fromString(body);
-                    if (id.toString().equals(body)) {
+                var event = JSON.readTree(bytes);
+                if (event != null && event.isObject() && event.size() == 2
+                        && event.path("version").isIntegralNumber() && event.path("version").canConvertToInt()
+                        && event.path("version").intValue() == 1 && event.path("revision").isString()) {
+                    String revision = event.path("revision").asText();
+                    UUID id = UUID.fromString(revision);
+                    if (id.toString().equals(revision)) {
                         return id;
                     }
                 }
             } catch (tools.jackson.core.JacksonException | IllegalArgumentException invalid) {
-                // Do not log a rejected message.
+                // Do not log a rejected event.
             }
         }
-        throw new IllegalArgumentException("Invalid wake receipt");
+        throw new IllegalArgumentException("Invalid wake event");
     }
 }

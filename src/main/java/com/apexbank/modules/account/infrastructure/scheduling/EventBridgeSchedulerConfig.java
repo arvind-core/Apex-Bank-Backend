@@ -6,6 +6,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.scheduler.SchedulerClient;
 
@@ -23,8 +24,12 @@ public class EventBridgeSchedulerConfig {
     @Bean(destroyMethod = "close")
     SchedulerClient schedulerClient(
             @Value("${apexbank.scheduling.aws.region}")
-            String region
+            String region,
+            Environment environment
     ) {
+        if (environment.matchesProfiles("prod")) {
+            throw new IllegalStateException("Live payment scheduling requires a separately approved release");
+        }
         validate(region != null && region.matches("[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+"), "region");
         return SchedulerClient.builder()
                 .region(Region.of(region))

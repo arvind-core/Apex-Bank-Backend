@@ -29,8 +29,8 @@ public record MaintenanceRequested(Kind kind, IntSupplier remaining) {
         PROFILE_CHANGE_EXPIRY(""),
         NOTIFICATION_CLEANUP("apexbank.notification.cleanup-enabled"),
         NOTIFICATION_RECONCILIATION("apexbank.notification.reconciliation-enabled"),
-        NOTIFICATION_PUBLICATION("apexbank.notification.aws.publisher-enabled"),
-        TELEGRAM_PUBLICATION("apexbank.notification.aws.publisher-enabled");
+        NOTIFICATION_PUBLICATION("apexbank.notification.push.enabled"),
+        TELEGRAM_PUBLICATION("apexbank.notification.push.enabled");
 
         private final String flag;
 

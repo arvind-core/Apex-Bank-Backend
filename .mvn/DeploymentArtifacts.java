@@ -39,7 +39,9 @@ class DeploymentArtifacts {
             "com/apexbank/modules/account/infrastructure/scheduling/DemandWakeHandler.class",
             "com/apexbank/modules/account/infrastructure/scheduling/WakeRepairHandler.class",
             "com/apexbank/modules/notification/infrastructure/queue/EmailNotificationHandler.class",
-            "com/apexbank/modules/notification/infrastructure/queue/TelegramNotificationHandler.class");
+            "com/apexbank/modules/notification/infrastructure/queue/TelegramNotificationHandler.class",
+            "com/apexbank/modules/notification/infrastructure/queue/EmailPushHandler.class",
+            "com/apexbank/modules/notification/infrastructure/queue/TelegramPushHandler.class");
     private static final String STATEMENT_WORKER = "com/apexbank/modules/statement/application/StatementWorker.class";
     private static final String CLEANUP_WORKER =
             "com/apexbank/modules/auth/application/cleanup/ScheduledAuthenticationCleanup.class";
@@ -83,7 +85,7 @@ class DeploymentArtifacts {
                         .allMatch(path -> files.containsKey("db/migration/" + path.getFileName())),
                         "Missing database migration");
             }
-            for (String dependency : Set.of("spring-boot-", "scheduler-", "sqs-", "sns-", "aws-lambda-java-core-", "postgresql-",
+            for (String dependency : Set.of("spring-boot-", "scheduler-", "lambda-", "sqs-", "sns-", "aws-lambda-java-core-", "postgresql-",
                     "flyway-core-", "flyway-database-postgresql-")) {
                 require(files.keySet().stream().anyMatch(path -> path.startsWith("lib/" + dependency)),
                         "Missing Lambda runtime dependency: " + dependency);

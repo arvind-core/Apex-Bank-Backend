@@ -71,6 +71,9 @@ public class RecoveredLoginIdDelivery {
                 || TransactionSynchronizationManager.isSynchronizationActive()) {
             throw new IllegalTransactionStateException("Recovery email processing requires a standalone invocation");
         }
+        if (canStart.getAsBoolean()) {
+            transaction.executeWithoutResult(status -> intents.retireUnconfirmed(now(), customer, employee, BATCH_SIZE));
+        }
         int processed = 0;
         while (processed < BATCH_SIZE && canStart.getAsBoolean()) {
             Instant now = now();
@@ -90,8 +93,9 @@ public class RecoveredLoginIdDelivery {
         // time between the final authority check and SMTP submission short.
         Instant retryAt = null;
         String outcome = "SUPPRESSED";
+        boolean uncertain = false;
         Instant checkedAt = clock.instant();
-        if (message != null && checkedAt.isBefore(claim.expiresAt())
+        if (message != null && !Thread.currentThread().isInterrupted() && checkedAt.isBefore(claim.expiresAt())
                 && (!claim.employee() || ((AuthHttpActivation.employeeRecovery(environment)
                 || Production.job(environment, "RECOVERY_EMAIL"))
                 && (message.deactivationDeadline() == null
@@ -101,13 +105,17 @@ public class RecoveredLoginIdDelivery {
                         claim.employee() ? message.loginId() : "Your Apex Bank User ID is: " + message.loginId());
                 outcome = "SUBMITTED";
             } catch (EmailDeliveryException unavailable) {
-                retryAt = now().plus(RETRY_DELAY);
-                outcome = "FAILED";
+                if (unavailable.acceptance() == EmailDeliveryException.Acceptance.RETRYABLE_REFUSAL) {
+                    retryAt = now().plus(RETRY_DELAY);
+                }
+                uncertain = unavailable.acceptance() == EmailDeliveryException.Acceptance.UNKNOWN;
+                outcome = uncertain ? "ACCEPTANCE_UNKNOWN" : "REFUSED";
             }
         }
         Instant now = now();
         Instant retry = retryAt;
-        if (Boolean.TRUE.equals(transaction.execute(status -> intents.finish(claim, now, retry)))) {
+        boolean acceptanceUncertain = uncertain;
+        if (Boolean.TRUE.equals(transaction.execute(status -> intents.finish(claim, now, retry, acceptanceUncertain)))) {
             log.atInfo().addKeyValue("event", "RECOVERED_LOGIN_ID_EMAIL_PROCESSED")
                     .addKeyValue("operation", "RECOVERY_EMAIL").addKeyValue("outcome", outcome)
                     .log("Recovered login ID email intent processed");
@@ -122,9 +130,8 @@ public class RecoveredLoginIdDelivery {
         if (claim.employee()) {
             var destination = emails.resolveEmployeeRecovery(owner).orElse(null);
             Instant now = now();
-            if (destination == null || !destination.isCurrentAt(now) || !intents.isCurrent(claim, now)
-                    || !intents.matchesEmployeeChallenge(claim, destination.employeeId(), owner.getRole().name(),
-                            destination.email(), now)) {
+            if (destination == null || !destination.isCurrentAt(now) || !intents.matchesEmployeeChallenge(claim, destination.employeeId(), owner.getRole().name(),
+                            destination.email(), now) || !intents.beginSubmission(claim, now)) {
                 return null;
             }
             return new Message(destination.email(), owner.getLoginId(), destination.deactivationDeadline());
@@ -133,7 +140,7 @@ public class RecoveredLoginIdDelivery {
             return null;
         }
         String email = emails.resolve(owner).orElse(null);
-        return email != null && intents.isCurrent(claim, now())
+        return email != null && intents.beginSubmission(claim, now())
                 ? new Message(email, owner.getLoginId(), null) : null;
     }
 
