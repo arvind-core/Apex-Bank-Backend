@@ -2986,7 +2986,7 @@ worker. Shared schedules can outlive cancellation and cause one stale start.
 | PROFILE_PHOTO_CLEANUP | Provisional or retired object due_at, never active photos. | R2 destination and key fences, two-minute claims, persisted backoff. Retain unresolved deletion records and escalate repeated failure. |
 | ACCOUNT_EXPIRY | Suspension end or closure cooling end. Apply logical deadlines even on late execution. | Recheck current generation, account and closure prerequisites. Preserve closed accounts, postings and audit. |
 | MANAGER_DEACTIVATION | Stored deactivation instant. No access beyond cutoff. | Recheck schedule UUID, eligibility and reassignment, up to 25. Preserve identity and audit. |
-| BRANCH_TRANSFER_EXECUTION / BRANCH_DECOMMISSION_EXECUTION | Stored 02:00 IST opening, stop before 04:00. Preserve plannedSlot on retries. | Missed-window deferral and persisted lease/state checks. Keep settlement and audit. A transfer receipt ≥24 h late is rejected by the existing slot guard and needs operator review. |
+| BRANCH_TRANSFER_EXECUTION / BRANCH_DECOMMISSION_EXECUTION | Stored 02:00 IST opening, stop before 04:00. Preserve plannedSlot on retries. | Missed-window deferral and persisted lease/state checks. Keep settlement and audit. A claimed transfer wake can defer its exact stored slot after a longer outage. |
 | SCHEDULED_PAYMENT | Existing payment-ID Scheduler → non-web Lambda. Never earlier than scheduled_at or beyond the inclusive ten-minute grace. | Unchanged create/conflict verification, DELETE on completion, three delivery retries within 600 s. Separate async failure handling required. Cancel via revisioned ABSENT. Keep posting and audit. |
 | SCHEDULED_PAYMENT_RECOVERY | Sync due or lease, due/missed payment or execution_retry_at. Requires payment adapter. | Ten per category, >75 s budget, final absence check ≥deadline +15 min, prune confirmed absence after seven days. Existing posting locks apply to both paths. |
 | DEBIT_CARD_EXPIRY | Issued, active or blocked card expires_at. | Live status check independently blocks use. Bounded expiry updates, retain history. |
@@ -2994,48 +2994,104 @@ worker. Shared schedules can outlive cancellation and cause one stale start.
 | LOAN_APPLICATION_EXPIRY | Review or offer validity end. | Delete eligible pending records only. Preserve accepted obligations. |
 | LOAN_ORIGINATION_RECOVERY | Accepted awaiting funds at next_origination_attempt_at. | Recheck offer, funds and stored attempt policy. Keep origination identity. |
 | LOAN_COLLECTION | Each persisted opens_at (default 09:00 IST on due and two retry dates), assess after due day. | Respect exclusive closes_at at midnight, record missed or satisfied slots, 64 per selection. Keep EMI and financial outcomes. |
-| RECOVERY_EMAIL | Immediately at authorized intent or next_attempt_at, strictly before expires_at. | Revalidate challenge and identity revision, three attempts, cleanup by auth pass. A cold start can consume the usable window. |
+| RECOVERY_EMAIL | Immediately at authorized intent or next_attempt_at, strictly before expires_at, for enabled customer or employee workers. | Revalidate challenge and identity revision, three attempts, cleanup by auth pass. A cold start can consume the usable window. |
 | AUDIT_EXPORT | Pending sealed selection immediately, lease +30 s or expires_at. | Four per batch, three attempts, reap expired metadata and selection only. Retain original audit. |
 | NOTIFICATION_RECONCILIATION | New eligible committed audit or financial outcome immediately. | Durable cursor and snapshot floor, 32 per source. Continue while outstanding. Preserve source events. |
 | NOTIFICATION_PUBLICATION / TELEGRAM_PUBLICATION | Channel receipt due, including failed, abandoned and unacknowledged publications. | SNS per channel. One per call, one-minute claims, 30 s × publication count backoff, three-minute receipt recovery. Five publication attempts and three delivery attempts. |
 | EmailNotificationHandler / TelegramNotificationHandler | Existing distinct channel SQS mappings, never Scheduler. Send promptly while destination, preferences and notice remain eligible. | Queue ARN and opt-in checks, partial failures, channel DLQs. At-least-once external delivery can duplicate after uncertain acceptance. Telegram linking remains user-triggered only. |
 | NOTIFICATION_CLEANUP | Eligible valid_until or link expiry, subject to configured cleanup interval since last pass. | Up to 250 per store, continue full batches, preserve pinned pending Admin funding notices until resolved. |
 
-No additional lateness allowance is implied. Where policy defines no physical
-completion SLA, target the first eligible instant and escalate lag. Keep logical
-expiry independent. Review whether anchoring the first cleanup pass to actual
-retained data and skipping empty calendar passes is acceptable, especially after
-policy changes. Future deadlines in one family depend on completing or recovering
-its earliest wake. Failed or exhausted deliveries can delay later work.
+No additional lateness allowance is implied. Logical expiry is independent.
+Cleanup candidates derive from existing calendar completion dates, the current
+policy and data expiry. With no completed pass, a reached slot can be used on
+the same day. An already overdue arrival can use a reached slot under the
+existing worker rules. Active passes preserve their frozen cutoffs. Idle empty
+slots do not advance completion dates in demand mode, so the interval phase
+after idle periods and policy changes needs owner review against the old timer.
+
+Progressing backlogs can continue past 64 receipts. No progress uses at most five
+attempts with 15, 30, 60 and 120 second delays, shortened when another candidate
+has an intervening deadline. Exhaustion persists a repair marker. Notification
+reconciliation can be blocked by an older PostgreSQL snapshot and require
+manual repair after the blocking transaction ends. Repairing a branch transfer
+whose planned window has closed dispatches the existing missed-window deferral
+for that exact stored slot. Movement waits for the next authorized window.
 
 ### Future configuration prerequisites
 
-Only for design review. On all producer processes use the sole prod profile,
-Phase 3A master and `APEXBANK_WAKE_ENABLED` plus the comma-separated
-`APEXBANK_WAKE_PRODUCERS` (exact WakeJob constants, excluding direct payment).
-Include all downstream dependencies, both statement jobs and the appropriate
-cleanup path. The producer list grants no execution rights. The consumer needs
-the same producer set, `APEXBANK_WAKE_CONSUMER_ENABLED`, exact
-`APEXBANK_PRODUCTION_JOBS`, provider flags above, and HTTP off. Missing or
-inconsistent producer flags can strand work. Review configuration as a unit
-before any write. Keep the payment scheduler settings separate.
+Only for local rehearsal and design review. Use the sole `prod` profile, the
+Phase 3A master and `APEXBANK_WAKE_ENABLED=true`. Each runtime shares the exact
+comma-separated `APEXBANK_WAKE_JOBS` manifest of expected consuming families.
+`APEXBANK_WAKE_PRODUCERS` selects the families produced by that runtime.
+The non-web wake consumer also requires `APEXBANK_WAKE_CONSUMER_ENABLED`
+and those families in `APEXBANK_PRODUCTION_JOBS`. Consumer execution rights
+come from the manifest and runtime allowlist. The consumer declares producers
+for downstream writes such as statement upload to maintenance and reconciliation
+to enabled publication and cleanup. Request cleanup and standalone profile
+change expiry are mutually exclusive. Existing family capability flags still
+apply, including dedicated channel consumers.
 
-The proposed standard queue uses `APEXBANK_WAKE_QUEUE_ARN`, a dedicated group
-`APEXBANK_WAKE_GROUP`, `APEXBANK_WAKE_ROLE_ARN` and a separate standard
-`APEXBANK_WAKE_SCHEDULER_DLQ_ARN` in the same account and region. Scope
-Scheduler create/get and pass-role to these resources, send only to the
-configured queue and delivery DLQ, and restrict invocation and queue access
-to the intended identities. Use a separate redrive DLQ for the queue.
-The ZIP entry point is
+The configuration binds the standard `APEXBANK_WAKE_QUEUE_ARN`, dedicated
+`APEXBANK_WAKE_GROUP`, same-account `APEXBANK_WAKE_ROLE_ARN` and distinct
+standard `APEXBANK_WAKE_SCHEDULER_DLQ_ARN` and `APEXBANK_WAKE_REDRIVE_DLQ_ARN`.
+The queues must share a region and account. The region is derived from the
+wake queue. Keep the channel queues separate. The redrive setting validates
+the intended identity. Actual queue redrive, mapping and permissions require
+independent infrastructure review. The ZIP entry point is
 `com.apexbank.modules.account.infrastructure.scheduling.DemandWakeHandler`.
-Batch one, no batching delay, normal polling only. Model 180 s function timeout,
-180 s wake lease and 90 s admission before and after startup. Size visibility
-and bounded redrive against real latency. For example, 1,080 s visibility
-and five receives can put even the first redelivery outside a payment window.
-This is a blocker, not an approved retry policy. Scheduler retries alone
-cannot recover failures after queue acceptance. Configure a failure destination
-for direct asynchronous Lambda execution separately. Never send channel messages
-to the wake queue or expose worker events through HTTP.
+Use batch one and zero batching delay in the model. A claim fences the family
+until the observed invocation budget (at most 180 seconds) plus five seconds
+has elapsed. Require at least 90 seconds before and after initialization and
+at dispatch. This assumes the runtime terminates invocation work within its
+reported remaining time. Domain leases and SMTP submission markers still apply.
+
+### Manual wake recovery
+
+The worker ZIP also contains
+`com.apexbank.modules.account.infrastructure.scheduling.WakeRepairHandler`.
+Use a separate non-web operator identity. The event source and HTTP identities
+have no invoke permission. Enable only for an authorized rehearsal with the
+production master, wake switch and `APEXBANK_WAKE_REPAIR_ENABLED`. Restrict
+`APEXBANK_WAKE_REPAIR_JOBS` to one or more specifically approved families
+from the wake manifest. Give preview an identity without external write
+permissions. Apply also requires `APEXBANK_WAKE_REPAIR_APPLY_ENABLED` and
+an identity authorized for the configured destinations. Neither mode accepts
+a target, record identifier or SQL.
+
+`{"family":"AUDIT_EXPORT"}` previews and reports whether there is work or a
+live claim. `{"family":"AUDIT_EXPORT","apply":true}` re-evaluates under the
+same family lock as writers and claimers. A live claim is left alone. Each
+call retires up to 128 obsolete revisions and confirms a replacement if
+eligible work remains. The response gives work and claim indicators, the
+retired count and whether registration occurred. Preview runs with migrations
+and SQL initialization disabled. Apply keeps the previous rows on provider
+failure; an accept with a lost confirmation can leave an orphan receipt.
+Old UUIDs are harmless after their rows are retired. Repeating apply is
+operationally safe but can create another provider registration, so preview
+and inspect results first. Treat any older remaining revisions as stale hints
+that still require eligibility and authorization checks.
+
+Before rollout, quiesce legacy writers and consumers, including standalone
+jobs. Apply the forward schema using a migration connection while the writer
+guard is off. Preview every approved family for existing V98/V99 data and
+rehearse apply against synthetic copies. Before allowing writers to resume,
+ensure the new transaction hook and configuration on each writing process.
+Enable the database-level `apex.require_wake_hook=on` for writer
+connections, reconnect and verify coverage using disposable data first.
+Use a separate controlled migration/repair role for exceptional SQL.
+Check and quarantine both the Scheduler delivery DLQ and the wake queue
+redrive DLQ. Inspect the email and Telegram DLQs separately for channel
+failures. Use approve-and-repair by family after validation. Raw DLQ replay
+does not establish current business eligibility.
+
+If rollout fails, pause the mappings and quiesce writers again. Keep the
+business rows and V100 schema. Rehearse any switch back to V99 writers with
+the owner and a controlled guard change before resuming writes. A V99
+binary does not satisfy the V100 managed-write checks. Turning producers
+off leaves backlog requiring manual handling. Missing provider receipts
+and exhausted wakes require operator detection, investigation and repair.
+Latency is operator response plus repair, Scheduler/queue delivery and
+initialization, without a guaranteed upper bound.
 
 ### Inactivity and initialization
 

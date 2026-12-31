@@ -26,8 +26,33 @@ record WakeTransport(SchedulerClient scheduler, SqsClient queue, String arn, Str
         return value;
     }
 
+    static void validate(Environment env) {
+        String arn = queueArn(env);
+        String schedulerDlq = env.getProperty("apexbank.wake.scheduler-dlq-arn", "");
+        String redriveDlq = env.getProperty("apexbank.wake.redrive-dlq-arn", "");
+        String email = env.getProperty("apexbank.notification.aws.email-queue-arn",
+                env.getProperty("NOTIFICATION_AWS_EMAIL_QUEUE_ARN", ""));
+        String telegram = env.getProperty("apexbank.notification.aws.telegram-queue-arn",
+                env.getProperty("NOTIFICATION_AWS_TELEGRAM_QUEUE_ARN", ""));
+        validateTarget(arn, env.getProperty("apexbank.wake.role-arn", ""),
+                env.getProperty("apexbank.wake.group", ""), schedulerDlq);
+        if (!sameScope(arn, redriveDlq) || redriveDlq.equals(schedulerDlq)
+                || schedulerDlq.equals(email) || schedulerDlq.equals(telegram)
+                || redriveDlq.equals(email) || redriveDlq.equals(telegram)) {
+            throw new IllegalStateException("Invalid wake queue isolation");
+        }
+    }
+
     WakeTransport {
-        if (deadLetterArn.equals(arn) || !deadLetterArn.matches(arn.substring(0, arn.lastIndexOf(':') + 1) + "[A-Za-z0-9_-]{1,80}")
+        validateTarget(arn, role, group, deadLetterArn);
+    }
+
+    private static boolean sameScope(String arn, String target) {
+        return !target.equals(arn) && target.matches(arn.substring(0, arn.lastIndexOf(':') + 1) + "[A-Za-z0-9_-]{1,80}");
+    }
+
+    private static void validateTarget(String arn, String role, String group, String deadLetterArn) {
+        if (!sameScope(arn, deadLetterArn)
                 || !role.matches("arn:aws:iam::" + arn.split(":")[4] + ":role/[a-zA-Z0-9_+=,.@/-]+")
                 || !group.matches("[0-9A-Za-z_.-]{1,64}")) {
             throw new IllegalStateException("Invalid wake scheduler configuration");

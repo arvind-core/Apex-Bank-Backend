@@ -52,10 +52,19 @@ public class BranchTransferExecution {
     private final JdbcClient jdbc;
 
     public void process(Instant plannedSlot, IntSupplier remaining) {
+        process(plannedSlot, remaining, false);
+    }
+
+    /** A claimed database wake can defer its original slot even after a long outage. */
+    public void processWake(Instant plannedSlot, IntSupplier remaining) {
+        process(java.util.Objects.requireNonNull(plannedSlot), remaining, true);
+    }
+
+    private void process(Instant plannedSlot, IntSupplier remaining, boolean databaseWake) {
         Instant observed = time.now();
         if (plannedSlot != null && (!plannedSlot.atZone(BranchTransferRequest.BUSINESS_ZONE).toLocalTime()
                 .equals(BranchTransferRequest.WINDOW_OPEN) || observed.isBefore(plannedSlot)
-                || !observed.isBefore(plannedSlot.plus(SLOT_LIMIT)))) {
+                || (!databaseWake && !observed.isBefore(plannedSlot.plus(SLOT_LIMIT))))) {
             return;
         }
         if (plannedSlot != null) {
@@ -65,7 +74,8 @@ public class BranchTransferExecution {
         transaction.setTimeout(5);
         Due cursor = new Due(new UUID(0, 0), Instant.EPOCH);
         for (int page = 0; page < MAX_PAGES && remaining.getAsInt() >= MIN_REMAINING_MILLIS; page++) {
-            var candidates = reads.due(observed, cursor, PAGE_SIZE);
+            var candidates = databaseWake ? reads.due(observed, cursor, PAGE_SIZE, plannedSlot)
+                    : reads.due(observed, cursor, PAGE_SIZE);
             for (var candidate : candidates) {
                 if (remaining.getAsInt() < MIN_REMAINING_MILLIS) {
                     return;

@@ -10,6 +10,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 @RequiredArgsConstructor
@@ -19,6 +21,7 @@ public class AuditExportStore {
 
     private final JdbcClient jdbc;
 
+    @Transactional(propagation = Propagation.MANDATORY)
     public void insert(UUID id, UUID requester, Instant expires, List<UUID> selected) {
         jdbc.sql("""
                 INSERT INTO audit_export (id, requester_id, expires_at, row_count)
@@ -45,6 +48,7 @@ public class AuditExportStore {
                         row.getInt("row_count"), row.getString("failure_code"))).optional();
     }
 
+    @Transactional(propagation = Propagation.REQUIRES_NEW, timeout = 5)
     public Optional<Lease> claim(Instant now, Instant until) {
         return jdbc.sql("""
                 WITH candidate AS (
@@ -60,6 +64,7 @@ public class AuditExportStore {
                         row.getInt("row_count"))).optional();
     }
 
+    @Transactional(propagation = Propagation.REQUIRES_NEW, timeout = 5)
     public void finish(Lease lease, Instant now, String failure) {
         jdbc.sql("""
                 UPDATE audit_export
@@ -70,6 +75,7 @@ public class AuditExportStore {
                 .param("id", lease.id()).param("attempt", lease.attempt()).param("now", timestamp(now)).update();
     }
 
+    @Transactional(propagation = Propagation.REQUIRES_NEW, timeout = 5)
     public int reapExhausted(Instant now) {
         return jdbc.sql("""
                 WITH exhausted AS (
@@ -83,6 +89,7 @@ public class AuditExportStore {
                 .param("batch", MAINTENANCE_BATCH).update();
     }
 
+    @Transactional(propagation = Propagation.REQUIRES_NEW, timeout = 5)
     public int deleteExpired(Instant now) {
         return jdbc.sql("""
                 WITH expired AS (

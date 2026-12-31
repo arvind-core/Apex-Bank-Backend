@@ -2570,34 +2570,35 @@ separate from credential existence.
 ### Demand dispatch V99
 
 V99 adds `worker_wake` and transaction-local change hints on producer tables.
-The default-off listener sets a local PostgreSQL flag only in participating
-Spring writes, flushes pending JPA work and reads changed table names before
-commit. Savepoint rollback also rolls back local hints. No secrets, addresses,
-amounts or bank identifiers go into the wake. The partial unique key on job
-and due time coalesces unclaimed revisions. Claiming removes the key from
-that index so an overlapping writer can reserve another revision. A transaction
-advisory lock on the revision fences delivery before commit. Use READ COMMITTED
-for receipt claims. UUID collision on the lock key causes a retry.
+V100 keeps all existing UUIDs and deadlines, adds coalescing and repair state,
+and installs deferred coverage checks. Neither migration registers external
+work or backfills wakes for existing domain records.
 
-The queue receipt covers an in-flight revision. Completion deletes it and
-registers the next eligible deadline atomically in PostgreSQL with external
-confirmation required before commit. External side effects cannot be rolled
-back. An orphan sees no committed revision. Existing business locks, leases,
-deadlines, cancellation and deduplication remain authoritative. A failed
-completion retains the claim until lease expiry and redelivery. Inspect old
-or exhausted rows with the corresponding DLQs. Do not purge unresolved wakes
-or replay bank commands manually. A missed provider registration cannot be
-repaired by a dormant database.
+The opted-in JPA transaction manager assigns a transaction-local flag on
+begin. ORM flushes, JDBC, native SQL, bulk writes and cascading row changes
+reach the PostgreSQL triggers. The listener flushes JPA and handles table
+changes after Spring's before-commit and before-completion synchronizations.
+A savepoint rollback discards local changes and hints. A `REQUIRES_NEW`
+transaction gets independent hints, visibility and registration. Audit export
+updates and profile photo repair/cleanup writes use managed transactions.
+The listener clears processed hints before commit. Deferred checks reject later
+writes that leave an uncovered hint. Startup migrations run separately with
+the guard off. Enable the database-level guard during a controlled cutover to
+fail closed for unsupported autocommit writes and alternate managers. A
+connection deliberately allowed to bypass the guard requires controlled repair
+and remains outside the managed scheduling contract.
 
-V99 neither backfills nor invokes providers. For a future controlled cutover,
-quiesce writers, inventory pending work, verify every producer and consumer,
-then explicitly reconcile each applicable family against the same database
-before resuming writes. The internal `DemandWakes.reconcile` operation replaces
-unleased and expired revisions and registers the current earliest eligible
-deadline. It leaves live claims alone. Old messages are stale and old one-time
-schedules self-delete after invocation. Repeat after lease expiry if necessary.
-This is a package-internal operation with no remote endpoint or automatic
-startup scan. An approved operator entry point and rehearsal are still needed.
-Direct SQL, autocommit writes, other transaction managers and deferred work
-after the listener require explicit review and reconciliation. Do not mix
-older writers with activated demand dispatch. Keep V98 artifact checks intact.
+A partial unique index coalesces unclaimed immediate work by family and slot.
+Future work coalesces by family, due time and slot. Per-family transaction
+advisory locks serialize confirmation, receipt claim and repair. The revision
+advisory lock protects a receipt that arrives before its insert is visible.
+Claims move revisions out of the pending index. Business workers run outside
+the claim transaction. Completion requires the exact live lease token, then
+retires the revision and confirms any successor in the same transaction.
+A failed rearm rolls back the wake changes while earlier business commits
+remain durable. Duplicate and orphan receipts are fenced before work.
+
+An exhausted row is durable evidence for manual repair. See the
+[operator procedure](architecture.md#manual-wake-recovery) for lease expiry,
+DLQ inspection, provider failures and V98/V99 cutover. Keep V98 statement
+artifact integrity checks in force.

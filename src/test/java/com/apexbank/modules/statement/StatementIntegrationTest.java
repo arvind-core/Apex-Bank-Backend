@@ -284,6 +284,47 @@ class StatementIntegrationTest {
     }
 
     @Test
+    void statementRetentionDrainsMoreThanSixtyFourWakeContinuations() throws Exception {
+        var customer = actor(UserRole.CUSTOMER);
+        UUID account = open(customer, AccountType.SAVINGS);
+        Instant requested = postedCutoff(account);
+        at(requested);
+        UUID seed = submitFormat(customer, account, StatementRequest.Format.CSV, requested);
+        Instant purgeAt = StatementRequest.nextSlot(requested, 0).plus(Duration.ofDays(7));
+
+        new TransactionTemplate(transactions).executeWithoutResult(_ -> {
+            var backlog = jdbc.sql("""
+                    INSERT INTO statement_request(id,customer_id,format,from_date,until_date,direction,requested_at,
+                        cutoff_at,scheduled_at,execution_deadline,generation_hour_ist,retention_days,configuration_version,
+                        destination_revision,status,due_at,terminal_at,purge_after,failure_code)
+                    SELECT gen_random_uuid(),customer_id,format,from_date,until_date,direction,requested_at,
+                        cutoff_at,scheduled_at,execution_deadline,generation_hour_ist,retention_days,configuration_version,
+                        destination_revision,'FAILED',due_at,scheduled_at,:purge,'STATEMENT_GENERATION_FAILED'
+                    FROM statement_request CROSS JOIN generate_series(1,2081) WHERE id=:seed
+                    RETURNING id
+                    """).param("purge", purgeAt.atOffset(ZoneOffset.UTC)).param("seed", seed).query(UUID.class).list();
+            jdbc.sql("""
+                    INSERT INTO statement_request_account(statement_request_id,account_id,customer_id)
+                    SELECT id,:account,customer_id FROM statement_request WHERE id IN (:backlog)
+                    """).param("backlog", backlog).param("account", account).update();
+            jdbc.sql("DELETE FROM statement_request WHERE id=:seed").param("seed", seed).update();
+        });
+
+        try (var queue = demandQueue()) {
+            at(purgeAt.minusNanos(1_000));
+            assertThat(queue.repair("STATEMENT_MAINTENANCE")).isTrue();
+            var first = queue.messages.getFirst();
+            assertThat(first.due()).isEqualTo(purgeAt);
+            assertThat(queue.drain(clock.instant(), 66)).isZero();
+            at(purgeAt);
+            assertThat(queue.drain(purgeAt, 66)).isEqualTo(66);
+            queue.deliver(first, 150_000);
+            assertThat(jdbc.sql("SELECT count(*) FROM statement_request").query(Long.class).single()).isZero();
+            assertThat(mail.count).isZero();
+        }
+    }
+
+    @Test
     void lostReceiptRollsBackAndOrphanCannotRunAnotherRequest() throws Exception {
         var owner = actor(UserRole.CUSTOMER);
         UUID account = open(owner, AccountType.SAVINGS);
@@ -891,6 +932,28 @@ class StatementIntegrationTest {
         assertResendState(statement.request(), "ACCEPTED", 1);
         assertThat(mail.count).isEqualTo(2);
         assertThat(work.readyCache(statement.request())).hasValue(statement.ready());
+    }
+
+    @Test
+    void delayedResendWakeFailsWithoutSendingAndRetainsTheOriginalExpiry() throws Exception {
+        var statement = readyStatement(StatementRequest.Format.CSV, 0);
+        Instant expiry = statement.ready().expiresAt();
+        at(expiry.minusSeconds(106));
+        try (var queue = demandQueue()) {
+            authorized(statement.owner(), post(statement.resend())).andExpect(status().isAccepted());
+            var resendWake = queue.messages.getFirst();
+            at(expiry.minusSeconds(45));
+            queue.deliver(resendWake, 150_000);
+            queue.deliver(resendWake, 150_000);
+            assertResendState(statement.request(), "FAILED", 0);
+            assertThat(mail.count).isOne();
+            assertThat(work.readyCache(statement.request())).hasValue(statement.ready());
+            assertThat(queue.messages).singleElement().satisfies(wake -> assertThat(wake.due()).isEqualTo(expiry));
+            at(expiry);
+            queue.drain(expiry);
+            assertThat(work.readyCache(statement.request())).isEmpty();
+            assertThat(mail.count).isOne();
+        }
     }
 
     @ParameterizedTest

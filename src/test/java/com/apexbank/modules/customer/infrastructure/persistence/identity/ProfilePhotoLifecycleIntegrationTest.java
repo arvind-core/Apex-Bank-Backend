@@ -1,5 +1,6 @@
 package com.apexbank.modules.customer.infrastructure.persistence.identity;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.customer.application.photo.ProfilePhotoCleanup;
 import com.apexbank.modules.customer.application.photo.ProfilePhotoLifecycle;
@@ -247,7 +248,8 @@ class ProfilePhotoLifecycleIntegrationTest {
         assertThat(objects).containsKey(candidate);
         assertThat(photos.reserve(UUID.randomUUID(), "b".repeat(64), "c".repeat(64))).isFalse();
         when(storage.destinationFingerprint()).thenReturn(Optional.of(DESTINATION));
-        assertThat(cleanup.removeInactiveBatch()).isEqualTo(1);
+        WakeFixture.dispatchDue(manager, jdbc, java.time.Clock.systemUTC(), "PROFILE_PHOTO_CLEANUP",
+                () -> assertThat(cleanup.removeInactiveBatch()).isEqualTo(1));
         assertThat(objects).isEmpty();
     }
 

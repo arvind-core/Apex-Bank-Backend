@@ -78,6 +78,19 @@ apexbank:
     http-enabled: ${PRODUCTION_HTTP_ENABLED:false}
     enabled: ${APEXBANK_PRODUCTION_ENABLED:false}
     jobs: ${APEXBANK_PRODUCTION_JOBS:}
+  wake:
+    enabled: ${APEXBANK_WAKE_ENABLED:false}
+    consumer-enabled: ${APEXBANK_WAKE_CONSUMER_ENABLED:false}
+    repair-enabled: ${APEXBANK_WAKE_REPAIR_ENABLED:false}
+    repair-apply-enabled: ${APEXBANK_WAKE_REPAIR_APPLY_ENABLED:false}
+    repair-jobs: ${APEXBANK_WAKE_REPAIR_JOBS:}
+    jobs: ${APEXBANK_WAKE_JOBS:}
+    producers: ${APEXBANK_WAKE_PRODUCERS:}
+    queue-arn: ${APEXBANK_WAKE_QUEUE_ARN:}
+    role-arn: ${APEXBANK_WAKE_ROLE_ARN:}
+    group: ${APEXBANK_WAKE_GROUP:}
+    scheduler-dlq-arn: ${APEXBANK_WAKE_SCHEDULER_DLQ_ARN:}
+    redrive-dlq-arn: ${APEXBANK_WAKE_REDRIVE_DLQ_ARN:}
   business-time-zone: Asia/Kolkata
   default-currency: INR
   logging:

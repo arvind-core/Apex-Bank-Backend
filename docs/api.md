@@ -12053,3 +12053,13 @@ entire body. It resolves the job and any original planned slot from PostgreSQL.
 There is no caller-selected job, target, preparation event, public route or
 financial payload. Failure rejects the whole one-record batch. A completed or
 rolled-back revision is harmless. See the [matrix](architecture.md#demand-dispatch-matrix).
+
+A confirmed wake is required before opted-in database writes can commit.
+Unconfirmed registration maps to HTTP 503 with
+`WORK_SCHEDULING_UNAVAILABLE`. Clients retain the existing operation-specific
+idempotency and outcome lookup rules. A 503 alone does not establish whether
+an earlier isolated operation committed.
+
+The separately authorized non-web repair handler accepts a single JSON object
+with an exact `family` and optional Boolean `apply`. Preview is the default.
+See [manual wake recovery](architecture.md#manual-wake-recovery).

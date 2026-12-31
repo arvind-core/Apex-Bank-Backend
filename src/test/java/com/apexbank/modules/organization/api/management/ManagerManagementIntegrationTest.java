@@ -1,5 +1,6 @@
 package com.apexbank.modules.organization.api.management;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.auth.application.identity.DueManagerDeactivations;
 import com.apexbank.modules.auth.application.identity.ManagerIdentityService;
@@ -293,6 +294,21 @@ class ManagerManagementIntegrationTest {
                 SELECT count(*) FROM audit_log WHERE entity_id = :id AND action = 'MANAGER_DEACTIVATED'
                 AND actor_role IS NULL AND user_account_id IS NULL
                 """).param("id", target.employeeId().toString()).query(Long.class).single()).isEqualTo(1);
+    }
+
+    @Test
+    void demandWakeAppliesDueManagerDeactivationOnlyOnce() throws Exception {
+        clock.set(NOW.minus(Duration.ofDays(60)));
+        var admin = identity(UserRole.ADMIN);
+        var target = identity(UserRole.MANAGER);
+        scheduled(admin, target).andExpect(status().isOk());
+        var scheduled = manager(target);
+        clock.set(scheduled.deactivationDeadline());
+
+        var worker = new ManagerDeactivationReconciliation(dueSchedules, due);
+        WakeFixture.dispatchDue(transactions, jdbc, clock, "MANAGER_DEACTIVATION", worker::runDueBatch);
+        assertThat(manager(target).employeeStatus().name()).isEqualTo("INACTIVE");
+        assertThat(auditCount(target.employeeId(), "MANAGER_DEACTIVATED")).isOne();
     }
 
     @Test

@@ -25,6 +25,9 @@ class EventBridgePaymentSchedulerTest {
 
     @Test
     void createsTheExactOneTimeScheduleWithAnOpaquePayload() {
+        when(client.createSchedule(any(CreateScheduleRequest.class))).thenReturn(
+                CreateScheduleResponse.builder().scheduleArn(
+                        "arn:aws:scheduler:ap-south-1:111122223333:schedule/" + GROUP + "/" + NAME).build());
         scheduler.ensurePresent(ID, ALIGNED.plusNanos(1));
 
         var request = ArgumentCaptor.forClass(CreateScheduleRequest.class);
@@ -32,6 +35,7 @@ class EventBridgePaymentSchedulerTest {
         var create = request.getValue();
         assertThat(create.name()).isEqualTo(NAME);
         assertThat(create.groupName()).isEqualTo(GROUP);
+        assertThat(create.clientToken()).isEqualTo(ID.toString());
         assertThat(create.scheduleExpression()).isEqualTo("at(2030-01-01T12:31:00)");
         assertThat(create.scheduleExpressionTimezone()).isEqualTo("UTC");
         assertThat(create.flexibleTimeWindow().mode()).isEqualTo(FlexibleTimeWindowMode.OFF);
@@ -40,6 +44,14 @@ class EventBridgePaymentSchedulerTest {
         assertThat(create.target()).isEqualTo(target());
         verifyNoMoreInteractions(client);
         assertThat(EventBridgePaymentScheduler.scheduleExpression(ALIGNED)).isEqualTo("at(2030-01-01T12:30:00)");
+    }
+
+    @Test
+    void missingScheduleConfirmationLeavesTheOutcomeRetryable() {
+        when(client.createSchedule(any(CreateScheduleRequest.class)))
+                .thenReturn(CreateScheduleResponse.builder().build());
+        assertThatThrownBy(() -> scheduler.ensurePresent(ID, ALIGNED))
+                .isInstanceOf(IllegalStateException.class).hasMessage("Unconfirmed payment schedule");
     }
 
     @Test

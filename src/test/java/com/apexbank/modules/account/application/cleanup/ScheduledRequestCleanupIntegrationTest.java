@@ -1,5 +1,6 @@
 package com.apexbank.modules.account.application.cleanup;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.amazonaws.services.lambda.runtime.Context;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.account.application.branchtransfer.BranchTransferExpiry;
@@ -148,7 +149,8 @@ class ScheduledRequestCleanupIntegrationTest extends DebitCardFixtures {
         UUID expired = paymentQuote(databaseTime.now().minusSeconds(1));
         UUID current = paymentQuote(databaseTime.now().plusSeconds(300));
 
-        assertThat(tick()).isEqualTo(new Result(0, 0, 0, 0, 1));
+        WakeFixture.dispatchDue(transactions, jdbc, clock, "REQUEST_CLEANUP",
+                () -> assertThat(tick()).isEqualTo(new Result(0, 0, 0, 0, 1)));
         assertThat(exists("payment_quote", expired)).isFalse();
         assertThat(exists("payment_quote", current)).isTrue();
     }

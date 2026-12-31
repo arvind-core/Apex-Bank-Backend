@@ -2247,13 +2247,19 @@ Keep the direct local timers for disposable systems only.
 For local review on Java 25 with Docker available, use the existing Maven
 wrapper. The integration fixtures supply isolated databases, queues or
 provider doubles, Redis, storage and mail as needed. No AWS credentials
-are needed. The SDK SQS module uses the existing AWS BOM.
+are needed. For interactive synthetic use, run the existing loopback-only
+`local` profile with Compose PostgreSQL, Redis and Mailpit and leave the cloud
+and live Telegram flags unset. Use generated accounts and disposable storage.
+For the production-profile rehearsal, use the Testcontainers tests below
+with the fake transport installed at bean construction.
 
 ```sh
-./mvnw -B -Dtest=DemandWakeTest,DemandWakeIntegrationTest,StatementMigrationIntegrationTest,StatementIntegrationTest,NotificationDeliveryIntegrationTest,ScheduledPaymentSyncStoreIntegrationTest test
-./mvnw clean verify
+./mvnw -B +  -Dtest=DemandWakeTest,DemandWakeIntegrationTest,DemandWakeProductionIntegrationTest,StatementMigrationIntegrationTest,StatementIntegrationTest,NotificationDeliveryIntegrationTest,ScheduledPaymentSyncStoreIntegrationTest,ScheduledPaymentRecoveryTest,EventBridgePaymentSchedulerTest,ScheduledJobsHandlerTest,AccountTransferIntegrationTest,BranchTransferHttpIntegrationTest,BranchSettlementIntegrationTest,ScheduledRequestCleanupIntegrationTest,AuthenticationDataCleanupIntegrationTest,CustomerRecoveryInitiationIntegrationTest,AuditExportHttpIntegrationTest,ProfilePhotoLifecycleIntegrationTest,ProfilePhotoHttpIntegrationTest,ProfileChangeRequestHttpIntegrationTest,ManagerManagementIntegrationTest,LoanApplicationHttpIntegrationTest,LoanServicingHttpIntegrationTest,DebitCardHttpIntegrationTest,CreditCardMaintenanceIntegrationTest,DeploymentArtifactsTest +  package
+./mvnw -B clean verify
 git diff --check
 ```
 
-The [V99 contract](docs/database.md#demand-dispatch-v99) and [operator limits](docs/decisions.md#pre-phase-4-demand-dispatch)
-apply to every producer. Return to independent owner review before Phase 4.
+See [the wake schema](docs/database.md#demand-dispatch-v99),
+[manual repair](docs/architecture.md#manual-wake-recovery) and
+[deployment blockers](docs/decisions.md#pre-phase-4-demand-dispatch).
+Phase 4 remains paused.

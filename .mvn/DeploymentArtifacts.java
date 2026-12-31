@@ -35,8 +35,9 @@ class DeploymentArtifacts {
     private static final String MAIN = "com.apexbank.ApexBankBackendApplication";
     private static final String HANDLER =
             "com/apexbank/modules/account/infrastructure/scheduling/ScheduledJobsHandler.class";
-    private static final Set<String> QUEUE_HANDLERS = Set.of(
+    private static final Set<String> STREAM_HANDLERS = Set.of(
             "com/apexbank/modules/account/infrastructure/scheduling/DemandWakeHandler.class",
+            "com/apexbank/modules/account/infrastructure/scheduling/WakeRepairHandler.class",
             "com/apexbank/modules/notification/infrastructure/queue/EmailNotificationHandler.class",
             "com/apexbank/modules/notification/infrastructure/queue/TelegramNotificationHandler.class");
     private static final String STATEMENT_WORKER = "com/apexbank/modules/statement/application/StatementWorker.class";
@@ -75,7 +76,7 @@ class DeploymentArtifacts {
                     && files.containsKey(REQUEST_CLEANUP_WORKER) && files.containsKey(REQUEST_CLEANUP_EVENT)
                     && files.containsKey(BRANCH_TRANSFER_EXECUTION) && files.containsKey(BRANCH_DECOMMISSION_EXECUTION)
                     && files.keySet().containsAll(REQUIRED_RESOURCES)
-                    && files.keySet().containsAll(QUEUE_HANDLERS),
+                    && files.keySet().containsAll(STREAM_HANDLERS),
                     "Missing application classes or production resources");
             try (var migrations = Files.list(migrationDirectory)) {
                 require(migrations.filter(path -> path.getFileName().toString().endsWith(".sql"))
@@ -133,7 +134,7 @@ class DeploymentArtifacts {
             }
             try (var loader = new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader())) {
                 Class<?> contract = loader.loadClass("com.amazonaws.services.lambda.runtime.RequestStreamHandler");
-                for (String entry : QUEUE_HANDLERS.stream().sorted().toList()) {
+                for (String entry : STREAM_HANDLERS.stream().sorted().toList()) {
                     String name = entry.substring(0, entry.length() - ".class".length()).replace('/', '.');
                     contract.cast(loader.loadClass(name).getConstructor().newInstance());
                     System.out.println("Loaded packaged Lambda worker " + name);

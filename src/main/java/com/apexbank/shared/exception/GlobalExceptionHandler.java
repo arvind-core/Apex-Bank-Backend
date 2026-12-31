@@ -2,6 +2,7 @@ package com.apexbank.shared.exception;
 
 import com.apexbank.shared.logging.RequestLogContext;
 import com.apexbank.shared.logging.TraceIdFilter;
+import com.apexbank.shared.scheduling.WakeRegistrationUnavailable;
 
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -51,6 +52,12 @@ public class GlobalExceptionHandler {
                 .cacheControl(CacheControl.noStore())
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(body);
+    }
+
+    @ExceptionHandler(WakeRegistrationUnavailable.class)
+    public ResponseEntity<ApiErrorResponse> handleWakeUnavailable(HttpServletRequest request) {
+        return safeError(HttpStatus.SERVICE_UNAVAILABLE, "WORK_SCHEDULING_UNAVAILABLE",
+                "Required work scheduling is temporarily unavailable.", request);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

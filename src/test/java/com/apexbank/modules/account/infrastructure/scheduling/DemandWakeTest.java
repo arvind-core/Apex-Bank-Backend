@@ -86,6 +86,71 @@ class DemandWakeTest {
         verifyNoInteractions(scheduler, queue);
     }
 
+    @Test
+    void shellEnvironmentUsesCanonicalNamesAndIndependentProducerExecutionAndRepairLists() {
+        var variables = new java.util.HashMap<String, Object>();
+        variables.put("APEXBANK_PRODUCTION_ENABLED", "true");
+        variables.put("APEXBANK_PRODUCTION_JOBS", "ACCOUNT_EXPIRY");
+        variables.put("APEXBANK_WAKE_ENABLED", "true");
+        variables.put("APEXBANK_WAKE_CONSUMER_ENABLED", "true");
+        variables.put("APEXBANK_WAKE_JOBS", "ACCOUNT_EXPIRY");
+        variables.put("APEXBANK_WAKE_QUEUE_ARN", ARN);
+        variables.put("APEXBANK_WAKE_REDRIVE_DLQ_ARN", ARN + "-redrive");
+        variables.put("APEXBANK_WAKE_SCHEDULER_DLQ_ARN", ARN + "-scheduler");
+        variables.put("APEXBANK_WAKE_ROLE_ARN", "arn:aws:iam::" + ARN.split(":")[4] + ":role/wake");
+        variables.put("APEXBANK_WAKE_GROUP", "wake");
+        var env = new org.springframework.core.env.StandardEnvironment();
+        env.getPropertySources().replace("systemEnvironment",
+                new org.springframework.core.env.SystemEnvironmentPropertySource("systemEnvironment", variables));
+        env.setActiveProfiles("prod");
+        assertThat(DemandWakeHandler.authorizedQueue(env)).isEqualTo(ARN);
+        assertThat(DemandWakeConfiguration.WakeSettings.load(env).producers()).isEmpty();
+        assertThat(DemandWakeConfiguration.WakeSettings.load(env).jobs()).containsExactly(WakeJob.ACCOUNT_EXPIRY);
+
+        variables.put("APEXBANK_PRODUCTION_JOBS", "DEBIT_CARD_EXPIRY");
+        assertThatThrownBy(() -> DemandWakeConfiguration.WakeSettings.load(env)).hasMessageContaining("Unavailable wake family");
+        variables.put("APEXBANK_WAKE_CONSUMER_ENABLED", "false");
+        variables.put("APEXBANK_WAKE_REPAIR_ENABLED", "true");
+        variables.put("APEXBANK_WAKE_REPAIR_JOBS", "ACCOUNT_EXPIRY");
+        WakeRepairHandler.authorizeRuntime(env);
+        assertThat(DemandWakeConfiguration.WakeSettings.load(env).repairJobs()).containsExactly(WakeJob.ACCOUNT_EXPIRY);
+        variables.put("APEXBANK_WAKE_REPAIR_JOBS", "ACCOUNT_EXPIRY,ACCOUNT_EXPIRY");
+        assertThatThrownBy(() -> DemandWakeConfiguration.WakeSettings.load(env)).hasMessageContaining("Invalid wake family list");
+        variables.put("APEXBANK_WAKE_ENABLED", "yes");
+        assertThatThrownBy(() -> DemandWakeConfiguration.WakeSettings.load(env)).hasMessage("Invalid wake activation flag");
+    }
+
+    @Test
+    void recoveryEmailFamilyRequiresAtLeastOneEnabledWorker() {
+        var env = new MockEnvironment();
+        String customer = "apexbank.auth.recovery.worker-enabled";
+        String employee = "apexbank.auth.employee-recovery.worker-enabled";
+        env.setProperty(customer, "false");
+        assertThat(WakeJob.RECOVERY_EMAIL.dependenciesEnabled(env)).isTrue();
+        env.setProperty(employee, "false");
+        assertThat(WakeJob.RECOVERY_EMAIL.dependenciesEnabled(env)).isFalse();
+        env.setProperty(customer, "true");
+        assertThat(WakeJob.RECOVERY_EMAIL.dependenciesEnabled(env)).isTrue();
+    }
+
+    @Test
+    void repairRequiresOneExactFamilyAndExplicitBooleanApply() throws Exception {
+        assertThat(repair("{\"family\":\"ACCOUNT_EXPIRY\"}").apply()).isFalse();
+        assertThat(repair("{\"family\":\"ACCOUNT_EXPIRY\",\"apply\":true}").apply()).isTrue();
+        for (String malformed : java.util.List.of(
+                "{\"family\":\"account_expiry\"}",
+                "{\"family\":\"ACCOUNT_EXPIRY\",\"apply\":\"true\"}",
+                "{\"family\":\"ACCOUNT_EXPIRY\",\"apply\":false,\"apply\":true}",
+                "{\"family\":\"ACCOUNT_EXPIRY\",\"destination\":\"elsewhere\"}",
+                "{\"family\":\"ACCOUNT_EXPIRY\"}{}")) {
+            assertThatThrownBy(() -> repair(malformed)).hasMessage("Invalid wake repair request");
+        }
+    }
+
+    private static WakeRepairHandler.Request repair(String body) throws Exception {
+        return WakeRepairHandler.decode(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+    }
+
     private UUID decode(String arn, String body) throws Exception {
         String json = """
                 {"Records":[{"eventSource":"aws:sqs","eventSourceARN":"%s","body":"%s"}]}

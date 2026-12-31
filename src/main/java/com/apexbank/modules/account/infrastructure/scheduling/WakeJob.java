@@ -1,6 +1,8 @@
 package com.apexbank.modules.account.infrastructure.scheduling;
 
+import com.apexbank.shared.scheduling.MaintenanceRequested;
 import com.apexbank.shared.scheduling.RequestCleanupActivation;
+import com.apexbank.modules.statement.domain.StatementTiming;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -13,29 +15,38 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 /** Hints for when to invoke the existing workers. Only the workers can authorize or claim work. */
 enum WakeJob {
     STATEMENT_GENERATION("statement_request", """
-            SELECT greatest(due_at, lease_until) FROM statement_request
-            WHERE status IN ('REQUESTED','PROCESSING') AND artifact_id IS NULL
+            SELECT CASE WHEN attempts >= 3 THEN coalesce(lease_until, :at)
+                ELSE greatest(lease_until, least(due_at, execution_deadline)) END
+            FROM statement_request WHERE status IN ('REQUESTED','PROCESSING') AND artifact_id IS NULL
             """),
     STATEMENT_MAINTENANCE("statement_request statement_object statement_resend", """
-            SELECT greatest(due_at, lease_until) FROM statement_request
+            SELECT CASE WHEN email_state='SENDING' OR delivery_attempts >= 3 THEN coalesce(lease_until, :at)
+                ELSE greatest(lease_until, least(due_at, execution_deadline)) END FROM statement_request
                 WHERE status = 'PROCESSING' AND artifact_id IS NOT NULL
-            UNION ALL SELECT coalesce(lease_until, due_at) FROM statement_resend WHERE status IN ('QUEUED','SENDING')
+            UNION ALL SELECT CASE WHEN s.status='SENDING' THEN s.lease_until
+                WHEN s.send_before <= s.due_at + interval '%d milliseconds' THEN :at
+                WHEN o.state <> 'STORED' OR s.attempts >= 3 THEN s.send_before - interval '%d milliseconds'
+                ELSE s.due_at END
+                FROM statement_resend s JOIN statement_object o ON o.id=s.artifact_id WHERE s.status IN ('QUEUED','SENDING')
             UNION ALL SELECT greatest(delete_after, cleanup_until) FROM statement_object o
                 WHERE state IN ('ABANDONED','STORED') AND delete_after IS NOT NULL
                 AND NOT EXISTS (SELECT 1 FROM statement_resend s WHERE s.artifact_id=o.id AND s.status IN ('QUEUED','SENDING'))
             UNION ALL SELECT purge_after FROM statement_request r WHERE purge_after IS NOT NULL
                 AND NOT EXISTS (SELECT 1 FROM statement_object o WHERE o.request_id=r.id AND state <> 'DELETED')
+                AND NOT EXISTS (SELECT 1 FROM statement_resend s WHERE s.request_id=r.id AND s.status IN ('QUEUED','SENDING'))
+            """.formatted(StatementTiming.DELIVERY_BUDGET_MILLIS, StatementTiming.DELIVERY_BUDGET_MILLIS)),
+    RECOVERY_EMAIL("recovered_login_id_delivery otp_challenge", """
+            SELECT d.next_attempt_at FROM recovered_login_id_delivery d JOIN otp_challenge c ON c.id=d.challenge_id
+            WHERE ((:customer AND c.purpose='FORGOT_USER_ID')
+                OR (:employee AND c.purpose='EMPLOYEE_FORGOT_USER_ID'))
+                AND d.completed_at IS NULL AND d.attempt_count < 3 AND d.expires_at > :at AND d.next_attempt_at < d.expires_at
             """),
-    RECOVERY_EMAIL("recovered_login_id_delivery", """
-            SELECT next_attempt_at FROM recovered_login_id_delivery
-            WHERE completed_at IS NULL AND attempt_count < 3 AND expires_at > :at AND next_attempt_at < expires_at
-            """),
-    AUTHENTICATION_CLEANUP("bank_configuration idempotency_record recovered_login_id_delivery otp_challenge employee_invitation",
+    AUTHENTICATION_CLEANUP("authentication_cleanup_schedule bank_configuration idempotency_record recovered_login_id_delivery otp_challenge employee_invitation",
             calendar("authentication", """
                     SELECT expires_at FROM idempotency_record UNION ALL SELECT expires_at FROM recovered_login_id_delivery
                     UNION ALL SELECT expires_at FROM otp_challenge UNION ALL SELECT expires_at FROM employee_invitation
                     """)),
-    REQUEST_CLEANUP("bank_configuration money_request account_closure_request branch_transfer_request customer_profile_change_request payment_quote",
+    REQUEST_CLEANUP("request_cleanup_schedule bank_configuration money_request account_closure_request branch_transfer_request customer_profile_change_request payment_quote",
             calendar("request", """
                     SELECT valid_till FROM money_request UNION ALL SELECT valid_till FROM account_closure_request
                     UNION ALL SELECT valid_till FROM branch_transfer_request
@@ -45,7 +56,7 @@ enum WakeJob {
                     """)),
     PROFILE_CHANGE_EXPIRY("customer_profile_change_request",
             "SELECT valid_till FROM customer_profile_change_request WHERE status='PENDING'"),
-    PROFILE_PHOTO_CLEANUP("profile_photo_object", """
+    PROFILE_PHOTO_CLEANUP("profile_photo_object customer", """
             SELECT due_at FROM profile_photo_object o WHERE state <> 'ACTIVE'
             AND NOT EXISTS (SELECT 1 FROM customer WHERE profile_photo_object_key='profile-photos/' || o.revision::text)
             """),
@@ -96,13 +107,13 @@ enum WakeJob {
                 WHEN synchronized_at IS NULL THEN greatest(next_attempt_at,lease_until)
                 WHEN desired_state='ABSENT' AND synchronized_at < execution_deadline + interval '15 minutes'
                     THEN greatest(execution_deadline + interval '15 minutes',next_attempt_at,lease_until)
-                WHEN desired_state='ABSENT' THEN synchronized_at + interval '7 days 1 second' END
+                WHEN desired_state='ABSENT' THEN synchronized_at + interval '7 days 1 microsecond' END
                 FROM scheduled_payment_sync WHERE desired_state='ABSENT' OR scheduled_at > :at
             """),
     AUDIT_EXPORT("audit_export", """
             SELECT CASE WHEN status='PENDING' THEN least(expires_at,coalesce(lease_until,:at)) ELSE expires_at END FROM audit_export
             """),
-    NOTIFICATION_RECONCILIATION("audit_log financial_transaction", """
+    NOTIFICATION_RECONCILIATION("audit_log financial_transaction notification_reconciliation_cursor", """
             SELECT CAST(:at AS timestamptz) WHERE EXISTS (
                 SELECT 1 FROM audit_log a JOIN notification_reconciliation_cursor c ON c.source='AUDIT'
                 WHERE a.communication_transaction_id IS NOT NULL
@@ -117,7 +128,7 @@ enum WakeJob {
             """),
     NOTIFICATION_PUBLICATION("notification_delivery", publication("EMAIL")),
     TELEGRAM_PUBLICATION("notification_delivery", publication("TELEGRAM")),
-    NOTIFICATION_CLEANUP("notification telegram_link_challenge branch_funding_request bank_configuration", """
+    NOTIFICATION_CLEANUP("notification_cleanup_schedule notification telegram_link_challenge branch_funding_request bank_configuration user_account", """
             SELECT greatest(deadline,last_completed_at + make_interval(hours => coalesce(
                 (SELECT notification_cleanup_interval_hours FROM bank_configuration WHERE id=1),24)))
             FROM notification_cleanup_schedule CROSS JOIN (
@@ -140,23 +151,72 @@ enum WakeJob {
         return sources.stream().anyMatch(tables::contains);
     }
 
+    List<String> sourceTables() {
+        return sources;
+    }
+
     boolean applicable(Environment environment) {
         return switch (this) {
+            case RECOVERY_EMAIL -> MaintenanceRequested.customerRecoveryEnabled(environment)
+                    || MaintenanceRequested.employeeRecoveryEnabled(environment);
             case PROFILE_CHANGE_EXPIRY -> !RequestCleanupActivation.enabled(environment);
             case REQUEST_CLEANUP -> RequestCleanupActivation.enabled(environment);
             default -> true;
         };
     }
 
+    boolean dependenciesEnabled(Environment env) {
+        if (!applicable(env)) {
+            return false;
+        }
+        var flags = switch (this) {
+            case STATEMENT_GENERATION -> List.of("statement.generation-enabled", "statement.storage-enabled", "customer.profile.r2.enabled");
+            case STATEMENT_MAINTENANCE -> List.of("statement.delivery-enabled", "statement.cleanup-enabled",
+                    "statement.storage-enabled", "customer.profile.r2.enabled");
+            case AUTHENTICATION_CLEANUP -> List.of("auth.cleanup-enabled");
+            case PROFILE_PHOTO_CLEANUP -> List.of("customer.profile.photo-cleanup-enabled", "customer.profile.r2.enabled");
+            case SCHEDULED_PAYMENT_RECOVERY -> List.of("scheduling.aws.enabled");
+            case AUDIT_EXPORT -> List.of("audit.export-worker-enabled");
+            case NOTIFICATION_RECONCILIATION -> List.of("notification.reconciliation-enabled");
+            case NOTIFICATION_CLEANUP -> List.of("notification.cleanup-enabled");
+            case NOTIFICATION_PUBLICATION -> List.of("notification.delivery-enabled",
+                    "notification.aws.publisher-enabled", "notification.aws.consumer-enabled");
+            case TELEGRAM_PUBLICATION -> List.of("notification.delivery-enabled", "notification.telegram-delivery-enabled",
+                    "notification.aws.publisher-enabled", "notification.aws.consumer-enabled", "telegram.live-enabled");
+            default -> List.<String>of();
+        };
+        return flags.stream().allMatch(flag -> env.getProperty("apexbank." + flag, Boolean.class, false));
+    }
+
     record Deadline(Instant due, Instant slot) {}
 
-    Optional<Deadline> next(JdbcClient jdbc, Instant now) {
+    Optional<Deadline> next(JdbcClient jdbc, Instant now, Environment environment) {
+        return next(jdbc, now, null, false, environment);
+    }
+
+    Optional<Deadline> nextFuture(JdbcClient jdbc, Instant now, Environment environment) {
+        return next(jdbc, now, null, true, environment);
+    }
+
+    Optional<Deadline> nextForSlot(JdbcClient jdbc, Instant now, Instant slot, Environment environment) {
+        return next(jdbc, now, slot, false, environment);
+    }
+
+    private Optional<Deadline> next(JdbcClient jdbc, Instant now, Instant slot, boolean future, Environment environment) {
         boolean branch = this == BRANCH_TRANSFER_EXECUTION || this == BRANCH_DECOMMISSION_EXECUTION;
         String sql = branch ? "SELECT due, slot FROM (" + candidates + ") work(due,slot)"
                 : "SELECT due, NULL::timestamptz AS slot FROM (" + candidates + ") work(due)";
-        var query = jdbc.sql(sql + " WHERE due IS NOT NULL ORDER BY due,slot LIMIT 1");
+        sql += " WHERE due IS NOT NULL" + (future ? " AND due > :at" : "") + (slot == null ? "" : " AND slot=:slot");
+        var query = jdbc.sql(sql + " ORDER BY due,slot LIMIT 1");
         if (sql.contains(":at")) {
             query = query.param("at", now.atOffset(ZoneOffset.UTC));
+        }
+        if (slot != null) {
+            query = query.param("slot", slot.atOffset(ZoneOffset.UTC));
+        }
+        if (this == RECOVERY_EMAIL) {
+            query = query.param("customer", MaintenanceRequested.customerRecoveryEnabled(environment))
+                    .param("employee", MaintenanceRequested.employeeRecoveryEnabled(environment));
         }
         return query.query((row, index) -> new Deadline(row.getObject(1, OffsetDateTime.class).toInstant(),
                 branch ? row.getObject(2, OffsetDateTime.class).toInstant() : null)).optional();
@@ -170,7 +230,8 @@ enum WakeJob {
     private static String calendar(String family, String rows) {
         // Retain the worker's last completed date and policy interval, even across idle days.
         return """
-                SELECT CASE WHEN active_slot IS NOT NULL THEN :at ELSE
+                SELECT CASE WHEN active_slot IS NOT NULL THEN :at
+                    WHEN anchor <= :at AND expiry <= :at THEN :at ELSE
                     anchor + make_interval(days => period * greatest(0,
                         ceil(extract(epoch FROM (expiry - anchor)) / (86400 * period))::int)) END
                 FROM (

@@ -21,7 +21,7 @@ public final class DemandWakeHandler implements RequestStreamHandler {
 
     @Override
     public void handleRequest(InputStream input, OutputStream output, Context context) throws IOException {
-        if (context == null || context.getRemainingTimeInMillis() < 90_000) {
+        if (context == null || context.getRemainingTimeInMillis() < DemandWakes.MIN_REMAINING_MILLIS) {
             throw new IllegalStateException("Insufficient time for wake");
         }
         var env = new StandardEnvironment();
@@ -32,7 +32,7 @@ public final class DemandWakeHandler implements RequestStreamHandler {
             throw new IllegalStateException("Wake queue mismatch");
         }
         app.getBean(DemandWakes.class).receive(id, context::getRemainingTimeInMillis,
-                event -> jobs.handleRequest(event, context));
+                event -> jobs.handleWake(event, context));
         output.write("{}".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
     }
 

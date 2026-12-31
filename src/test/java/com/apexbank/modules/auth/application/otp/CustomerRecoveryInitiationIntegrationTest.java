@@ -1,5 +1,6 @@
 package com.apexbank.modules.auth.application.otp;
 
+import com.apexbank.modules.account.infrastructure.scheduling.WakeFixture;
 import com.apexbank.TestcontainersConfiguration;
 import com.apexbank.modules.audit.application.AuditRecorder;
 import com.apexbank.modules.auth.application.recovery.delivery.RecoveredLoginIdDelivery;
@@ -446,8 +447,14 @@ class CustomerRecoveryInitiationIntegrationTest {
         doThrow(new EmailDeliveryException()).when(emailSender)
                 .send(eq(customer.email()), eq("Recover your Apex Bank User ID"), anyString());
         for (int attempt = 0; attempt < 3; attempt++) {
-            assertThat(recoveredEmails.processBatch()).isOne();
+            WakeFixture.dispatchDue(transactions, jdbc, clock, "RECOVERY_EMAIL",
+                    () -> assertThat(recoveredEmails.processBatch()).isOne());
             assertThat(recoveredEmails.processBatch()).isZero();
+            if (attempt < 2) {
+                var next = jdbc.sql("SELECT next_attempt_at FROM recovered_login_id_delivery WHERE challenge_id=:id")
+                        .param("id", challenge(reference).getId()).query(java.time.OffsetDateTime.class).single().toInstant();
+                assertThat(next).isEqualTo(clock.otpTime().plusSeconds(10));
+            }
             clock.advance(10);
         }
         assertThat(recoveredEmails.processBatch()).isZero();

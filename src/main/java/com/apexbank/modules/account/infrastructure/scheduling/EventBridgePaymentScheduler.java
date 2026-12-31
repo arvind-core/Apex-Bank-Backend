@@ -48,6 +48,7 @@ public final class EventBridgePaymentScheduler {
         var request = CreateScheduleRequest.builder()
                 .name(name)
                 .groupName(groupName)
+                .clientToken(paymentId.toString())
                 .scheduleExpression(expression)
                 .scheduleExpressionTimezone("UTC")
                 .flexibleTimeWindow(window -> window
@@ -58,7 +59,10 @@ public final class EventBridgePaymentScheduler {
                 .build();
 
         try {
-            client.createSchedule(request);
+            var created = client.createSchedule(request);
+            if (created == null || created.scheduleArn() == null || created.scheduleArn().isBlank()) {
+                throw new IllegalStateException("Unconfirmed payment schedule");
+            }
         } catch (ConflictException conflict) {
             verifyExisting(name, expression, target);
         }

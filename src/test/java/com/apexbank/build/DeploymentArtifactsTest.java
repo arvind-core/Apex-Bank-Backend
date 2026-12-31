@@ -19,6 +19,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DeploymentArtifactsTest {
     private static final String HANDLER =
             "com/apexbank/modules/account/infrastructure/scheduling/ScheduledJobsHandler.class";
+    private static final String REPAIR_HANDLER =
+            "com/apexbank/modules/account/infrastructure/scheduling/WakeRepairHandler.class";
     private static final String WAKE_HANDLER =
             "com/apexbank/modules/account/infrastructure/scheduling/DemandWakeHandler.class";
     private static final String BRANCH_TRANSFER_EXECUTION =
@@ -53,7 +55,7 @@ class DeploymentArtifactsTest {
         try (var zip = new ZipFile(first.toFile())) {
             assertThat(zip.stream().map(entry -> entry.getName()).toList())
                     .contains(HANDLER, STATEMENT_WORKER, CLEANUP_WORKER, CLEANUP_EVENT, REQUEST_CLEANUP_WORKER,
-                            REQUEST_CLEANUP_EVENT, WAKE_HANDLER, EMAIL_HANDLER,
+                            REQUEST_CLEANUP_EVENT, WAKE_HANDLER, REPAIR_HANDLER, EMAIL_HANDLER,
                             TELEGRAM_HANDLER, LOAN_COLLECTION, BRANCH_TRANSFER_EXECUTION, BRANCH_DECOMMISSION_EXECUTION,
                             "application.yml", "application-prod.yml",
                             "db/migration/" + MIGRATION, "lib/scheduler-fixture.jar", "lib/sqs-fixture.jar")
@@ -86,7 +88,7 @@ class DeploymentArtifactsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {CLEANUP_WORKER, REQUEST_CLEANUP_WORKER, REQUEST_CLEANUP_EVENT, WAKE_HANDLER, "sqs-fixture.jar"})
+    @ValueSource(strings = {CLEANUP_WORKER, REQUEST_CLEANUP_WORKER, REQUEST_CLEANUP_EVENT, WAKE_HANDLER, REPAIR_HANDLER, "sqs-fixture.jar"})
     void rejectsAnArtifactWithoutRequiredWorkerComponents(String omitted) throws Exception {
         var jar = writeHttpFixture(null, omitted);
         assertThat(run(jar, directory.resolve("scheduled-jobs.zip"))).isNotZero();
@@ -110,7 +112,7 @@ class DeploymentArtifactsTest {
         manifest.getMainAttributes().putValue("Start-Class", "com.apexbank.ApexBankBackendApplication");
         var jar = directory.resolve("http.jar");
         try (var output = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
-            for (String file : List.of(HANDLER, WAKE_HANDLER, STATEMENT_WORKER, CLEANUP_WORKER, CLEANUP_EVENT,
+            for (String file : List.of(HANDLER, WAKE_HANDLER, REPAIR_HANDLER, STATEMENT_WORKER, CLEANUP_WORKER, CLEANUP_EVENT,
                     REQUEST_CLEANUP_WORKER, REQUEST_CLEANUP_EVENT, EMAIL_HANDLER, TELEGRAM_HANDLER,
                     LOAN_COLLECTION, BRANCH_TRANSFER_EXECUTION, BRANCH_DECOMMISSION_EXECUTION,
                     "com/apexbank/ApexBankBackendApplication.class",

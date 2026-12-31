@@ -68,11 +68,11 @@ class StatementMigrationIntegrationTest {
     }
 
     @Test
-    void migratesAnEmptySchemaThroughV99() {
+    void migratesAnEmptySchemaThroughV100() {
         var fresh = Flyway.configure().dataSource(dataSource).schemas("statement_empty").load();
         fresh.migrate();
         fresh.validate();
-        assertThat(fresh.info().current().getVersion().getVersion()).isEqualTo("99");
+        assertThat(fresh.info().current().getVersion().getVersion()).isEqualTo("100");
     }
 
     @Test
@@ -109,6 +109,17 @@ class StatementMigrationIntegrationTest {
         assertThat(dispatch.migrate().migrationsExecuted).isOne();
         dispatch.validate();
         assertThat(jdbc.sql("SELECT count(*) FROM worker_wake").query(Long.class).single()).isZero();
+        UUID existingWake = UUID.randomUUID();
+        jdbc.sql("""
+                INSERT INTO worker_wake(id, job, due_at, continuation)
+                VALUES (:id, 'STATEMENT_MAINTENANCE', statement_timestamp(), 0)
+                """).param("id", existingWake).update();
+        var followUp = config.target("100").load();
+        assertThat(followUp.migrate().migrationsExecuted).isOne();
+        followUp.validate();
+        assertThat(jdbc.sql("SELECT immediate, exhausted, contended FROM worker_wake WHERE id=:id")
+                .param("id", existingWake).query().singleRow())
+                .containsEntry("immediate", false).containsEntry("exhausted", false).containsEntry("contended", false);
         assertThat(snapshot(jdbc, "statement_request", "")).isEqualTo(requests);
         assertThat(snapshot(jdbc, "statement_resend", "")).isEqualTo(resends);
         assertThat(snapshot(jdbc, "statement_object", " - 'content_sha256'")).isEqualTo(objects);

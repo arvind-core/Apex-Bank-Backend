@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataAccessException;
+import com.apexbank.shared.scheduling.WakeRegistrationUnavailable;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionException;
@@ -89,7 +90,7 @@ public class ProfilePhotoLifecycle {
     private void retire(UUID candidate) {
         try {
             photos.retireCandidate(candidate);
-        } catch (DataAccessException failure) {
+        } catch (DataAccessException | WakeRegistrationUnavailable failure) {
             // Recovery uses the original provisional deadline when this write cannot be made.
         }
     }
